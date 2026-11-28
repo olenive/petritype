@@ -1,0 +1,25 @@
+# Working here
+- We are building a robust library, not a prototype: speed is not traded for technical debt.
+- A change to behaviour or the public interface is agreed before it is built. When in doubt, the stricter rule.
+- Commit messages: a short plain subject and a concise bulleted body in plain English. No `Co-Authored-By` line or other attribution.
+- A `v*` tag publishes to PyPI.
+
+# Code
+- Functional style: stateless functions, grouped in namespace classes with no `self`, each decorated `@staticmethod` (outermost) so type checkers accept calls through the class. Minimise inheritance. Pydantic `BaseModel` for data.
+- Minimal mutable state: no global or module-level mutable state; pass configuration as values.
+- Everything is unit tested: a change lands with tests that fail without it.
+- Code and drawing cannot disagree: what a net or an edge declares is enforced, and what is enforced is drawn.
+- The base install depends on `pydantic` alone; anything else sits in an extra and is reached through `petritype._optional.require`.
+- Type annotations where helpful; the public interface must pass `pyright`. Library code logs with `logging.getLogger(__name__)`, never `print`.
+- `uv`, not `pip`. Run from the repository root.
+- Gates before hand-over: `just lint`, `just typecheck`, `just test`, `just notebooks` (`just check` adds the gallery and the build). Run the tests on Python 3.12, 3.13 and 3.14, as CI does; CI runs only on `main` and on pull requests.
+- Conformance transcripts (`tests/protocol`) are shared with `../petritype-rs`: change both runtimes together, record here, copy there. `PROTOCOL.md` is the contract. Python lands on `main` first, since the Rust CI replays the transcripts from it.
+
+# Writing
+- Plain English: technical terms yes, jargon no. Commas or a second sentence, never em-dashes. Say what is true rather than what is not. Name the thing, never an issue number.
+- The code is the source of truth. Documents hold overviews, decisions with their reasons and what is still open; remove what the code now says.
+- Keep the markdown files short. When you touch one, tidy it and shrink it where you can, saying the same in fewer words without losing meaning.
+- Delete comments that only cite; keep ones that explain.
+
+# Security
+- Never open, print or copy a file that holds secrets. Stage files by name, never `git add -A`.

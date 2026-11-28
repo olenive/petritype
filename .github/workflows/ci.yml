@@ -94,7 +94,7 @@ jobs:
       # Extras are named explicitly rather than relying on `uv run` syncing
       # inexactly (it installs what is missing but does not remove extras, so
       # the Sync step's work survives by default-behaviour rather than by
-      # contract). This also matches copilot-instructions.md.
+      # contract). This also matches AGENTS.md.
       - name: Unit tests
         run: uv run --python ${{ matrix.python }} --extra dev --extra examples pytest -q
 

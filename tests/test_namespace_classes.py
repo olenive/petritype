@@ -6,7 +6,7 @@ calls such a function through its class without the decorator, but type checkers
 do not: pyright reads an undecorated function in a class body as a method and
 binds the class to its first parameter, so every call a user makes through the
 class is an error in their editor. Hence the house rule (see
-``.github/copilot-instructions.md``): every such function is decorated
+``AGENTS.md``): every such function is decorated
 ``@staticmethod``, outermost, above any other decorator.
 
 This walks the package's AST, so it imports nothing and sees every class,
