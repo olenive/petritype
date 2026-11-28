@@ -97,7 +97,10 @@ declared open for it, with five transcripts re-recorded (§3, §5.1, §6,
 §6.4, §10, §11, §12.7); the version stays 2 (§10). On 2026-11-28 the Rust
 library built all three, the reach, stage two and the shield, with its
 conformance nets changed to match, and the Rust runner replays all nineteen
-shared transcripts (§11, §12.7). Both runners
+shared transcripts (§11, §12.7). Later that day it came to promise what a
+reader may rely on in the order of a topology's edges, which both runners
+already wrote, with a conformance net and a transcript for it (§5.1, §10,
+§11, §13.5); the version stays 2 (§10). Both runners
 implement it, the Rust one (`petritype-runner`, in `../petritype-rs`) and
 the Python one (`python -m petritype.runner`, `DESIGN_RUNNER.md`), and both replay the
 shared transcripts of §11; the Bevy visualiser (`../petritype-bevy`) hosts
@@ -384,14 +387,26 @@ once per generation and lays it out.
   (`snapshot`, `survey`, `mutate`, `mutate_where`, `read`, `read_where`,
   `read_all`), are listed: they move no tokens but they are part of the net
   (this text called the first four read edges until 2026-11-23, when the
-  name passed to the last three). The order of `edges[]` is not
-  significant; a reader keys an edge by its endpoints: its place, its port
-  if it has one, its transition and its direction. A transition may read one
-  place through several consuming edges (`take`, `take_where`), each taking
-  a token of its own (the Python library always; the Rust library since
-  2026-11-28, which refused it until then), so two entries of `edges[]` may share
-  their endpoints, and two plain takes are the same on the wire: a reader
-  draws one arrow for each entry.
+  name passed to the last three). A reader keys an edge by its endpoints:
+  its place, its port if it has one, its transition and its direction. A
+  transition may read one place through several consuming edges (`take`,
+  `take_where`), each taking a token of its own (the Python library always;
+  the Rust library since 2026-11-28, which refused it until then), so two
+  entries of `edges[]` may share their endpoints, and two plain takes are the
+  same on the wire: a reader draws one arrow for each entry and tells them
+  apart by their position among the entries that share those endpoints.
+  **The order of `edges[]`** (promised since 2026-11-28; until then this
+  text called it not significant) is the same on every read of one net, after
+  a `reset` and in another process that builds the net from the same
+  definition. A transition's consuming entries (`take`, `take_where`,
+  `take_all`, `drain`) stand in the order in which `launched.consumed`, and
+  `fired`'s and `failed`'s, name the tokens they took, each entry's in turn
+  (§13.5), so where entries that each take one token share a place, the
+  `k`th of them took the `k`th token the firing consumed from it. That is
+  all the order promises. The rest differs between the runners: the Python
+  runner writes every transition's consuming entries first, then the other
+  input entries by kind, then the outputs; the Rust runner writes each
+  transition's entries as declared, then its outputs.
 - **What a reader does with what it does not know** (since 2026-11-23). A
   reader that meets an edge whose `kind` it does not know keeps the edge,
   draws it as a plain edge and reads the rest of the topology. A reader that
@@ -1107,6 +1122,9 @@ enforces that by its own means (§13.4).
   `closed_net` where it landed before at a port of that net. A client that
   injected so meets the code it already meets at a closed net's other
   places (§3).
+- The order of `edges[]` that a reader may rely on (since 2026-11-28, §5.1)
+  does not change the version either: both runners already wrote it, and a
+  reader that keys edges by their endpoints alone reads a topology as before.
 - A host learns the version from `describe` before `load`, and refuses a net
   process whose version it does not speak with a clear message. A host may
   speak several versions, choosing per net process (§9.1).
@@ -1144,7 +1162,10 @@ described.
   match any string; `"<ms>"` and `"<version>"` match any number
   (a boolean is not a number); `"<any>"` matches any value, objects and
   arrays included; `{"<unordered>": [...]}` matches an array holding the
-  same elements in any order (for `edges[]`, §5.1); `"<id:NAME>"` matches
+  same elements in any order (for `edges[]`, §5.1), and an element
+  `{"<in_order>": [...]}` of it stands for its elements, which must stand in
+  the array in that order though not side by side (since 2026-11-28, for a
+  transition's consuming entries, §5.1); `"<id:NAME>"` matches
   any string and binds it for the rest of the transcript, so a later
   `expect` must show the same string and a later `send` has it substituted
   whole, which is how a transcript names a runtime-assigned token id or
@@ -1195,9 +1216,9 @@ described.
   transcripts (over a demo net with no Python twin) live in
   `../petritype-rs/petritype-runner/tests/protocol/`. The shared set lives
   here under `tests/protocol/` (four files as of 2026-10-03, fifteen as of
-  2026-11-22, nineteen as of 2026-11-23, each replayed by
+  2026-11-22, nineteen as of 2026-11-23, twenty as of 2026-11-28, each replayed by
   `tests/test_protocol_transcripts.py` through the runner's state machine;
-  fifteen of them, `04`, `05` and `07` to `19`, are also replayed over pipes
+  sixteen of them, `04`, `05` and `07` to `20`, are also replayed over pipes
   against `python -m petritype.runner`, the list `OVER_PIPES` there, and
   `01`, `02`, `03` and `06` in process only).
   They run
@@ -1214,8 +1235,8 @@ described.
   both replay the shared set. **A shared transcript is replayed against a
   runner carrying the transcript's own net alone**, so it may pin `describe`
   in full; a runner that carries other nets too replays it with a registry
-  reduced to the net the transcript names. Sixteen of the nineteen, `01`
-  and `05` to `19`, send `describe` and pin it in full, so over pipes they match
+  reduced to the net the transcript names. Seventeen of the twenty, `01`
+  and `05` to `20`, send `describe` and pin it in full, so over pipes they match
   only a binary that serves their one net; the Rust example binary serves
   every conformance net and others besides, and from Rust 0.2.0 serves one
   net alone when started with `--net <name>`, which is how a host replays a
@@ -2304,6 +2325,48 @@ described.
   changes, `workshop`, `cellar` and `post-office` declared open among them,
   so the Rust runner replays all nineteen shared transcripts, `05` and `09`
   included.
+- The order of `edges[]` (§5.1) got its conformance net and transcript on
+  2026-11-28, `20_edge_order.json` over `tests/protocol_nets/ballroom.py`:
+  two consuming edges of one transition on one place, in both forms, the
+  order of each transition's consuming entries pinned in two reads of the
+  state by an `<in_order>` group, and firings, one of which fails and puts
+  its tokens back, whose `consumed` names the tokens in that order. Its
+  names, places, transitions, keys and seed are fixed here, since the
+  transcript depends on them:
+
+  **`ballroom`** ("A dance takes a lady and a gentleman from the floor, and
+  two couples form a set"), hosted `manual`, with no load parameters and no
+  net parameters. `Dancer` is `{name, role}`, both strings, with its object
+  as its JSON form and a label of the runtime's own. The net's places, in
+  this order, all serializable: `Floor` (`Dancer`, declaring one key,
+  `role`, the dancer's `role`), `Couples` and `Sets` (strings). Its
+  transitions, in this order, so that a set forms as soon as two couples
+  stand: `Form a Set`, which takes two couples from `Couples` (two `take`
+  edges, equal on the wire) and produces `"<first> with <second>"` into
+  `Sets`; and `Dance`, which takes a lady from `Floor` (a `take_where` edge
+  whose filter is the one clause `{"key": "role", "values": ["lady"]}`,
+  declared first) and a gentleman (the same with `"gentleman"`), fails for
+  the gentleman `Fred`, and otherwise produces `"<lady> and <gentleman>"`
+  into `Couples`. A failed firing puts back what it took: the Python library
+  sets that for the whole net and the Rust core for each transition, so the
+  Rust net sets it on both. No transition has a guard or a priority, and the
+  net chooses by the default selector. Seed: `Floor` holds, in this order,
+  the gentleman `Ben`, the lady `Ada`, the gentleman `Dan`, the ladies
+  `Cleo` and `Eve` and the gentleman `Fred`; the other places are empty.
+  The transcript reads `describe`, whose one net is `{name: "ballroom",
+  description, mode: "manual", params: []}`, and loads the net; reads the
+  state, whose topology holds `Form a Set`'s two entries and `Dance`'s,
+  the lady's first, each pair in an `<in_order>` group; steps, `Dance`
+  taking Ada and then Ben, who stood before her; steps, `Dance` taking Cleo
+  and then Dan, after which both transitions are fireable; steps, `Form a
+  Set` taking the two couples in the order they came; steps, `Dance` taking
+  Eve and then Fred and failing with `restored: true`, its `launched` and its
+  `failed` naming them in that order; and reads the state, its topology as
+  before, Eve and Fred back at the front of `Floor` and `Sets` holding the
+  set. Eve is seeded before Fred, so that last read is the same whether a
+  runtime puts two tokens from one place back in edge order or in the order
+  they stood. No transition has a mutate or a read edge, so both runners
+  report each firing in two pieces.
 
 ## 12. Nested nets
 
@@ -3229,8 +3292,8 @@ choose independently. The transition is fireable when every source has
 such a pairing, its other edges hold as for any edge, and its guard passes.
 Its firing takes, copies or hands over exactly the chosen tokens, each from
 where it stands, and leaves every other token where it is, with its id;
-`launched.consumed` names the tokens taken in the order of the
-transition's input edges, a token a bound `mutate_where` edge or a
+`launched.consumed` names the tokens taken in the order the transition's
+consuming edges stand in `edges[]` (§5.1), a token a bound `mutate_where` edge or a
 `mutate` source hands over is told as `mutated`, as for any mutate edge,
 and a token a bound `read_where` edge or a `read` or `read_where` source
 reads is told by nothing (§5.1). A firing that fails and puts back what it took (`restored: true`,

@@ -103,8 +103,10 @@ class InnerFiring(NamedTuple):
 class Fired:
     """A transition fired: ``consumed`` left their places, ``produced`` arrived.
 
-    ``consumed`` is in the order the tokens were taken (argument-edge order, FIFO
-    within a place); ``produced`` in the order they were deposited.
+    ``consumed`` is in the order the tokens were taken: argument edge by argument
+    edge, as declared, a list-mode or drain edge's tokens oldest first, which is
+    the order PROTOCOL.md §5.1 promises a reader; ``produced`` in the order they
+    were deposited.
     ``duration_ms`` is the wall time of the body (including output routing).
     """
 

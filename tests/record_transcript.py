@@ -43,7 +43,9 @@ the token the ``inject`` sent. Every ``marking_version`` and
 ``runtime_version``, and every ``error`` that is text (a failure's, in ``failed`` and
 in a log entry, since 2026-11-22), ``"<label>"``; every ``duration_ms`` ``"<ms>"``; every time
 ``"<time>"``; every ``detail`` ``"<any>"``; ``topology.edges`` is
-``{"<unordered>": [...]}``. ``topology.controls`` is kept as it stands, labels
+``{"<unordered>": [...]}``, with the consuming edges of a transition that has more
+than one in an ``{"<in_order>": [...]}`` group, in the runner's order, which both
+runtimes keep (§5.1, since 2026-11-28). ``topology.controls`` is kept as it stands, labels
 included: it is what the net declares, the same in every runtime. A ``color`` is
 kept too, and must be a hex ``"#rrggbb"`` (lowercase), which every runtime gives
 alike (§11, since 2026-10-16); a colour spelt any other way cannot be shared and
@@ -79,13 +81,47 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from tests.test_protocol_transcripts import (  # noqa: E402
-    ANY, NET_MODULES, UNORDERED, Process, _capture_name, fold, matches, substitute,
+    ANY, IN_ORDER, NET_MODULES, UNORDERED, Process, _capture_name, fold, matches, substitute,
 )
 
 LABEL_KEYS = frozenset({"label", "type_name", "message", "error", "runtime", "runtime_version"})
 TIME_KEYS = frozenset({"started_at", "last_progress_at", "idle_since"})
 HEX_COLOUR = re.compile(r"#[0-9a-f]{6}")
 SETTLE_SECONDS = 0.2
+CONSUMING = frozenset({"take", "take_where", "take_all", "drain"})
+
+
+def _consuming(edge) -> bool:
+    return isinstance(edge, dict) and edge.get("direction") == "in" and edge.get("kind") in CONSUMING
+
+
+def _flat(edges) -> list | None:
+    """A transcript's edges with their ``<in_order>`` groups opened."""
+    if not isinstance(edges, list):
+        return None
+    return [
+        item for edge in edges
+        for item in (edge[IN_ORDER] if isinstance(edge, dict) and set(edge) == {IN_ORDER} else [edge])
+    ]
+
+
+def grouped(edges: list, order: list) -> list:
+    """``order``, the same edges as ``edges``, with the consuming edges of each
+    transition that has more than one replaced by one ``<in_order>`` group where the
+    first of them stands, holding them as ``edges`` lists them."""
+    groups: dict[str, list] = {}
+    for edge in edges:
+        if _consuming(edge):
+            groups.setdefault(edge["transition"], []).append(edge)
+    result, placed = [], set()
+    for edge in order:
+        transition = edge.get("transition") if _consuming(edge) else None
+        if transition is None or len(groups[transition]) < 2:
+            result.append(edge)
+        elif transition not in placed:
+            placed.add(transition)
+            result.append({IN_ORDER: groups[transition]})
+    return result
 
 
 def slug(text: str) -> str:
@@ -336,10 +372,10 @@ class Masker:
             return item  # a token's own JSON: the net's data, the same in every runtime
         if key == "edges" and isinstance(item, list):
             edges = self.walk(item, net, place)
-            kept = _get(old, UNORDERED)
-            if isinstance(kept, list) and matches({UNORDERED: kept}, edges, {}):
-                edges = kept  # the same edges: in the order the re-recorded transcript lists them
-            return {UNORDERED: edges}
+            kept = _flat(_get(old, UNORDERED))
+            # The same edges: in the order the re-recorded transcript lists them.
+            same = kept is not None and matches({UNORDERED: kept}, edges, {})
+            return {UNORDERED: grouped(edges, kept if same else edges)}
         if key == "places" and isinstance(item, dict):  # a marking, by place name
             return {name: self.place_entry(entry, net, name, _get(old, name)) for name, entry in item.items()}
         if key == "nets" and isinstance(item, list):

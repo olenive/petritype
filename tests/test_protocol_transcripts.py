@@ -39,8 +39,11 @@ against both runtimes:
 - ``"<any>"`` matches any value, objects and arrays included: ``detail`` of a
   transition is runtime-specific introspection (§5.1).
 - ``{"<unordered>": [...]}`` matches an array holding the same elements in any
-  order (each expected element taken by a distinct actual one): neither runtime
-  promises an order for ``topology.edges`` and they list them differently.
+  order (each expected element taken by a distinct actual one): the runtimes
+  list ``topology.edges`` differently. An element ``{"<in_order>": [...]}`` of
+  it stands for its elements, which must stand in the array in that order,
+  though not side by side: a transition's consuming edges, whose order both
+  runtimes keep (PROTOCOL.md §5.1, since 2026-11-28).
 - ``"<id:NAME>"`` matches any string and binds it to ``NAME`` for the rest of the
   transcript; a later ``"<id:NAME>"`` in an ``expect`` must be the same string,
   and one in a ``send`` is replaced by it, whole. Token ids are the runtime's
@@ -101,6 +104,7 @@ NET_MODULES = {
     "roll-call": "tests.protocol_nets.roll_call",
     "trays": "tests.protocol_nets.trays",
     "post-office": "tests.protocol_nets.post_office",
+    "ballroom": "tests.protocol_nets.ballroom",
 }
 # The process-mode transcripts: a running net, whose lines arrive after the response;
 # the nested-net one, whose example module and templates must import in the process; the
@@ -111,13 +115,14 @@ NET_MODULES = {
 # with any character, whose nets hold a subnet place each; the keyed edges that choose
 # by another input, whose clause the process writes and refuses as the owner does; the
 # read edges, whose squads' template must import in the process; the ports on a
-# token's net, whose units' template must import there too; and the closed nets, whose
-# posts' templates must import there as well.
+# token's net, whose units' template must import there too; the closed nets, whose
+# posts' templates must import there as well; and the order of the edges, as a real
+# process writes them.
 OVER_PIPES = (
     "04_start_run.json", "05_nested_nets.json", "07_empty_place_edges.json", "08_traffic_light.json",
     "09_subnet_places.json", "10_stepping_rules.json", "11_groups.json", "12_failures.json",
     "13_ports_from_outside.json", "14_subnet_in_a_token.json", "15_odd_names.json", "16_keyed_by_input.json",
-    "17_read_edges.json", "18_ports_on_a_token.json", "19_closed_nets.json",
+    "17_read_edges.json", "18_ports_on_a_token.json", "19_closed_nets.json", "20_edge_order.json",
 )
 
 START = datetime(2026, 10, 3, 9, 15, 2, 413000, tzinfo=timezone.utc)
@@ -128,6 +133,7 @@ STRING_MASKS = frozenset({"<label>", "<time>", "<id>"})
 NUMBER_MASKS = frozenset({"<ms>", "<version>"})
 ANY = "<any>"
 UNORDERED = "<unordered>"
+IN_ORDER = "<in_order>"
 CAPTURE_PREFIX, CAPTURE_SUFFIX = "<id:", ">"
 
 
@@ -193,25 +199,37 @@ def _match(expected, actual, bindings: dict) -> bool:
 
 def _match_unordered(expected: list, actual, bindings: dict) -> bool:
     """Same elements in any order: a pairing of every expected element with a
-    distinct actual one. Backtracks, because a masked element (``"<id>"``) can
-    greedily take the actual element a later literal needed; PROTOCOL.md §11
-    asks only that some pairing exist, as the Rust harness implements it."""
-    if not isinstance(actual, list) or len(expected) != len(actual):
+    distinct actual one, the elements of an ``{"<in_order>": [...]}`` group each
+    paired with one further on than the one before it. Backtracks, because a
+    masked element (``"<id>"``) can greedily take the actual element a later
+    literal needed; PROTOCOL.md §11 asks only that some pairing exist, as the
+    Rust harness implements it."""
+    # Each expected element, and whether it follows the one before it in a group.
+    atoms = [
+        (item, n > 0)
+        for element in expected
+        for n, item in enumerate(
+            element[IN_ORDER] if isinstance(element, dict) and set(element) == {IN_ORDER} else [element]
+        )
+    ]
+    if not isinstance(actual, list) or len(atoms) != len(actual):
         return False
 
-    def pair(remaining: list, unused: list[int], trial: dict) -> dict | None:
+    def pair(remaining: list, unused: list[int], previous: int, trial: dict) -> dict | None:
         if not remaining:
             return trial
-        head, *rest = remaining
+        (head, follows), *rest = remaining
         for index in unused:
+            if follows and index < previous:
+                continue
             attempt = dict(trial)
             if _match(head, actual[index], attempt):
-                found = pair(rest, [i for i in unused if i != index], attempt)
+                found = pair(rest, [i for i in unused if i != index], index, attempt)
                 if found is not None:
                     return found
         return None
 
-    found = pair(expected, list(range(len(actual))), dict(bindings))
+    found = pair(atoms, list(range(len(actual))), -1, dict(bindings))
     if found is None:
         return False
     bindings.update(found)
@@ -533,6 +551,10 @@ def test_the_masks():
     assert matches({UNORDERED: [1, 2, 2]}, [2, 1, 2], b)
     assert not matches({UNORDERED: [1, 2, 2]}, [2, 1, 1], b)
     assert not matches({UNORDERED: [1]}, [1, 1], b)
+    assert matches({UNORDERED: [{IN_ORDER: [1, 2]}, 3]}, [1, 3, 2], b), "in order, not side by side"
+    assert not matches({UNORDERED: [{IN_ORDER: [1, 2]}, 3]}, [2, 3, 1], b)
+    assert matches({UNORDERED: [{IN_ORDER: ["<any>", 1]}, 2]}, [2, 1, 1], b), "a mask takes what lets the rest follow"
+    assert not matches({UNORDERED: [{IN_ORDER: [1, 1]}]}, [1], b)
 
 
 def test_captures():
@@ -696,6 +718,28 @@ def test_the_recorder_masks_a_path_step_by_step_and_keeps_the_names_it_re_record
                                                          "running": False}},
                         old={"method": "removed", "params": {"place": "Receiving", "id": "<id>"}})
     assert plain["params"]["id"] == "<id>", "and so is a plain mask"
+
+
+def test_the_recorder_groups_a_transitions_consuming_edges_in_the_runners_order():
+    """§5.1, §11: each transition with more than one consuming edge has them in
+    one ``<in_order>`` group, as the runner lists them, where the first of them
+    stands in the order the re-recorded transcript gave; every other edge is as
+    it was."""
+    from tests.record_transcript import Masker
+
+    lady = {"place": "Floor", "transition": "Dance", "direction": "in", "kind": "take_where",
+            "filter": {"clauses": [{"key": "role", "values": ["lady"]}]}}
+    gentleman = {**lady, "filter": {"clauses": [{"key": "role", "values": ["gentleman"]}]}}
+    out = {"place": "Couples", "transition": "Dance", "direction": "out"}
+    read = {"place": "Band", "transition": "Dance", "direction": "in", "kind": "read"}
+    alone = {"place": "Calls", "transition": "Call", "direction": "in", "kind": "take"}
+    edges = [lady, alone, read, gentleman, out]
+    masked = Masker().field("edges", edges, {}, "", None)
+    assert masked == {UNORDERED: [{IN_ORDER: [lady, gentleman]}, alone, read, out]}
+    old = {UNORDERED: [out, {IN_ORDER: [gentleman, lady]}, read, alone]}
+    again = Masker().field("edges", edges, {}, "", None, old=old)
+    assert again == {UNORDERED: [out, {IN_ORDER: [lady, gentleman]}, read, alone]}, \
+        "the old order for the rest, and the runner's in the group"
 
 
 def test_the_fold_carries_the_versions_across_a_port_from_both_pieces():

@@ -600,6 +600,8 @@ class Topologies:
                 reaches=reaches,
             )
 
+        # A reader may rely on this order (PROTOCOL.md §5.1): the argument edges as
+        # declared, which is the order a firing names its tokens in.
         for edge in graph.argument_edges:
             if isinstance(edge, TakeWhereEdge):
                 edges.append(edge_on(edge, "in", kind="take_where", filter=Filters.to_wire(edge.where)))
