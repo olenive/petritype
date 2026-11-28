@@ -6,7 +6,7 @@ readme = "README.md"
 requires-python = ">=3.12"
 license = "MIT"
 license-files = ["LICENSE-MIT"]
-authors = [{ name = "Oleg Lenive", email = "oleg@manifold-exp.com" }]
+authors = [{ name = "Oleg Lenive", email = "10035315+olenive@users.noreply.github.com" }]
 keywords = [
     "petri-net",
     "workflow",
