@@ -13,6 +13,7 @@ from petritype import (
     HeldByBodyError,
     LaunchNotificationError,
     PetritypeError,
+    ReadOnlyError,
     SubnetHeldError,
     TooManyFiringsError,
     TransitionFailedError,
@@ -29,21 +30,34 @@ def test_top_level_public_api_exports():
     assert petritype.petri_net is decorator.petri_net
 
 
+# Each of the library's errors, with the standard-library base it keeps.
+ERROR_BASES: dict[type[Exception], type[Exception]] = {
+    CancellationTimeoutError: RuntimeError,
+    ClosedNetError: ValueError,
+    HeldByBodyError: ValueError,
+    LaunchNotificationError: RuntimeError,
+    ReadOnlyError: RuntimeError,
+    SubnetHeldError: RuntimeError,
+    TooManyFiringsError: RuntimeError,
+    TransitionFailedError: RuntimeError,
+}
+
+
 def test_petritype_error_hierarchy_preserves_stdlib_bases():
-    assert issubclass(ClosedNetError, PetritypeError)
-    assert issubclass(ClosedNetError, ValueError)
-    assert issubclass(HeldByBodyError, PetritypeError)
-    assert issubclass(HeldByBodyError, ValueError)
-    assert issubclass(TransitionFailedError, PetritypeError)
-    assert issubclass(TransitionFailedError, RuntimeError)
-    assert issubclass(LaunchNotificationError, PetritypeError)
-    assert issubclass(LaunchNotificationError, RuntimeError)
-    assert issubclass(SubnetHeldError, PetritypeError)
-    assert issubclass(SubnetHeldError, RuntimeError)
-    assert issubclass(TooManyFiringsError, PetritypeError)
-    assert issubclass(TooManyFiringsError, RuntimeError)
-    assert issubclass(CancellationTimeoutError, PetritypeError)
-    assert issubclass(CancellationTimeoutError, RuntimeError)
+    for error, base in ERROR_BASES.items():
+        assert issubclass(error, PetritypeError), f"{error.__name__} is not a PetritypeError"
+        assert issubclass(error, base), f"{error.__name__} has lost its {base.__name__} base"
+
+
+def test_every_error_the_library_defines_is_in_the_table_and_exported():
+    """A new error joins ``ERROR_BASES``, so its bases are checked, and ``petritype.__all__``."""
+    defined = {value for value in library_names().values() if isinstance(value, type) and issubclass(value, Exception)}
+    unlisted = sorted(error.__name__ for error in defined - {PetritypeError} - set(ERROR_BASES))
+    assert not unlisted, f"add these errors to ERROR_BASES with their standard-library base: {unlisted}"
+    gone = sorted(error.__name__ for error in set(ERROR_BASES) - defined)
+    assert not gone, f"ERROR_BASES lists errors the library's modules no longer define: {gone}"
+    hidden = sorted(error.__name__ for error in defined if error.__name__ not in petritype.__all__)
+    assert not hidden, f"`from petritype import ...` does not give these errors: {hidden}"
 
 
 # The modules a base install can import, whose public names the README may use. The
