@@ -16,7 +16,7 @@
 - Conformance transcripts (`tests/protocol`) are shared with `../petritype-rs`: change both runtimes together, record here, copy there. `PROTOCOL.md` is the contract. Python lands on `main` first, since the Rust CI replays the transcripts from it.
 
 # Writing
-- Plain English: technical terms yes, jargon no. Commas or a second sentence, never em-dashes. Say what is true rather than what is not. Name the thing, never an issue number.
+- Plain English: technical terms yes, jargon no. Say what is true rather than what is not. Name the thing, never an issue number.
 - The code is the source of truth. Documents hold overviews, decisions with their reasons and what is still open; remove what the code now says.
 - Keep the markdown files short. When you touch one, tidy it and shrink it where you can, saying the same in fewer words without losing meaning.
 - Delete comments that only cite; keep ones that explain.
