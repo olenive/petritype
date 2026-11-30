@@ -148,6 +148,7 @@ from petritype.core.executable_graph_components import (
     SubnetPlaceNode,
     TokenIds,
     TransitionFailedError,
+    _Refusals,
     default_transition_selector,
 )
 from petritype.core.keys import Filter, KeyValue, Keys, Query
@@ -155,7 +156,7 @@ from petritype.runner import protocol as wire
 from petritype.runner.protocol import ErrorCode, Lines, Malformed, ProtocolError, Request, Requests
 from petritype.runner.registry import NetEntries, NetEntry, Registry
 from petritype.runner.translate import (
-    JSON_SCALARS, Controls, Filters, Paths, Places, Serializable, StrictJson, Tokens, Topologies, TypeNames,
+    JSON_SCALARS, Controls, Filters, NetNames, Paths, Places, Serializable, StrictJson, Tokens, Topologies, TypeNames,
 )
 from petritype.runtime import (
     ControlSpec, Disable, Enable, Extend, Fire, RunContext, Runner, SetNetParam, SetParam, by_control,
@@ -563,7 +564,9 @@ class Owner:
         except ProtocolError as error:
             out.lines.append(Lines.error(request_id, error.code, error.message))
         except Exception as error:  # the owner must survive anything a handler meets
-            out.lines.append(Lines.error(request_id, ErrorCode.INTERNAL, f"{type(error).__name__}: {error}"))
+            out.lines.append(Lines.error(
+                request_id, ErrorCode.INTERNAL, f"{type(error).__name__}: {self._said(error)}",
+            ))
         return False
 
     def _serve_deferred(self, now: datetime, out: Outgoing) -> bool:
@@ -619,7 +622,7 @@ class Owner:
         try:
             graph = entry.factory(**kwargs)
         except Exception as error:
-            raise ProtocolError(ErrorCode.LOAD_FAILED, f"{type(error).__name__}: {error}") from error
+            raise ProtocolError(ErrorCode.LOAD_FAILED, f"{type(error).__name__}: {self._said(error)}") from error
         if not isinstance(graph, ExecutableGraph):
             raise ProtocolError(
                 ErrorCode.LOAD_FAILED,
@@ -632,7 +635,7 @@ class Owner:
             controls = NetEntries.controls(entry)
             Topologies.declare(outer.topology, Controls.wire(controls, graph), entry.place_styles)
         except Exception as error:
-            raise ProtocolError(ErrorCode.LOAD_FAILED, f"{type(error).__name__}: {error}") from error
+            raise ProtocolError(ErrorCode.LOAD_FAILED, f"{type(error).__name__}: {self._said(error)}") from error
         # A new generation starts from its built marking: whatever the factory did
         # on the way is part of it, so nothing recorded so far is reported.
         graph.record_events = True
@@ -902,6 +905,38 @@ class Owner:
         if net.subnet_place is not None:
             return net.subnet_place
         return (net.last_path[-1].net or "") if net.last_path else ""
+
+    def _wire_name(self, graph: ExecutableGraph, around: bool) -> tuple[str, str]:
+        """A net as the runner's text names it (PROTOCOL.md §3, ``NetNames``): the
+        loaded net by the name ``load`` gave it, a net inside it that the owner
+        knows or finds by its nested id (``NetNames.inner``), and any other net as
+        one that is not loaded. Asked while a firing lands, before the owner forgets the nets
+        it no longer holds, so a net the firing held is still named by its id."""
+        loaded = self._loaded
+        if loaded is None:
+            return NetNames.not_loaded(graph, around)
+        if graph is loaded.outer.graph:
+            return NetNames.loaded(loaded.entry.name)
+        known = loaded.inner.get(graph.net_id)
+        if known is None or known.graph is not graph:
+            found = NestedNets.find(loaded.outer.graph, graph.net_id)
+            if found is None or found[1] is not graph:
+                return NetNames.not_loaded(graph, around)
+        return NetNames.inner(graph)
+
+    def _said(self, error: BaseException, act: Optional[str] = None) -> str:
+        """An error's message as the runner's text gives it: a refusal of the
+        library's names each net as ``_wire_name`` does, where the library gives a
+        template or ``#`` and a net id, and says ``act`` for what was refused when
+        given."""
+        return NetNames.said(error, self._wire_name, act)
+
+    def _failure(self, failed: core_events.Failed) -> str:
+        """A failed firing's ``error`` as the runner's text gives it: the refusal
+        the library kept on the event named as ``_said`` names it, any other failure
+        in the library's words."""
+        refusal = _Refusals.kept_on(failed)
+        return failed.error if refusal is None else f"{type(refusal).__name__}: {self._said(refusal)}"
 
     def _stamp(self, net: _Net, model: wire.Wire) -> wire.Wire:
         """``path`` and ``nested_id`` on a result about an inner net."""
@@ -1461,7 +1496,7 @@ class Owner:
             choice = self._select()
         except Exception as error:
             raise ProtocolError(
-                ErrorCode.INTERNAL, f"selecting a transition raised {type(error).__name__}: {error}"
+                ErrorCode.INTERNAL, f"selecting a transition raised {type(error).__name__}: {self._said(error)}"
             ) from error
         if choice is None:
             out.lines.append(Lines.result(request_id, wire.StepResult(
@@ -1589,6 +1624,10 @@ class Owner:
         # The nets inside the tokens this firing produced are known from its landing.
         self._know_new()
         fired, failed, path = self._firing_of(events, flight)
+        # Worded before the owner forgets the nets the firing held, as its ``failed`` was.
+        failure = self._failure(failed) if failed is not None else None
+        cause = _cause(landing.error) if landing.error is not None else None
+        stopped = self._said(cause) if cause is not None else failure
         self._prune_inner()
         if fired is not None or failed is not None:
             announced, landed = list(flight.consumed), list((fired or failed).consumed)
@@ -1613,7 +1652,7 @@ class Owner:
                 outcome="fired" if fired is not None else "failed",
                 consumed=_pairs(consumed),
                 produced=_pairs(fired.produced) if fired is not None else [],
-                error=failed.error if failed is not None else None,
+                error=failure,
                 restored=failed.restored if failed is not None else None,
                 path=list(path) if not net.is_outer else None,
                 nested_id=str(net.nested_id) if not net.is_outer else None,
@@ -1627,12 +1666,11 @@ class Owner:
 
         if failed is not None or (fired is None and landing.error is not None):
             if loaded.running:
-                cause = _cause(landing.error) if landing.error is not None else None
                 loaded.running = False
                 out.lines.append(wire.ExecutionStopped(
                     reason="transition_failed",
                     error_type=type(cause).__name__ if cause is not None else "Error",
-                    message=str(cause) if cause is not None else failed.error,
+                    message=stopped,
                     marking_version=self.marking_version, running=False,
                 ).line())
 
@@ -1646,7 +1684,7 @@ class Owner:
             # engine): no firing landed, so there is nothing to call fired.
             out.lines.append(Lines.error(
                 flight.step_id, ErrorCode.INTERNAL,
-                f"firing {flight.name} raised {type(landing.error).__name__}: {landing.error}",
+                f"firing {flight.name} raised {type(landing.error).__name__}: {self._said(landing.error)}",
             ))
             return
         landed = fired is not None or failed is not None
@@ -1709,7 +1747,7 @@ class Owner:
             token_id in net.place_nodes[place].token_ids for place, token_id in flight.consumed
         )
         error = (
-            f"{type(landing.error).__name__}: {landing.error}" if landing.error is not None
+            f"{type(landing.error).__name__}: {self._said(landing.error)}" if landing.error is not None
             else f"{flight.name} was no longer fireable when its firing ran"
         )
         failed = core_events.Failed(
@@ -1734,7 +1772,7 @@ class Owner:
         except Exception as error:
             loaded.running = False
             out.lines.append(wire.ExecutionStopped(
-                reason="transition_failed", error_type=type(error).__name__, message=str(error),
+                reason="transition_failed", error_type=type(error).__name__, message=self._said(error),
                 marking_version=self.marking_version, running=False,
             ).line())
             return
@@ -1785,10 +1823,7 @@ class Owner:
             self._apply(net, Extend(place=key, tokens=[token]))
         except ClosedNetError as error:  # the rule on closed nets (``ClosedNets``)
             # The command the inject is applied as names itself; the answer names the request.
-            said = ClosedNetError(
-                error.net, error.place, "an inject", error.undeclared, error.deeper, error.around,
-            )
-            raise ProtocolError(ErrorCode.CLOSED_NET, str(said)) from error
+            raise ProtocolError(ErrorCode.CLOSED_NET, self._said(error, "an inject")) from error
         except ValueError as error:  # the strict context's own type check
             raise ProtocolError(ErrorCode.INVALID_TOKEN, str(error)) from error
         events = self._flush(now, out)
@@ -1828,7 +1863,7 @@ class Owner:
             command = ControlSpec.command(spec, value, outer.graph)
         except Exception as error:
             raise ProtocolError(
-                ErrorCode.INTERNAL, f"control {name!r} raised {type(error).__name__}: {error}",
+                ErrorCode.INTERNAL, f"control {name!r} raised {type(error).__name__}: {self._said(error)}",
             ) from error
         if command is None:
             self._nothing(request_id, f"{name} has nothing to do", out)
@@ -1871,7 +1906,7 @@ class Owner:
         elif landing.error is not None:
             out.lines.append(Lines.error(
                 flight.press_id, ErrorCode.INTERNAL,
-                f"firing {flight.name} raised {type(landing.error).__name__}: {landing.error}",
+                f"firing {flight.name} raised {type(landing.error).__name__}: {self._said(landing.error)}",
             ))
         else:
             self._nothing(flight.press_id, f"{flight.name} is not fireable", out)
@@ -2138,7 +2173,7 @@ class Owner:
                         if owner(key).filter is not None:
                             owner(key).visible.add(token_id)
             return wire.Failed(
-                transition=event.transition, error=event.error, restored=event.restored,
+                transition=event.transition, error=self._failure(event), restored=event.restored,
                 consumed=_pairs(consumed), **stamp,
             )
         if isinstance(event, core_events.Added):

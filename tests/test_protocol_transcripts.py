@@ -117,12 +117,13 @@ NET_MODULES = {
 # read edges, whose squads' template must import in the process; the ports on a
 # token's net, whose units' template must import there too; the closed nets, whose
 # posts' templates must import there as well; and the order of the edges, as a real
-# process writes them.
+# process writes them, stepped and running.
 OVER_PIPES = (
     "04_start_run.json", "05_nested_nets.json", "07_empty_place_edges.json", "08_traffic_light.json",
     "09_subnet_places.json", "10_stepping_rules.json", "11_groups.json", "12_failures.json",
     "13_ports_from_outside.json", "14_subnet_in_a_token.json", "15_odd_names.json", "16_keyed_by_input.json",
     "17_read_edges.json", "18_ports_on_a_token.json", "19_closed_nets.json", "20_edge_order.json",
+    "21_edge_order_running.json",
 )
 
 START = datetime(2026, 10, 3, 9, 15, 2, 413000, tzinfo=timezone.utc)
@@ -444,6 +445,7 @@ MASKED_KEYS = {
     "type_name": STRING_MASKS,
     "label": STRING_MASKS,
     "message": STRING_MASKS,
+    "error_type": STRING_MASKS,
     "runtime": STRING_MASKS,
     "runtime_version": STRING_MASKS,
     "started_at": STRING_MASKS,
@@ -526,7 +528,7 @@ def _unsafe(value, path: str, top: bool = False) -> list[str]:
 @pytest.mark.parametrize("path", TRANSCRIPTS, ids=[path.stem for path in TRANSCRIPTS])
 def test_transcript_is_shared_safe(path: Path):
     """Every token id, version, label, duration, time, type name, failure's
-    ``error`` and ``detail`` masked, and a ``color`` only as a hex ``#rrggbb`` (§11),
+    ``error`` and ``error_type`` and ``detail`` masked, and a ``color`` only as a hex ``#rrggbb`` (§11),
     so the Rust runner can replay it too."""
     transcript = load_transcript(path)
     problems = []
@@ -781,6 +783,21 @@ def test_a_shared_transcript_masks_a_failures_error():
     assert failed["params"]["error"] == "<label>"
     refused = Masker().line({"id": "4", "error": {"message": "no such place", "code": "unknown_place"}})
     assert refused["error"] == {"message": "<label>", "code": "unknown_place"}
+
+
+def test_a_shared_transcript_masks_the_type_of_the_failure_a_run_stopped_on():
+    """``execution_stopped``'s ``error_type`` is the runtime's own name for the
+    failure (Python the exception's class, Rust ``"error"``), masked like its
+    ``message`` (§11, since 2026-11-29)."""
+    from tests.record_transcript import Masker
+
+    assert not _unsafe({"error_type": "<label>"}, "x")
+    assert _unsafe({"error_type": "TwoLeftFeet"}, "x")
+    stopped = Masker().line({"method": "execution_stopped", "params": {
+        "reason": "transition_failed", "error_type": "TwoLeftFeet", "message": "Fred treads on Eve's toes",
+        "marking_version": 8, "running": False}})
+    assert stopped["params"] == {"reason": "transition_failed", "error_type": "<label>", "message": "<label>",
+                                 "marking_version": "<version>", "running": False}
 
 
 def test_the_recorder_names_a_hidden_inject_after_its_token():

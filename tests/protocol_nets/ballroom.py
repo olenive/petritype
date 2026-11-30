@@ -14,8 +14,9 @@ core for each transition, so the Rust twin sets it on both.
 
 Its names, places, transitions, keys and seed are fixed in PROTOCOL.md §11, so
 that the Rust runner can build the same net from the text alone and replay
-``tests/protocol/20_edge_order.json``. Nothing is written from outside, so the
-net has no port.
+``tests/protocol/20_edge_order.json``, which steps it, and
+``21_edge_order_running.json``, which runs it. Nothing is written from outside,
+so the net has no port.
 """
 
 from pydantic import BaseModel

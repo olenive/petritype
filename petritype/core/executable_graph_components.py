@@ -151,6 +151,10 @@ class ClosedNetError(PetritypeError, ValueError):
             writes every place.
     """
 
+    # The nets the message names, the net and the net around it, kept by the refusals
+    # the library raises (``_Refusals``) for the protocol runner to name its own way.
+    _nets: tuple = ()
+
     def __init__(
         self, net: str, place: Any, act: str, undeclared: bool = False, deeper: bool = False,
         around: Optional[str] = None,
@@ -161,37 +165,10 @@ class ClosedNetError(PetritypeError, ValueError):
         self.undeclared = undeclared
         self.deeper = deeper
         self.around = around
-        if around is not None and place is None:
-            message = (
-                f"{act} into net {net!r} is refused: the net is inside net {around!r}, which is closed, and "
-                f"loading replaces the tokens of every place of {net!r}, so from outside {around!r} it is "
-                f"not done. Load {around!r} as a whole, which loads the nets inside it, or declare {around!r} open."
-            )
-        elif around is not None:
-            message = (
-                f"{act} at {_place_words(place)} of net {net!r} is refused: the net is inside net {around!r}, "
-                f"which is closed, so from outside {around!r} nothing inside it is written. Put the token at a "
-                f"port of {around!r} and let one of its transitions carry it in, or declare {around!r} open."
-            )
-        elif deeper:
-            message = (
-                f"{act} at {_place_words(place)} of net {net!r} is refused: the net is inside a net the body "
-                f"holds, and an edge's reaches names ports of the net it hands over, not of the nets inside "
-                f"it. Put the token at a port of the net the body holds, and let a transition of that net "
-                f"carry it further in."
-            )
-        elif undeclared:
-            message = (
-                f"{act} at {_place_words(place)} of net {net!r} is refused: the place is a port, but the edge "
-                f"that hands the body this net does not say it reaches it. Name the port in the edge's reaches, "
-                f"reaches=({place!r},), beside any it names already."
-            )
-        else:
-            message = (
-                f"{act} at {_place_words(place)} of net {net!r} is refused: the net is closed, so from outside "
-                f"it only its ports may be written. To make it land, {_PUT_IT_RIGHT}."
-            )
-        super().__init__(message)
+        super().__init__(_Refusals.closed_net_words(
+            _Refusals.library_words(net), place, act, undeclared, deeper,
+            None if around is None else _Refusals.library_words(around),
+        ))
 
 
 class HeldByBodyError(PetritypeError, ValueError):
@@ -222,6 +199,8 @@ class HeldByBodyError(PetritypeError, ValueError):
             ``"in_flight"`` for a load under a firing in flight.
     """
 
+    _nets: tuple = ()  # as for ``ClosedNetError``
+
     def __init__(
         self, net: str, act: str, holder: str = "body", whole_state: bool = False,
         why: Optional[str] = None, who: Optional[str] = None,
@@ -230,6 +209,156 @@ class HeldByBodyError(PetritypeError, ValueError):
         self.act = act
         self.holder = holder
         self.whole_state = whole_state
+        self._why = why
+        self._who = who
+        super().__init__(_Refusals.held_by_body_words(
+            _Refusals.library_words(net)[0], act, holder, whole_state, why, who,
+        ))
+
+
+class ReadOnlyError(PetritypeError, RuntimeError):
+    """A guard, a priority, a key function, a transition selector or an output
+    distribution function asked to change a net (``Questions``, since 2026-11-27):
+    to put, take or replace tokens, to set a parameter, or to load a marking or a
+    saved form. The library calls these to decide what fires and where a result
+    goes, so each answers a question and changes no net, its own or any other, open
+    or closed, at a port or anywhere else. Whatever the library was doing when it
+    asked fails with this error, also when the function caught it.
+
+    Attributes:
+        asked: The function that was running, in a few words (``"the guard of
+            transition 'Board'"``).
+        net: The net, as for ``ClosedNetError``.
+        act: What was refused, in a few words (``"a put at place 'Door'"``).
+    """
+
+    _nets: tuple = ()  # as for ``ClosedNetError``
+
+    def __init__(self, asked: str, net: str, act: str):
+        self.asked = asked
+        self.net = net
+        self.act = act
+        super().__init__(_Refusals.read_only_words(asked, _Refusals.library_words(net)[0], act))
+
+
+class _Refusals:
+    """The refusals that name a net (``ClosedNetError``, ``HeldByBodyError``,
+    ``ReadOnlyError``) and their sentences, with each net named as the caller names
+    it. The library names a net ``net`` and its label (``ClosedNets.label``). The
+    protocol runner names it as its requests address it, through ``words``, from the
+    nets a refusal keeps when the library raises it (``closed_net``, ``held_by_body``,
+    ``read_only``), and keeps on the ``Failed`` of a firing it failed (``keep_on``).
+    One sentence serves both, so the two cannot drift apart."""
+
+    @staticmethod
+    def closed_net(
+        net: "ExecutableGraph", place: Any, act: str, undeclared: bool = False, deeper: bool = False,
+        around: Optional["ExecutableGraph"] = None,
+    ) -> ClosedNetError:
+        """The ``ClosedNetError`` the rule raises, keeping the net and the net around it."""
+        refusal = ClosedNetError(
+            ClosedNets.label(net), place, act, undeclared, deeper, None if around is None else ClosedNets.label(around),
+        )
+        refusal._nets = (net, around)
+        return refusal
+
+    @staticmethod
+    def held_by_body(
+        net: "ExecutableGraph", act: str, holder: str = "body", whole_state: bool = False,
+        why: Optional[str] = None, who: Optional[str] = None,
+    ) -> HeldByBodyError:
+        """The ``HeldByBodyError`` the rule raises, keeping the net."""
+        refusal = HeldByBodyError(ClosedNets.label(net), act, holder, whole_state, why, who)
+        refusal._nets = (net,)
+        return refusal
+
+    @staticmethod
+    def read_only(asked: str, net: "ExecutableGraph", act: str) -> ReadOnlyError:
+        """The ``ReadOnlyError`` a question meets, keeping the net."""
+        refusal = ReadOnlyError(asked, ClosedNets.label(net), act)
+        refusal._nets = (net,)
+        return refusal
+
+    @staticmethod
+    def keeping(error: BaseException) -> bool:
+        """Whether ``error`` is a refusal the library raised, which keeps its nets."""
+        return isinstance(error, (ClosedNetError, HeldByBodyError, ReadOnlyError)) and bool(error._nets)
+
+    @staticmethod
+    def keep_on(failed: Failed, exception: BaseException) -> Failed:
+        """``failed``, keeping the refusal ``exception`` when it is one the library
+        raised: a twin of it, made anew, so that no traceback of the body is kept
+        with the event. A private attribute, no field (``Failed``)."""
+        if not _Refusals.keeping(exception):
+            return failed
+        if isinstance(exception, ClosedNetError):
+            net, around = exception._nets
+            twin = _Refusals.closed_net(
+                net, exception.place, exception.act, exception.undeclared, exception.deeper, around,
+            )
+        elif isinstance(exception, HeldByBodyError):
+            twin = _Refusals.held_by_body(
+                exception._nets[0], exception.act, exception.holder, exception.whole_state, exception._why,
+                exception._who,
+            )
+        else:
+            twin = _Refusals.read_only(exception.asked, exception._nets[0], exception.act)
+        object.__setattr__(failed, "_refusal", twin)
+        return failed
+
+    @staticmethod
+    def kept_on(failed: Failed) -> Optional[PetritypeError]:
+        """The refusal ``keep_on`` kept on ``failed``, if any."""
+        return getattr(failed, "_refusal", None)
+
+    @staticmethod
+    def library_words(label: str) -> tuple[str, str]:
+        """A net as the library's message names it, first and again after that."""
+        return f"net {label!r}", repr(label)
+
+    @staticmethod
+    def closed_net_words(
+        net: tuple[str, str], place: Any, act: str, undeclared: bool, deeper: bool,
+        around: Optional[tuple[str, str]],
+    ) -> str:
+        """``ClosedNetError``'s sentence, ``net`` and ``around`` each named as first
+        named and as named again after that."""
+        first, again = net
+        if around is not None and place is None:
+            return (
+                f"{act} into {first} is refused: the net is inside {around[0]}, which is closed, and "
+                f"loading replaces the tokens of every place of {again}, so from outside {around[1]} it is "
+                f"not done. Load {around[1]} as a whole, which loads the nets inside it, or declare {around[1]} open."
+            )
+        if around is not None:
+            return (
+                f"{act} at {_place_words(place)} of {first} is refused: the net is inside {around[0]}, "
+                f"which is closed, so from outside {around[1]} nothing inside it is written. Put the token at a "
+                f"port of {around[1]} and let one of its transitions carry it in, or declare {around[1]} open."
+            )
+        if deeper:
+            return (
+                f"{act} at {_place_words(place)} of {first} is refused: the net is inside a net the body "
+                f"holds, and an edge's reaches names ports of the net it hands over, not of the nets inside "
+                f"it. Put the token at a port of the net the body holds, and let a transition of that net "
+                f"carry it further in."
+            )
+        if undeclared:
+            return (
+                f"{act} at {_place_words(place)} of {first} is refused: the place is a port, but the edge "
+                f"that hands the body this net does not say it reaches it. Name the port in the edge's reaches, "
+                f"reaches=({place!r},), beside any it names already."
+            )
+        return (
+            f"{act} at {_place_words(place)} of {first} is refused: the net is closed, so from outside "
+            f"it only its ports may be written. To make it land, {_PUT_IT_RIGHT}."
+        )
+
+    @staticmethod
+    def held_by_body_words(
+        net: str, act: str, holder: str, whole_state: bool, why: Optional[str], who: Optional[str],
+    ) -> str:
+        """``HeldByBodyError``'s sentence, ``net`` as named."""
         if who is None:
             who = {
                 "body": "a body of the net around it holds the net",
@@ -250,35 +379,40 @@ class HeldByBodyError(PetritypeError, ValueError):
                 "the program and the runner. Make the change from the program or the runner, between "
                 "firings, or give the net a transition of its own that makes it."
             )
-        super().__init__(f"{act} on net {net!r} is refused: {who}, and {what}")
+        return f"{act} on {net} is refused: {who}, and {what}"
 
-
-class ReadOnlyError(PetritypeError, RuntimeError):
-    """A guard, a priority, a key function, a transition selector or an output
-    distribution function asked to change a net (``Questions``, since 2026-11-27):
-    to put, take or replace tokens, to set a parameter, or to load a marking or a
-    saved form. The library calls these to decide what fires and where a result
-    goes, so each answers a question and changes no net, its own or any other, open
-    or closed, at a port or anywhere else. Whatever the library was doing when it
-    asked fails with this error, also when the function caught it.
-
-    Attributes:
-        asked: The function that was running, in a few words (``"the guard of
-            transition 'Board'"``).
-        net: The net, as for ``ClosedNetError``.
-        act: What was refused, in a few words (``"a put at place 'Door'"``).
-    """
-
-    def __init__(self, asked: str, net: str, act: str):
-        self.asked = asked
-        self.net = net
-        self.act = act
-        super().__init__(
-            f"{act} on net {net!r} is refused: {asked} asked for it, and a guard, a priority, a key "
+    @staticmethod
+    def read_only_words(asked: str, net: str, act: str) -> str:
+        """``ReadOnlyError``'s sentence, ``net`` as named."""
+        return (
+            f"{act} on {net} is refused: {asked} asked for it, and a guard, a priority, a key "
             f"function, a selector and an output distribution function change no net. The library calls "
             f"them to decide what fires and where a result goes, and what it decides must still hold when "
             f"it acts. Make the change in a transition's body, or from the program between firings."
         )
+
+    @staticmethod
+    def words(
+        error: BaseException, name: Callable[["ExecutableGraph", bool], tuple[str, str]], act: Optional[str] = None,
+    ) -> Optional[str]:
+        """The message of ``error`` with each net it names named by ``name``, and with
+        ``act`` for what was refused when given; ``None`` unless ``error`` is a
+        refusal the library raised, which keeps its nets. ``name(net, around)``
+        gives the net as first named and as named again after that, ``around`` true
+        for the closed net around the one refused."""
+        if not _Refusals.keeping(error):
+            return None
+        act = error.act if act is None else act
+        if isinstance(error, ClosedNetError):
+            net, around = error._nets
+            return _Refusals.closed_net_words(
+                name(net, False), error.place, act, error.undeclared, error.deeper,
+                None if around is None else name(around, True),
+            )
+        first = name(error._nets[0], False)[0]
+        if isinstance(error, HeldByBodyError):
+            return _Refusals.held_by_body_words(first, act, error.holder, error.whole_state, error._why, error._who)
+        return _Refusals.read_only_words(error.asked, first, act)
 
 
 class TransitionFailedError(PetritypeError, RuntimeError):
@@ -2111,12 +2245,12 @@ class GraphEvents:
         GraphEvents.record_mutations(executable_graph, firing_ids, place_names_to_nodes)
         for place_name, token_id in firing_ids.produced:
             GraphEvents.record(executable_graph, Added(place_name, token_id))
-        GraphEvents.record(executable_graph, Failed(
+        GraphEvents.record(executable_graph, _Refusals.keep_on(Failed(
             transition=transition_name,
             consumed=GraphEvents.consumed_pairs(firing_ids),
             restored=restored,
             error=f"{type(exception).__name__}: {exception}",
-        ))
+        ), exception))
 
 
 class NetParams:
@@ -2213,7 +2347,7 @@ class Questions:
         asked = _ASKED.get()
         if asked is None:
             return
-        refusal = ReadOnlyError(asked.words(), ClosedNets.label(executable_graph), act)
+        refusal = _Refusals.read_only(asked.words(), executable_graph, act)
         while asked is not None:
             if asked.refusal is None:
                 asked.refusal = refusal
@@ -2406,12 +2540,12 @@ class ClosedNets:
         Questions.ensure_none_asked(executable_graph, act)
         holder = ClosedNets.standing(executable_graph)
         if holder is not None:
-            refusal = HeldByBodyError(ClosedNets.label(executable_graph), act, holder, whole_state=True)
+            refusal = _Refusals.held_by_body(executable_graph, act, holder, whole_state=True)
             ClosedNets.note(executable_graph, refusal)
             raise refusal
         flight = ClosedNets.firing_in_flight(executable_graph)
         if flight is not None:
-            refusal = HeldByBodyError(ClosedNets.label(executable_graph), act, "in_flight", whole_state=True, who=flight)
+            refusal = _Refusals.held_by_body(executable_graph, act, "in_flight", whole_state=True, who=flight)
             ClosedNets.note(executable_graph, refusal)
             raise refusal
         # No body holds the net. A closed net around it shields it from a load as
@@ -2420,7 +2554,7 @@ class ClosedNets:
         held = () if active is None else tuple(hold.net for hold in active.held)
         closed = Containment.closed_around(executable_graph, held)
         if closed is not None:
-            refusal = ClosedNetError(ClosedNets.label(executable_graph), None, act, around=ClosedNets.label(closed))
+            refusal = _Refusals.closed_net(executable_graph, None, act, around=closed)
             ClosedNets.note(executable_graph, refusal)
             raise refusal
 
@@ -2506,7 +2640,7 @@ class ClosedNets:
         held = () if active is None else tuple(hold.net for hold in active.held)
         closed = Containment.closed_around(executable_graph, held)
         if closed is not None:
-            refusal = ClosedNetError(ClosedNets.label(executable_graph), place, act, around=ClosedNets.label(closed))
+            refusal = _Refusals.closed_net(executable_graph, place, act, around=closed)
             ClosedNets.note(executable_graph, refusal)
             raise refusal
 
@@ -2523,7 +2657,7 @@ class ClosedNets:
             if running and isinstance(place, Port):
                 subnet = executable_graph.place_named(place.place)
                 if isinstance(subnet, SubnetPlaceNode) and subnet.graph.is_closed:
-                    refusal = ClosedNetError(ClosedNets.label(subnet.graph), place.port, act, deeper=True)
+                    refusal = _Refusals.closed_net(subnet.graph, place.port, act, deeper=True)
                     ClosedNets.note(executable_graph, refusal)
                     raise refusal
             return
@@ -2540,7 +2674,7 @@ class ClosedNets:
                 if any(place in hold.reaches for hold in active.held if hold.net is executable_graph):
                     return
                 undeclared = True
-        refusal = ClosedNetError(ClosedNets.label(executable_graph), place, act, undeclared, deeper)
+        refusal = _Refusals.closed_net(executable_graph, place, act, undeclared, deeper)
         ClosedNets.note(executable_graph, refusal)
         raise refusal
 
@@ -2553,7 +2687,7 @@ class ClosedNets:
         holder = ClosedNets.standing(executable_graph)
         if holder is None:
             return
-        refusal = HeldByBodyError(ClosedNets.label(executable_graph), act, holder)
+        refusal = _Refusals.held_by_body(executable_graph, act, holder)
         ClosedNets.note(executable_graph, refusal)
         raise refusal
 
@@ -2568,7 +2702,7 @@ class ClosedNets:
         holder = ClosedNets.standing(executable_graph)
         if holder not in ("body", "inside"):
             return
-        refusal = HeldByBodyError(ClosedNets.label(executable_graph), act, holder, why=why)
+        refusal = _Refusals.held_by_body(executable_graph, act, holder, why=why)
         ClosedNets.note(executable_graph, refusal)
         raise refusal
 
@@ -2588,8 +2722,8 @@ class ClosedNets:
         ClosedNets.ensure_not_by_its_holder(executable_graph, act, why)
         if not executable_graph._holds:
             return
-        refusal = HeldByBodyError(
-            ClosedNets.label(executable_graph), act, "other",
+        refusal = _Refusals.held_by_body(
+            executable_graph, act, "other",
             why="what the control does meanwhile would be found as the body's own change. Press it again once "
                 "the firing has landed.",
         )
@@ -2694,11 +2828,10 @@ class ClosedNets:
                 if ids != now_ids or len(tokens) != len(now_tokens) or any(
                     a is not b for a, b in zip(tokens, now_tokens)
                 ):
-                    return ClosedNetError(ClosedNets.label(net), name, "an edit of the place's tokens by a body")
+                    return _Refusals.closed_net(net, name, "an edit of the place's tokens by a body")
         if hold.controls is not None and controls is not None and not _KnobRecords.same_controls(hold.controls, controls):
-            return HeldByBodyError(
-                ClosedNets.label(net),
-                "a change by a body to its parameters, switches, tie-break, selector, stepping rules or keywords",
+            return _Refusals.held_by_body(
+                net, "a change by a body to its parameters, switches, tie-break, selector, stepping rules or keywords",
             )
         return None
 

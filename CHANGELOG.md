@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- The new shared transcript `tests/protocol/21_edge_order_running.json` runs the conformance net `ballroom` with `start` and pins the order in which each firing names its tokens, as `20_edge_order.json` does stepping it. A shared transcript now masks `execution_stopped`'s `error_type`, which each runtime names its own way (PROTOCOL.md §11). A unit test holds the same order under the concurrent driver, which no runner serves, in a net and in the nets inside it.
+- The protocol runner names a net as a request addresses it (PROTOCOL.md §3) in its error answers and in the text of a `failed`, a log entry and an `execution_stopped`, where it gave the library's label, a template or `#1` for a net no template built: the loaded net by the name `load` gave it (`net 'controls'`), an inner net by its template and nested id (`net 'Cabin' (nested_id 17)`) or by its nested id alone (`the net with nested_id 17`), and a net that is not loaded, one a factory built say, by its template (`net 'Cabin' (not loaded)`) or as `a net that is not loaded`. The library's own messages are unchanged. Its `Failed` event keeps the refusal that failed a firing in a private attribute, no field, so that the runner can name the net: equality, the repr, `fields` and `asdict` are as before, and a copy or a pickle leaves the attribute out through a new `Failed.__getstate__`.
+
 ## 0.6.0, 2026-11-29
 
 The [`v0.6.0` tag](https://github.com/olenive/petritype/tree/v0.6.0). A minor version, since several changes can break a working program: each entry marked as such says what the program changes. The protocol stays version 2. The shared transcripts change only where the rule on closed nets changes them, as the first entry and the one on the nets inside a closed net say.

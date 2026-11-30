@@ -40,8 +40,9 @@ answer is the first line to name, one the connection's filter hid, is named afte
 the token the ``inject`` sent. Every ``marking_version`` and
 ``outer_marking_version``, and every version in ``subnet_marking_versions``, is
 ``"<version>"``; every ``label``, ``type_name``, ``message``, ``runtime`` and
-``runtime_version``, and every ``error`` that is text (a failure's, in ``failed`` and
-in a log entry, since 2026-11-22), ``"<label>"``; every ``duration_ms`` ``"<ms>"``; every time
+``runtime_version``, every ``error`` that is text (a failure's, in ``failed`` and
+in a log entry, since 2026-11-22) and every ``error_type`` (``execution_stopped``'s,
+since 2026-11-29), ``"<label>"``; every ``duration_ms`` ``"<ms>"``; every time
 ``"<time>"``; every ``detail`` ``"<any>"``; ``topology.edges`` is
 ``{"<unordered>": [...]}``, with the consuming edges of a transition that has more
 than one in an ``{"<in_order>": [...]}`` group, in the runner's order, which both
@@ -84,7 +85,7 @@ from tests.test_protocol_transcripts import (  # noqa: E402
     ANY, IN_ORDER, NET_MODULES, UNORDERED, Process, _capture_name, fold, matches, substitute,
 )
 
-LABEL_KEYS = frozenset({"label", "type_name", "message", "error", "runtime", "runtime_version"})
+LABEL_KEYS = frozenset({"label", "type_name", "message", "error", "error_type", "runtime", "runtime_version"})
 TIME_KEYS = frozenset({"started_at", "last_progress_at", "idle_since"})
 HEX_COLOUR = re.compile(r"#[0-9a-f]{6}")
 SETTLE_SECONDS = 0.2

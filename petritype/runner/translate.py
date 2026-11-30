@@ -20,7 +20,7 @@ from petritype.core import serialisation as _serialisation
 from petritype.core.events import PathStep, PlaceKey, Port
 from petritype.core.executable_graph_components import (
     DrainEdge, ExecutableGraph, ListPlaceNode, MapPlaceNames, MutateWhereEdge, NestedNets, ReadAllEdge,
-    ReadWhereEdge, SubnetPlaceNode, SurveyEdge, TakeWhereEdge,
+    ReadWhereEdge, SubnetPlaceNode, SurveyEdge, TakeWhereEdge, _Refusals,
 )
 from petritype.core.keys import Clause, Filter, Keys, is_key_value
 from petritype.core.serialisation import JsonForm
@@ -284,6 +284,46 @@ class Paths:
     def to_wire(steps: tuple[wire.PathStep, ...]) -> list[dict]:
         """The steps as JSON, for a result built as a plain dict."""
         return [step.wire() for step in steps]
+
+
+class NetNames:
+    """How the runner's text names a net (PROTOCOL.md §3), as a request addresses
+    it and never by the library's ``#`` and net id. Each gives the net as first named
+    and as named again after that (``_Refusals.words``)."""
+
+    @staticmethod
+    def loaded(name: str) -> tuple[str, str]:
+        """The loaded net, by the name ``load`` gave it."""
+        return f"net {name!r}", f"net {name!r}"
+
+    @staticmethod
+    def inner(graph: ExecutableGraph) -> tuple[str, str]:
+        """A net inside the loaded net: by its template and nested id, or by its
+        nested id alone when no template built it."""
+        if graph.template is not None:
+            named = f"net {graph.template!r} (nested_id {graph.net_id})"
+        else:
+            named = f"the net with nested_id {graph.net_id}"
+        return named, named
+
+    @staticmethod
+    def not_loaded(graph: ExecutableGraph, around: bool) -> tuple[str, str]:
+        """A net that is not loaded (one a factory built, say): by its template,
+        or as a net that is not loaded, ``around`` saying whether it is the net
+        around the one refused, which ``that net`` names again."""
+        if graph.template is not None:
+            named = f"net {graph.template!r} (not loaded)"
+            return named, named
+        return "a net that is not loaded", "that net" if around else "the net"
+
+    @staticmethod
+    def said(error: BaseException, name: Callable[[ExecutableGraph, bool], tuple[str, str]],
+             act: Optional[str] = None) -> str:
+        """``error``'s message: a refusal of the library's with each net named by
+        ``name`` and ``act`` for what was refused when given, any other error as
+        it is."""
+        said = _Refusals.words(error, name, act)
+        return str(error) if said is None else said
 
 
 class StrictJson:

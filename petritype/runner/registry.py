@@ -24,7 +24,7 @@ from pydantic import TypeAdapter
 
 from petritype.runner import protocol as wire
 from petritype.runner.protocol import ErrorCode, ProtocolError
-from petritype.runner.translate import StrictJson, TypeNames
+from petritype.runner.translate import NetNames, StrictJson, TypeNames
 
 
 @dataclass(frozen=True)
@@ -276,7 +276,8 @@ class Registry:
             raise ProtocolError(ErrorCode.LOAD_FAILED, f"importing {module}: {error}") from error
         except Exception as error:
             raise ProtocolError(
-                ErrorCode.LOAD_FAILED, f"importing {module}: {type(error).__name__}: {error}"
+                ErrorCode.LOAD_FAILED,
+                f"importing {module}: {type(error).__name__}: {NetNames.said(error, NetNames.not_loaded)}",
             ) from error
         factory = getattr(imported, function, None)
         if not callable(factory):

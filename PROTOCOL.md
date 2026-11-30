@@ -223,6 +223,15 @@ without parsing `message`:
 | `unsupported` | this runtime cannot do this (for example `set_param` on a net that declares no parameters by name) |
 | `internal` | anything else; `message` says what |
 
+An error's `message`, and the text of a `failed`, a log entry and an
+`execution_stopped`, are for people. Where they name a net they name it as a
+request addresses it (since 2026-11-30): the loaded net by the name `load`
+gave it (`net 'controls'`), an inner net by its template and nested id
+(`net 'Cabin' (nested_id 17)`) or by its nested id alone
+(`the net with nested_id 17`), and a net that is not loaded, one a factory
+built say, by its template (`net 'Cabin' (not loaded)`) or as
+`a net that is not loaded`.
+
 A host that meets a code it does not know treats the response as a failed
 request with that code, keeping the code as written and reading the rest of
 the response, as it treats any error, and may map the code as it maps
@@ -1182,8 +1191,10 @@ described.
   among them), `runtime` and `runtime_version`, every `error` that is text,
   the failure's own words in a `failed` and in a log entry of a failed
   firing (the Python runner writes `"Type: message"`, the Rust runner the
-  error's own text; masked since 2026-11-22), every `duration_ms` and time,
-  and sets every `detail` to `"<any>"`. It carries `color` only where both
+  error's own text; masked since 2026-11-22), the `error_type` of an
+  `execution_stopped` (the Python runner writes the exception's class, the
+  Rust runner `"error"`; masked since 2026-11-29), every `duration_ms` and
+  time, and sets every `detail` to `"<any>"`. It carries `color` only where both
   runtimes give the token the same colour, which the conformance nets do by
   giving hex values (`"#rrggbb"`, lowercase), never names (until 2026-10-16 a
   shared transcript used no `color`). `topology.controls` (§5.1) is the net's
@@ -1216,9 +1227,9 @@ described.
   transcripts (over a demo net with no Python twin) live in
   `../petritype-rs/petritype-runner/tests/protocol/`. The shared set lives
   here under `tests/protocol/` (four files as of 2026-10-03, fifteen as of
-  2026-11-22, nineteen as of 2026-11-23, twenty as of 2026-11-28, each replayed by
+  2026-11-22, nineteen as of 2026-11-23, twenty-one as of 2026-11-29, each replayed by
   `tests/test_protocol_transcripts.py` through the runner's state machine;
-  sixteen of them, `04`, `05` and `07` to `20`, are also replayed over pipes
+  seventeen of them, `04`, `05` and `07` to `21`, are also replayed over pipes
   against `python -m petritype.runner`, the list `OVER_PIPES` there, and
   `01`, `02`, `03` and `06` in process only).
   They run
@@ -1235,7 +1246,7 @@ described.
   both replay the shared set. **A shared transcript is replayed against a
   runner carrying the transcript's own net alone**, so it may pin `describe`
   in full; a runner that carries other nets too replays it with a registry
-  reduced to the net the transcript names. Seventeen of the twenty, `01`
+  reduced to the net the transcript names. Seventeen of them, `01`
   and `05` to `20`, send `describe` and pin it in full, so over pipes they match
   only a binary that serves their one net; the Rust example binary serves
   every conformance net and others besides, and from Rust 0.2.0 serves one
@@ -2367,6 +2378,14 @@ described.
   runtime puts two tokens from one place back in edge order or in the order
   they stood. No transition has a mutate or a read edge, so both runners
   report each firing in two pieces.
+- `21_edge_order_running.json` (2026-11-29) runs the `ballroom` instead of
+  stepping it: it loads the net, reads the state as `20` does, and sends
+  `start`, after whose answer the same four firings follow in the same order,
+  each naming its tokens as in `20`, then `execution_stopped` with `reason:
+  "transition_failed"`. The protocol has no concurrent mode (§6.3), so each
+  library holds the same order under its own concurrent driver in a unit
+  test instead (Python `tests/test_edge_order.py`, Rust
+  `petritype/tests/edges_sharing_a_place.rs`).
 
 ## 12. Nested nets
 

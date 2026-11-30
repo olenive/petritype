@@ -19,11 +19,13 @@ a body it fails the firing, with what is restored as in any failure.
 """
 
 import asyncio
+import dataclasses
 import gc
 import inspect
 import pickle
 import random
 import threading
+import copy as copying
 from copy import deepcopy
 from datetime import datetime, timezone
 from typing import Optional
@@ -47,13 +49,16 @@ from petritype.core.executable_graph_components import (
     MutateEdge,
     NestedNets,
     NetParams,
+    Questions,
     ReadAllEdge,
     ReadEdge,
+    ReadOnlyError,
     ReturnedEdgeFromTransition,
     SnapshotEdge,
     SubnetPlaceNode,
     SurveyEdge,
     TransitionFailedError,
+    _Refusals,
     default_transition_selector,
 )
 from petritype.core.keys import Filter, MutateWhereEdge, ReadWhereEdge, TakeWhereEdge
@@ -1621,8 +1626,8 @@ class TestAClosedNetShieldsTheNetsInsideIt:
                     else:
                         assert answer["error"]["code"] == "closed_net", address
                         assert answer["error"]["message"].startswith(
-                            "an inject at place 'Inbox' of net 'Test Post' is refused: the net is inside net "
-                            "'Test Office', which is closed")
+                            f"an inject at place 'Inbox' of net 'Test Post' (nested_id {net['nested_id']}) is "
+                            "refused: the net is inside net 'sorting-office', which is closed")
                 state = (await connection.send("get_state", {"nested_id": net["nested_id"]}))["result"]
                 assert state["marking"]["places"]["Inbox"]["count"] == (2 if open else 0)
         asyncio.run(go())
@@ -1909,3 +1914,139 @@ class TestTheRecordOfItsKnobs:
         graph = ended(lambda: run(held(keep(cycle()), lambda net: None)))
         assert tokens(graph, "Done") == ["Letter"]
         ended(lambda: fails_with(held(keep(cycle()), lambda net: reach(net)["loop"].append(1)), HeldByBodyError))
+
+
+# --- the nets a refusal names ------------------------------------------------------------------------------
+
+
+# Every form of the three refusals that name a net, made as the rule makes them, of
+# the post ``net`` and the office ``around`` it.
+def forge_the_ledger(order: str, unit: ExecutableGraph) -> str:
+    """A body that writes the private ledger of the post it holds."""
+    NestedNets.put(unit, "Ledger", ["Forgery"])
+    return order
+
+
+def fail_plainly(net: ExecutableGraph) -> None:
+    raise ValueError("no refusal")
+
+
+FORMS = {
+    "own place": lambda net, around: _Refusals.closed_net(net, "Ledger", "a put"),
+    "port pair": lambda net, around: _Refusals.closed_net(net, Port("Branch", "Inbox"), "a put"),
+    "undeclared": lambda net, around: _Refusals.closed_net(net, "Inbox", "a put", undeclared=True),
+    "deeper": lambda net, around: _Refusals.closed_net(net, "Inbox", "a put", deeper=True),
+    "around": lambda net, around: _Refusals.closed_net(net, "Inbox", "a put", around=around),
+    "around, a load": lambda net, around: _Refusals.closed_net(net, None, "loading a marking", around=around),
+    "held": lambda net, around: _Refusals.held_by_body(net, "setting parameter 'speed'"),
+    "held, a load in flight": lambda net, around: _Refusals.held_by_body(
+        net, "loading a marking", "in_flight", whole_state=True, who="a firing of its transition 'File' is in flight"),
+    "held, why": lambda net, around: _Refusals.held_by_body(net, "pressing control 'x'", "inside", why="it is not."),
+    "read only": lambda net, around: _Refusals.read_only("the guard of transition 'File'", net, "a put at place 'Inbox'"),
+}
+
+
+class TestTheNetsARefusalNames:
+    """A refusal the library raises keeps the nets its message names, so that the
+    protocol runner names them as its requests address them, in the same sentence
+    (``_Refusals.words``, since 2026-11-30); so does the ``Failed`` of a firing it
+    failed. The library's own message is unchanged: a net by its template, or ``#``
+    and its net id."""
+
+    @pytest.mark.parametrize("form", FORMS)
+    def test_every_form_says_the_same_with_each_net_named_another_way(self, form):
+        world = sorting_office(template=None)
+        sack = inside(world)["sack"]
+        refusal = FORMS[form](sack, world)
+        names = {sack.net_id: "the post", world.net_id: "net 'the office' (nested_id 7)"}
+        expected = str(refusal)
+        for graph in (sack, world):
+            label = ClosedNets.label(graph)
+            expected = expected.replace(f"net {label!r}", names[graph.net_id]).replace(repr(label), names[graph.net_id])
+        assert _Refusals.words(refusal, lambda graph, around: (names[graph.net_id],) * 2) == expected != str(refusal)
+        library = _Refusals.words(refusal, lambda graph, around: _Refusals.library_words(ClosedNets.label(graph)))
+        assert library == str(refusal), "the library's own naming gives its own message"
+        named = _Refusals.words(refusal, lambda graph, around: (names[graph.net_id],) * 2, "an inject")
+        assert named.startswith("an inject ")
+
+    def test_a_net_named_again_and_the_net_around_are_told_apart(self):
+        """``name`` gives a net as first named and as named again, knowing whether
+        it names the net around."""
+        world = sorting_office(template=None)
+        sack = inside(world)["sack"]
+        refusal = FORMS["around, a load"](sack, world)
+        assert _Refusals.words(refusal, lambda graph, around: (
+            "a net that is not loaded", "that net" if around else "the net")) == (
+            "loading a marking into a net that is not loaded is refused: the net is inside a net that is not "
+            "loaded, which is closed, and loading replaces the tokens of every place of the net, so from outside "
+            "that net it is not done. Load that net as a whole, which loads the nets inside it, or declare that "
+            "net open."
+        )
+
+    def test_the_rule_and_a_question_raise_them_keeping_their_nets(self):
+        world = sorting_office(template=None)
+        sack = inside(world)["sack"]
+        by_id = {sack.net_id: "the post", world.net_id: "the office"}
+
+        def names(graph: ExecutableGraph, around: bool) -> tuple[str, str]:
+            return by_id[graph.net_id], by_id[graph.net_id]
+        with pytest.raises(ClosedNetError) as put:
+            NestedNets.put(sack, "Inbox", ["Letter"])
+        with pytest.raises(ClosedNetError) as load:
+            NetJson.import_marking(sack, {"Inbox": []})
+        with pytest.raises(ReadOnlyError) as asked:
+            Questions.ask("guard", "File", lambda: NestedNets.put(world, "Desk", ["Letter"]))
+        hold = ClosedNets.hold(sack)
+        try:
+            with pytest.raises(HeldByBodyError) as held:
+                NestedNets.set_param(sack, "speed", 2)
+        finally:
+            ClosedNets.unhold(hold)
+        assert f"inside net '#{world.net_id}'" in str(put.value), "the library's own words"
+        assert "inside the office, which is closed, so from outside the office" in _Refusals.words(put.value, names)
+        assert "into the post is refused: the net is inside the office" in _Refusals.words(load.value, names)
+        assert _Refusals.words(asked.value, names).startswith("a put at place 'Desk' on the office is refused")
+        assert _Refusals.words(held.value, names).startswith("setting parameter 'speed' on the post is refused")
+
+    def test_a_refusal_the_library_did_not_raise_and_any_other_error_have_no_nets_to_name(self):
+        for error in (ClosedNetError("#1", "Ledger", "a put"), ReadOnlyError("a guard", "#1", "a put"),
+                      HeldByBodyError("#1", "a load"), ValueError("no net")):
+            assert _Refusals.words(error, lambda graph, around: ("a net", "it")) is None, error
+
+    def test_the_failed_of_a_firing_a_refusal_failed_keeps_a_twin_of_it(self):
+        """A twin made anew, so the event keeps no traceback of the body; a failure
+        that is no such refusal keeps nothing."""
+        unit = post()
+        graph = office(MutateEdge("Posts", "Use", "unit"), forge_the_ledger, unit, restore=False, record=True)
+        fails_with(graph, ClosedNetError)
+        [failed] = [event for event in graph.drain_events() if isinstance(event, Failed)]
+        kept = _Refusals.kept_on(failed)
+        assert isinstance(kept, ClosedNetError) and kept.__traceback__ is None
+        assert failed.error == f"ClosedNetError: {kept}" and kept.net == "Test Post"
+        assert _Refusals.words(kept, lambda net, around: (f"post {net is unit}",) * 2).startswith(
+            "a put at place 'Ledger' of post True is refused")
+        plain = office(MutateEdge("Posts", "Use", "unit"), body_doing(fail_plainly, False), post(), record=True)
+        fails_with(plain, ValueError)
+        [failed] = [event for event in plain.drain_events() if isinstance(event, Failed)]
+        assert _Refusals.kept_on(failed) is None
+
+    def test_the_failed_compares_shows_copies_and_saves_as_before(self):
+        """The refusal it keeps is no field: equality, the repr, ``fields``,
+        ``asdict``, a copy and a pickle are as for a ``Failed`` built by hand, and a
+        net that holds such an event in its log is copied and forked as before."""
+        unit = post()
+        graph = office(MutateEdge("Posts", "Use", "unit"), forge_the_ledger, unit, restore=False, record=True)
+        fails_with(graph, ClosedNetError)
+        copied = deepcopy(graph)
+        forked = NestedNets.fork(graph)
+        [failed] = [event for event in graph.drain_events() if isinstance(event, Failed)]
+        by_hand = Failed(failed.transition, failed.consumed, failed.restored, failed.error)
+        assert failed == by_hand and repr(failed) == repr(by_hand) and hash(failed) == hash(by_hand)
+        assert [field.name for field in dataclasses.fields(failed)] == ["transition", "consumed", "restored", "error"]
+        assert dataclasses.asdict(failed) == dataclasses.asdict(by_hand)
+        for again in (copying.copy(failed), deepcopy(failed), pickle.loads(pickle.dumps(failed))):
+            assert again == failed and _Refusals.kept_on(again) is None
+        assert dataclasses.replace(failed, restored=True).restored and _Refusals.kept_on(failed) is not None
+        for net in (copied, forked):
+            [kept] = [event for event in net.drain_events() if isinstance(event, Failed)]
+            assert kept == failed and _Refusals.kept_on(kept) is None

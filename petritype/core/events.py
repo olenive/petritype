@@ -121,12 +121,23 @@ class Failed:
     """A transition's body (or its output routing or deposit) raised after its
     inputs were consumed. ``restored`` says whether the consumed tokens went back,
     with the same ids, to the front of their places. ``error`` names the original
-    exception (``"TypeName: message"``)."""
+    exception (``"TypeName: message"``).
+
+    When that exception was a refusal that names a net (``ClosedNetError``,
+    ``HeldByBodyError``, ``ReadOnlyError``), the library keeps it on the event too,
+    in a private attribute, so that the protocol runner names the net in ``error``
+    as its requests address it (since 2026-11-30). It is no field: it takes no part
+    in equality or the repr, and a copy or a pickle leaves it out."""
 
     transition: str
     consumed: tuple[PlaceTokenId, ...]
     restored: bool
     error: str
+
+    def __getstate__(self) -> dict:
+        state = dict(self.__dict__)
+        state.pop("_refusal", None)
+        return state
 
 
 @dataclass(frozen=True)
