@@ -17,6 +17,7 @@
 
 # Writing
 - Plain English: technical terms yes, jargon no. Say what is true rather than what is not. Name the thing, never an issue number.
+- Name a concept by the Petri net literature's term where one exists, and never use a term in a sense the literature does not give it. Check before coining a name; where no term exists, use plain words.
 - The code is the source of truth. Documents hold overviews, decisions with their reasons and what is still open; remove what the code now says.
 - Keep the markdown files short. When you touch one, tidy it and shrink it where you can, saying the same in fewer words without losing meaning.
 - Delete comments that only cite; keep ones that explain.
