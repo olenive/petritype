@@ -20,6 +20,14 @@ test:
     uv run --extra dev --extra examples pytest -q
     uv run --extra dev --extra examples pytest -q --check-kept-answers
 
+# Property-based tests alone, using the default deterministic ci profile
+test-properties:
+    uv run --extra dev --extra examples pytest -m property -q
+
+# Deep property-based fuzzing (1000 randomized examples per property)
+test-properties-deep:
+    HYPOTHESIS_PROFILE=deep uv run --extra dev --extra examples pytest -m property -q
+
 # The notebook suite, the marimo example notebooks (slow)
 notebooks:
     uv run --extra dev --extra examples pytest -m notebooks -q
