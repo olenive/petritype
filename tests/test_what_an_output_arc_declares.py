@@ -1021,3 +1021,84 @@ def a_drawn_net() -> Net:
         Arcs.output("rest", "Rest", at_most=Arcs.as_many_as("parcels")),
         Arcs.output("back", "Back", passes_on="parcel", count=1),
     ])
+
+
+type MaybeInt = Optional[int]
+type IntOrStr = int | str
+type Nothing = None
+type MaybePassParcel = Optional[PassOn[Parcel]]
+
+
+class TestTypeAliasReturnAnnotations:
+
+    def test_optional_alias_return_fits_zero_or_one_arc(self):
+        def body(x: int) -> MaybeInt:
+            return None
+
+        net = NetOperations.build([
+            Place("In", int, [1]),
+            Place("Out", MaybeInt),
+            Transition(
+                "T", body,
+                inputs=[Arcs.take("x", "In")],
+                outputs=[Arcs.output("out", "Out", at_least=0, at_most=1)],
+                inline=True,
+            ),
+        ])
+        fire(net)
+        assert list(net.place("Out").tokens) == []
+
+    def test_union_alias_return_routes_across_two_output_places(self):
+        def body(x: int) -> IntOrStr:
+            return "ok" if x > 0 else x
+
+        net = NetOperations.build([
+            Place("In", int, [1]),
+            Place("Nums", int),
+            Place("Words", str),
+            Transition(
+                "T", body,
+                inputs=[Arcs.take("x", "In")],
+                outputs=[
+                    Arcs.output("n", "Nums", at_least=0, at_most=1),
+                    Arcs.output("w", "Words", at_least=0, at_most=1),
+                ],
+                inline=True,
+            ),
+        ])
+        fire(net)
+        assert list(net.place("Words").tokens) == ["ok"]
+
+    def test_none_alias_return_refused_for_required_non_none_arc(self):
+        def body(x: int) -> Nothing:
+            return None
+
+        with pytest.raises(TypeError, match="return annotation is None"):
+            NetOperations.build([
+                Place("In", int, [1]),
+                Place("Out", int),
+                Transition(
+                    "T", body,
+                    inputs=[Arcs.take("x", "In")],
+                    outputs=[Arcs.output("out", "Out")],
+                    inline=True,
+                ),
+            ])
+
+    def test_optional_pass_on_alias_fits_zero_or_one_pass_on_arc(self):
+        def body(parcel: Parcel) -> MaybePassParcel:
+            return PassOn(parcel)
+
+        net = NetOperations.build([
+            Place("In", Parcel, parcels(1)),
+            Place("Out", Parcel),
+            Transition(
+                "T", body,
+                inputs=[Arcs.take("parcel", "In")],
+                outputs=[Arcs.output("out", "Out", passes_on="parcel", at_least=0, at_most=1)],
+                inline=True,
+            ),
+        ])
+        orig_id = net.place("In").token_ids[0]
+        fire(net)
+        assert net.place("Out").token_ids == (orig_id,)

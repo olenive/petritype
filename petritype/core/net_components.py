@@ -13432,7 +13432,7 @@ class NetCheck:
             return
         hints = _function_type_hints(transition.function)
         places = [(arc, _arc_place(places_by_name, arc.place, "Output", transition.name)) for arc in transition.outputs]
-        if "return" in hints and (hints["return"] is None or hints["return"] is type(None)):
+        if "return" in hints and NetCheck._return_arms(hints["return"]) == (type(None),):
             for arc, place in places:
                 if NetCheck.least_along(arc, transition.inputs, batch=transition.batch) >= 1 and not NetCheck.admits_none(place.type):
                     raise TypeError(
@@ -13445,7 +13445,7 @@ class NetCheck:
         return_type = CompareTypes.passed_on_as_tokens(hints.get("return"))
         if return_type is None:
             return
-        arms = get_args(return_type) if get_origin(return_type) in (Union, UnionType) else (return_type,)
+        arms = NetCheck._return_arms(return_type)
         none_too = type(None) in arms
         arms = tuple(arm for arm in arms if arm is not type(None))
         by_type = tuple(arm for arm in arms if arm is not Results)
@@ -13769,7 +13769,7 @@ class NetCheck:
         annotation = _function_type_hints(transition.function).get("return")
         if annotation is None:
             return
-        arms = get_args(annotation) if get_origin(annotation) in (Union, UnionType) else (annotation,)
+        arms = NetCheck._return_arms(annotation)
         none_too = type(None) in arms
         arms = tuple(arm for arm in arms if arm is not type(None))
         if not arms or any(arm is Results or arm is Any for arm in arms):
@@ -13871,6 +13871,31 @@ class NetCheck:
                 f"Optional[T] where None is the token, T where the body never gives None, or Results to give its "
                 f"tokens by arc name"
             )
+
+    @staticmethod
+    def _return_arms(annotation: Any) -> tuple[Any, ...]:
+        """The union arms of a return annotation, looking through ``TypeAliasType``
+        and ``Annotated`` so aliases to unions, ``Optional``, ``None``, ``Results``
+        or ``Any`` split as their underlying types while non-union aliases keep
+        their written spelling."""
+        unwrapped = annotation
+        while True:
+            if isinstance(unwrapped, TypeAliasType):
+                unwrapped = unwrapped.__value__
+            elif get_origin(unwrapped) is Annotated:
+                unwrapped = get_args(unwrapped)[0]
+            else:
+                break
+        if unwrapped is None or unwrapped is type(None):
+            return (type(None),)
+        if unwrapped is Results or unwrapped is Any:
+            return (unwrapped,)
+        if get_origin(unwrapped) in (Union, UnionType):
+            arms: list[Any] = []
+            for part in get_args(unwrapped):
+                arms.extend(NetCheck._return_arms(part))
+            return tuple(arms)
+        return (annotation,)
 
     @staticmethod
     def _how_many_an_arm_says(arm: Any, place_type: Any, several: bool = False) -> Optional[str]:

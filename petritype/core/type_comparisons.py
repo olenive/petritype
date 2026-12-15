@@ -286,11 +286,15 @@ class CompareTypes:
     @staticmethod
     def passed_on_types(annotation: Any) -> list[Any]:
         """Every ``T`` a body's return annotation passes on as ``PassOn[T]``, alone
-        or inside lists and unions, ``Any`` for a bare ``PassOn``. A tuple is a
-        token, so what it holds is never passed on."""
+        or inside lists, unions, ``Annotated`` and type aliases, ``Any`` for a bare
+        ``PassOn``. A tuple is a token, so what it holds is never passed on."""
         if annotation is PassOn:
             return [Any]
+        if isinstance(annotation, TypeAliasType):
+            return CompareTypes.passed_on_types(annotation.__value__)
         origin, arguments = get_origin(annotation), get_args(annotation)
+        if origin is Annotated:
+            return CompareTypes.passed_on_types(arguments[0]) if arguments else []
         if origin is PassOn:
             return [arguments[0] if arguments else Any]
         if origin not in (list, Union, UnionType):
@@ -300,13 +304,19 @@ class CompareTypes:
     @staticmethod
     def passed_on_as_tokens(annotation: Any) -> Any:
         """A body's return annotation with ``PassOn[T]`` read as ``T``, a bare
-        ``PassOn`` as ``Any``, inside lists and unions too, so that what a body
-        passes on is checked against its places as a token of its type is.
-        A tuple is a token, so a ``PassOn`` inside one is read as it
+        ``PassOn`` as ``Any``, inside lists, unions, ``Annotated`` and type aliases
+        too, so that what a body passes on is checked against its places as a token
+        of its type is. A tuple is a token, so a ``PassOn`` inside one is read as it
         is, and fits no place that takes ``T``."""
         if annotation is PassOn:
             return Any
+        if isinstance(annotation, TypeAliasType):
+            read = CompareTypes.passed_on_as_tokens(annotation.__value__)
+            return annotation if read == annotation.__value__ else read
         origin, arguments = get_origin(annotation), get_args(annotation)
+        if origin is Annotated and arguments:
+            read = CompareTypes.passed_on_as_tokens(arguments[0])
+            return annotation if read == arguments[0] else read
         if origin is PassOn:
             return arguments[0] if arguments else Any
         if not arguments or origin not in (list, Union, UnionType):
