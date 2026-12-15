@@ -1,37 +1,40 @@
 """Net-declared controls and place styles: ``ControlSpec``'s constructors and the
 ``Fire`` command in the runtime, the decorator and ``NetEntry`` carrying them, the
 wire ``Control`` and ``places[].style`` in the topology (PROTOCOL.md §5.1), and
-``press`` in the Owner (§6): the value checked by kind, ``unknown_control``,
-``nothing`` on a held fire, ``pressed`` with the events of what it did.
+``press`` in the Owner (§6.6): the value checked by kind, ``unknown_control``, a fire
+control answered at launch with its firing or refused with why, ``pressed`` with the
+events of what any other control did.
 
 The traffic light's own controls are tested beside its other tests, in
-``tests/test_empty_place_edges.py``.
+``tests/test_empty_place_arcs.py``.
 """
 
 import asyncio
+import logging
 import math
 import re
-from datetime import datetime, timezone
+import threading
 
 import pytest
 
-from petritype import petri_net
-from petritype.core.executable_graph_components import (
-    ArgumentEdgeToTransition,
-    ExecutableGraphOperations,
-    FunctionTransitionNode,
-    ListPlaceNode,
-    ReturnedEdgeFromTransition,
+from petritype import Filters, NotEnabledError, UnknownTransitionError, petri_net
+from petritype.core.net_components import (
+    Arcs,
+    Counts,
+    FiringCounts,
+    NestedNets,
+    NetOperations,
+    Transition,
+    Place,
 )
 from petritype.runner import protocol as wire
 from petritype.runner.owner import Owner
 from petritype.runner.registry import NetEntries, Registry
 from petritype.runtime import (
-    ControlSpec, Disable, Enable, Extend, Fire, PlaceStyle, RunContext, Runner, SetTokens, TooManyFiringsError,
+    ControlSpec, Extend, Fire, PlaceStyle, RunContext, Runner, SetTokens, SwitchOff, SwitchOn, TooManyFiringsError,
     apply_control,
 )
-
-NOW = datetime(2026, 10, 16, tzinfo=timezone.utc)
+from firing_helpers import land_in_flight
 
 
 # --- a small net: numbers go from In to Out through Move, which only an even number may take ---
@@ -41,33 +44,32 @@ def move(n: int) -> int:
     return n
 
 
-def even_first(graph) -> bool:
-    tokens = graph.place_named("In").tokens
-    return bool(tokens) and tokens[0] % 2 == 0
+def even(n: int) -> bool:
+    return n % 2 == 0
 
 
 def build_numbers(seed=(2,)):
     """``In`` is a port: the program, not only the net's own controls, adds numbers there."""
-    return ExecutableGraphOperations.construct_graph([
-        ListPlaceNode("In", int, list(seed), port=True),
-        ListPlaceNode("Out", int),
-        FunctionTransitionNode("Move", move, guard=even_first),
-        ArgumentEdgeToTransition("In", "Move", "n"),
-        ReturnedEdgeFromTransition("Move", "Out"),
+    return NetOperations.build([
+        Place("In", int, list(seed), port=True),
+        Place("Out", int),
+        Transition("Move", move, inputs=[Arcs.take("n", "In", filter=Filters.function(even))],
+                   outputs=[Arcs.output("out", "Out")]),
     ], record_events=True)
 
 
-def numbered(value, graph):
-    """``make`` for ``add``: the value given, or one more than every number in the net."""
-    if value is not True:
+def numbered(value, net):
+    """``make`` for ``add``: the value given, or, handed ``None`` as a button's press hands
+    it, one more than every number in the net."""
+    if value is not None:
         return value
-    return 1 + sum(len(place.tokens) for place in graph.places)
+    return 1 + sum(len(place.tokens) for place in net.places)
 
 
 CONTROLS = {
     "add": ControlSpec.inject("In", numbered, "Add"),
     "move": ControlSpec.fire("Move", "Move"),
-    "switch": ControlSpec.enable("Move", "Move on"),
+    "switch": ControlSpec.switch("Move", "Move on"),
     "amount": ControlSpec("In", "slider", "Amount", lambda n: Extend("In", [int(n)]),
                           {"start": 0, "stop": 10, "step": 2, "value": 4}),
     "pick": ControlSpec("Out", "select", "Pick", lambda choice: SetTokens("Out", [len(choice)]),
@@ -96,21 +98,29 @@ def plain():
 
 
 async def send_all(owner, requests):
-    """Each request in turn, each launch awaited and landed; the lines each caused."""
+    """Each request in turn, every launch it hands out followed in the order handed
+    out, each awaited and landed; the lines each caused."""
     out_lines = []
     for n, (method, params) in enumerate(requests, 1):
-        out = await owner.handle({"id": str(n), "method": method, "params": params or {}}, NOW)
+        out = await owner.handle({"id": str(n), "method": method, "params": params or {}})
         lines = list(out.lines)
-        while out.launch is not None:
-            out = await owner.completed(await out.launch.coroutine, NOW)
+        queue = list(out.launches)
+        while queue:
+            out = await owner.completed(await queue.pop(0).coroutine)
             lines.extend(out.lines)
+            queue.extend(out.launches)
         out_lines.append(lines)
     return out_lines
 
 
+# The capacity in threads every net here is loaded with, so that what a line says of it
+# is the same on every machine.
+THREADS = 4
+
+
 async def loaded(*factories, net="numbers"):
     owner = Owner(Registry.from_factories(factories or [numbers]))
-    await send_all(owner, [("load", {"net": net})])
+    await send_all(owner, [("load", {"net": net, "threads": THREADS})])
     return owner
 
 
@@ -123,8 +133,14 @@ def methods(lines):
     return [line.get("method") or ("error" if "error" in line else "result") for line in lines]
 
 
+def answer(lines):
+    """The one line that answers the request, wherever it comes among the lines."""
+    [line] = [line for line in lines if "id" in line]
+    return line
+
+
 def marking(owner):
-    return {place.name: list(place.tokens) for place in owner._loaded.outer.graph.places}
+    return {place.name: list(place.tokens) for place in owner._loaded.outer.net.places}
 
 
 def changed(spec: ControlSpec, **fields) -> ControlSpec:
@@ -142,13 +158,11 @@ def nothing(_value):
 
 
 class TestTheDeclarationIsChecked:
-    """Since 2026-11-28 a ``ControlSpec`` is checked as it is made, with
-    ``ValueError``; until then it took anything, and a kind or an action outside the
-    vocabulary failed only the protocol runner's load."""
+    """A ``ControlSpec`` is checked as it is made, with ``ValueError``."""
 
     @pytest.mark.parametrize("kind, config, action, problem", [
         ("knob", {}, None, "kind is one of button, toggle, slider, select, text, not 'knob'"),
-        ("button", {}, "launch", "action is one of inject, fire, enable or None, not 'launch'"),
+        ("button", {}, "explode", "action is one of inject, fire, switch, launch, cancel or None, not 'explode'"),
         ("button", [1], None, "config is a dict"),
         ("toggle", {"value": 1}, None, "a toggle's value is True or False, not 1"),
         ("slider", {"start": 5, "stop": 1}, None, "start 5 is above its stop 1"),
@@ -197,7 +211,7 @@ class TestTheDeclarationIsChecked:
             ControlSpec("", "toggle", "On", nothing),
             ControlSpec("", "text", "Say", nothing, {"kind": "warn"}),
             ControlSpec.inject("Waiting", str, "+ Car", kind="text", config={"placeholder": "name"}),
-            ControlSpec.enable("Sort", "Sorter on", value=False),
+            ControlSpec.switch("Sort", "Sorter on", value=False),
             ControlSpec("Sorted", "button", "Clear", nothing, {"kind": "warn"}),
         ):
             ControlSpec.validate(spec)
@@ -215,34 +229,34 @@ class TestTheConstructors:
     def test_inject_hands_make_the_net_when_it_takes_it(self):
         spec = ControlSpec.inject("In", numbered, "Add")
         assert spec.kind == "button" and spec.config == {}
-        graph = build_numbers(seed=(2, 4))
-        assert ControlSpec.command(spec, True, graph) == Extend("In", [3])
-        assert ControlSpec.command(spec, 9, graph) == Extend("In", [9])
+        net = build_numbers(seed=(2, 4))
+        assert ControlSpec.command(spec, None, net) == Extend("In", [3])
+        assert ControlSpec.command(spec, 9, net) == Extend("In", [9])
 
     def test_fire_is_a_button_giving_fire(self):
         spec = ControlSpec.fire("Change", "Change")
         assert (spec.node, spec.kind, spec.label, spec.action, spec.config) == ("Change", "button", "Change", "fire", {})
-        assert ControlSpec.command(spec, True) == Fire("Change")
+        assert ControlSpec.command(spec, None) == Fire("Change")
 
-    def test_enable_is_a_toggle_giving_enable_or_disable(self):
-        spec = ControlSpec.enable("Sort", "Sorter on", value=False)
-        assert (spec.node, spec.kind, spec.action, spec.config) == ("Sort", "toggle", "enable", {"value": False})
-        assert ControlSpec.command(spec, True) == Enable("Sort")
-        assert ControlSpec.command(spec, False) == Disable("Sort")
-        assert ControlSpec.enable("Sort", "Sorter on").config == {"value": True}
+    def test_switch_is_a_toggle_giving_switch_on_or_switch_off(self):
+        spec = ControlSpec.switch("Sort", "Sorter on", value=False)
+        assert (spec.node, spec.kind, spec.action, spec.config) == ("Sort", "toggle", "switch", {"value": False})
+        assert ControlSpec.command(spec, True) == SwitchOn("Sort")
+        assert ControlSpec.command(spec, False) == SwitchOff("Sort")
+        assert ControlSpec.switch("Sort", "Sorter on").config == {"value": True}
 
     def test_a_hand_written_spec_keeps_working_and_has_no_action(self):
-        spec = ControlSpec("Inbox", "button", "New", lambda clicked: Extend("Inbox", [1]) if clicked else None)
+        spec = ControlSpec("Inbox", "toggle", "New", lambda on: Extend("Inbox", [1]) if on else None)
         assert spec.action is None
         assert ControlSpec.command(spec, True, build_numbers()) == Extend("Inbox", [1])
         assert ControlSpec.command(spec, False) is None
 
     def test_apply_control_hands_the_net_and_enqueues(self):
         async def run():
-            ctx = RunContext(graph=build_numbers(seed=(2, 4, 6)), inbox=asyncio.Queue())
-            command = apply_control(ctx, CONTROLS["add"], True)
+            ctx = RunContext(net=build_numbers(seed=(2, 4, 6)), inbox=asyncio.Queue())
+            command = apply_control(ctx, CONTROLS["add"], None)
             assert command == Extend("In", [4]) and ctx.inbox.get_nowait() == command
-            assert apply_control(ctx, CONTROLS["idle"], True) is None and ctx.inbox.empty()
+            assert apply_control(ctx, CONTROLS["idle"], None) is None and ctx.inbox.empty()
 
         asyncio.run(run())
 
@@ -255,63 +269,96 @@ class TestTheFireCommand:
             ctx.inbox.put_nowait(command)
         return Runner.drain_inbox(ctx)
 
-    def test_drain_fires_a_fireable_transition_once(self):
+    def test_drain_launches_an_enabled_transition_and_the_next_call_lands_it(self):
+        """A ``Fire`` launches in the input step and returns at launch; its firing
+        lands at the next call that lands."""
         async def run():
-            graph = build_numbers(seed=(2, 4))
-            ctx = RunContext(graph=graph, inbox=asyncio.Queue())
+            net = build_numbers(seed=(2, 4))
+            ctx = RunContext(net=net, inbox=asyncio.Queue())
             assert self.drained(ctx, Fire("Move")) == 1
-            assert [p.tokens for p in graph.places] == [[4], [2]], "one firing, not a run"
-            assert graph.fired_counts == {"Move": 1} and graph.last_fired == "Move" and ctx.n_fired == 1
+            assert net.place("In").tokens == [4], "one firing launched, not a run"
+            assert FiringCounts.by_transition(net) == {"Move": Counts(reserved=1, launched=1)} and ctx.n_launched == 1
+            [firing] = await land_in_flight(net)
+            assert firing.transition == "Move" and firing.outcome is not None and firing.outcome.landed
+            assert [p.tokens for p in net.places] == [[4], [2]]
+            assert FiringCounts.by_transition(net) == {"Move": Counts(reserved=1, launched=1, landed=1)}
+            assert net.last_landed == "Move"
 
         asyncio.run(run())
 
-    def test_drain_fires_outside_an_event_loop_too(self):
-        graph = build_numbers()
-        ctx = RunContext(graph=graph, inbox=asyncio.Queue())
+    def test_drain_launches_outside_an_event_loop_too_and_another_loop_lands_it(self):
+        """A body on a thread hands its result to the net, not to an event loop: launched
+        with no loop running, it lands under a loop of its own."""
+        net = build_numbers()
+        ctx = RunContext(net=net, inbox=asyncio.Queue())
         assert self.drained(ctx, Fire("Move")) == 1
-        assert [p.tokens for p in graph.places] == [[], [2]]
+        asyncio.run(land_in_flight(net))
+        assert [p.tokens for p in net.places] == [[], [2]]
 
-    def test_a_transition_that_is_not_fireable_is_left_alone(self):
+    def test_a_transition_that_is_not_enabled_is_refused_with_why(self, caplog):
+        """Refused with ``NotEnabledError`` saying why, raised under ``strict`` and
+        logged otherwise."""
         async def run():
-            graph = build_numbers(seed=(3,))
-            ctx = RunContext(graph=graph, inbox=asyncio.Queue(), strict=True)
-            assert self.drained(ctx, Fire("Move")) == 0, "held by its guard: nothing, and no error"
-            graph.place_named("In").tokens.insert(0, 2)
-            assert self.drained(ctx, Disable("Move"), Fire("Move")) == 1, "the Disable applied, the Fire not"
-            assert [p.tokens for p in graph.places] == [[2, 3], []] and graph.fired_counts == {}
+            net = build_numbers(seed=(3,))
+            ctx = RunContext(net=net, inbox=asyncio.Queue(), strict=True)
+            with pytest.raises(NotEnabledError, match="is not enabled: no binding"):
+                self.drained(ctx, Fire("Move"))
+            NestedNets.put(net, "In", [2])
+            with pytest.raises(NotEnabledError, match="is not enabled: switched off"):
+                self.drained(ctx, SwitchOff("Move"), Fire("Move"))
+            assert "Move" in net.switched_off, "the SwitchOff applied, the Fire not"
+            assert [p.tokens for p in net.places] == [[3, 2], []] and FiringCounts.of_net(net) == Counts()
+            ctx.strict = False
+            with caplog.at_level(logging.WARNING, logger="petritype.runtime"):
+                assert self.drained(ctx, Fire("Move")) == 0
+            assert "is not enabled: switched off" in caplog.records[-1].getMessage()
+            assert self.drained(ctx, SwitchOn("Move"), Fire("Move")) == 2, "an even number behind an odd one serves"
+            await land_in_flight(net)
+            assert [p.tokens for p in net.places] == [[3], [2]]
+            assert FiringCounts.by_transition(net) == {"Move": Counts(reserved=1, launched=1, landed=1)}
 
         asyncio.run(run())
 
     def test_commands_apply_in_order_around_a_fire(self):
         async def run():
-            graph = build_numbers(seed=())
-            ctx = RunContext(graph=graph, inbox=asyncio.Queue())
+            net = build_numbers(seed=())
+            ctx = RunContext(net=net, inbox=asyncio.Queue())
             assert self.drained(ctx, Extend("In", [8]), Fire("Move"), Extend("In", [6])) == 3
-            assert [p.tokens for p in graph.places] == [[6], [8]]
+            await land_in_flight(net)
+            assert [p.tokens for p in net.places] == [[6], [8]]
 
         asyncio.run(run())
 
-    def test_an_unknown_transition_is_a_bad_command(self):
-        ctx = RunContext(graph=build_numbers(), inbox=asyncio.Queue())
+    def test_an_unknown_transition_is_refused(self):
+        """``UnknownTransitionError``, raised under ``strict`` and logged otherwise."""
+        ctx = RunContext(net=build_numbers(), inbox=asyncio.Queue())
         assert self.drained(ctx, Fire("Nowhere")) == 0
         ctx.strict = True
-        with pytest.raises(ValueError, match="unknown transition"):
+        with pytest.raises(UnknownTransitionError, match="the net has no transition 'Nowhere'"):
             self.drained(ctx, Fire("Nowhere"))
 
     def test_a_fire_counts_against_the_fuse(self):
-        ctx = RunContext(graph=build_numbers(seed=(2, 4)), inbox=asyncio.Queue(), error_after_n_firings=1)
+        ctx = RunContext(net=build_numbers(seed=(2, 4)), inbox=asyncio.Queue(), error_after_n_firings=1)
         assert self.drained(ctx, Fire("Move")) == 1
+        asyncio.run(land_in_flight(ctx.net))
         with pytest.raises(TooManyFiringsError):
             self.drained(ctx, Fire("Move"))
-        assert ctx.graph.place_named("In").tokens == [4], "refused before taking anything"
+        assert ctx.net.place_named("In").tokens == [4], "refused before taking anything"
 
-    def test_step_drains_a_fire_then_fires_as_usual(self):
+    def test_a_run_launches_a_fire_in_its_input_step_and_lands_it_before_its_own(self):
+        """A sequential run takes a ``Fire`` in its input step, launches it, and lands it
+        before it fires one of its own, one at a time; both count as the run's
+        launches, against its limit as well."""
         async def run():
-            graph = build_numbers(seed=(2, 4))
-            ctx = RunContext(graph=graph, inbox=asyncio.Queue())
+            net = build_numbers(seed=(2, 4))
+            ctx = RunContext(net=net, inbox=asyncio.Queue())
+            landed: list = []
+            NetOperations.observe(net, lambda event, _path, _net: landed.append(type(event).__name__))
             ctx.inbox.put_nowait(Fire("Move"))
-            assert await Runner.step(ctx) == 1
-            assert graph.fired_counts == {"Move": 2}, "the pressed firing, then the step's own"
+            summary = await Runner.run(ctx, stop_after_n_firings=2)
+            assert summary.counts.launched == 2, "the pressed firing, then the run's own"
+            assert landed == ["Launched", "Landed", "Launched", "Landed"], "one at a time"
+            assert FiringCounts.by_transition(net) == {"Move": Counts(reserved=2, launched=2, landed=2)}
 
         asyncio.run(run())
 
@@ -339,7 +386,7 @@ class TestTheTopology:
         assert topology["controls"] == [
             {"name": "add", "label": "Add", "kind": "button", "node": "In", "action": "inject"},
             {"name": "move", "label": "Move", "kind": "button", "node": "Move", "action": "fire"},
-            {"name": "switch", "label": "Move on", "kind": "toggle", "node": "Move", "action": "enable",
+            {"name": "switch", "label": "Move on", "kind": "toggle", "node": "Move", "action": "switch",
              "config": {"value": True}},
             {"name": "amount", "label": "Amount", "kind": "slider", "node": "In",
              "config": {"start": 0, "stop": 10, "step": 2, "value": 4}},
@@ -365,7 +412,7 @@ class TestTheTopology:
         with pytest.raises(ValueError):
             wire.Control(name="go", label="Go", kind="knob")
         with pytest.raises(ValueError):
-            wire.Control(name="go", label="Go", kind="button", action="launch")
+            wire.Control(name="go", label="Go", kind="button", action="explode")
         assert wire.PlaceStyle(fill="token").wire() == {"fill": "token"}
         with pytest.raises(ValueError):
             wire.PlaceStyle(fill="stripes")
@@ -373,7 +420,7 @@ class TestTheTopology:
     @pytest.mark.asyncio
     @pytest.mark.parametrize("controls, place_styles", [
         ({"bad": changed(ControlSpec("In", "button", "Bad", lambda v: None), kind="knob")}, None),
-        ({"bad": changed(ControlSpec("In", "button", "Bad", lambda v: None), action="launch")}, None),
+        ({"bad": changed(ControlSpec("In", "button", "Bad", lambda v: None), action="explode")}, None),
         ({"bad": ControlSpec("Nowhere", "button", "Bad", lambda v: None)}, None),
         ({"bad": ControlSpec("In", "button", "Bad", lambda v: None, {"kind": object()})}, None),
         ({}, {"Nowhere": PlaceStyle(fill="token")}),
@@ -424,34 +471,57 @@ class TestPress:
         assert marking(owner)["In"] == [2, 2]
 
     @pytest.mark.asyncio
-    async def test_a_fire_fires_as_a_step_does(self):
+    async def test_a_fire_is_answered_at_launch_with_its_firing(self):
+        """A fire control is a ``fire`` of the transition it names (§6.6), and its body
+        on a thread lands after the answer."""
         owner = await loaded()
         lines = await press(owner, control="move")
-        assert methods(lines) == ["launched", "distributed", "fireable", "result"]
-        assert lines[0]["params"]["transition"] == "Move" and lines[2]["params"]["transitions"] == []
-        assert lines[-1]["result"] == {"status": "pressed", "marking_version": lines[1]["params"]["marking_version"]}
+        assert methods(lines) == ["launched", "enabled", "result", "landed", "enabled"]
+        assert lines[0]["params"]["transition"] == "Move"
+        assert lines[1]["params"] == {
+            "transitions": {"Move": {"enabling_degree": 0, "waiting_for_free_token": False, "firable": False,
+                                     "waiting_for_thread": False}},
+            "capacity": {"threads": THREADS, "in_use": [[1, 1]]}, "marking_version": 1, "running": False,
+        }
+        assert lines[0]["params"]["firing"] == lines[3]["params"]["firing"] == 1
+        assert lines[2] == {"id": "1", "result": {
+            "status": "pressed", "firings": [{"firing": 1, "transition": "Move"}],
+            "marking_version": lines[0]["params"]["marking_version"],
+        }}, "no status: a body on a thread lands after the answer"
+        assert lines[3]["params"]["produced"] == [{"arc": "out", "place": "Out", "id": "2", "label": "2"}]
+        assert lines[4]["params"] == {
+            "transitions": {}, "capacity": {"threads": THREADS, "in_use": []}, "marking_version": 2, "running": False,
+        }
         (state,) = await send_all(owner, [("get_state", None)])
-        assert state[-1]["result"]["progress"]["fired_counts"] == {"Move": 1}
+        once = {"reserved": 1, "launched": 1, "landed": 1, "failed": 0}
+        assert state[-1]["result"]["progress"]["counts"] == once
+        assert state[-1]["result"]["transitions"]["Move"]["counts"] == once
         assert marking(owner) == {"In": [], "Out": [2]}
 
     @pytest.mark.asyncio
-    async def test_a_held_fire_does_nothing(self):
+    async def test_a_fire_that_cannot_launch_is_refused_with_why(self):
+        """Refused as a ``fire`` naming the transition is, in the library's words, the
+        press named as what was refused, and nothing changes."""
         owner = await loaded(odd, net="odd")
         lines = await press(owner, control="move")
-        assert lines == [{"id": "1", "result": {
-            "status": "nothing", "reason": "Move is not fireable", "marking_version": 0,
-        }}]
+        assert lines == [{"id": "1", "error": {"code": "not_enabled", "message": (
+            "a press of 'move' is refused: transition 'Move' is not enabled: no binding"
+        )}}]
         assert marking(owner) == {"In": [3], "Out": []}
 
     @pytest.mark.asyncio
-    async def test_a_disabled_transition_is_not_fireable_either(self):
+    async def test_a_switched_off_transition_is_not_enabled_either(self):
+        """A fire control whose transition is switched off is refused, saying so."""
         owner = await loaded()
         lines = await press(owner, control="switch", value=False)
-        assert methods(lines) == ["toggled", "fireable", "result"] and lines[0]["params"]["enabled"] is False
+        assert methods(lines) == ["switched", "enabled", "result"] and lines[0]["params"]["switched_on"] is False
         lines = await press(owner, control="move")
-        assert lines[-1]["result"]["status"] == "nothing"
+        assert lines == [{"id": "1", "error": {"code": "not_enabled", "message": (
+            "a press of 'move' is refused: transition 'Move' is not enabled: switched off"
+        )}}]
+        assert marking(owner) == {"In": [2], "Out": []}
         lines = await press(owner, control="switch", value=True)
-        assert methods(lines) == ["toggled", "fireable", "result"] and lines[0]["params"]["enabled"] is True
+        assert methods(lines) == ["switched", "enabled", "result"] and lines[0]["params"]["switched_on"] is True
 
     @pytest.mark.asyncio
     async def test_a_control_that_gives_nothing_answers_nothing(self):
@@ -470,6 +540,29 @@ class TestPress:
         assert methods(await press(owner, control="pick", value="bb")) == ["added", "result"]
         assert methods(await press(owner, control="say", value="hello")) == ["added", "result"]
         assert marking(owner) == {"In": [2, 10, 0, 5], "Out": [2]}
+
+    @pytest.mark.asyncio
+    async def test_a_buttons_function_is_handed_none_as_its_press_carries_no_value(self):
+        handed: list = []
+
+        def make(value):
+            handed.append(("inject", value))
+            return 8
+
+        @petri_net(name="buttons", controls={
+            "plain": ControlSpec("", "button", "Plain", lambda value: handed.append(("plain", value))),
+            "reads": ControlSpec("", "button", "Reads", lambda value, net: handed.append(("reads", value))),
+            "inject": ControlSpec.inject("In", make, "Inject"),
+        })
+        def buttons():
+            return build_numbers()
+
+        owner = await loaded(buttons, net="buttons")
+        for params in ({"control": "plain"}, {"control": "plain", "value": None}, {"control": "reads"},
+                       {"control": "inject"}):
+            assert methods(await press(owner, **params))[-1] == "result"
+        assert handed == [("plain", None), ("plain", None), ("reads", None), ("inject", None)]
+        assert marking(owner)["In"] == [2, 8]
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("control, params", [
@@ -502,7 +595,7 @@ class TestPress:
     @pytest.mark.asyncio
     async def test_a_null_value_is_no_value(self):
         owner = await loaded()
-        assert (await press(owner, control="move", value=None))[-1]["result"]["status"] == "pressed"
+        assert answer(await press(owner, control="move", value=None))["result"]["status"] == "pressed"
 
     @pytest.mark.asyncio
     async def test_an_unknown_control(self):
@@ -521,10 +614,14 @@ class TestPress:
         assert lines[0]["error"]["code"] == "invalid_params", "even the loaded net's own path"
 
     @pytest.mark.asyncio
-    async def test_a_control_that_raises_is_internal(self):
+    async def test_a_control_that_raises_is_internal_and_a_fire_of_no_transition_is_refused(self):
+        """A ``Fire`` that names no transition of the net is refused as a ``fire``
+        naming it is."""
         owner = await loaded()
         assert (await press(owner, control="boom"))[0]["error"]["code"] == "internal"
-        assert (await press(owner, control="stray"))[0]["error"]["code"] == "internal"
+        assert await press(owner, control="stray") == [{"id": "1", "error": {
+            "code": "unknown_transition", "message": "a press of 'stray' is refused: the net has no transition 'Nowhere'",
+        }}]
         assert marking(owner) == {"In": [2], "Out": []}
 
     @pytest.mark.asyncio
@@ -534,15 +631,43 @@ class TestPress:
         assert lines[0]["error"]["code"] == "not_loaded"
 
     @pytest.mark.asyncio
-    async def test_a_press_waits_for_an_airborne_firing(self):
-        owner = await loaded()
-        out = await owner.handle({"id": "s", "method": "step", "params": {}}, NOW)
-        assert out.launch is not None
-        waiting = await owner.handle({"id": "p", "method": "press", "params": {"control": "add"}}, NOW)
-        assert waiting.lines == [] and waiting.launch is None
-        landed = await owner.completed(await out.launch.coroutine, NOW)
-        answered = [line["id"] for line in landed.lines if "id" in line]
-        assert answered == ["s", "p"], "the step's answer, then the press served after the landing"
+    async def test_a_press_is_handled_at_once_while_a_firing_is_in_flight(self):
+        """No request waits for a landing (§6.3): a press that adds a token is answered
+        at once, and a fire control's press is judged at once, refused while its
+        transition is in flight at its auto-concurrency, 1."""
+        entered, release = threading.Event(), threading.Event()
+
+        def held_move(n: int) -> int:
+            entered.set()
+            assert release.wait(5), "the test never released the body"
+            return n
+
+        @petri_net(name="held", controls={"add": CONTROLS["add"], "move": CONTROLS["move"]})
+        def held():
+            return NetOperations.build([
+                Place("In", int, [2, 4], port=True),
+                Place("Out", int),
+                Transition("Move", held_move, inputs=[Arcs.take("n", "In", filter=Filters.function(even))],
+                           outputs=[Arcs.output("out", "Out")]),
+            ])
+
+        owner = await loaded(held, net="held")
+        out = await owner.handle({"id": "f", "method": "fire", "params": {}})
+        assert methods(out.lines) == ["launched", "enabled", "result"], "the fire is answered at launch"
+        [launch] = out.launches
+        assert await asyncio.to_thread(entered.wait, 5), "the body never started"
+        pressed = await owner.handle({"id": "p", "method": "press", "params": {"control": "add"}})
+        assert methods(pressed.lines) == ["added", "result"] and pressed.launches == []
+        assert pressed.lines[0]["params"]["label"] == "2"
+        assert pressed.lines[-1] == {"id": "p", "result": {"status": "pressed", "marking_version": 2}}
+        refused = await owner.handle({"id": "m", "method": "press", "params": {"control": "move"}})
+        assert refused.lines == [{"id": "m", "error": {"code": "not_enabled", "message": (
+            "a press of 'move' is refused: transition 'Move' is not enabled: its auto-concurrency, 1, is reached"
+        )}}] and refused.launches == []
+        release.set()
+        landed = await owner.completed(await launch.coroutine)
+        assert methods(landed.lines) == ["landed", "enabled"] and landed.launches == []
+        assert marking(owner) == {"In": [4, 2], "Out": [2]}
 
 
 # --- the notebook renderer ------------------------------------------------------------------------
@@ -560,7 +685,7 @@ def test_a_text_control_sends_what_is_typed_when_its_button_is_clicked():
     assert set(build_controls(controls_map)["say"].value) == {"text", "send"}
 
     async def run():
-        ctx = RunContext(graph=build_numbers(), inbox=asyncio.Queue())
+        ctx = RunContext(net=build_numbers(), inbox=asyncio.Queue())
         drain_controls(controls_map, {"say": Widget({"text": "hello", "send": False})}, ctx, {})
         assert ctx.inbox.empty(), "typing alone sends nothing"
         drain_controls(controls_map, {"say": Widget({"text": "hello", "send": True})}, ctx, {})

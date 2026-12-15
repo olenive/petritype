@@ -12,38 +12,23 @@ the same to both:
   causes, in order: its notifications, then its response, and, for a ``start``,
   the firings that follow it. A launched body is awaited at once and its landing
   fed back, so the lines of a whole firing belong to the exchange that caused it.
+  A function the engine abandoned (``function_returned``, PROTOCOL.md §6.3) is
+  awaited only by an exchange that expects more lines than its request caused,
+  as a reader over pipes waits for the lines it expects; its return is fed back
+  and what it causes belongs to that exchange.
 - Masks in any value position: ``"<label>"``, ``"<time>"`` and ``"<id>"`` match
   any string; ``"<ms>"`` and ``"<version>"`` any number (a boolean is not a
   number). Numbers compare by value (``0`` matches ``0.0``); objects must have
   exactly the expected keys; arrays must have the expected length and match
   element by element; anything else compares equal.
-- A ``launched`` and the next ``distributed`` of the same transition are folded
-  into one ``fired {transition, consumed, produced, duration_ms}`` stamped with
-  the ``distributed``'s ``marking_version`` and ``running``, standing where the
-  ``distributed`` stood, before comparing; the versions of the nets across a
-  port (PROTOCOL.md §12.7) come from both pieces, ``subnet_marking_versions``
-  holding the subnet places either names, the ``distributed``'s value for one
-  both name, and ``outer_marking_version`` the ``distributed``'s, else the
-  ``launched``'s. Both runners split every firing (the
-  Python one since 2026-10-04); the fold is what lets a transcript read the same
-  for any runtime, one-piece ones included. Only the firing's own lines may stand
-  between the two pieces (``BETWEEN_PIECES``), and they keep their places before
-  the ``fired`` (PROTOCOL.md §11, 2026-10-12, as the Rust harness folds). A
-  ``launched`` whose firing failed is left as it is, before its ``failed``. The
-  expected lines are folded as well as the actual ones, so a transcript may hold
-  either shape.
+- A firing is told in two pieces, ``launched`` and then ``landed`` or
+  ``failed``, each compared as it stands. A firing's id, ``firing``, is a
+  number both runtimes count alike, so it stands in a transcript as it is.
 
-Three additions over the Rust harness, each needed for a transcript that holds
-against both runtimes:
+Two more masks, each needed for a transcript that holds against both runtimes:
 
 - ``"<any>"`` matches any value, objects and arrays included: ``detail`` of a
   transition is runtime-specific introspection (§5.1).
-- ``{"<unordered>": [...]}`` matches an array holding the same elements in any
-  order (each expected element taken by a distinct actual one): the runtimes
-  list ``topology.edges`` differently. An element ``{"<in_order>": [...]}`` of
-  it stands for its elements, which must stand in the array in that order,
-  though not side by side: a transition's consuming edges, whose order both
-  runtimes keep (PROTOCOL.md §5.1, since 2026-11-28).
 - ``"<id:NAME>"`` matches any string and binds it to ``NAME`` for the rest of the
   transcript; a later ``"<id:NAME>"`` in an ``expect`` must be the same string,
   and one in a ``send`` is replaced by it, whole. Token ids are the runtime's
@@ -52,13 +37,8 @@ against both runtimes:
   (``{"place": "Depot", "token": "<id:bus>", "net": "cabin"}``, §12.1).
 
 With nested nets (§12) a path is spelt out as the list of steps it is, with
-each step's token id masked or bound like any other (until 2026-11-21, protocol
-version 1, a path was text, masked whole as ``"<path>"``, and a ``send``
-substituted a capture inside a longer string to spell one); and a ``nested``
-wrapping a ``launched`` and the next ``nested`` wrapping its ``distributed``
-(same path and nested id) are folded into a ``nested`` wrapping a ``fired``, as
-the outer pair is, over the same kinds of line wrapped for that net or for the
-nets inside it.
+each step's token id masked or bound like any other. ``"<path>"`` is no mask, and a
+capture inside a longer string is no capture: a ``send`` sends it as written.
 
 A transcript is replayed against a registry reduced to the net it names
 (§11), so each may pin ``describe`` in full.
@@ -76,7 +56,6 @@ import re
 import subprocess
 import sys
 import threading
-from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -105,36 +84,43 @@ NET_MODULES = {
     "trays": "tests.protocol_nets.trays",
     "post-office": "tests.protocol_nets.post_office",
     "ballroom": "tests.protocol_nets.ballroom",
+    "kitchen": "tests.protocol_nets.kitchen",
+    "depot": "tests.protocol_nets.depot",
+    "crew": "tests.protocol_nets.crew",
+    "bakery": "tests.protocol_nets.bakery",
+    "kiln": "tests.protocol_nets.kiln",
 }
 # The process-mode transcripts: a running net, whose lines arrive after the response;
 # the nested-net one, whose example module and templates must import in the process; the
-# two over the edges that accept an empty place, whose example modules must too; the
+# two over the arcs that accept an empty place, whose example modules must too; the
 # stepping rules, whose net runs and whose templates must import; the subnet places; and
 # the groups, whose topology the process serves as the owner does; and the failed
 # firings, the ports seen from outside, the subnet inside a token's net and the names
-# with any character, whose nets hold a subnet place each; the keyed edges that choose
-# by another input, whose clause the process writes and refuses as the owner does; the
-# read edges, whose squads' template must import in the process; the ports on a
-# token's net, whose units' template must import there too; the closed nets, whose
-# posts' templates must import there as well; and the order of the edges, as a real
-# process writes them, stepped and running.
+# with any character, whose nets hold a subnet place each; the keyed arcs that choose
+# by another input, whose filter the process writes and refuses as the owner does; the
+# read arcs, whose squads' template must import in the process; the ports on a
+# token's net, whose units' template must import there too; the encapsulated nets, whose
+# posts' templates must import there as well; the order of the arcs, as a real
+# process writes them, stepped and running; the inhibitor arcs, weights and leasts; and
+# the filters as functions and the search for a binding, whose designer's functions the
+# process must have; the bakery's timed transitions, whose designer's timing and runs
+# the process must have; and the kiln's limits and batch firing, whose crates' template
+# and control must import there too.
 OVER_PIPES = (
-    "04_start_run.json", "05_nested_nets.json", "07_empty_place_edges.json", "08_traffic_light.json",
+    "04_start_run.json", "05_nested_nets.json", "07_shop.json", "08_traffic_light.json",
     "09_subnet_places.json", "10_stepping_rules.json", "11_groups.json", "12_failures.json",
-    "13_ports_from_outside.json", "14_subnet_in_a_token.json", "15_odd_names.json", "16_keyed_by_input.json",
-    "17_read_edges.json", "18_ports_on_a_token.json", "19_closed_nets.json", "20_edge_order.json",
-    "21_edge_order_running.json",
+    "13_ports_from_outside.json", "14_subnet_in_a_token.json", "15_odd_names.json", "16_same_key_guard.json",
+    "17_read_arcs.json", "18_ports_on_a_token.json", "19_encapsulated_nets.json", "20_arc_order.json",
+    "21_arc_order_running.json", "22_inhibitor_arcs_and_weights.json", "23_filters_and_optional_keys.json",
+    "24_the_search_for_a_binding.json", "25_timed_transitions.json", "26_a_deadline_on_the_net_clock.json",
+    "27_runs_by_the_clock.json", "28_a_place_s_limits.json", "29_batch_firing.json",
 )
 
-START = datetime(2026, 10, 3, 9, 15, 2, 413000, tzinfo=timezone.utc)
-STEP = timedelta(seconds=1)  # ``now`` moves on by this much per exchange
 PROCESS_TIMEOUT = 60.0
 
 STRING_MASKS = frozenset({"<label>", "<time>", "<id>"})
 NUMBER_MASKS = frozenset({"<ms>", "<version>"})
 ANY = "<any>"
-UNORDERED = "<unordered>"
-IN_ORDER = "<in_order>"
 CAPTURE_PREFIX, CAPTURE_SUFFIX = "<id:", ">"
 
 
@@ -188,53 +174,12 @@ def _match(expected, actual, bindings: dict) -> bool:
             and all(_match(e, a, bindings) for e, a in zip(expected, actual))
         )
     if isinstance(expected, dict):
-        if set(expected) == {UNORDERED}:
-            return _match_unordered(expected[UNORDERED], actual, bindings)
         return (
             isinstance(actual, dict)
             and expected.keys() == actual.keys()
             and all(_match(expected[key], actual[key], bindings) for key in expected)
         )
     return expected == actual
-
-
-def _match_unordered(expected: list, actual, bindings: dict) -> bool:
-    """Same elements in any order: a pairing of every expected element with a
-    distinct actual one, the elements of an ``{"<in_order>": [...]}`` group each
-    paired with one further on than the one before it. Backtracks, because a
-    masked element (``"<id>"``) can greedily take the actual element a later
-    literal needed; PROTOCOL.md §11 asks only that some pairing exist, as the
-    Rust harness implements it."""
-    # Each expected element, and whether it follows the one before it in a group.
-    atoms = [
-        (item, n > 0)
-        for element in expected
-        for n, item in enumerate(
-            element[IN_ORDER] if isinstance(element, dict) and set(element) == {IN_ORDER} else [element]
-        )
-    ]
-    if not isinstance(actual, list) or len(atoms) != len(actual):
-        return False
-
-    def pair(remaining: list, unused: list[int], previous: int, trial: dict) -> dict | None:
-        if not remaining:
-            return trial
-        (head, follows), *rest = remaining
-        for index in unused:
-            if follows and index < previous:
-                continue
-            attempt = dict(trial)
-            if _match(head, actual[index], attempt):
-                found = pair(rest, [i for i in unused if i != index], index, attempt)
-                if found is not None:
-                    return found
-        return None
-
-    found = pair(atoms, list(range(len(actual))), -1, dict(bindings))
-    if found is None:
-        return False
-    bindings.update(found)
-    return True
 
 
 def substitute(value, bindings: dict, where: str):
@@ -251,110 +196,20 @@ def substitute(value, bindings: dict, where: str):
     return value
 
 
-def _fired(launched: dict, distributed: dict) -> dict:
-    """The two pieces of a firing as one (PROTOCOL.md §11): the versions of the nets
-    across a port from both pieces, each present when a piece has it (§12.7)."""
-    params = {
-        "transition": distributed.get("transition"),
-        "consumed": launched.get("consumed"),
-        "produced": distributed.get("produced"),
-        "duration_ms": distributed.get("duration_ms"),
-    }
-    if "subnet_marking_versions" in launched or "subnet_marking_versions" in distributed:
-        params["subnet_marking_versions"] = {
-            **launched.get("subnet_marking_versions", {}), **distributed.get("subnet_marking_versions", {}),
-        }
-    if "outer_marking_version" in distributed:
-        params["outer_marking_version"] = distributed["outer_marking_version"]
-    elif "outer_marking_version" in launched:
-        params["outer_marking_version"] = launched["outer_marking_version"]
-    params["marking_version"] = distributed.get("marking_version")
-    params["running"] = distributed.get("running")
-    return {"method": "fired", "params": params}
-
-
-def _same_inner_net(a: dict, b: dict) -> bool:
-    return a["params"].get("path") == b["params"].get("path") and a["params"].get("nested_id") == b["params"].get("nested_id")
-
-
-# The lines a firing's own body causes, which may stand between its ``launched``
-# and its ``distributed`` (PROTOCOL.md §11): what it did inside the tokens it holds
-# (``nested``), its own mutations, and, under a connection's filter, the ``hidden``,
-# ``added`` or ``removed`` that stand in for a mutation (§13.4). The Rust harness's
-# ``BETWEEN_PIECES``. For an inner net's pair the same lines, wrapped for that net,
-# and anything wrapped for another net (the nets inside it).
-BETWEEN_PIECES = frozenset({"nested", "mutated", "hidden", "added", "removed"})
-
-
 def _event(line: dict) -> dict:
     return line.get("params", {}).get("event", {}) if line.get("method") == "nested" else {}
 
 
-def _between(line: dict, nested_id=None) -> bool:
-    """Whether ``line`` may stand between the two pieces of a firing of the outer
-    net (``nested_id`` None) or of the inner net with that nested id."""
-    if nested_id is None:
-        return line.get("method") in BETWEEN_PIECES
-    if line.get("method") != "nested":
-        return False
-    if line["params"].get("nested_id") != nested_id:
-        return True
-    return _event(line).get("method") in BETWEEN_PIECES - {"nested"}
-
-
-def _launched_before(folded: list[dict], nested_id=None) -> int:
-    """The index in ``folded`` just past the firing's own lines at its end (those
-    that may stand between the pieces): where its ``launched`` must stand, less one."""
-    at = len(folded)
-    while at > 0 and _between(folded[at - 1], nested_id):
-        at -= 1
-    return at
-
-
-def fold(lines: list[dict]) -> list[dict]:
-    """A ``launched`` and the next ``distributed`` of the same transition as one
-    ``fired`` where the ``distributed`` stood, the firing's own lines between them
-    keeping their places before it; the same inside ``nested`` wrappers for one
-    inner net (§11, §12.4). Idempotent, so it applies to expected lines too."""
-    folded: list[dict] = []
-    for line in lines:
-        if line.get("method") == "distributed":
-            at = _launched_before(folded)
-            if (
-                at > 0
-                and folded[at - 1].get("method") == "launched"
-                and folded[at - 1]["params"].get("transition") == line["params"].get("transition")
-            ):
-                launched = folded.pop(at - 1)
-                folded.append(_fired(launched["params"], line["params"]))
-                continue
-        if line.get("method") == "nested" and _event(line).get("method") == "distributed":
-            at = _launched_before(folded, line["params"].get("nested_id"))
-            previous = folded[at - 1] if at > 0 else None
-            if (
-                previous is not None
-                and previous.get("method") == "nested"
-                and _same_inner_net(previous, line)
-                and _event(previous).get("method") == "launched"
-                and _event(previous)["params"].get("transition") == _event(line)["params"].get("transition")
-            ):
-                launched = folded.pop(at - 1)
-                folded.append({"method": "nested", "params": {
-                    **line["params"], "event": _fired(_event(launched)["params"], _event(line)["params"]),
-                }})
-                continue
-        folded.append(line)
-    return folded
-
-
-def _waiting(folded: list[dict]) -> bool:
-    """Whether a firing told in two pieces still waits for its second piece."""
+def _waiting(lines: list[dict]) -> bool:
+    """Whether a firing told in two pieces still waits for its second piece: a try
+    launched waits for its end, and a try that failed waits between tries, its next
+    piece told when that try comes due."""
     waiting: set = set()
-    for line in folded:
+    for line in lines:
         event, net = (_event(line), line["params"].get("nested_id")) if line.get("method") == "nested" else (line, None)
-        if event.get("method") == "launched":
+        if event.get("method") in ("launched", "try_launched"):
             waiting.add(net)
-        elif event.get("method") in ("distributed", "failed", "fired"):
+        elif event.get("method") in ("landed", "failed", "try_failed"):
             waiting.discard(net)
     return bool(waiting)
 
@@ -406,15 +261,28 @@ def registry(net: str) -> Registry:
     return Registry.from_modules([importlib.import_module(NET_MODULES[net])])
 
 
-async def run(owner: Owner, line: dict, now: datetime) -> list[dict]:
-    """Every line one request causes, each launch awaited inline and landed,
-    until nothing is airborne."""
-    out = await owner.handle(line, now)
-    lines = list(out.lines)
-    while out.launch is not None:
-        landing = await out.launch.coroutine
-        out = await owner.completed(landing, now)
-        lines.extend(out.lines)
+async def run(owner: Owner, line: dict, returning: list | None = None, expected: int = 0) -> list[dict]:
+    """Every line one request causes, each launch awaited in the order handed out
+    and its landing fed back, until nothing is in flight. The functions the owner hands over to await as they
+    are abandoned join ``returning``; while fewer than ``expected`` lines have come,
+    the oldest is awaited and its return fed back."""
+    returning = [] if returning is None else returning
+
+    async def follow(out) -> list[dict]:
+        lines = list(out.lines)
+        returning.extend(out.returning)
+        launches = list(out.launches)
+        while launches:
+            landing = await launches.pop(0).coroutine
+            out = await owner.completed(landing)
+            lines.extend(out.lines)
+            returning.extend(out.returning)
+            launches.extend(out.launches)
+        return lines
+
+    lines = await follow(await owner.handle(line))
+    while len(lines) < expected and returning:
+        lines.extend(await follow(await owner.function_returned(await returning.pop(0))))
     return lines
 
 
@@ -428,11 +296,71 @@ async def test_transcript_holds(path: Path):
     transcript = load_transcript(path)
     owner = Owner(registry(transcript["net"]))
     bindings: dict = {}
-    for index, exchange in enumerate(transcript["exchanges"]):
-        where = f"{path.name}, exchange {index}"
-        line = request(exchange, index, bindings, where)
-        actual = fold(await run(owner, line, START + index * STEP))
-        check_exchange(path.name, index, line["method"], fold(exchange["expect"]), actual, bindings)
+    returning: list = []
+    try:
+        for index, exchange in enumerate(transcript["exchanges"]):
+            where = f"{path.name}, exchange {index}"
+            line = request(exchange, index, bindings, where)
+            actual = await run(owner, line, returning, len(exchange["expect"]))
+            check_exchange(path.name, index, line["method"], exchange["expect"], actual, bindings)
+    finally:
+        for waiting in returning:
+            waiting.close()
+
+
+@pytest.mark.asyncio
+async def test_the_failures_transcript_holds_however_late_a_body_begins(monkeypatch):
+    """``12_failures`` shows ``Dry`` run out of time while its body runs, abandoned:
+    the workshop reads real time from a source only that body moves, so a body that
+    begins long after its launch, as on a loaded machine, changes nothing. Each body
+    here begins four of ``Dry``'s limits late."""
+    from petritype.core.net_components import BodyThreads
+    from tests.protocol_nets.workshop import DRY_LIMIT
+
+    hand = BodyThreads.hand
+
+    def late(thread, run) -> None:
+        def after_a_while() -> None:
+            threading.Event().wait(4 * DRY_LIMIT)
+            run()
+
+        hand(thread, after_a_while)
+
+    monkeypatch.setattr(BodyThreads, "hand", staticmethod(late))
+    await test_transcript_holds(ROOT / "tests" / "protocol" / "12_failures.json")
+
+
+def test_the_recorder_waits_in_an_exchange_for_the_returns_it_expected():
+    """A re-recorded exchange that expected a ``function_returned`` waits for one
+    before it waits for quiet, however long the function takes, as a reader over
+    pipes does; one that expected none stops at the first quiet."""
+    from tests.record_transcript import collect, returns
+
+    answer = {"id": "7", "error": {"code": "function_still_running", "message": "Dry runs on"}}
+    returned = {"method": "function_returned", "params": {"firing": 4, "transition": "Dry"}}
+    enabled = {"method": "enabled", "params": {"transitions": {}}}
+
+    class Runner:
+        """Answers at once and tells the return well after the recorder's quiet."""
+
+        def __init__(self) -> None:
+            self.lines: queue.Queue = queue.Queue()
+            self.stderr = b""
+            self.lines.put(answer)
+
+            def later() -> None:
+                threading.Event().wait(0.3)
+                self.lines.put(returned)
+                self.lines.put(enabled)
+
+            threading.Thread(target=later, daemon=True).start()
+
+        def next_line(self):
+            return self.lines.get(timeout=5)
+
+    assert collect(Runner(), "7", 0.05, awaited=1) == [answer, returned, enabled]
+    assert collect(Runner(), "7", 0.05) == [answer]
+    assert returns([answer, returned, {"method": "nested", "params": {"event": returned}}, enabled]) == 2
 
 
 # --- shared-safe: what a transcript over both runtimes may pin -----------------------------
@@ -449,9 +377,58 @@ MASKED_KEYS = {
     "runtime": STRING_MASKS,
     "runtime_version": STRING_MASKS,
     "started_at": STRING_MASKS,
+    "launched_at": STRING_MASKS,
+    "reserved_at": STRING_MASKS,
+    "due_at": STRING_MASKS,
+    "deadline_at": STRING_MASKS,
+    "enabled_since": STRING_MASKS,
+    "due": STRING_MASKS,
+    "next_due": STRING_MASKS,
     "idle_since": STRING_MASKS,
+    "now": STRING_MASKS,
     "detail": {ANY},
 }
+
+# The instants a net tells on its clock (§5): masked, unless the transcript's clock
+# stands still, a simulated clock at rate 0, which reads alike in every runtime (§11).
+CLOCK_INSTANTS = frozenset({
+    "now", "reserved_at", "launched_at", "started_at", "idle_since", "last_progress_at", "due_at", "deadline_at",
+    "enabled_since", "due", "next_due",
+})
+
+
+def clock_after(send: dict, done: bool, clock: dict) -> dict:
+    """The clock of a transcript after ``send``, ``done`` when its answer is a result:
+    ``{"loaded": (simulated, rate), "now": (simulated, rate)}``, what ``load`` chose
+    and what holds now. A ``reset`` makes the loaded one again; a ``set_clock_rate``
+    sets the rate of a simulated clock."""
+    if not done:
+        return clock
+    method, params = send.get("method"), send.get("params") or {}
+    if method == "load":
+        given = params.get("clock")
+        simulated = isinstance(given, dict) and given.get("kind") == "simulated"
+        chosen = (simulated, given.get("rate", 0) if simulated else None)
+        return {"loaded": chosen, "now": chosen}
+    if method == "reset":
+        return {**clock, "now": clock["loaded"]}
+    if method == "set_clock_rate" and clock["now"][0]:
+        return {**clock, "now": (True, params.get("rate"))}
+    return clock
+
+
+def stands_still(clock: dict) -> bool:
+    """Whether a transcript's clock stands still (``clock_after``)."""
+    simulated, rate = clock["now"]
+    return simulated and rate == 0
+
+
+NO_CLOCK = {"loaded": (False, None), "now": (False, None)}
+
+
+def answered(lines: list) -> bool:
+    """Whether a request's lines end in a result, not an error."""
+    return any("result" in line for line in lines if "id" in line)
 
 
 # A colour both runtimes give alike (§11): Rust writes ``#rrggbb`` in lowercase.
@@ -480,14 +457,16 @@ def _unsafe_path(steps, where: str) -> list[str]:
     return problems
 
 
-def _unsafe(value, path: str, top: bool = False) -> list[str]:
+def _unsafe(value, path: str, top: bool = False, still: bool = False) -> list[str]:
     problems = []
     if isinstance(value, dict):
         for key, item in value.items():
             here = f"{path}.{key}"
+            if still and key in CLOCK_INSTANTS:
+                continue  # on a clock that stands still, an instant reads alike in every runtime
             if key == "value":
                 continue  # a token's own JSON (get_token): the net's data, the same in both
-            if key == "controls":
+            if key in ("controls", "style"):
                 continue  # what the net declares (§5.1), labels included: the same in both
             if key == "path":
                 problems.extend(_unsafe_path(item, here))
@@ -495,9 +474,9 @@ def _unsafe(value, path: str, top: bool = False) -> list[str]:
                 # Subnet place names, the net's own, each to a version, the runtime's (§12.7).
                 if not isinstance(item, dict) or any(version not in NUMBER_MASKS for version in item.values()):
                     problems.append(f"{here}: every version in it must be one of {sorted(NUMBER_MASKS)}")
-            elif key == "color":
+            elif key == "fill":
                 if not _hex(item):
-                    problems.append(f"{here}: a shared transcript carries a colour only as #rrggbb")
+                    problems.append(f"{here}: a shared transcript carries a fill only as #rrggbb")
             elif key == "error" and isinstance(item, str):
                 # A failure's text (``failed``, a log entry): the runtime's own words.
                 if item not in STRING_MASKS:
@@ -506,35 +485,26 @@ def _unsafe(value, path: str, top: bool = False) -> list[str]:
                 problems.append(f"{here}: {item!r} must be one of {sorted(MASKED_KEYS[key])}")
             elif key in ("id", "nested_id") and not top and not (item == "<id>" or _capture_name(item)):
                 problems.append(f"{here}: {key} {item!r} must be masked")
-            elif key in ("consumed", "produced") and isinstance(item, list):
-                for n, pair in enumerate(item):
-                    if not (isinstance(pair, list) and len(pair) >= 2
-                            and (pair[1] == "<id>" or _capture_name(pair[1]))):
-                        problems.append(f"{here}[{n}]: token id must be masked")
-                    elif len(pair) > 2 and pair[2] not in STRING_MASKS:
-                        problems.append(f"{here}[{n}]: label must be masked")
-                    elif len(pair) >= 4 and not (pair[3] is None and len(pair) == 5) and not _hex(pair[3]):
-                        problems.append(f"{here}[{n}]: a shared transcript carries a colour only as #rrggbb")
-                    elif len(pair) > 5:
-                        problems.append(f"{here}[{n}]: a produced entry has at most five elements")
             else:
-                problems.extend(_unsafe(item, here))
+                problems.extend(_unsafe(item, here, still=still))
     elif isinstance(value, list):
         for n, item in enumerate(value):
-            problems.extend(_unsafe(item, f"{path}[{n}]"))
+            problems.extend(_unsafe(item, f"{path}[{n}]", still=still))
     return problems
 
 
 @pytest.mark.parametrize("path", TRANSCRIPTS, ids=[path.stem for path in TRANSCRIPTS])
 def test_transcript_is_shared_safe(path: Path):
     """Every token id, version, label, duration, time, type name, failure's
-    ``error`` and ``error_type`` and ``detail`` masked, and a ``color`` only as a hex ``#rrggbb`` (§11),
+    ``error`` and ``error_type`` and ``detail`` masked, and a ``fill`` only as a hex ``#rrggbb`` (§11),
     so the Rust runner can replay it too."""
     transcript = load_transcript(path)
     problems = []
+    clock = NO_CLOCK
     for index, exchange in enumerate(transcript["exchanges"]):
+        clock = clock_after(exchange["send"], answered(exchange["expect"]), clock)
         for n, line in enumerate(exchange["expect"]):
-            problems.extend(_unsafe(line, f"exchange {index} line {n}", top=True))
+            problems.extend(_unsafe(line, f"exchange {index} line {n}", top=True, still=stands_still(clock)))
     assert not problems, f"{path.name}:\n" + "\n".join(problems)
 
 
@@ -550,13 +520,8 @@ def test_the_masks():
     assert matches(0, 0.0, b)
     assert not matches(1, True, b) and not matches(True, 1, b)
     assert matches({"d": "<any>"}, {"d": {"x": [1, 2]}}, b)
-    assert matches({UNORDERED: [1, 2, 2]}, [2, 1, 2], b)
-    assert not matches({UNORDERED: [1, 2, 2]}, [2, 1, 1], b)
-    assert not matches({UNORDERED: [1]}, [1, 1], b)
-    assert matches({UNORDERED: [{IN_ORDER: [1, 2]}, 3]}, [1, 3, 2], b), "in order, not side by side"
-    assert not matches({UNORDERED: [{IN_ORDER: [1, 2]}, 3]}, [2, 3, 1], b)
-    assert matches({UNORDERED: [{IN_ORDER: ["<any>", 1]}, 2]}, [2, 1, 1], b), "a mask takes what lets the rest follow"
-    assert not matches({UNORDERED: [{IN_ORDER: [1, 1]}]}, [1], b)
+    assert not matches([1, 2], [2, 1], b), "an array in order, a topology's arcs included"
+    assert not matches({"<unordered>": [1, 2]}, [2, 1], b), "no mask matches an array in any order"
 
 
 def test_captures():
@@ -568,70 +533,6 @@ def test_captures():
 
 
 CABIN = [{"place": "P", "token": "1", "net": "c"}]
-
-
-def test_the_nested_fold():
-    def wrap(event, path=CABIN, nid="3"):
-        return {
-            "method": "nested",
-            "params": {"path": path, "nested_id": nid, "event": event, "marking_version": 9, "running": False},
-        }
-    launched = {"method": "launched", "params": {"transition": "T", "consumed": [["A", "1"]], "marking_version": 1, "running": False}}
-    distributed = {"method": "distributed", "params": {"transition": "T", "produced": [], "duration_ms": 2.0, "marking_version": 2, "running": False}}
-    folded = fold([wrap(launched), wrap(distributed)])
-    assert folded == [wrap({"method": "fired", "params": {
-        "transition": "T", "consumed": [["A", "1"]], "produced": [], "duration_ms": 2.0, "marking_version": 2, "running": False,
-    }})]
-    assert len(fold([wrap(launched), wrap(distributed, nid="4")])) == 2, "another inner net's distributed"
-
-
-def test_the_fold_keeps_the_firings_own_lines_in_their_places():
-    """The fold of PROTOCOL.md §11 (2026-10-12), as the Rust harness folds: the
-    lines a firing's body causes may stand between its two pieces and keep their
-    places; the ``fired`` stands where the ``distributed`` stood."""
-    def stamp(version):
-        return {"marking_version": version, "running": False}
-    launched = {"method": "launched", "params": {"transition": "T", "consumed": [["A", "1"]], **stamp(1)}}
-    inner = {"method": "nested", "params": {"path": CABIN, "nested_id": "3", "event": {
-        "method": "added", "params": {"place": "Door", "id": "1", "label": "x", **stamp(1)}}, **stamp(1)}}
-    mutated = {"method": "mutated", "params": {"place": "P", "id": "1", **stamp(2)}}
-    hidden = {"method": "hidden", "params": {"kind": "mutated", "place": "P", **stamp(3)}}
-    added = {"method": "added", "params": {"place": "P", "id": "2", "label": "y", **stamp(4)}}
-    distributed = {"method": "distributed", "params": {"transition": "T", "produced": [], "duration_ms": 2.0, **stamp(5)}}
-    fireable = {"method": "fireable", "params": {"transitions": [], **stamp(5)}}
-    fired = {"method": "fired", "params": {
-        "transition": "T", "consumed": [["A", "1"]], "produced": [], "duration_ms": 2.0, **stamp(5)}}
-    folded = fold([launched, inner, mutated, hidden, added, distributed, fireable])
-    assert folded == [inner, mutated, hidden, added, fired, fireable]
-    assert fold(folded) == folded, "idempotent: an expected transcript may hold either shape"
-    assert fold([launched, fireable, distributed]) == [launched, fireable, distributed], "not a line of the firing's"
-    failed = {"method": "failed", "params": {"transition": "T", "error": "boom", "restored": True,
-                                             "consumed": [["A", "1"]], **stamp(3)}}
-    assert fold([launched, mutated, failed]) == [launched, mutated, failed], "a failed firing stays in two pieces"
-
-
-def test_the_nested_fold_keeps_the_firings_own_lines_in_their_places():
-    def wrap(event, nid="3"):
-        return {
-            "method": "nested",
-            "params": {
-                "path": [{"place": "P", "token": "1", "net": f"c{nid}"}],
-                "nested_id": nid,
-                "event": event,
-                "marking_version": 9,
-                "running": False,
-            },
-        }
-    launched = {"method": "launched", "params": {"transition": "T", "consumed": [["A", "1"]], "marking_version": 1, "running": False}}
-    mutated = {"method": "mutated", "params": {"place": "B", "id": "4", "marking_version": 2, "running": False}}
-    deeper = {"method": "added", "params": {"place": "C", "id": "1", "label": "z", "marking_version": 1, "running": False}}
-    distributed = {"method": "distributed", "params": {"transition": "T", "produced": [], "duration_ms": 2.0, "marking_version": 3, "running": False}}
-    fireable = {"method": "fireable", "params": {"transitions": [], "marking_version": 3, "running": False}}
-    folded = fold([wrap(launched), wrap(mutated), wrap(deeper, nid="5"), wrap(distributed)])
-    assert folded == [wrap(mutated), wrap(deeper, nid="5"), wrap({"method": "fired", "params": {
-        "transition": "T", "consumed": [["A", "1"]], "produced": [], "duration_ms": 2.0, "marking_version": 3, "running": False,
-    }})]
-    assert len(fold([wrap(launched), wrap(fireable), wrap(distributed)])) == 3, "the net's own fireable is no line of the firing's"
 
 
 def test_a_path_names_its_tokens_by_captures():
@@ -658,36 +559,47 @@ def test_a_shared_path_masks_its_token_ids():
     assert not _unsafe({"path": []}, "x")
 
 
-def test_a_shared_colour_is_hex_and_controls_are_pinned():
-    """A colour is shared only as ``#rrggbb`` in lowercase, which both runtimes give
-    alike (§11, since 2026-10-16): on a token, an ``added``, and as the fourth element
-    of a produced entry (``null`` there only before keys). ``topology.controls`` is
-    the net's declaration and is pinned as it stands, labels included."""
-    assert not _unsafe({"color": "#ff6347"}, "x", top=True)
-    assert _unsafe({"color": "red"}, "x", top=True) and _unsafe({"color": "#FF6347"}, "x", top=True)
+def test_a_shared_fill_is_hex_and_controls_and_styles_are_pinned():
+    """A token's fill is shared only as ``#rrggbb`` in lowercase, which both runtimes
+    give alike (§11): on a token, an ``added``, and a produced
+    entry. ``topology.controls`` and a place's ``style``, whose ``fill`` is a rule
+    and no colour, are the net's declaration and are pinned as they stand, labels
+    included."""
+    assert not _unsafe({"fill": "#ff6347"}, "x", top=True)
+    assert _unsafe({"fill": "red"}, "x", top=True) and _unsafe({"fill": "#FF6347"}, "x", top=True)
 
-    def produced(*rest):
-        return {"produced": [["Light", "<id:light>", "<label>", *rest]]}
+    def produced(**rest):
+        return {"produced": [{"arc": "light", "place": "Light", "id": "<id:light>", "label": "<label>", **rest}]}
 
-    assert not _unsafe(produced("#32cd32"), "x") and not _unsafe(produced(None, {"k": 1}), "x")
-    assert _unsafe(produced("green"), "x") and _unsafe(produced(None), "x")
+    assert not _unsafe(produced(fill="#32cd32"), "x") and not _unsafe(produced(keys={"k": 1}), "x")
+    assert _unsafe(produced(fill="green"), "x") and _unsafe(produced(label="green"), "x")
+    assert _unsafe({"produced": [{"arc": "light", "place": "Light", "id": "2", "label": "<label>"}]}, "x")
+    assert _unsafe({"consumed": [{"arc": "light", "place": "Light", "id": "2"}]}, "x"), "a log entry's token id is masked"
+    assert not _unsafe({"consumed": [{"arc": "light", "place": "Light", "id": "<id:light>"}], "produced": []}, "x")
     assert not _unsafe({"topology": {"controls": [{"name": "car", "label": "+ Car", "kind": "text"}]}}, "x")
+    assert not _unsafe({"topology": {"places": [{"name": "Light", "style": {"fill": "token"}}]}}, "x")
 
 
-def test_the_recorder_keeps_a_hex_colour_and_the_controls():
+def test_the_recorder_keeps_a_hex_fill_the_controls_and_the_styles():
     from tests.record_transcript import Masker
 
     masker = Masker()
-    line = masker.line({"method": "distributed", "params": {
-        "transition": "Change", "produced": [["Light", "2", "'green'", "#32cd32"]], "duration_ms": 0.1,
-        "marking_version": 2, "running": False,
+    line = masker.line({"method": "landed", "params": {
+        "firing": 3, "transition": "Change",
+        "produced": [{"arc": "light", "place": "Light", "id": "2", "label": "'green'", "fill": "#32cd32"}],
+        "duration_ms": 0.1, "marking_version": 2, "running": False,
     }})
-    assert line["params"]["produced"] == [["Light", "<id:green>", "<label>", "#32cd32"]]
+    assert line["params"]["firing"] == 3, "a firing's id is the same in every runtime"
+    assert line["params"]["produced"] == [
+        {"arc": "light", "place": "Light", "id": "<id:green>", "label": "<label>", "fill": "#32cd32"},
+    ]
     controls = [{"name": "car", "label": "+ Car", "kind": "text", "node": "Waiting"}]
-    state = masker.line({"id": "3", "result": {"topology": {"controls": controls}}})
+    places = [{"name": "Light", "serializable": True, "style": {"fill": "token"}}]
+    state = masker.line({"id": "3", "result": {"topology": {"controls": controls, "places": places}}})
     assert state["result"]["topology"]["controls"] == controls
+    assert state["result"]["topology"]["places"] == places, "a place's style is the net's, its fill no colour"
     with pytest.raises(ValueError, match="#rrggbb"):
-        masker.line({"method": "added", "params": {"place": "P", "id": "9", "label": "x", "color": "red"}})
+        masker.line({"method": "added", "params": {"place": "P", "id": "9", "label": "x", "fill": "red"}})
 
 
 def test_the_recorder_masks_a_path_step_by_step_and_keeps_the_names_it_re_records():
@@ -722,73 +634,121 @@ def test_the_recorder_masks_a_path_step_by_step_and_keeps_the_names_it_re_record
     assert plain["params"]["id"] == "<id>", "and so is a plain mask"
 
 
-def test_the_recorder_groups_a_transitions_consuming_edges_in_the_runners_order():
-    """§5.1, §11: each transition with more than one consuming edge has them in
-    one ``<in_order>`` group, as the runner lists them, where the first of them
-    stands in the order the re-recorded transcript gave; every other edge is as
-    it was."""
+def test_the_recorder_writes_arcs_in_the_runners_order():
+    """§5.1, §11: a topology's arcs are written as the runner lists them, whatever
+    order the re-recorded transcript gave, and so are the two sides of a
+    ``same_key`` guard."""
     from tests.record_transcript import Masker
 
-    lady = {"place": "Floor", "transition": "Dance", "direction": "in", "kind": "take_where",
-            "filter": {"clauses": [{"key": "role", "values": ["lady"]}]}}
-    gentleman = {**lady, "filter": {"clauses": [{"key": "role", "values": ["gentleman"]}]}}
-    out = {"place": "Couples", "transition": "Dance", "direction": "out"}
-    read = {"place": "Band", "transition": "Dance", "direction": "in", "kind": "read"}
-    alone = {"place": "Calls", "transition": "Call", "direction": "in", "kind": "take"}
-    edges = [lady, alone, read, gentleman, out]
-    masked = Masker().field("edges", edges, {}, "", None)
-    assert masked == {UNORDERED: [{IN_ORDER: [lady, gentleman]}, alone, read, out]}
-    old = {UNORDERED: [out, {IN_ORDER: [gentleman, lady]}, read, alone]}
-    again = Masker().field("edges", edges, {}, "", None, old=old)
-    assert again == {UNORDERED: [out, {IN_ORDER: [lady, gentleman]}, read, alone]}, \
-        "the old order for the rest, and the runner's in the group"
+    alone = {"name": "call", "place": "Calls", "transition": "Call", "direction": "in", "does": "take"}
+    lady = {"name": "lady", "place": "Floor", "transition": "Dance", "direction": "in", "does": "take",
+            "filter": {"function": "equal", "key": "role", "value": "lady"}}
+    gentleman = {**lady, "name": "gentleman", "filter": {"function": "equal", "key": "role", "value": "gentleman"}}
+    read = {"name": "band", "place": "Band", "transition": "Dance", "direction": "in", "does": "read"}
+    hush = {"name": "hush", "place": "Calls", "transition": "Dance", "direction": "in", "does": "inhibit", "count": 1}
+    out = {"name": "couple", "place": "Couples", "transition": "Dance", "direction": "out"}
+    arcs = [alone, lady, gentleman, read, hush, out]
+    topology = {"places": [], "transitions": [], "arcs": arcs}
+    assert Masker().field("arcs", arcs, topology, "", None) == arcs
+    old = [out, gentleman, lady, read, alone]
+    assert Masker().field("arcs", arcs, topology, "", None, old=old) == arcs, "the runner's order, not the old one"
 
-
-def test_the_fold_carries_the_versions_across_a_port_from_both_pieces():
-    """§11, §12.7: ``subnet_marking_versions`` holds the subnet places either piece
-    names, the ``distributed``'s value for one both name; ``outer_marking_version``
-    is the ``distributed``'s, else the ``launched``'s; each only when a piece has it."""
-    lobby, hall = {"place": "Level 1", "port": "Lobby"}, {"place": "Level 1", "port": "Exit Hall"}
-    launched = {"method": "launched", "params": {"transition": "Climb", "consumed": [[hall, "4"]],
-                                                 "subnet_marking_versions": {"Level 1": 8, "Level 2": 3},
-                                                 "outer_marking_version": 20, "marking_version": 5, "running": False}}
-    distributed = {"method": "distributed", "params": {"transition": "Climb", "produced": [[lobby, "1", "x"]],
-                                                       "duration_ms": 0.1, "subnet_marking_versions": {"Level 2": 4},
-                                                       "marking_version": 6, "running": False}}
-    [fired] = fold([launched, distributed])
-    assert fired["params"]["subnet_marking_versions"] == {"Level 1": 8, "Level 2": 4}
-    assert fired["params"]["outer_marking_version"] == 20
-    assert list(fired["params"])[-2:] == ["marking_version", "running"]
-    distributed["params"]["outer_marking_version"] = 21
-    assert fold([launched, distributed])[0]["params"]["outer_marking_version"] == 21
-    plain = fold([{"method": "launched", "params": {"transition": "T", "consumed": [], "marking_version": 1,
-                                                    "running": False}},
-                  {"method": "distributed", "params": {"transition": "T", "produced": [], "duration_ms": 0.1,
-                                                       "marking_version": 2, "running": False}}])
-    assert set(plain[0]["params"]) == {"transition", "consumed", "produced", "duration_ms", "marking_version", "running"}
+    guard = {"function": "same_key", "arcs": [{"arc": "order", "key": "courier"}, {"arc": "courier", "key": "name"}]}
+    assert Masker().field("arcs", guard["arcs"], guard, "", None) == guard["arcs"]
 
 
 def test_a_shared_transcript_masks_a_failures_error():
     """A failure's ``error`` is the runtime's own text (Python ``"Type: message"``,
-    Rust the error's ``Display``), masked like a ``message`` (§11, since 2026-11-22);
+    Rust the error's ``Display``), masked like a ``message`` (§11);
     an error response's ``error`` is an object, whose ``message`` is masked."""
     from tests.record_transcript import Masker
 
-    assert not _unsafe({"error": "<label>", "restored": False}, "x")
+    assert not _unsafe({"error": "<label>"}, "x")
     assert _unsafe({"error": "Cracked: Cracked bowl broke"}, "x")
     assert not _unsafe({"error": {"message": "<label>", "code": "invalid_params"}}, "x", top=True)
     failed = Masker().line({"method": "failed", "params": {
-        "transition": "Glaze", "error": "Cracked: Cracked bowl broke", "restored": False,
-        "consumed": [["Bench", "1"]], "marking_version": 3, "running": False}})
+        "firing": 1, "transition": "Glaze", "kind": "body", "error": "Cracked: Cracked bowl broke",
+        "put_back": [{"arc": "cup", "place": "Bench", "id": "1"}], "marking_version": 3, "running": False}})
     assert failed["params"]["error"] == "<label>"
+    assert failed["params"]["put_back"] == [{"arc": "cup", "place": "Bench", "id": "<id:bench>"}]
     refused = Masker().line({"id": "4", "error": {"message": "no such place", "code": "unknown_place"}})
     assert refused["error"] == {"message": "<label>", "code": "unknown_place"}
+
+
+def test_a_shared_transcript_masks_the_time_of_a_reservation_as_it_masks_a_launch():
+    """``reserved_at`` is a time, masked as ``launched_at`` is (§7.1, §11)."""
+    from tests.record_transcript import Masker
+
+    assert _unsafe({"reserved_at": "2026-12-11T09:00:00.000Z"}, "x")
+    assert not _unsafe({"reserved_at": "<time>"}, "x")
+    reserved = Masker().line({"method": "reserved", "params": {
+        "firing": 1, "transition": "Hold", "reserved_at": "2026-12-11T09:00:00.000Z", "tokens": [],
+        "marking_version": 3, "running": False}})
+    assert reserved["params"]["reserved_at"] == "<time>"
+
+
+def test_a_shared_transcript_masks_the_reading_of_a_clock_that_moves():
+    """A real clock's ``now``, in a state and in a ``clock`` notification, is a time,
+    masked as ``launched_at`` is (§5, §11)."""
+    from tests.record_transcript import Masker
+
+    instant = "2026-12-12T09:00:00.000Z"
+    assert _unsafe({"clock": {"kind": "real", "now": instant}}, "x")
+    assert not _unsafe({"clock": {"kind": "real", "now": "<time>"}}, "x")
+    state = Masker().line({"id": "2", "result": {"running": False, "clock": {"kind": "real", "now": instant}}})
+    assert state["result"]["clock"] == {"kind": "real", "now": "<time>"}
+    told = Masker().line({"method": "clock", "params": {"now": instant, "rate": 1, "marking_version": 0,
+                                                         "running": False}})
+    assert told["params"]["now"] == "<time>" and told["params"]["rate"] == 1
+
+
+def test_a_shared_transcript_writes_the_instants_of_a_clock_that_stands_still_as_they_are():
+    """A simulated clock at rate 0, as ``load`` chose it, ``set_clock_rate`` set it and
+    ``reset`` made it again, reads alike in every runtime: its instants are written
+    as they are (§11). A request refused changes nothing."""
+    from tests.record_transcript import Masker
+
+    instant = "2026-12-12T09:00:00.000Z"
+    load = {"method": "load", "params": {"net": "chain", "clock": {"kind": "simulated", "start": instant}}}
+    still = clock_after(load, True, NO_CLOCK)
+    assert stands_still(still)
+    assert not stands_still(NO_CLOCK)
+    assert not stands_still(clock_after(load, False, NO_CLOCK)), "a load refused chose nothing"
+    sixty = {"method": "load", "params": {"clock": {"kind": "simulated", "start": instant, "rate": 60}}}
+    assert not stands_still(clock_after(sixty, True, NO_CLOCK))
+    assert not stands_still(clock_after({"method": "load", "params": {"clock": {"kind": "real"}}}, True, still))
+    moving = clock_after({"method": "set_clock_rate", "params": {"rate": 1}}, True, still)
+    assert not stands_still(moving)
+    assert stands_still(clock_after({"method": "set_clock_rate", "params": {"rate": 1}}, False, still))
+    assert stands_still(clock_after({"method": "reset"}, True, moving)), "a reset makes it again as loaded"
+    assert stands_still(clock_after({"method": "set_clock_rate", "params": {"rate": 0}}, True, moving))
+    assert not stands_still(clock_after({"method": "set_clock_rate", "params": {"rate": 0}}, True, NO_CLOCK)), (
+        "a real clock has no rate"
+    )
+    assert answered([{"method": "clock", "params": {}}, {"id": "3", "result": {"now": instant}}])
+    assert not answered([{"id": "3", "error": {"message": "no", "code": "due_first"}}])
+
+    line = {"id": "2", "result": {
+        "running": False, "clock": {"kind": "simulated", "now": instant, "rate": 0},
+        "transitions": {"T": {"reserved": [{"firing": 1, "reserved_at": instant, "tokens": []}],
+                              "in_flight": [{"firing": 2, "launched_at": instant, "tokens": []}]}},
+        "progress": {"last_progress_at": instant}, "abandoned": [],
+    }}
+    assert _unsafe(line, "x", top=True), "on a clock that moves they are masked"
+    assert not _unsafe(line, "x", top=True, still=True)
+    masker = Masker()
+    masker.still = True
+    assert masker.line(line)["result"]["clock"] == {"kind": "simulated", "now": instant, "rate": 0}
+    kept = masker.line(line)["result"]["transitions"]["T"]
+    assert (kept["reserved"][0]["reserved_at"], kept["in_flight"][0]["launched_at"]) == (instant, instant)
+    masker.still = False
+    assert masker.line(line)["result"]["clock"]["now"] == "<time>"
 
 
 def test_a_shared_transcript_masks_the_type_of_the_failure_a_run_stopped_on():
     """``execution_stopped``'s ``error_type`` is the runtime's own name for the
     failure (Python the exception's class, Rust ``"error"``), masked like its
-    ``message`` (§11, since 2026-11-29)."""
+    ``message`` (§11)."""
     from tests.record_transcript import Masker
 
     assert not _unsafe({"error_type": "<label>"}, "x")
@@ -846,9 +806,18 @@ def test_the_recorder_names_a_ports_tokens_in_their_subnet():
     assert places["Level 1"]["subnet"]["nested_id"] == "<id:level_1>"
     assert places["Level 1"]["ports"]["Lobby"]["tokens"][0]["id"] == "<id:level_1_bo>"
     told = masker.line({"method": "launched", "params": {
-        "transition": "Climb", "consumed": [[{"place": "Level 1", "port": "Lobby"}, "1"]],
+        "firing": 2, "transition": "Climb",
+        "tokens": [{"arc": "climber", "place": "Level 1", "port": "Lobby", "id": "1", "does": "take"}],
         "subnet_marking_versions": {"Level 1": 3}, "marking_version": 4, "running": False}})
-    assert told["params"]["consumed"] == [[{"place": "Level 1", "port": "Lobby"}, "<id:level_1_bo>"]]
+    assert told["params"]["tokens"] == [
+        {"arc": "climber", "place": "Level 1", "port": "Lobby", "id": "<id:level_1_bo>", "does": "take"},
+    ]
+    logged = masker.line({"id": "4", "result": {"entries": [{
+        "seq": 1, "firing": 2, "transition": "Climb",
+        "consumed": [{"arc": "climber", "place": "Level 1", "port": "Lobby", "id": "1"}], "produced": []}]}})
+    assert logged["result"]["entries"][0]["consumed"] == [
+        {"arc": "climber", "place": "Level 1", "port": "Lobby", "id": "<id:level_1_bo>"},
+    ]
     assert told["params"]["subnet_marking_versions"] == {"Level 1": "<version>"}
     added = masker.line({"method": "added", "params": {"place": "Level 1", "port": "Lobby", "id": "2",
                                                        "label": '{"name": "Cy"}', "marking_version": 5,
@@ -861,22 +830,6 @@ def test_the_recorder_names_a_ports_tokens_in_their_subnet():
         "marking_version": 6, "running": False}})
     assert inside["params"]["event"]["params"]["id"] == "<id:level_1_cy>", "the same token, told by the subnet"
     assert inside["params"]["event"]["params"]["outer_marking_version"] == "<version>"
-
-
-def test_the_fold():
-    folded = fold([
-        {"method": "launched", "params": {"transition": "T", "consumed": [["A", "1"]],
-                                          "marking_version": 1, "running": False}},
-        {"method": "distributed", "params": {"transition": "T", "produced": [], "duration_ms": 2.0,
-                                             "marking_version": 2, "running": False}},
-        {"method": "launched", "params": {"transition": "T", "consumed": [], "marking_version": 3,
-                                          "running": False}},
-    ])
-    assert folded[0] == {"method": "fired", "params": {
-        "transition": "T", "consumed": [["A", "1"]], "produced": [], "duration_ms": 2.0,
-        "marking_version": 2, "running": False,
-    }}
-    assert len(folded) == 2 and folded[1]["method"] == "launched", "no distributed follows it"
 
 
 # --- over pipes ----------------------------------------------------------------------------
@@ -925,14 +878,13 @@ class Process:
                 return line
 
     def read(self, count: int) -> list[dict]:
-        """Lines until ``count`` remain after folding (and no ``launched`` waits
-        for its ``distributed``)."""
+        """``count`` lines, and more while a ``launched`` waits for its ``landed``."""
         lines: list[dict] = []
-        while len(fold(lines)) < count or _waiting(fold(lines)):
+        while len(lines) < count or _waiting(lines):
             line = self.next_line()
             assert line is not None, f"stdout closed early; saw {lines}; stderr:\n{self.stderr.decode()}"
             lines.append(line)
-        return fold(lines)
+        return lines
 
     def close(self) -> list[dict]:
         """Close stdin and return whatever else the process wrote."""
@@ -948,7 +900,7 @@ class Process:
 def test_a_transcript_over_pipes(name: str):
     """The owner-level replay and the real process agree, on a transcript whose
     firings arrive after the response that set them off, on the nested one, and on
-    the two over the edges that accept an empty place."""
+    the two over the arcs that accept an empty place."""
     path = ROOT / "tests" / "protocol" / name
     transcript = load_transcript(path)
     runner = Process(transcript["net"])
@@ -957,7 +909,7 @@ def test_a_transcript_over_pipes(name: str):
         for index, exchange in enumerate(transcript["exchanges"]):
             line = request(exchange, index, bindings, f"{path.name}, exchange {index}")
             runner.send(line)
-            expected = fold(exchange["expect"])
+            expected = exchange["expect"]
             actual = runner.read(len(expected))
             check_exchange(f"{path.name} over pipes", index, line["method"], expected, actual, bindings)
         assert runner.close() == [], "lines after the last exchange"

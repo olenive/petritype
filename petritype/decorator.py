@@ -4,8 +4,8 @@ Usage:
     from petritype import petri_net
 
     @petri_net(name="api-monitor", mode="24/7")
-    def api_monitor_net() -> ExecutableGraph:
-        return ExecutableGraphOperations.construct_graph([...])
+    def api_monitor_net() -> Net:
+        return NetOperations.build([...])
 
 The decorator attaches metadata to the function as `_petri_net_config`,
 which can be discovered by scanning tools at build/deploy time.
@@ -53,8 +53,8 @@ def petri_net(
 
     Raises:
         ValueError: If mode="cron" but no schedule provided; for an empty ``name``, or a
-            control-map given as a dict with a control named by the empty string (since
-            2026-11-28; a callable's map is checked when the runner loads the net).
+            control-map given as a dict with a control named by the empty string (a
+            callable's map is checked when the runner loads the net).
 
     Example:
         @petri_net(
@@ -62,9 +62,9 @@ def petri_net(
             mode="24/7",
             description="Monitors API endpoints every 30 seconds",
         )
-        def api_health_net() -> ExecutableGraph:
-            return ExecutableGraphOperations.construct_graph([
-                ListPlaceNode('Endpoints', str, ['https://api.example.com/health']),
+        def api_health_net() -> Net:
+            return NetOperations.build([
+                Place('Endpoints', str, ['https://api.example.com/health']),
                 # ...
             ])
     """
@@ -93,7 +93,12 @@ def petri_net(
 
         @wraps(fn)
         def wrapper(*args, **kwargs):
-            return fn(*args, **kwargs)
+            from petritype.core.net_components import Net, NetParams  # the core imports nothing of this module
+
+            net = fn(*args, **kwargs)
+            if isinstance(net, Net):
+                NetParams._declare(net, fn)  # each parameter keeps the kind the factory declares
+            return net
 
         wrapper._petri_net_config = config  # type: ignore[attr-defined]
         return wrapper  # type: ignore[return-value]

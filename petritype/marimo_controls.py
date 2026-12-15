@@ -3,7 +3,7 @@
 A *control-map* is ``{name: ControlSpec}`` (authored by the app, kept off the net). This turns
 it into a single reactive ``mo.ui.dictionary`` of widgets, lays them out, and drains interacted
 controls into the runtime's inbox via :func:`petritype.runtime.apply_control`. The widgets only
-ever *produce commands* — they never touch the graph.
+ever *produce commands* — they never touch the net.
 
 Marimo-specific — import only where marimo is available (the ``marimo`` extra).
 """
@@ -62,7 +62,8 @@ def controls_row(controls, control_map: dict[str, ControlSpec]):
 def drain_controls(
     control_map: dict[str, ControlSpec], controls, ctx: RunContext, last_values: dict
 ) -> None:
-    """Enqueue commands for interacted controls. **Buttons** act when clicked (value truthy);
+    """Enqueue commands for interacted controls. **Buttons** act when clicked (value truthy),
+    handing ``None``, since a press of a button carries no value;
     a **text** control acts when its button is clicked, with what is typed; **stateful**
     controls (toggle / slider / select) act when their value *changes* (tracked in
     ``last_values``, which the caller should persist across re-runs)."""
@@ -70,7 +71,7 @@ def drain_controls(
         value = controls[name].value
         if spec.kind == "button":
             if value:
-                apply_control(ctx, spec, True)
+                apply_control(ctx, spec, None)
         elif spec.kind == "text":
             if value["send"]:
                 apply_control(ctx, spec, value["text"])

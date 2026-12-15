@@ -4,9 +4,9 @@ Runs ``python -m petritype.runner --module <the net's conformance module>`` (the
 one ``tests/test_protocol_transcripts.py`` replays it against), sends each
 request in turn, collects every line it caused (its notifications and its
 response, in order, then whatever else arrives before the runner falls quiet,
-which is how a ``start``'s firings are caught), folds them as the harness does
-and masks them as a transcript shared across runtimes must be masked. The
-result replays through the owner and over pipes with no hand edits.
+which is how a ``start``'s firings are caught) and masks them as a transcript
+shared across runtimes must be masked. The result replays through the owner and
+over pipes with no hand edits.
 
 Usage::
 
@@ -29,39 +29,40 @@ whatever token, holding it. The first occurrence binds; later ones reuse. A
 nested id is a capture named after its holder and its name there
 (``bus_cabin``), and a subnet's after its subnet place (``level_1``, PROTOCOL.md
 §12.7). A port place's tokens carry their subnet's ids, so a token the net around
-the subnet names by ``port`` beside ``place``, or by ``{"place", "port"}`` in a
-``consumed`` or ``produced`` entry, is named in the subnet, where its id was
-minted (``level_1_ada``): the same token has the same capture in both views. A
-path is kept as the list of steps it is, its place and net
-names as they stand and each step's token id the capture of that token, or
+the subnet names by ``port`` beside ``place`` is named in the subnet, where its id
+was minted (``level_1_ada``): the same token has the same capture in both views. A
+firing's id (``firing``) is kept as it is: both runtimes count alike. A path is
+kept as the list of steps it is, its place and net names as they stand and each
+step's token id the capture of that token, or
 ``"<id>"`` where the token has not been named yet (a path is no place to name
 one: the token is named where its label is seen). A token that an ``inject``'s
 answer is the first line to name, one the connection's filter hid, is named after
 the token the ``inject`` sent. Every ``marking_version`` and
 ``outer_marking_version``, and every version in ``subnet_marking_versions``, is
 ``"<version>"``; every ``label``, ``type_name``, ``message``, ``runtime`` and
-``runtime_version``, every ``error`` that is text (a failure's, in ``failed`` and
-in a log entry, since 2026-11-22) and every ``error_type`` (``execution_stopped``'s,
-since 2026-11-29), ``"<label>"``; every ``duration_ms`` ``"<ms>"``; every time
-``"<time>"``; every ``detail`` ``"<any>"``; ``topology.edges`` is
-``{"<unordered>": [...]}``, with the consuming edges of a transition that has more
-than one in an ``{"<in_order>": [...]}`` group, in the runner's order, which both
-runtimes keep (§5.1, since 2026-11-28). ``topology.controls`` is kept as it stands, labels
-included: it is what the net declares, the same in every runtime. A ``color`` is
+``runtime_version``, every ``error`` that is text (a failure's, in ``failed``
+and in a log entry) and every ``error_type`` (``execution_stopped``'s),
+``"<label>"``; every ``duration_ms`` ``"<ms>"``; every time ``"<time>"``, a clock's
+``now`` among them, unless the clock stands still (a simulated clock at rate 0, as
+``load`` chose it, ``set_clock_rate`` set it and ``reset`` made it again), whose
+instants are written as they are; every
+``detail`` ``"<any>"``. A topology's ``arcs`` stand in the runner's order, which
+both runtimes give (§5.1). ``topology.controls`` is kept as it stands, labels
+included: it is what the net declares, the same in every runtime. A ``fill`` is
 kept too, and must be a hex ``"#rrggbb"`` (lowercase), which every runtime gives
-alike (§11, since 2026-10-16); a colour spelt any other way cannot be shared and
-stops the recording: change the scenario. (Until 2026-11-21 so did a value or key
-that embedded a token id in text, as the library's own descent once named an
-inner firing; nothing names one that way any more.)
+alike (§11); a colour spelt any other way cannot be shared and stops the
+recording: change the scenario.
 
-Re-recording a transcript keeps what it chose: where the line it expected at the
-same place in the same exchange binds a capture, masks plainly with ``"<id>"``
-or leaves a value unpinned with ``"<any>"``, the new line does the same, and a
-topology's edges keep the order it listed them in while they are the same
-edges. So the captures a send names stay bound, and a re-recording differs only
-where the runner's answer does. Since 2026-11-21, when the four oldest
-transcripts, written by hand with names and masks of their own, were first
-re-recorded.
+Re-recording a transcript keeps what it chose: where the line it expected for
+the same line in the same exchange binds a capture, masks plainly with
+``"<id>"`` or leaves a value unpinned with ``"<any>"``, the new line does the
+same. The expected lines are matched to the new ones by kind, in order, so a
+line the runner now adds or no longer sends moves no other. So the captures a
+send names stay bound, and a re-recording differs only where the runner's
+answer does. An exchange that expected the return of a function the engine
+abandoned (``function_returned``, also wrapped in ``nested``) waits for as many
+returns before it waits for quiet, as a reader over pipes waits for the lines it
+expects, so where a return falls does not depend on how fast the machine is.
 
 A ``reloaded`` line (``load``, ``reset``) starts the naming of token ids afresh,
 since a new generation numbers its tokens anew; names already given stay bound.
@@ -71,6 +72,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import difflib
 import json
 import queue
 import re
@@ -82,47 +84,13 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from tests.test_protocol_transcripts import (  # noqa: E402
-    ANY, IN_ORDER, NET_MODULES, UNORDERED, Process, _capture_name, fold, matches, substitute,
+    ANY, NET_MODULES, NO_CLOCK, Process, _capture_name, answered, clock_after, stands_still, substitute,
 )
 
 LABEL_KEYS = frozenset({"label", "type_name", "message", "error", "error_type", "runtime", "runtime_version"})
-TIME_KEYS = frozenset({"started_at", "last_progress_at", "idle_since"})
+TIME_KEYS = frozenset({"started_at", "last_progress_at", "idle_since", "enabled_since", "due", "next_due"})
 HEX_COLOUR = re.compile(r"#[0-9a-f]{6}")
 SETTLE_SECONDS = 0.2
-CONSUMING = frozenset({"take", "take_where", "take_all", "drain"})
-
-
-def _consuming(edge) -> bool:
-    return isinstance(edge, dict) and edge.get("direction") == "in" and edge.get("kind") in CONSUMING
-
-
-def _flat(edges) -> list | None:
-    """A transcript's edges with their ``<in_order>`` groups opened."""
-    if not isinstance(edges, list):
-        return None
-    return [
-        item for edge in edges
-        for item in (edge[IN_ORDER] if isinstance(edge, dict) and set(edge) == {IN_ORDER} else [edge])
-    ]
-
-
-def grouped(edges: list, order: list) -> list:
-    """``order``, the same edges as ``edges``, with the consuming edges of each
-    transition that has more than one replaced by one ``<in_order>`` group where the
-    first of them stands, holding them as ``edges`` lists them."""
-    groups: dict[str, list] = {}
-    for edge in edges:
-        if _consuming(edge):
-            groups.setdefault(edge["transition"], []).append(edge)
-    result, placed = [], set()
-    for edge in order:
-        transition = edge.get("transition") if _consuming(edge) else None
-        if transition is None or len(groups[transition]) < 2:
-            result.append(edge)
-        elif transition not in placed:
-            placed.add(transition)
-            result.append({IN_ORDER: groups[transition]})
-    return result
 
 
 def slug(text: str) -> str:
@@ -149,8 +117,7 @@ def _port(value) -> tuple[str, str] | None:
 def readable(label) -> str | None:
     """A name for a token from its label or its JSON value, or ``None``. An
     object is named by its ``name``, ``kind`` or ``id``, or failing those by its
-    first text field (since 2026-11-23: an order ``{item, courier}`` is named
-    after its item)."""
+    first text field (an order ``{item, courier}`` is named after its item)."""
     value = label
     if isinstance(label, str):
         for parse in (json.loads, ast.literal_eval):
@@ -181,14 +148,35 @@ def _at(old, index: int):
     return old[index] if isinstance(old, list) and index < len(old) else None
 
 
-def _same_kind(old, line: dict) -> bool:
-    """Whether the line a re-recording expected stands for this line: the same
-    notification, or the response to the same request."""
-    if not isinstance(old, dict):
-        return False
+def _kind(line) -> str:
+    """What a line is, for matching an expected line to a new one: its notification
+    (the one a ``nested`` wraps beside it), or the response to its request."""
+    if not isinstance(line, dict):
+        return ""
     if "method" in line:
-        return old.get("method") == line["method"]
-    return old.get("id") == line.get("id") and ("result" in old) == ("result" in line)
+        event = line.get("params", {}).get("event") if line["method"] == "nested" else None
+        inner = event.get("method") if isinstance(event, dict) else None
+        return f"{line['method']}:{inner}" if inner else line["method"]
+    return f"{line.get('id')}:{'result' if 'result' in line else 'error'}"
+
+
+def _matched(olds: list, lines: list) -> list:
+    """For each new line, the line a re-recorded exchange expected for it, or
+    ``None``: the two lists matched by kind, in order (``_kind``). An ``enabled``
+    names no token and is where a change to the runner most often adds or drops a
+    line, so it is left out of the matching and matched to nothing."""
+    def kept(sequence: list) -> list[int]:
+        return [index for index, line in enumerate(sequence) if not _kind(line).endswith("enabled")]
+
+    old_at, new_at = kept(olds), kept(lines)
+    matched: list = [None] * len(lines)
+    matcher = difflib.SequenceMatcher(
+        None, [_kind(olds[index]) for index in old_at], [_kind(lines[index]) for index in new_at], autojunk=False,
+    )
+    for block in matcher.get_matching_blocks():
+        for offset in range(block.size):
+            matched[new_at[block.b + offset]] = olds[old_at[block.a + offset]]
+    return matched
 
 
 class Masker:
@@ -201,6 +189,8 @@ class Masker:
         # The token an ``inject`` sent, which its answer names by id alone: the
         # name of a token no line before the answer showed (one a filter hid).
         self.injected = None
+        # Whether the clock stands still, so that its instants are written as they are.
+        self.still = False
         self.forget()
 
     def forget(self) -> None:
@@ -344,10 +334,12 @@ class Masker:
     def field(self, key: str, item, parent: dict, net: str, place: str | None, old=None):
         if old == ANY:
             return ANY
-        if key == "color":
+        if key == "fill":
             return self.colour(item)
         if key == "controls" and isinstance(item, list):
             return item  # the net's own declaration, labels included: the same in every runtime
+        if key == "style" and isinstance(item, dict):
+            return item  # a place's style, the net's own; its ``fill`` is a rule, not a colour
         if key == "id" and isinstance(item, str):
             hint = parent.get("label", parent.get("value"))
             if hint is None and parent.get("status") == "injected":
@@ -365,25 +357,17 @@ class Masker:
             return {name: "<version>" for name in item}
         if key == "duration_ms":
             return "<ms>"
-        if (key in TIME_KEYS or key.endswith("_at")) and isinstance(item, str):
-            return "<time>"
+        if (key in TIME_KEYS or key.endswith("_at") or key == "now") and isinstance(item, str):
+            return item if self.still else "<time>"
         if key == "detail":
             return "<any>"
         if key == "value":
             return item  # a token's own JSON: the net's data, the same in every runtime
-        if key == "edges" and isinstance(item, list):
-            edges = self.walk(item, net, place)
-            kept = _flat(_get(old, UNORDERED))
-            # The same edges: in the order the re-recorded transcript lists them.
-            same = kept is not None and matches({UNORDERED: kept}, edges, {})
-            return {UNORDERED: grouped(edges, kept if same else edges)}
         if key == "places" and isinstance(item, dict):  # a marking, by place name
             return {name: self.place_entry(entry, net, name, _get(old, name)) for name, entry in item.items()}
         if key == "nets" and isinstance(item, list):
             holder = self.stems.get((net, parent.get("id"))) if isinstance(parent.get("id"), str) else None
             return [self.nets_entry(entry, holder, net, place, _at(old, index)) for index, entry in enumerate(item)]
-        if key in ("consumed", "produced") and isinstance(item, list):
-            return [self.pair(entry, net, _at(old, index)) for index, entry in enumerate(item)]
         return self.walk(item, net, place, old)
 
     def nets_entry(self, entry, holder: str | None, net: str = "", place: str | None = None, old=None):
@@ -415,24 +399,6 @@ class Masker:
         masked = {"subnet": subnet, "ports": ports}
         return {key: masked.get(key, entry[key]) for key in entry}
 
-    def pair(self, entry, net: str, old=None):
-        """``[place, id, label?, color?, keys?]`` of a firing or a log entry; a port
-        is ``{"place", "port"}`` there, its token named in its subnet."""
-        if not (isinstance(entry, list) and len(entry) >= 2 and isinstance(entry[1], str)):
-            return entry
-        place, token_id, *rest = entry
-        label = rest[0] if rest else None
-        where, port = net, place
-        if _port(place) is not None:
-            where, port = self.subnet(net, place["place"]), place["port"]
-        masked = [place, self.token(where, token_id, port, label, _at(old, 1))]
-        if rest:
-            masked.append("<label>")
-        if len(rest) >= 2:
-            masked.append(None if rest[1] is None else self.colour(rest[1]))
-            masked.extend(rest[2:])
-        return masked
-
     def colour(self, value):
         """A token's colour, kept: shared only as a lowercase ``#rrggbb``."""
         if not (isinstance(value, str) and HEX_COLOUR.fullmatch(value)):
@@ -443,18 +409,24 @@ class Masker:
 # --- the process -------------------------------------------------------------------------------
 
 
-def collect(process: Process, request_id: str, settle: float) -> list[dict]:
-    """Every line one request caused: up to its response, then whatever arrives
-    before the runner has been quiet for ``settle`` seconds."""
+def returns(lines: list) -> int:
+    """How many of ``lines`` tell the return of a function the engine abandoned."""
+    return sum(1 for line in lines if _kind(line).endswith("function_returned"))
+
+
+def collect(process: Process, request_id: str, settle: float, awaited: int = 0) -> list[dict]:
+    """Every line one request caused: up to its response and ``awaited`` returns of
+    functions the engine abandoned, then whatever arrives before the runner has been
+    quiet for ``settle`` seconds."""
     lines = []
-    while True:
+    answered = False
+    while not answered or returns(lines) < awaited:
         line = process.next_line()
         if line is None:
             raise RuntimeError(f"the runner closed its output before answering {request_id}; "
                                f"stderr:\n{process.stderr.decode()}")
         lines.append(line)
-        if line.get("id") == request_id and ("result" in line or "error" in line):
-            break
+        answered = answered or (line.get("id") == request_id and ("result" in line or "error" in line))
     while True:
         try:
             line = process.lines.get(timeout=settle)
@@ -475,6 +447,7 @@ def record(scenario: dict, settle: float = SETTLE_SECONDS) -> dict:
     if net not in NET_MODULES:
         raise SystemExit(f"no conformance module carries {net!r}: add it to NET_MODULES")
     masker = Masker()
+    clock = NO_CLOCK
     exchanges = []
     process = Process(net)
     try:
@@ -484,8 +457,9 @@ def record(scenario: dict, settle: float = SETTLE_SECONDS) -> dict:
             request = {"id": request_id, "method": send["method"],
                        "params": substitute(send.get("params", {}), masker.bindings, where)}
             process.send(request)
-            lines = fold(collect(process, request_id, settle))
-            old_lines = fold(olds[index]) if index < len(olds) else []
+            old = olds[index] if index < len(olds) else []
+            lines = collect(process, request_id, settle, returns(old))
+            old_lines = _matched(old, lines)
             params = request["params"] if isinstance(request["params"], dict) else {}
             addressed = params.get("nested_id")
             by_pair = send["method"] == "inject" and _port(params) is not None and "path" not in params
@@ -494,13 +468,15 @@ def record(scenario: dict, settle: float = SETTLE_SECONDS) -> dict:
                 # alone, and the token is the subnet's (§12.7).
                 addressed = masker.subnet("", params["place"])
             masker.injected = params.get("token") if send["method"] == "inject" else None
+            clock = clock_after(send, answered(lines), clock)
+            masker.still = stands_still(clock)
             try:
                 expect = [
                     masker.line(
                         line,
                         addressed if line.get("id") == request_id and isinstance(addressed, str)
                         and (addressed in masker.nets or by_pair) else "",
-                        old_lines[n] if n < len(old_lines) and _same_kind(old_lines[n], line) else None,
+                        old_lines[n],
                     )
                     for n, line in enumerate(lines)
                 ]

@@ -17,8 +17,8 @@ def _(mo):
         r"""
         # Hike: a flat net drawn in groups
 
-        A hiker has one store of energy, the place **Energy**, and three concerns that all
-        read it and change it (`examples/groups/hike.py`). Each concern is a **group**, drawn
+        A hiker has one store of energy, the place **Energy**, and three concerns that each
+        take its token and put back a new one (`examples/groups/hike.py`). Each concern is a **group**, drawn
         as a dotted frame titled with its name: **Walk** spends two energy on each leg of the
         trail, **Eat** gains three from a snack when the hiker is too tired to walk, and
         **Rest** gains one on a bench when there is nothing left to eat. `Energy` belongs to
@@ -29,9 +29,10 @@ def _(mo):
         really separate, with its own tokens and its own turns, is a subnet place instead.
 
         **Nothing drives this net but its own rules.** Each **Step** is one firing of the
-        engine's choosing. The guards leave one transition fireable at a time, so the day is
-        always the same: walk, eat the apple, walk twice, rest on both benches, walk the last
-        leg. After 7 firings the trail is walked and the hiker has no energy left.
+        engine's choosing. The arcs' filters, and `Rest`'s inhibitor arc on `Pack`, leave one
+        transition enabled at a time, so the day is always the same: walk, eat the apple,
+        walk twice, rest on both benches, walk the last leg. After 7 firings the trail is
+        walked and the hiker has no energy left.
 
         - **Step**: one firing.
         - **Repeat Step**: step until nothing can fire.
@@ -56,12 +57,12 @@ def _():
 @app.cell
 def _(RustworkxGraph, RustworkxToGraphviz, io):
     def snapshot(session, caption):
-        """The net with its groups framed and activation colours from its own history,
-        appended to the history as ``(caption, png_bytes, width)``."""
-        graph = session["graph"]
-        node_attr_fn, edge_attr_fn = RustworkxToGraphviz.activation_coloured_attr_functions(graph)
+        """The net with its groups framed and its last landing outlined, appended to the
+        session's frames as ``(caption, png_bytes, width)``."""
+        net = session["net"]
+        node_attr_fn, edge_attr_fn = RustworkxToGraphviz.activation_coloured_attr_functions(net)
         picture = RustworkxToGraphviz.draw(
-            RustworkxGraph.from_executable_graph(graph),
+            RustworkxGraph.from_net(net),
             node_attr_fn=node_attr_fn, edge_attr_fn=edge_attr_fn, method="dot",
         )
         buffer = io.BytesIO()
@@ -75,12 +76,12 @@ def _(RustworkxGraph, RustworkxToGraphviz, io):
 def _(energy_of, snapshot, step):
     async def fire_one(session):
         """One firing, the engine's own choice. Returns 1, or 0 once nothing can fire."""
-        graph = session["graph"]
-        fired = await step(graph)
+        net = session["net"]
+        fired = await step(net)
         if fired is None:
             return 0
         session["log"].append(fired)
-        snapshot(session, f"Firing {len(session['log'])}: {fired}  ·  energy {energy_of(graph)}")
+        snapshot(session, f"Firing {len(session['log'])}: {fired}  ·  energy {energy_of(net)}")
         return 1
 
     return (fire_one,)
@@ -100,7 +101,7 @@ def _(mo):
 def _(build_hike, reset_button, snapshot):
     _ = reset_button  # start a fresh day whenever Reset is clicked
     session = {
-        "graph": build_hike(),
+        "net": build_hike(),
         "history": [],
         "log": [],
         "cursor": 0,

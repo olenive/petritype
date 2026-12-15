@@ -1,13 +1,11 @@
-"""The protocol wording gaps settled on 2026-10-12 (PROTOCOL.md; the decisions
-A2 to A8) and the engine's scheduling settings as the runner honours them (the
-round-robin tie-break, and since 2026-11-21 the stepping rule of each place that
-holds nets, which replaced the interleaved deep step), driven through ``Owner``
-directly. The fold of A1 is pinned in ``tests/test_protocol_transcripts.py``, the
+"""The protocol wording gaps settled in PROTOCOL.md (the decisions A2 to A8) and
+the engine's scheduling settings as the runner honours them (the round-robin
+tie-break, and the stepping rule of each place that holds nets), driven through
+``Owner`` directly. The fold of A1 is pinned in ``tests/test_protocol_transcripts.py``, the
 tie-break in ``tests/test_engine_policies.py`` and the stepping rules in
 ``tests/test_stepping_rules.py``."""
 
 import sys
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
@@ -19,14 +17,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from examples.token_view_filtering.wildlife import wildlife  # noqa: E402
 from examples.tokens_as_nets.transit import transit  # noqa: E402
 from petritype import petri_net  # noqa: E402
-from petritype.core.executable_graph_components import (  # noqa: E402
-    ArgumentEdgeToTransition,
-    ExecutableGraph,
-    ExecutableGraphOperations,
-    FunctionTransitionNode,
-    ListPlaceNode,
+from petritype.core.net_components import (  # noqa: E402
+    Arcs,
+    Net,
+    NetOperations,
+    Transition,
+    Place,
     NestedNets,
-    ReturnedEdgeFromTransition,
 )
 from petritype.core.serialisation import Templates  # noqa: E402
 from petritype.runner.owner import Owner  # noqa: E402
@@ -34,22 +31,24 @@ from petritype.runner.registry import Registry  # noqa: E402
 
 pytestmark = pytest.mark.asyncio
 
-NOW = datetime(2026, 10, 12, 9, 0, 0, tzinfo=timezone.utc)
-
 
 class Harness:
+    """Assigns ids "1", "2", ... and follows every launch the owner hands out, in the
+    order handed out, landing each as its wait ends."""
+
     def __init__(self, *factories):
         self.owner = Owner(Registry.from_factories(factories))
         self.next_id = 0
 
     async def send(self, method, params=None):
         self.next_id += 1
-        out = await self.owner.handle({"id": str(self.next_id), "method": method, "params": params or {}}, NOW)
+        out = await self.owner.handle({"id": str(self.next_id), "method": method, "params": params or {}})
         lines = list(out.lines)
-        while out.launch is not None:
-            landing = await out.launch.coroutine
-            out = await self.owner.completed(landing, NOW)
+        queue = list(out.launches)
+        while queue:
+            out = await self.owner.completed(await queue.pop(0).coroutine)
             lines.extend(out.lines)
+            queue.extend(out.launches)
         return lines
 
 
@@ -61,6 +60,12 @@ def result(lines):
 def error(lines):
     assert "error" in lines[-1], lines
     return lines[-1]["error"]["code"]
+
+
+def fired(lines):
+    """The one firing that a ``fire`` or ``step`` which waited answered with, its F (§6.3)."""
+    [firing] = result(lines)["firings"]
+    return firing
 
 
 def nested_events(lines, method=None):
@@ -77,22 +82,20 @@ def tick(x: int) -> int:
 
 
 @Templates.template("Tally")
-def build_tally(low: tuple[int, ...] = ()) -> ExecutableGraph:
+def build_tally(low: tuple[int, ...] = ()) -> Net:
     """A tally that starts with ``low`` to count. ``Low`` is its port: ``Fill``
     puts there, and the runner injects there when every net around the tally is
-    declared open."""
-    return ExecutableGraphOperations.construct_graph([
-        ListPlaceNode("Low", int, list(low), port=True),
-        ArgumentEdgeToTransition("Low", "Up", "x"),
-        FunctionTransitionNode("Up", tick),
-        ReturnedEdgeFromTransition("Up", "High"),
-        ListPlaceNode("High", int),
+    declared exposed."""
+    return NetOperations.build([
+        Place("Low", int, list(low), port=True),
+        Transition("Up", tick, inputs=[Arcs.take("x", "Low")], outputs=[Arcs.output("high", "High")]),
+        Place("High", int),
     ])
 
 
 class Crate(BaseModel):
     label: str
-    tally: ExecutableGraph
+    tally: Net
 
     def __petritype_nets__(self):
         return {"tally": self.tally}
@@ -109,23 +112,23 @@ def make(label: str) -> Crate:
 
 
 @petri_net(name="crates", description="Crates are made, then filled")
-def crates(seeded: bool = False, labels: Optional[list[str]] = None, open: bool = False) -> ExecutableGraph:
+def crates(seeded: bool = False, labels: Optional[list[str]] = None, exposed: bool = False) -> Net:
     """Passive places, so the driver never fires a tally: only the outer bodies
-    change one, which is what a ``fireable`` baseline is about. ``Labels`` and
+    change one, which is what an ``enabled`` baseline is about. ``Labels`` and
     ``Spare`` are ports, where the runner injects; it injects into a tally only
-    when ``open`` declares the net open, a closed net shielding the nets inside
-    it (since 2026-11-27)."""
-    return ExecutableGraphOperations.construct_graph([
-        ListPlaceNode("Labels", str, list(labels or []), port=True),
-        ListPlaceNode("Spare", Crate, [make("seed")] if seeded else [], nested=True, stepping="passive", port=True),
-        ListPlaceNode("Shelf", Crate, nested=True, stepping="passive"),
-        FunctionTransitionNode("Make", make),
-        ArgumentEdgeToTransition("Labels", "Make", "label"),
-        ReturnedEdgeFromTransition("Make", "Spare"),
-        FunctionTransitionNode("Fill", fill),
-        ArgumentEdgeToTransition("Spare", "Fill", "crate", reaches=("Low",)),
-        ReturnedEdgeFromTransition("Fill", "Shelf"),
-    ], open=open)
+    when ``exposed`` declares the net exposed, an encapsulated net shielding the nets inside
+    it."""
+    return NetOperations.build([
+        Place("Labels", str, list(labels or []), port=True),
+        Place("Spare", Crate, [make("seed")] if seeded else [], nested=True, stepping="passive", port=True),
+        Place("Shelf", Crate, nested=True, stepping="passive"),
+        Transition("Make", make, inputs=[Arcs.take("label", "Labels")], outputs=[Arcs.output("spare", "Spare")]),
+        Transition(
+            "Fill", fill,
+            inputs=[Arcs.take("crate", "Spare", reaches=("Low",))],
+            outputs=[Arcs.output("shelf", "Shelf")],
+        ),
+    ], exposed=exposed)
 
 
 async def tally_of(harness, place):
@@ -133,19 +136,24 @@ async def tally_of(harness, place):
     return state["marking"]["places"][place]["tokens"][0]["nets"][0]
 
 
-class TestFireableBaselines:
+# The tally's first change: Up, enabled once Fill has put a token in.
+UP = {"Up": {"enabling_degree": 1, "waiting_for_free_token": False, "firable": True, "waiting_for_thread": False}}
+
+
+class TestEnabledBaselines:
     """A7 (§7.2, §12.3): an inner net's baseline is taken when the runtime first
-    knows of it, so the first ``nested`` ``fireable`` reports the first change."""
+    knows of it, so the first ``nested`` ``enabled`` reports the first change. Each
+    ``fire`` waits, so its answer follows its lines."""
 
     async def test_a_net_the_factory_seeded_is_known_from_the_load(self):
         harness = Harness(crates)
         lines = await harness.send("load", {"net": "crates", "params": {"seeded": True}})
-        assert nested_events(lines) == [], "no fireable for a baseline itself"
+        assert nested_events(lines) == [], "no enabled for a baseline itself"
         tally = (await tally_of(harness, "Spare"))["nested_id"]
-        lines = await harness.send("step")  # Fill: the first change the tally sees
-        assert result(lines)["transition"] == "Fill"
-        assert [(nid, event["params"]["transitions"]) for nid, event in nested_events(lines, "fireable")] == [
-            (tally, ["Up"]),
+        lines = await harness.send("fire", {"wait": True})  # Fill: the first change the tally sees
+        assert fired(lines)["transition"] == "Fill"
+        assert [(nid, event["params"]["transitions"]) for nid, event in nested_events(lines, "enabled")] == [
+            (tally, UP),
         ]
 
     async def test_a_net_an_inject_carried_is_known_from_the_inject(self):
@@ -153,46 +161,45 @@ class TestFireableBaselines:
         await harness.send("load", {"net": "crates"})
         lines = await harness.send("inject", {"place": "Spare", "token": {
             "label": "i", "tally": {"template": "Tally", "marking": {}}}})
-        assert [line.get("method") for line in lines[:-1]] == ["added", "fireable"]
+        assert [line.get("method") for line in lines[:-1]] == ["added", "enabled"]
         tally = (await tally_of(harness, "Spare"))["nested_id"]
-        lines = await harness.send("step")
-        assert [(nid, event["params"]["transitions"]) for nid, event in nested_events(lines, "fireable")] == [
-            (tally, ["Up"]),
+        lines = await harness.send("fire", {"wait": True})
+        assert [(nid, event["params"]["transitions"]) for nid, event in nested_events(lines, "enabled")] == [
+            (tally, UP),
         ]
 
     async def test_a_net_a_firing_produced_is_known_from_its_landing(self):
         harness = Harness(crates)
         await harness.send("load", {"net": "crates", "params": {"labels": ["m"]}})
-        lines = await harness.send("step")  # Make: a crate with a new tally lands in Spare
-        assert result(lines)["transition"] == "Make" and nested_events(lines) == []
+        lines = await harness.send("fire", {"wait": True})  # Make: a crate with a new tally lands in Spare
+        assert fired(lines)["transition"] == "Make" and nested_events(lines) == []
         tally = (await tally_of(harness, "Spare"))["nested_id"]
-        lines = await harness.send("step")
-        assert [(nid, event["params"]["transitions"]) for nid, event in nested_events(lines, "fireable")] == [
-            (tally, ["Up"]),
+        lines = await harness.send("fire", {"wait": True})
+        assert [(nid, event["params"]["transitions"]) for nid, event in nested_events(lines, "enabled")] == [
+            (tally, UP),
         ]
 
     async def test_reset_retakes_every_baseline(self):
         harness = Harness(crates)
         await harness.send("load", {"net": "crates", "params": {"seeded": True}})
-        await harness.send("step")
+        await harness.send("fire", {"wait": True})
         await harness.send("reset")
-        lines = await harness.send("step")
-        assert [event["params"]["transitions"] for _nid, event in nested_events(lines, "fireable")] == [["Up"]]
+        lines = await harness.send("fire", {"wait": True})
+        assert [event["params"]["transitions"] for _nid, event in nested_events(lines, "enabled")] == [UP]
 
 
 class TestInnerInject:
     """A2 (§12.3, §12.5): ``inject`` into an inner net answers with its address. The
-    crates are declared open: inside a closed net the runner reaches no inner net
-    (since 2026-11-27)."""
+    crates are declared exposed: inside an encapsulated net the runner reaches no inner net."""
 
     async def test_the_result_names_the_inner_net_and_carries_its_version(self):
-        closed = Harness(crates)
-        await closed.send("load", {"net": "crates", "params": {"seeded": True}})
-        tally = await tally_of(closed, "Spare")
-        assert error(await closed.send("inject", {"place": "Low", "token": 1, "nested_id": tally["nested_id"]})) == (
-            "closed_net")
+        encapsulated = Harness(crates)
+        await encapsulated.send("load", {"net": "crates", "params": {"seeded": True}})
+        tally = await tally_of(encapsulated, "Spare")
+        assert error(await encapsulated.send("inject", {"place": "Low", "token": 1, "nested_id": tally["nested_id"]})) == (
+            "encapsulated_net")
         harness = Harness(crates)
-        await harness.send("load", {"net": "crates", "params": {"seeded": True, "open": True}})
+        await harness.send("load", {"net": "crates", "params": {"seeded": True, "exposed": True}})
         tally = await tally_of(harness, "Spare")
         by_id = result(await harness.send("inject", {"place": "Low", "token": 1, "nested_id": tally["nested_id"]}))
         assert by_id == {"status": "injected", "id": by_id["id"], "marking_version": 1,
@@ -204,22 +211,25 @@ class TestInnerInject:
 
 
 class TestOuterOnly:
-    """A3 (§12.3): ``step`` acts on the outer net only, as ``enable`` and the rest do."""
+    """A3 (§12.3): ``fire`` and ``step`` act on the outer net only, as ``switch_on`` and
+    the rest do."""
 
-    async def test_step_with_an_address_is_invalid_params(self):
+    @pytest.mark.parametrize("method", ["fire", "step"])
+    async def test_fire_and_step_with_an_address_are_invalid_params(self, method):
         harness = Harness(crates)
         await harness.send("load", {"net": "crates", "params": {"seeded": True}})
         tally = await tally_of(harness, "Spare")
-        assert error(await harness.send("step", {"nested_id": tally["nested_id"]})) == "invalid_params"
-        assert error(await harness.send("step", {"path": tally["path"]})) == "invalid_params"
-        assert error(await harness.send("step", {"path": []})) == "invalid_params", "even the outer net's own path"
-        assert result(await harness.send("step", {"path": None}))["transition"] == "Fill", "a null path is no path (A5)"
+        assert error(await harness.send(method, {"nested_id": tally["nested_id"]})) == "invalid_params"
+        assert error(await harness.send(method, {"path": tally["path"]})) == "invalid_params"
+        assert error(await harness.send(method, {"path": []})) == "invalid_params", "even the outer net's own path"
+        lines = await harness.send(method, {"path": None, "wait": True})
+        assert fired(lines)["transition"] == "Fill", "a null path is no path (A5)"
 
 
 class TestNetParameters:
     """A4 and A8 (§6.4): an undeclared name is ``invalid_params``; a value decodes by
-    the declared type, the factory parameter's annotation, else the JSON type of
-    the current value."""
+    the declared type, the factory parameter's annotation, else the type of the
+    value it was built with."""
 
     async def test_an_undeclared_name_is_invalid_params(self):
         harness = Harness(transit)
@@ -230,7 +240,7 @@ class TestNetParameters:
     async def test_an_annotated_parameter_takes_its_type_in_either_order(self):
         harness = Harness(transit)
         await harness.send("load", {"net": "transit"})
-        params = harness.owner._loaded.outer.graph.params
+        params = harness.owner._loaded.outer.net.params
         lines = await harness.send("set_param", {"param": "destination", "value": "Airport"})
         assert [line.get("method") for line in lines] == ["param_changed", None] and params["destination"] == "Airport"
         lines = await harness.send("set_param", {"param": "destination", "value": None})
@@ -244,7 +254,7 @@ class TestNetParameters:
     async def test_the_annotation_types_the_load_parameter_too(self):
         harness = Harness(transit)
         await harness.send("load", {"net": "transit", "params": {"destination": "Central"}})
-        assert harness.owner._loaded.outer.graph.params["destination"] == "Central"
+        assert harness.owner._loaded.outer.net.params["destination"] == "Central"
         assert error(await harness.send("load", {"net": "transit", "params": {"destination": 3}})) == "invalid_params"
         described = harness.owner.describe()["nets"][0]["params"]
         assert described == [{"name": "destination", "type_name": "str | None", "required": False, "default": None}]
@@ -263,8 +273,9 @@ class TestNullIsAbsent:
 
     async def test_query_and_get_state(self):
         harness = Harness(wildlife)
-        await harness.send("load", {"net": "wildlife"})
-        await harness.send("set_filter", {"filter": {"clauses": [{"key": "class", "values": ["Bird"]}]}})
+        # A clock that stands still, so that two states of one net tell one reading.
+        await harness.send("load", {"net": "wildlife", "clock": {"kind": "simulated", "start": "2026-12-12T09:00:00Z"}})
+        await harness.send("set_filter", {"filter": {"function": "equal", "key": "class", "value": "Bird"}})
         assert result(await harness.send("query", {"filter": None})) == result(await harness.send("query"))
         assert result(await harness.send("query", {"filter": None}))["count"] == 6, "the connection's filter: the birds"
         assert result(await harness.send("get_state", {"token_limit": None})) == result(await harness.send("get_state"))
@@ -295,47 +306,51 @@ def explode(job: Job) -> Job:
 
 
 @petri_net(name="breakage", description="Every job breaks")
-def breakage() -> ExecutableGraph:
-    return ExecutableGraphOperations.construct_graph([
-        ListPlaceNode("Red", Job, [Job(name="a", kind="red")], keys=["kind"]),
-        ListPlaceNode("Blue", Job, [Job(name="b", kind="blue")], keys=["kind"]),
-        ListPlaceNode("Done", Job, keys=["kind"]),
-        FunctionTransitionNode("Break Red", explode),
-        ArgumentEdgeToTransition("Red", "Break Red", "job"),
-        ReturnedEdgeFromTransition("Break Red", "Done"),
-        FunctionTransitionNode("Break Blue", explode),
-        ArgumentEdgeToTransition("Blue", "Break Blue", "job"),
-        ReturnedEdgeFromTransition("Break Blue", "Done"),
-    ], restore_tokens_on_failure=True)
+def breakage() -> Net:
+    return NetOperations.build([
+        Place("Red", Job, [Job(name="a", kind="red")], keys=["kind"]),
+        Place("Blue", Job, [Job(name="b", kind="blue")], keys=["kind"]),
+        Place("Done", Job, keys=["kind"]),
+        Transition("Break Red", explode, inputs=[Arcs.take("job", "Red")], outputs=[Arcs.output("done", "Done")]),
+        Transition("Break Blue", explode, inputs=[Arcs.take("job", "Blue")], outputs=[Arcs.output("done", "Done")]),
+    ])
 
 
 class TestFailedUnderAFilter:
-    """A6 (§13.4): ``failed.consumed`` is projected like ``launched.consumed``."""
+    """A6 (§13.4): ``failed.put_back`` is projected like ``launched.tokens``."""
 
     async def test_failed_lists_only_what_launched_showed(self):
         harness = Harness(breakage)
         await harness.send("load", {"net": "breakage"})
         blue_id = result(await harness.send("get_state"))["marking"]["places"]["Blue"]["tokens"][0]["id"]
-        await harness.send("set_filter", {"filter": {"clauses": [{"key": "kind", "values": ["blue"]}]}})
-        lines = await harness.send("step")  # Break Red: its job is hidden
-        assert [line.get("method") for line in lines[:2]] == ["launched", "failed"]
-        assert lines[0]["params"]["consumed"] == [] and lines[1]["params"]["consumed"] == [], "sent, though empty"
-        assert result(lines) == {"fired": True, "transition": "Break Red", "failed": True,
+        await harness.send("set_filter", {"filter": {"function": "equal", "key": "kind", "value": "blue"}})
+        lines = await harness.send("fire", {"wait": True})  # Break Red: its job is hidden
+        assert [line.get("method", "result") for line in lines] == ["launched", "enabled", "failed", "enabled", "result"]
+        assert lines[0]["params"]["tokens"] == [] and lines[2]["params"]["put_back"] == [], "sent, though empty"
+        assert result(lines) == {"firings": [{"firing": 1, "transition": "Break Red", "status": "failed",
+                                              "kind": "body", "error": "RuntimeError: a broke"}],
                                  "marking_version": 2, "running": False}
-        await harness.send("disable", {"transition": "Break Red"})
-        lines = await harness.send("step")  # Break Blue: its job is shown, and comes back
-        assert lines[0]["params"]["consumed"] == [["Blue", blue_id]]
-        failed = lines[1]["params"]
-        assert (failed["consumed"], failed["restored"]) == ([["Blue", blue_id]], True)
-        assert "added" not in [line.get("method") for line in lines], "a restored token is not announced again"
+        await harness.send("switch_off", {"transition": "Break Red"})
+        lines = await harness.send("fire", {"wait": True})  # Break Blue: its job is shown, and comes back
+        assert [line.get("method", "result") for line in lines] == ["launched", "enabled", "failed", "enabled", "result"]
+        assert lines[0]["params"]["tokens"] == [{"arc": "job", "place": "Blue", "id": blue_id, "does": "take"}]
+        failed = lines[2]["params"]
+        assert failed["put_back"] == [{"arc": "job", "place": "Blue", "id": blue_id}] and "restored" not in failed
+        assert failed["firing"] == 2, "the net's second firing"
+        assert "added" not in [line.get("method") for line in lines], "a token put back is not announced again"
         page = result(await harness.send("get_place_tokens", {"place": "Blue"}))
         assert [token["id"] for token in page["tokens"]] == [blue_id]
 
     async def test_without_a_filter_failed_lists_everything(self):
         harness = Harness(breakage)
         await harness.send("load", {"net": "breakage"})
-        lines = await harness.send("step")
-        assert len(lines[1]["params"]["consumed"]) == 1
+        lines = await harness.send("fire", {"wait": True})
+        launched = next(line["params"] for line in lines if line.get("method") == "launched")
+        failed = next(line["params"] for line in lines if line.get("method") == "failed")
+        assert len(failed["put_back"]) == 1
+        assert failed["put_back"] == [
+            {"arc": token["arc"], "place": token["place"], "id": token["id"]} for token in launched["tokens"]
+        ]
 
 
 # --- the scheduling policies, as the runner honours them ----------------------------------------
@@ -346,15 +361,13 @@ def passing(x: int) -> int:
 
 
 @petri_net(name="turns", description="Three transitions share one input")
-def turns(tie_break: str = "round_robin") -> ExecutableGraph:
-    nodes = [ListPlaceNode("In", int, list(range(10))), ListPlaceNode("Out", int)]
+def turns(tie_break: str = "round_robin") -> Net:
+    nodes = [Place("In", int, list(range(10))), Place("Out", int)]
     for name in ("A", "B", "C"):
         nodes += [
-            FunctionTransitionNode(name, passing),
-            ArgumentEdgeToTransition("In", name, "x"),
-            ReturnedEdgeFromTransition(name, "Out"),
+            Transition(name, passing, inputs=[Arcs.take("x", "In")], outputs=[Arcs.output("out", "Out")]),
         ]
-    return ExecutableGraphOperations.construct_graph(nodes, tie_break=tie_break)
+    return NetOperations.build(nodes, tie_break=tie_break)
 
 
 def keep_time(clock: int) -> int:
@@ -362,31 +375,36 @@ def keep_time(clock: int) -> int:
 
 
 @petri_net(name="clockwork", description="A clock that always ticks, and crates of tallies")
-def clockwork(stepping: str = "inner_first", clock: bool = True) -> ExecutableGraph:
-    nodes = [ListPlaceNode("Shelf", Crate, [Crate(label="a", tally=build_tally((1, 2))),
+def clockwork(stepping: str = "inner_first", clock: bool = True) -> Net:
+    nodes = [Place("Shelf", Crate, [Crate(label="a", tally=build_tally((1, 2))),
                                             Crate(label="b", tally=build_tally((3, 4)))],
                            nested=True, stepping=stepping)]
     if clock:
         nodes += [
-            ListPlaceNode("Clock", int, [0]),
-            ArgumentEdgeToTransition("Clock", "Tick", "clock"),
-            FunctionTransitionNode("Tick", keep_time),
-            ReturnedEdgeFromTransition("Tick", "Clock"),
+            Place("Clock", int, [0]),
+            Transition(
+                "Tick", keep_time,
+                inputs=[Arcs.take("clock", "Clock")],
+                outputs=[Arcs.output("clock", "Clock")],
+            ),
         ]
-    return ExecutableGraphOperations.construct_graph(nodes)
+    return NetOperations.build(nodes)
 
 
-async def stepped(harness, count):
-    """What ``count`` steps fired: the transition, after its crate's token id for an
-    inner one; ``None`` for a step that fired nothing."""
-    fired = []
+async def fired_in_turn(harness, count):
+    """What ``count`` unnamed ``fire`` requests, each waited for, fired: the
+    transition, after its crate's token id for an inner one; ``None`` for one that
+    fired nothing."""
+    story = []
     for _ in range(count):
-        answer = result(await harness.send("step"))
-        if not answer["fired"]:
-            fired.append(None)
-        else:
-            fired.append(answer["path"][0]["token"] + " " + answer["transition"] if "path" in answer else answer["transition"])
-    return fired
+        answer = result(await harness.send("fire", {"wait": True}))
+        if not answer["firings"]:
+            story.append(None)
+            continue
+        [firing] = answer["firings"]
+        assert firing["status"] == "landed", firing
+        story.append(firing["path"][0]["token"] + " " + firing["transition"] if "path" in firing else firing["transition"])
+    return story
 
 
 async def crates_of(harness):
@@ -399,15 +417,15 @@ class TestPoliciesThroughTheRunner:
     async def test_round_robin_and_the_cursor_on_reset_and_load(self):
         harness = Harness(turns)
         await harness.send("load", {"net": "turns"})
-        assert await stepped(harness, 4) == ["A", "B", "C", "A"]
+        assert await fired_in_turn(harness, 4) == ["A", "B", "C", "A"]
         await harness.send("reset")
-        assert await stepped(harness, 2) == ["A", "B"], "a reset net starts its round afresh"
+        assert await fired_in_turn(harness, 2) == ["A", "B"], "a reset net starts its round afresh"
         await harness.send("load", {"net": "turns"})
-        assert await stepped(harness, 1) == ["A"]
-        await harness.send("disable", {"transition": "B"})
-        assert await stepped(harness, 3) == ["C", "A", "C"], "a disabled transition is never a candidate"
+        assert await fired_in_turn(harness, 1) == ["A"]
+        await harness.send("switch_off", {"transition": "B"})
+        assert await fired_in_turn(harness, 3) == ["C", "A", "C"], "a switched-off transition is never a candidate"
         await harness.send("load", {"net": "turns", "params": {"tie_break": "first_declared"}})
-        assert await stepped(harness, 2) == ["A", "A"]
+        assert await fired_in_turn(harness, 2) == ["A", "A"]
 
 
 class TestSteppingThroughTheRunner:
@@ -426,7 +444,7 @@ class TestSteppingThroughTheRunner:
             ]}))
             assert all("stepping" not in place for place in tally["topology"]["places"])
 
-    async def test_step_follows_each_rule(self):
+    async def test_a_fire_follows_each_rule(self):
         harness = Harness(clockwork)
         expected = {
             "inner_first": lambda a, b: [f"{a} Up", f"{a} Up", f"{b} Up", f"{b} Up", "Tick", "Tick"],
@@ -438,17 +456,17 @@ class TestSteppingThroughTheRunner:
             await harness.send("load", {"net": "clockwork", "params": {"stepping": stepping}})
             a, b = await crates_of(harness)
             want = story(a, b)
-            assert await stepped(harness, len(want)) == want, stepping
+            assert await fired_in_turn(harness, len(want)) == want, stepping
         await harness.send("load", {"net": "clockwork", "params": {"stepping": "passive", "clock": False}})
-        assert await stepped(harness, 1) == [None], "a passive place's nets are never entered"
+        assert await fired_in_turn(harness, 1) == [None], "a passive place's nets are never entered"
 
     async def test_an_outer_first_firing_leaves_the_ring_s_cursor_so_the_round_starts_at_the_net(self):
         harness = Harness(clockwork)
         await harness.send("load", {"net": "clockwork", "params": {"stepping": "outer_first", "clock": False}})
         a, b = await crates_of(harness)
-        assert await stepped(harness, 1) == [f"{a} Up"]
-        harness.owner._loaded.outer.graph.place_named("Shelf").stepping = "take_turns"
-        assert await stepped(harness, 3) == [f"{a} Up", f"{b} Up", f"{b} Up"]
+        assert await fired_in_turn(harness, 1) == [f"{a} Up"]
+        harness.owner._loaded.outer.net.place_named("Shelf").stepping = "take_turns"
+        assert await fired_in_turn(harness, 3) == [f"{a} Up", f"{b} Up", f"{b} Up"]
 
     async def test_a_running_net_follows_each_rule(self):
         harness = Harness(clockwork)
@@ -463,4 +481,4 @@ class TestSteppingThroughTheRunner:
                 assert launched[0] == launched[1] and launched[2] == launched[3] != launched[0], "one, then the other"
         await harness.send("load", {"net": "clockwork", "params": {"stepping": "passive", "clock": False}})
         lines = await harness.send("start")
-        assert nested_events(lines) == [] and lines[-1]["params"]["reason"] == "no_fireable_transitions"
+        assert nested_events(lines) == [] and lines[-1]["params"]["reason"] == "no_enabled_transitions"

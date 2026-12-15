@@ -1,0 +1,193 @@
+"""The protocol runner and a firing's real-time limit. Its
+topology shows each transition's ``inline`` and ``real_time_limit``. A firing that
+runs out of time is told ``failed`` of kind ``timed_out``, and its function, still
+running on its thread, is abandoned: the net's state lists it under ``abandoned``,
+``fire``, ``step``, ``start`` and a ``press`` that fires are refused
+``function_still_running``, a ``reset`` does not lift that, and ``function_returned``
+is told when it returns, after which the net launches again; after a ``reset`` both
+name the generation the firing was of. A synchronous body runs on a thread unless its
+transition declares it inline, in the runner too."""
+
+import asyncio
+import datetime
+import threading
+
+import pytest
+import pytest_asyncio
+
+from petritype import Arcs, ControlSpec, ManualTime, Net, NetOperations, PassOn, Place, Transition, petri_net
+from petritype.runner.owner import Owner, Returned
+from petritype.runner.registry import Registry
+
+pytestmark = pytest.mark.asyncio
+
+LIMIT = 0.03
+
+GATE = threading.Event()
+BEGUN = threading.Event()
+THREADS: list = []
+
+
+def drying(pot: str) -> PassOn[str]:
+    """Says it has begun, then waits for ``GATE``, far past its limit."""
+    BEGUN.set()
+    GATE.wait(5)
+    return PassOn(pot)
+
+
+def noting(pot: str) -> PassOn[str]:
+    THREADS.append(threading.current_thread())
+    return PassOn(pot)
+
+
+@petri_net(name="drying-room", controls={"dry": ControlSpec.fire("Dry", "Dry")})
+def drying_room() -> Net:
+    return NetOperations.build([
+        Place("Rack", str, ["Teapot"]), Place("Shelf", str), Place("Desk", str, ["Note"]),
+        Transition("Dry", drying, inputs=[Arcs.take("pot", "Rack")],
+                   outputs=[Arcs.output("pot", "Shelf", passes_on="pot")], real_time_limit=LIMIT),
+        Transition("Note", noting, inputs=[Arcs.take("pot", "Desk")],
+                   outputs=[Arcs.output("pot", "Shelf", passes_on="pot")], inline=True),
+    ], real_time_limit=7, exposed=True)
+
+
+class Runner:
+    """Feeds the owner, lands every launch at once, and keeps what it hands over to
+    await as functions are abandoned. Its nets count real time moved by hand
+    (``source``): a body that has not begun when its firing runs out of time never
+    runs, so a test moves it past a limit only once the body has begun."""
+
+    def __init__(self):
+        self.source = ManualTime(datetime.datetime(2026, 12, 12, 9, tzinfo=datetime.timezone.utc))
+        self.owner = Owner(Registry.from_factories([drying_room]), real_time=self.source)
+        self.next_id = 0
+        self.returning: list = []
+
+    async def _follow(self, out) -> list[dict]:
+        lines = list(out.lines)
+        self.returning.extend(out.returning)
+        queue = list(out.launches)
+        while queue:
+            out = await self.owner.completed(await queue.pop(0).coroutine)
+            lines.extend(out.lines)
+            self.returning.extend(out.returning)
+            queue.extend(out.launches)
+        return lines
+
+    async def send(self, method: str, params: dict | None = None) -> list[dict]:
+        self.next_id += 1
+        request = {"id": str(self.next_id), "method": method, "params": params or {}}
+        return await self._follow(await self.owner.handle(request))
+
+    async def returned(self) -> list[dict]:
+        returned = await asyncio.wait_for(self.returning.pop(0), 2.0)
+        assert isinstance(returned, Returned)
+        return await self._follow(await self.owner.function_returned(returned))
+
+
+def methods(lines: list[dict]) -> list[str]:
+    return [line.get("method") or ("result" if "result" in line else "error") for line in lines]
+
+
+@pytest_asyncio.fixture
+async def runner():
+    GATE.clear()
+    BEGUN.clear()
+    THREADS.clear()
+    runner = Runner()
+    await runner.send("load", {"net": "drying-room", "threads": 4})
+    yield runner
+    GATE.set()
+    for waiting in runner.returning:
+        await asyncio.wait_for(waiting, 2.0)
+
+
+async def timed_out(runner: Runner) -> list[dict]:
+    pressing = asyncio.ensure_future(runner.send("press", {"control": "dry"}))
+    assert await asyncio.to_thread(BEGUN.wait, 5), "the body began"
+    runner.source.move_on(datetime.timedelta(seconds=1))
+    lines = await pressing
+    [failed] = [line for line in lines if line.get("method") == "failed"]
+    assert failed["params"]["kind"] == "timed_out" and failed["params"]["firing"] == 1
+    assert "real_time_limit of 0.03 s" in failed["params"]["error"]
+    assert len(runner.returning) == 1
+    return lines
+
+
+def told(lines: list[dict]) -> list[dict]:
+    return [line["params"]["transitions"] for line in lines if line.get("method") == "enabled"]
+
+
+async def test_the_topology_shows_how_each_body_runs_and_its_limit(runner):
+    [line] = await runner.send("get_state")
+    transitions = line["result"]["topology"]["transitions"]
+    assert [(t["name"], t["inline"], t["real_time_limit"]) for t in transitions] == [
+        ("Dry", False, LIMIT), ("Note", True, 7.0),
+    ]
+    assert line["result"]["abandoned"] == []
+
+
+async def test_an_inline_body_runs_on_the_runners_own_thread_and_another_on_a_thread_of_its_own(runner):
+    await runner.send("switch_off", {"transition": "Dry"})
+    lines = await runner.send("step")
+    assert [firing["transition"] for firing in lines[-1]["result"]["firings"]] == ["Note"]
+    assert THREADS == [threading.current_thread()]
+
+
+async def test_a_timed_out_firing_is_told_and_its_function_holds_the_net_until_it_returns(runner):
+    lines = await timed_out(runner)
+    # The press is answered at launch; the time-out is told when the limit passes.
+    assert methods(lines) == ["launched", "enabled", "result", "failed", "enabled"]
+    waiting = {"Dry": {"enabling_degree": 0, "waiting_for_free_token": True, "firable": True,
+                       "waiting_for_thread": False}}
+    in_flight = {"Dry": {"enabling_degree": 0, "waiting_for_free_token": False, "firable": False,
+                         "waiting_for_thread": False}}
+    assert told(lines) == [in_flight, waiting], (
+        "the token it put back is in use while its function runs"
+    )
+    assert lines[3]["params"]["kind"] == "timed_out" and lines[3]["params"]["abandoned"] is True
+    [state] = await runner.send("get_state")
+    [entry] = state["result"]["abandoned"]
+    assert entry == {"firing": 1, "transition": "Dry", "kind": "timed_out", "launched_at": entry["launched_at"]}
+    assert state["result"]["marking"]["places"]["Rack"]["count"] == 1, "its token is back"
+    held = state["result"]["marking"]["places"]["Rack"]["tokens"][0]["held_by"]
+    assert held == [{"firing": 1, "transition": "Dry"}], "and kept by the function"
+    dry = state["result"]["transitions"]["Dry"]
+    assert (dry["enabled"], dry["enabling_degree"], dry["waiting_for_free_token"], dry["firable"]) == (
+        True, 0, True, True,
+    ), "firable as usual while the net refuses every launch"
+    for method, params in (("fire", {}), ("fire", {"transition": "Note"}), ("step", {}), ("start", {}),
+                           ("press", {"control": "dry"})):
+        [refused] = await runner.send(method, params)
+        assert refused["error"]["code"] == "function_still_running", method
+        assert "firing 1 of transition 'Dry'" in refused["error"]["message"]
+    [running] = await runner.send("get_state")
+    assert running["result"]["running"] is False
+    assert methods(await runner.send("inject", {"place": "Desk", "token": "Memo"})) == ["added", "result"]
+    GATE.set()
+    lines = await runner.returned()
+    assert [line["method"] for line in lines] == ["function_returned", "enabled"]
+    assert lines[0]["params"]["firing"] == 1 and lines[0]["params"]["transition"] == "Dry"
+    assert told(lines) == [{"Dry": {"enabling_degree": 1, "waiting_for_free_token": False, "firable": True,
+                                    "waiting_for_thread": False}}], "its token is free"
+    [state] = await runner.send("get_state")
+    assert state["result"]["abandoned"] == []
+    lines = await runner.send("fire", {"transition": "Note", "wait": True})
+    assert lines[-1]["result"]["firings"][0]["status"] == "landed"
+
+
+async def test_a_reset_does_not_lift_the_refusal(runner):
+    await timed_out(runner)
+    assert methods(await runner.send("reset")) == ["reloaded", "result"]
+    [state] = await runner.send("get_state")
+    [entry] = state["result"]["abandoned"]
+    assert entry == {"firing": 1, "transition": "Dry", "kind": "timed_out", "launched_at": entry["launched_at"],
+                     "generation": 1}
+    [refused] = await runner.send("fire")
+    assert refused["error"]["code"] == "function_still_running"
+    GATE.set()
+    lines = await runner.returned()
+    assert [line["method"] for line in lines] == ["function_returned"]
+    assert lines[0]["params"]["generation"] == 1, "the firing was of the generation the reset replaced"
+    lines = await runner.send("fire", {"transition": "Note", "wait": True})
+    assert lines[-1]["result"]["firings"][0]["firing"] == 2

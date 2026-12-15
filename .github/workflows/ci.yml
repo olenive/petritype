@@ -89,8 +89,6 @@ jobs:
       - name: Sync
         run: uv sync --python ${{ matrix.python }} --extra dev --extra examples
 
-      # Run from the repo root: tests/helpers/io resolves fixture paths
-      # relative to the process cwd, not to __file__.
       # Extras are named explicitly rather than relying on `uv run` syncing
       # inexactly (it installs what is missing but does not remove extras, so
       # the Sync step's work survives by default-behaviour rather than by
@@ -139,7 +137,7 @@ jobs:
               "petritype",
               "petritype.runtime",
               "petritype.decorator",
-              "petritype.core.executable_graph_components",
+              "petritype.core.net_components",
               "petritype.core.data_structures",
               "petritype.core.type_comparisons",
               "petritype.core.ast_extraction",
@@ -147,7 +145,6 @@ jobs:
               "petritype.core.relationship_graph_components",
               "petritype.core.descriptions",
               "petritype.helpers.structures",
-              "petritype.helpers.io.io_helper",
           ]:
               importlib.import_module(mod)
           from petritype import petri_net  # public API re-export

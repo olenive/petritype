@@ -11,46 +11,100 @@ It is checked, not run: pytest does not collect it, and the wheel does not hold
 it. It is valid code all the same, and ``python tests/typecheck/user_code.py``
 runs it.
 
-``ExecutableGraph.place_named`` returns ``None`` for a name the net does not
+``Net.place_named`` returns ``None`` for a name the net does not
 have, so this code narrows the place before it reads its tokens.
 """
 
 import asyncio
-from typing import Any
+from collections.abc import Mapping, Sequence
+from datetime import datetime, timedelta
+from typing import Literal, Optional, Any, Union, assert_type
 
 from pydantic import BaseModel
 
 from petritype import (
-    ArgumentEdgeToTransition,
-    ClosedNetError,
-    DrainEdge,
-    ExecutableGraph,
-    ExecutableGraphCheck,
-    ExecutableGraphOperations,
+    AbandonedFunction,
+    DeadlinePassedError,
+    AbandonedFunctions,
+    ArcToken,
+    Arcs,
+    BodyThreads,
+    CarrierBusyError,
+    Clock,
+    ClockNotSimulatedError,
+    Counts,
+    DueFirstError,
+    Enabling,
+    EnablingDegrees,
+    EncapsulatedNetError,
+    ExternalState,
+    FiringCounts,
+    FiringInfo,
+    Firing,
+    FiringInFlight,
+    FiringOutcome,
+    FiringReserved,
+    Guard,
+    Guards,
+    Holder,
+    InFlightSummary,
+    InputArc,
+    Key,
+    KeptAnswerError,
+    ManualTime,
+    LaunchedToken,
+    LongestFiring,
+    Mutated,
+    OutputArc,
+    Net,
+    NetCheck,
+    NetHeldError,
+    NetOperations,
+    NotDueError,
+    NotEnabledError,
+    NotReservedError,
+    Observation,
+    Observer,
     ExecutionMode,
-    FunctionTransitionNode,
-    ListPlaceNode,
-    MutateEdge,
-    MutateWhereEdge,
+    Firable,
+    OutrankedError,
+    Outranker,
+    PassOn,
+    Priorities,
+    Selectors,
+    Standing,
+    Timing,
+    Timings,
+    Transition,
+    Place,
     PetritypeError,
-    ReadAllEdge,
-    ReadEdge,
-    ReadWhereEdge,
-    ReturnedEdgeFromTransition,
+    RealTime,
+    Reach,
+    ReadOnlyConstants,
+    ReadOnlyParams,
+    ReadOnlyTokens,
+    Results,
     RunContext,
     RunSummary,
     Runner,
-    SnapshotEdge,
-    SubnetPlaceNode,
-    SurveyEdge,
-    TakeWhereEdge,
+    Shared,
+    SubnetPlace,
+    ThreadCapacity,
+    TokensBeingReadError,
     TooManyFiringsError,
     TransitionFailedError,
+    UndeclaredReachError,
+    UnknownTransitionError,
+    WaitingForThreadError,
     petri_net,
 )
-from petritype.core.keys import Clause, Filter, Match, Query
+from petritype.core.events import Event, Landed, Launched, PathStep, Reserved
+from petritype.core.filters import Filter, Filters, Parameter
+from petritype.core.keys import Match, Query
 from petritype.core.nested import NestedNets, Port
-from petritype.runtime import Disable, Enable, Extend, Fire, SetNetParam, SetParam, SetTokens
+from petritype.runtime import (
+    Cancel, ControlSpec, Extend, Fire, Launch, Remove, Replace, SetParam, SetTokens, SwitchOff, SwitchOn,
+)
 
 
 # --- The quickstart, by position and by keyword ----------------------------------------------
@@ -60,49 +114,105 @@ def double(x: int) -> int:
     return x * 2
 
 
-def quickstart() -> ExecutableGraph:
-    return ExecutableGraphOperations.construct_graph([
-        ListPlaceNode("Input", int, [1, 2, 3]),
-        ArgumentEdgeToTransition("Input", "Double", "x"),
-        FunctionTransitionNode("Double", double),
-        ReturnedEdgeFromTransition("Double", "Output"),
-        ListPlaceNode("Output", int),
+def quickstart() -> Net:
+    return NetOperations.build([
+        Place("Input", int, [1, 2, 3]),
+        Transition("Double", double, inputs=[Arcs.take("x", "Input")], outputs=[Arcs.output("doubled", "Output")]),
+        Place("Output", int),
     ])
 
 
-def quickstart_by_keyword() -> ExecutableGraph:
-    return ExecutableGraphOperations.construct_graph([
-        ListPlaceNode(name="Input", type=int, tokens=[1, 2, 3]),
-        ArgumentEdgeToTransition(place_node_name="Input", transition_node_name="Double", argument="x"),
-        FunctionTransitionNode(name="Double", function=double),
-        ReturnedEdgeFromTransition(transition_node_name="Double", place_node_name="Output", return_index=None),
-        ListPlaceNode(name="Output", type=int),
+def quickstart_by_keyword() -> Net:
+    return NetOperations.build([
+        Place(name="Input", type=int, tokens=[1, 2, 3]),
+        Transition(
+            name="Double", function=double,
+            inputs=[Arcs.take(name="x", place="Input")],
+            outputs=[Arcs.output(name="doubled", place="Output")],
+        ),
+        Place(name="Output", type=int),
     ], expect_acyclic=True)
 
 
-def tokens_of(graph: ExecutableGraph, name: str) -> list[Any]:
+def tokens_of(net: Net, name: str) -> Sequence[Any]:
     """The tokens of a place, narrowed: ``place_named`` may return ``None``, and a
-    subnet place holds no tokens of its own."""
-    place = graph.place_named(name)
-    if not isinstance(place, ListPlaceNode):
+    subnet place holds no tokens of its own. Read-only: a ``ReadOnlyTokens``."""
+    place = net.place_named(name)
+    if not isinstance(place, Place):
         raise KeyError(name)
     return place.tokens
 
 
+async def fire_until_rest(net: Net) -> int:
+    """The quickstart's loop: fire the net's choice and wait for it, until nothing fires."""
+    fired = 0
+    while await NetOperations.fire(net, wait=True):
+        fired += 1
+    return fired
+
+
 async def run_the_quickstart() -> None:
-    graph, fired = await ExecutableGraphOperations.execute_graph(quickstart(), stop_after_n_firings=3)
+    NetCheck.assert_acyclic(quickstart())
+    net = quickstart()
+    fired = await fire_until_rest(net)
     assert fired == 3
-    output = graph.place_named("Output")
+    output = net.place_named("Output")
     assert output is not None
     assert output.tokens == [2, 4, 6]
-    assert tokens_of(graph, "Output") == [2, 4, 6]
-    assert graph.place("Output").tokens == [2, 4, 6]  # the lookup that raises for a name the net lacks
+    assert tokens_of(net, "Output") == [2, 4, 6]
+    assert net.place("Output").tokens == [2, 4, 6]  # the lookup that raises for a name the net lacks
 
-    graph, _ = await ExecutableGraphOperations.execute_graph(quickstart_by_keyword(), stop_after_n_firings=None)
-    assert tokens_of(graph, "Output") == [2, 4, 6]
+    net = await Runner.run_to_completion(RunContext(quickstart_by_keyword()))
+    assert tokens_of(net, "Output") == [2, 4, 6]
+
+    # Launch, then land: the calls return at launch, and wait or catch_up lands.
+    net = quickstart()
+    firing: Optional[Firing] = await NetOperations.fire(net, "Double", threads=2)
+    assert firing is not None
+    await NetOperations.until_returned(net)  # woken by the body's return, landing nothing
+    step: list[Firing] = await NetOperations.step(net, threads=2)
+    outcomes: list[Optional[FiringOutcome]] = await NetOperations.wait(net, [firing, *step])
+    outcome = outcomes[0]
+    assert outcome is not None  # only a firing reserved, which no wait waits on, has none
+    landed: bool = outcome.landed
+    produced: tuple[ArcToken, ...] = outcome.produced
+    caught_up: list[Firing] = await NetOperations.catch_up(net)
+    # What a reader that joins now draws: the firings in flight, what they hold, what outranks.
+    for flying in NetOperations.firings_in_flight(net):
+        assert_type(flying, FiringInFlight)
+        tokens: tuple[LaunchedToken, ...] = flying.tokens
+        values: tuple[object, ...] = flying.values
+        print(flying.firing, flying.transition, flying.launched_at.isoformat(), [(t.arc, t.id, t.does) for t in tokens], values)
+    holders: tuple[Holder, ...] = NetOperations.token_held_by(net, "Input", 1)
+    held: tuple[Holder, ...] = NetOperations.net_held_by(net)
+    outranker: Optional[Outranker] = NetOperations.outranked_by(net, "Double")
+    failing: bool = NetOperations.priority_failed(net, "Double")
+    print([(each.firing, each.transition, each.net.net_id) for each in (*holders, *held)], outranker, failing)
+    if outranker is not None:
+        print(outranker.transition, outranker.priority, outranker.firing)
+    summary: InFlightSummary = NetOperations.in_flight_summary(net)
+    longest: Optional[LongestFiring] = summary.longest
+    print(summary.in_flight, summary.abandoned, longest and (longest.firing, longest.launched_at, longest.path))
+    abandoned: tuple[AbandonedFunction, ...] = AbandonedFunctions.of(net)
+    print([(record.firing, record.kind, record.launched_at) for record in abandoned])
+    cancelled: list[Firing] = await NetOperations.cancel_in_flight(net)
+    print(firing.id, firing.transition, firing.path, firing.outcome, landed, produced, caught_up, cancelled)
+    every: list[Firing] = await NetOperations.step(net, wait=True)
+    for each in every:
+        outcome = each.outcome
+        if outcome is not None and not outcome.landed:
+            print(outcome.kind, outcome.error)
+    refusals: tuple[type[PetritypeError], ...] = (
+        UnknownTransitionError, NetHeldError, NotEnabledError, TokensBeingReadError, CarrierBusyError,
+        WaitingForThreadError,
+    )
+    try:
+        await NetOperations.fire(net, "Double")
+    except refusals as refused:
+        print("refused:", refused)
 
 
-# --- Every input edge, keys and filters -------------------------------------------------------
+# --- Every input arc, keys and filters --------------------------------------------------------
 
 
 class Courier(BaseModel):
@@ -128,12 +238,15 @@ def courier_of(order: Order) -> str:
     return order.courier
 
 
-def load(order: Order, courier: Courier, rate: float, tally: Tally, promotions: list[str]) -> str:
-    """Takes an order and, live, the courier it names; reads a copy of the rate and of
-    every promotion, and counts the load in place."""
-    courier.parcels += 1
-    tally.loaded += 1
-    return f"{order.item} on {courier.name} at {rate} with {len(promotions)} promotions"
+def load(order: Order, courier: Courier, rate: float, tally: Tally, promotions: list[str]) -> Results:
+    """Takes an order, the courier it names and the tally; reads the rate and surveys
+    every promotion; and puts back the courier with one more parcel and the tally
+    counted on, each a new token."""
+    return Results(
+        receipts=f"{order.item} on {courier.name} at {rate} with {len(promotions)} promotions",
+        courier=courier.model_copy(update={"parcels": courier.parcels + 1}),
+        tally=Tally(loaded=tally.loaded + 1),
+    )
 
 
 def dispatch(courier: Courier, waste: list[str]) -> Courier:
@@ -153,97 +266,201 @@ def roll_call(ticket: str, couriers: list[Courier]) -> str:
     return f"{ticket}: {len(couriers)} couriers"
 
 
-def has_orders(graph: ExecutableGraph) -> bool:
-    """A guard: it narrows the place, as ``tokens_of`` does."""
-    orders = graph.place_named("Orders")
-    return isinstance(orders, ListPlaceNode) and len(orders.tokens) > 0
+def has_room(courier: Courier, most_parcels: int) -> bool:
+    """A guard: its arguments name the input arc and the net parameter it asks for."""
+    return courier.parcels < most_parcels
 
 
-def order_pressure(graph: ExecutableGraph) -> float:
-    return float(len(tokens_of(graph, "Orders")))
+def order_pressure(order: Order, most_parcels: int) -> float:
+    """A priority function: handed the order its arc takes and a parameter."""
+    return float(len(order.item) - most_parcels)
 
 
-def named_by(place: str, key: str) -> Filter:
-    """The courier whose ``name`` is the key ``key`` of this firing's token from ``place``."""
-    return Filter((Clause("name", input=place, input_key=key),))
+def first_offered(offered: list[str], most_parcels: int) -> str:
+    """A selector: handed the names of the transitions offered and a parameter."""
+    return offered[0] if most_parcels else offered[-1]
 
 
-@petri_net(name="depot", mode="batch", description="Orders loaded onto couriers, every input edge used once")
-def depot() -> ExecutableGraph:
-    return ExecutableGraphOperations.construct_graph([
-        ListPlaceNode("Orders", Order, [Order(item="Lamp", courier="Ada"), Order(item="Book", courier="Ben")],
+def named_by(arc: str, key: str) -> Guard:
+    """The courier whose ``name`` is the key ``key`` of the token of the input arc ``arc``."""
+    return Guards.same_key((arc, key), ("courier", "name"))
+
+
+@petri_net(name="depot", mode="batch", description="Orders loaded onto couriers, every input arc used once")
+def depot() -> Net:
+    return NetOperations.build([
+        Place("Orders", Order, [Order(item="Lamp", courier="Ada"), Order(item="Book", courier="Ben")],
                       keys={"courier": courier_of}),
-        ListPlaceNode("Couriers", Courier, [Courier(name="Ada"), Courier(name="Ben")], keys=("name",)),
-        ListPlaceNode("Rate", float, [1.5]),
-        ListPlaceNode("Tally", Tally, [Tally()]),
-        ListPlaceNode("Promotions", str, ["Spring"]),
-        ListPlaceNode("Waste", str, ["Box"]),
-        ListPlaceNode("Inspections", Inspection, [Inspection(by="Audit", courier="Ben")], keys=["courier"]),
-        ListPlaceNode("Tickets", str, ["Front", "Roll"]),
-        ListPlaceNode("Receipts", str),
-        ListPlaceNode("Reports", str),
-        ListPlaceNode("On Road", Courier),
-        FunctionTransitionNode("Load", load, guard=has_orders, priority=order_pressure),
-        ArgumentEdgeToTransition("Orders", "Load", "order"),
-        MutateWhereEdge("Couriers", "Load", "courier", where=named_by("Orders", "courier")),
-        SnapshotEdge("Rate", "Load", "rate"),
-        MutateEdge("Tally", "Load", "tally"),
-        SurveyEdge("Promotions", "Load", "promotions"),
-        ReturnedEdgeFromTransition("Load", "Receipts"),
-        FunctionTransitionNode("Dispatch", dispatch, execution="thread", group="Road"),
-        TakeWhereEdge("Couriers", "Dispatch", "courier", where=Filter.where(name="Ada")),
-        DrainEdge("Waste", "Dispatch", "waste"),
-        ReturnedEdgeFromTransition("Dispatch", "On Road"),
-        FunctionTransitionNode("Inspect", inspect_courier),
-        ArgumentEdgeToTransition("Inspections", "Inspect", "inspection"),
-        ReadWhereEdge("Couriers", "Inspect", "courier", where=named_by("Inspections", "courier")),
-        ReturnedEdgeFromTransition("Inspect", "Reports"),
-        FunctionTransitionNode("Front", front_courier),
-        ArgumentEdgeToTransition("Tickets", "Front", "ticket"),
-        ReadEdge("Couriers", "Front", "courier"),
-        ReturnedEdgeFromTransition("Front", "Reports"),
-        FunctionTransitionNode("Roll Call", roll_call),
-        ArgumentEdgeToTransition("Tickets", "Roll Call", "ticket"),
-        ReadAllEdge("Couriers", "Roll Call", "couriers"),
-        ReturnedEdgeFromTransition("Roll Call", "Reports"),
-    ], tie_break="round_robin", record_events=True)
+        Place("Couriers", Courier, [Courier(name="Ada"), Courier(name="Ben")], keys=("name",)),
+        Place("Rate", float, [1.5]),
+        Place("Tally", Tally, [Tally()]),
+        Place("Promotions", str, ["Spring"]),
+        Place("Waste", str, ["Box"]),
+        Place("Inspections", Inspection, [Inspection(by="Audit", courier="Ben")], keys=["courier"]),
+        Place("Tickets", str, ["Front", "Roll"]),
+        Place("Receipts", str),
+        Place("Reports", str),
+        Place("On Road", Courier),
+        Transition(
+            "Load", load, guard=Guards.all_of(named_by("order", "courier"), Guards.function(has_room)),
+            priority=Priorities.function(order_pressure),
+            inputs=[
+                Arcs.take("order", "Orders"),
+                Arcs.take("courier", "Couriers"),
+                Arcs.read("rate", "Rate"),
+                Arcs.take("tally", "Tally"),
+                Arcs.read("promotions", "Promotions", list_of="all"),
+            ],
+            outputs=[
+                Arcs.output("receipts", "Receipts"), Arcs.output("courier", "Couriers"), Arcs.output("tally", "Tally"),
+            ],
+        ),
+        Transition(
+            "Dispatch", dispatch, group="Road", real_time_limit=30.0, auto_concurrency=2, per_thread=10,
+            inputs=[
+                Arcs.take("courier", "Couriers", filter=Filters.equal("name", "Ada")),
+                Arcs.take("waste", "Waste", list_of="all"),
+            ],
+            outputs=[Arcs.output("on_road", "On Road")],
+        ),
+        Transition(
+            "Inspect", inspect_courier, guard=named_by("inspection", "courier"),
+            inputs=[
+                Arcs.take("inspection", "Inspections"),
+                Arcs.read("courier", "Couriers"),
+            ],
+            outputs=[Arcs.output("reports", "Reports")],
+        ),
+        Transition(
+            "Front", front_courier,
+            inputs=[Arcs.take("ticket", "Tickets"), Arcs.read("courier", "Couriers")],
+            outputs=[Arcs.output("reports", "Reports")],
+        ),
+        Transition(
+            "Roll Call", roll_call,
+            inputs=[Arcs.take("ticket", "Tickets"), Arcs.read("couriers", "Couriers", list_of="all")],
+            outputs=[Arcs.output("reports", "Reports")],
+        ),
+    ], params={"most_parcels": 3}, tie_break="round_robin", record_events=True,
+        transition_selector=Selectors.function(first_offered))
 
 
-def every_edge_by_keyword() -> list[object]:
-    """Each edge class built with its arguments named, ``where=`` and ``reaches=``
-    among them; ``reaches`` is given by keyword alone."""
+def every_arc_by_keyword() -> list[object]:
+    """Each arc constructor with all it takes, by keyword after its name and its
+    place; the arc classes built by keyword, as the constructors build them; a
+    transition built by keyword with its arcs; and a key declared outright."""
+    inputs: list[InputArc] = [
+        Arcs.take("unit", "Field", reaches=("Orders In",)),
+        Arcs.take("courier", "Couriers", list_of=1, at_least=0, filter=Filters.one_of("name", ["Ada", "Ben"]), reaches=()),
+        Arcs.take("waste", "Waste", list_of="all"),
+        Arcs.take("orders", "Orders", list_of="all", at_least=1),
+        Arcs.read("courier", Port("Level 1", "Lobby")),
+        Arcs.read("courier", "Couriers", filter=Filters.equal("name", Parameter("favourite"))),
+        Arcs.read("couriers", "Couriers", list_of="all", at_least=0),
+        Arcs.take("unit", "Field", reaches=["Orders In", "Shots Out"]),
+        Arcs.take("garage", "Garages", reaches=[
+            "Log", Arcs.reach("Bays", passes_on="bus"), Arcs.reach("Seats", at_least=0, at_most=4),
+            Arcs.reach("Hall", count=Arcs.as_many_as("bus")), Arcs.reach("Yard", at_least=1, at_most="any"),
+            Arcs.reach("Pit", removes_at_most="any"), Arcs.reach("Driver", count=1, removes=1),
+            Arcs.reach("Dock", at_most=2, removes_at_least=1, removes_at_most=3),
+        ]),
+        Arcs.take("pair", "Orders", list_of=2, filter=Filters.equal("courier", "Ada")),
+        Arcs.read("first_three", "Couriers", list_of=3),
+        Arcs.take("small", "Waste", list_of="all", at_least=2, filter=Filters.equal("kind", "small")),
+        Arcs.take("crate", "Crates", cancels_reserved=True),
+        Arcs.take("crates", "Crates", list_of="all", cancels_reserved=False),
+        Arcs.read("ready", "Couriers", list_of="all", at_least=1, filter=Filters.equal("name", "Ada")),
+        Arcs.inhibit("busy", "On Road"),
+        Arcs.inhibit("crowd", Port("Level 1", "Lobby"), count=2, filter=Filters.equal("name", "Ada")),
+        InputArc(name="tally", place="Tally", does="read", list_of=1, count=None, at_least=0, filter=None, reaches=(),
+                 cancels_reserved=False),
+        InputArc(name="closed", place="Closed", does="inhibit", list_of=None, count=1, at_least=0, filter=None,
+                 reaches=()),
+    ]
+    assert_type(Arcs.weight(inputs[1]), Union[int, Literal["all"]])
+    entry: Reach = Reach(place="Bays", count=None, at_least=0, at_most=2, passes_on=None)
+    assert_type(Arcs.allows(entry, None), tuple[int, Optional[int]])
+    assert_type(inputs[0].reaches, tuple[Reach, ...])
+    assert_type(inputs[0].cancels_reserved, bool)
+    outputs: list[OutputArc] = [
+        Arcs.output("receipt", "Receipts"),
+        Arcs.output("first", "Receipts"),
+        OutputArc(name="report", place=Port("Level 1", "Lobby")),
+    ]
     return [
-        ArgumentEdgeToTransition(place_node_name="Field", transition_node_name="Use", argument="unit",
-                                 reaches=("Orders In",)),
-        TakeWhereEdge(place_node_name="Couriers", transition_node_name="Dispatch", argument="courier",
-                      where=Filter.where(name=["Ada", "Ben"]), reaches=()),
-        MutateEdge(place_node_name="Field", transition_node_name="Hand Over", argument="unit",
-                   reaches=["Orders In", "Shots Out"]),
-        DrainEdge(place_node_name="Waste", transition_node_name="Dispatch", argument="waste"),
-        SnapshotEdge(place_node_name="Rate", transition_node_name="Load", argument="rate"),
-        SurveyEdge(place_node_name="Promotions", transition_node_name="Load", argument="promotions"),
-        MutateEdge(place_node_name="Tally", transition_node_name="Load", argument="tally"),
-        MutateWhereEdge(place_node_name="Couriers", transition_node_name="Load", argument="courier",
-                        where=Filter((Clause("name", values=("Ada",)),))),
-        ReadEdge(place_node_name="Couriers", transition_node_name="Front", argument="courier"),
-        ReadWhereEdge(place_node_name="Couriers", transition_node_name="Inspect", argument="courier",
-                      where=Filter((Clause("name", param="favourite"),))),
-        ReadAllEdge(place_node_name="Couriers", transition_node_name="Roll Call", argument="couriers"),
-        ReturnedEdgeFromTransition(transition_node_name="Load", place_node_name="Receipts"),
-        FunctionTransitionNode(name="Load", function=load, kwargs=None, guard=has_orders, priority=None,
-                               execution="inline", group=None),
+        *inputs,
+        *outputs,
+        Transition(name="Load", function=load, kwargs=None, guard=Guards.function(has_room), priority=2.5,
+                   group=None, inputs=inputs[:1], outputs=outputs[:1], inline=True),
+        Place("Prices", Order, keys={"table": Key(lambda order: len(order.item), kind=int),
+                                      "courier": Key(function=courier_of, kind=str)}),
+    ]
+
+
+def short_item(order: Order) -> bool:
+    """A designer's filter of one token, named by its own name."""
+    return len(order.item) < 5
+
+
+def first_two(orders: list[Order]) -> list[Order]:
+    """A filter over all the tokens, for an arc whose count is all."""
+    return orders[:2]
+
+
+def lettered(order: Order) -> Optional[str]:
+    """A key that may be absent, as its return annotation says."""
+    return order.item[0] if order.item else None
+
+
+def every_filter() -> list[Filter]:
+    """Each filter constructor, a net parameter named in place of a fixed value."""
+    return [
+        Filters.equal("courier", "Ada"),
+        Filters.not_equal("courier", Parameter("favourite")),
+        Filters.less_than("table", 3),
+        Filters.at_most("table", Parameter("tables")),
+        Filters.greater_than("price", 2.5),
+        Filters.at_least("price", 2),
+        Filters.one_of("courier", ["Ada", "Ben"]),
+        Filters.all_of(Filters.present("courier"), Filters.absent("note")),
+        Filters.function(short_item),
+        Filters.function(lambda order: True, name="every_order"),
+        Filters.over_all(first_two),
+    ]
+
+
+def same_courier(order: Order, inspection: Inspection) -> bool:
+    """A designer's guard across two input arcs."""
+    return order.courier == inspection.courier
+
+
+def every_guard() -> list[Guard]:
+    """Each guard constructor: a designer's, named by its own name or by the name
+    given; one that pairs two input arcs by a key of each; and all_of."""
+    return [
+        Guards.function(has_room),
+        Guards.function(lambda courier: courier.parcels == 0, name="idle"),
+        Guards.same_key(("order", "courier"), ("courier", "name")),
+        Guards.all_of(Guards.function(same_courier), Guards.same_key(("inspection", "courier"), ("courier", "name"))),
+    ]
+
+
+def keys_that_may_be_absent() -> list[Place]:
+    return [
+        Place("Orders", Order, keys={"letter": lettered, "courier": Key(courier_of, kind=str, optional=True)}),
+        Place("Couriers", Courier, keys=("name",)),
     ]
 
 
 async def query_the_depot() -> None:
-    graph, _ = await ExecutableGraphOperations.execute_graph(depot(), stop_after_n_firings=None)
-    ExecutableGraphCheck.assert_acyclic(graph)
-    matches: list[Match] = Query.matches(graph, Filter.where(courier="Ada"))
+    net = await Runner.run_to_completion(RunContext(depot()))
+    matches: list[Match] = Query.matches(net, Filters.equal("courier", "Ada"))
     for match in matches:
         print(match.place, match.token_id, match.keys, match.token)
-    print(Query.matches(graph, Filter.where(name="Ben").in_places("Couriers", "On Road")))
-    print(Query.distinct(graph, "name"))
-    print(tokens_of(graph, "Reports"), graph.drain_events()[:1], graph.fired_counts)
+    print(Query.matches(net, Filters.equal("name", "Ben"), places=["Couriers", "On Road"], prefix=None))
+    print(Query.matches(net, prefix="On"), len(Query.matches(net, Filters.present("name"), places=["Couriers"])))
+    print(Query.distinct(net, "name"))
+    print(tokens_of(net, "Reports"), net.drain_events()[:1], FiringCounts.by_transition(net))
 
 
 # --- Nets as tokens, ports and subnet places -------------------------------------------------
@@ -253,18 +470,23 @@ def fire_order(order: str) -> str:
     return f"Shot: {order}"
 
 
-def build_unit() -> ExecutableGraph:
-    return ExecutableGraphOperations.construct_graph([
-        ListPlaceNode("Orders In", str, port=True),
-        ListPlaceNode("Shots Out", str, port=True),
-        FunctionTransitionNode("Fire", fire_order),
-        ArgumentEdgeToTransition("Orders In", "Fire", "order"),
-        ReturnedEdgeFromTransition("Fire", "Shots Out"),
+def build_unit() -> Net:
+    return NetOperations.build([
+        Place("Orders In", str, port=True),
+        Place("Shots Out", str, port=True),
+        Transition(
+            "Fire", fire_order,
+            inputs=[Arcs.take("order", "Orders In")],
+            outputs=[Arcs.output("shots_out", "Shots Out")],
+        ),
     ])
 
 
-def hand_over(order: str, unit: ExecutableGraph) -> None:
+def hand_over(order: str, unit: Net) -> PassOn[Net]:
+    """Writes the order into the unit's net, at the port its arc reaches, and passes
+    the unit on back to its place."""
     NestedNets.put(unit, "Orders In", [order])
+    return PassOn(unit)
 
 
 def enter(hero: str) -> str:
@@ -275,52 +497,70 @@ def leave(hero: str) -> str:
     return f"{hero} has left"
 
 
-def build_level() -> ExecutableGraph:
-    return ExecutableGraphOperations.construct_graph([
-        ListPlaceNode("Lobby", str, port=True),
-        ListPlaceNode("Exit Hall", str, port=True),
-        FunctionTransitionNode("Walk", enter),
-        ArgumentEdgeToTransition("Lobby", "Walk", "hero"),
-        ReturnedEdgeFromTransition("Walk", "Exit Hall"),
+def build_level() -> Net:
+    return NetOperations.build([
+        Place("Lobby", str, port=True),
+        Place("Exit Hall", str, port=True),
+        Transition("Walk", enter, inputs=[Arcs.take("hero", "Lobby")], outputs=[Arcs.output("exit_hall", "Exit Hall")]),
     ])
 
 
-def world() -> ExecutableGraph:
-    return ExecutableGraphOperations.construct_graph([
-        ListPlaceNode("Orders", str, ["Advance"]),
-        ListPlaceNode("Field", ExecutableGraph, [build_unit()], nested=True, stepping="take_turns"),
-        FunctionTransitionNode("Hand Over", hand_over),
-        ArgumentEdgeToTransition("Orders", "Hand Over", "order"),
-        MutateEdge("Field", "Hand Over", "unit", reaches=("Orders In",)),
-        ListPlaceNode("Heroes", str, ["Ada"]),
-        ListPlaceNode("Home", str),
-        SubnetPlaceNode("Level 1", build_level()),
-        SubnetPlaceNode(name="Level 2", graph=build_level(), stepping="passive", group="Dungeon"),
-        FunctionTransitionNode("Enter", enter),
-        ArgumentEdgeToTransition("Heroes", "Enter", "hero"),
-        ReturnedEdgeFromTransition("Enter", Port("Level 1", "Lobby")),
-        FunctionTransitionNode("Leave", leave),
-        ArgumentEdgeToTransition(Port("Level 1", "Exit Hall"), "Leave", "hero"),
-        ReturnedEdgeFromTransition("Leave", "Home"),
-    ])
+def world() -> Net:
+    """Declared exposed, so that the program may put a hero at a level's port from
+    outside the world; each level stays encapsulated."""
+    return NetOperations.build([
+        Place("Orders", str, ["Advance"]),
+        Place("Field", Net, [build_unit()], nested=True, stepping="take_turns"),
+        Transition(
+            "Hand Over", hand_over,
+            inputs=[Arcs.take("order", "Orders"), Arcs.take("unit", "Field", reaches=("Orders In",))],
+            outputs=[Arcs.output("unit", "Field", passes_on="unit")],
+        ),
+        Place("Heroes", str, ["Ada"]),
+        Place("Home", str),
+        SubnetPlace("Level 1", build_level()),
+        SubnetPlace(name="Level 2", subnet=build_level(), stepping="passive", group="Dungeon"),
+        Transition(
+            "Enter", enter,
+            inputs=[Arcs.take("hero", "Heroes")],
+            outputs=[Arcs.output("lobby", Port("Level 1", "Lobby"))],
+        ),
+        Transition(
+            "Leave", leave,
+            inputs=[Arcs.take("hero", Port("Level 1", "Exit Hall"))],
+            outputs=[Arcs.output("home", "Home")],
+        ),
+    ], exposed=True)
 
 
 async def run_the_world() -> None:
-    graph, _ = await ExecutableGraphOperations.execute_graph(world(), stop_after_n_firings=None)
-    assert tokens_of(graph, "Home") == ["Ada has left"]
-    level = graph.subnet("Level 1")
-    assert level is not None and level.is_closed
+    net = await Runner.run_to_completion(RunContext(world()))
+    assert tokens_of(net, "Home") == ["Ada has left"]
+    level = net.subnet("Level 1")
+    assert level is not None and level.is_encapsulated
     NestedNets.put(level, "Lobby", ["Ben"])
+    assert tokens_of(level, "Lobby") == ["Ben"]
 
-    post = ExecutableGraphOperations.construct_graph([
-        ListPlaceNode("Inbox", str, port=True),
-        ListPlaceNode("Ledger", str),
+    post = NetOperations.build([
+        Place("Inbox", str, port=True),
+        Place("Ledger", str),
     ])
     NestedNets.put(post, "Inbox", ["Dear Ada"])
     try:
         NestedNets.put(post, "Ledger", ["IOU"])
-    except ClosedNetError as error:
+    except EncapsulatedNetError as error:
         print(error.net, error.place, error.act)
+
+
+def why_a_body_was_refused(failed: TransitionFailedError) -> str:
+    """Names the transition, the arc, the net and the place of a body's write its
+    arc's reach does not name."""
+    cause = failed.__cause__
+    if isinstance(cause, UndeclaredReachError):
+        transition: str = cause.transition
+        arc: str = cause.arc
+        return f"{transition} {arc} {cause.net} {cause.place} {cause.act}"
+    return str(failed)
 
 
 # --- The runtime: Runner, RunContext and the inbox ------------------------------------------
@@ -330,45 +570,428 @@ def scale(x: int, factor: int = 2) -> int:
     return x * factor
 
 
-def scaler() -> ExecutableGraph:
-    return ExecutableGraphOperations.construct_graph([
-        ListPlaceNode("Input", int, [1, 2, 3]),
-        ArgumentEdgeToTransition("Input", "Scale", "x"),
-        FunctionTransitionNode("Scale", scale, kwargs={"factor": 2}),
-        ReturnedEdgeFromTransition("Scale", "Output"),
-        ListPlaceNode("Output", int),
+def scaler() -> Net:
+    """Its input and output are ports, which the program writes through the inbox."""
+    return NetOperations.build([
+        Place("Input", int, [1, 2, 3], port=True),
+        Transition(
+            "Scale", scale, kwargs={"factor": 2},
+            inputs=[Arcs.take("x", "Input")],
+            outputs=[Arcs.output("output", "Output")],
+        ),
+        Place("Output", int, port=True),
     ], params={"speed": 1})
 
 
-def redraw(graph: ExecutableGraph) -> None:
-    print(sorted(graph.in_flight), graph.last_fired, graph.step_count)
+def rescaled() -> Transition:
+    """A transition's constants are read-only: a change is a new transition, built
+    with its checks from the old one's, or by ``model_copy``."""
+    scale_transition = scaler().transition_named("Scale")
+    assert scale_transition is not None
+    constants: Optional[ReadOnlyConstants] = scale_transition.kwargs
+    factor: Any = constants["factor"] if constants is not None else 1
+    again = Transition("Scale Again", scale, kwargs=constants, inputs=[Arcs.take("x", "Input")])
+    print(again.kwargs == constants, dict(constants or {}))
+    return scale_transition.model_copy(update={"kwargs": {"factor": factor + 1}})
+
+
+def knobs_and_tokens(net: Net) -> None:
+    """A program reads a place's tokens, the parameters and the switches read-only,
+    and changes them through the library. A type checker flags an edit of the tokens
+    or of the parameters before it runs: each line below must be flagged, or the
+    comment that silences it is reported unnecessary (``pyproject.toml``)."""
+    place = net.place("Output")
+    assert_type(place.tokens, Sequence[Any])
+    assert_type(net.params, Mapping[str, Any])
+    assert_type(net.switched_off, frozenset[str])
+    first: Any = place.tokens[0] if place.tokens else None
+    print(first, list(place.tokens), dict(net.params), sorted(net.switched_off))
+    try:
+        place.tokens.append(1)  # pyright: ignore[reportAttributeAccessIssue]
+    except TypeError:
+        pass
+    try:
+        net.params["factor"] = 3  # pyright: ignore[reportIndexIssue]
+    except TypeError:
+        pass
+    assert isinstance(place.tokens, ReadOnlyTokens) and isinstance(net.params, ReadOnlyParams)
+    NetOperations.switch_off(net, "Scale")
+    NetOperations.switch_on(net, "Scale")
+
+
+def after_nine(x: int, hour: int) -> bool:
+    return hour >= 9
+
+
+def kept_between_calls() -> None:
+    """A net keeps what it worked out between calls; a guard that reads what the net
+    does not hold marks its transition, and a test can have a net check what it keeps.
+    A token is removed or replaced by its id."""
+    net = NetOperations.build([
+        Place("In", int, [1, 2], port=True),
+        Transition(
+            "Open", scale, guard=Guards.function(after_nine), kwargs={"factor": 1},
+            inputs=[Arcs.take("x", "In")], outputs=[Arcs.output("output", "Out")],
+            reads_external_state=ExternalState(what="the clock", recheck_every=timedelta(minutes=1)),
+        ),
+        Place("Out", int),
+    ], params={"hour": 10})
+    NetOperations.check_kept_answers(net)
+    checked: bool = NetOperations.checks_kept_answers(net)
+    recheck: Optional[timedelta] = NetOperations.recheck_in(net)
+    removed: Any = NestedNets.remove(net, "In", net.place("In").token_ids[0])
+    NestedNets.replace(net, "In", net.place("In").token_ids[0], 5)
+    told: type = Mutated
+    error: type[PetritypeError] = KeptAnswerError
+    print(checked, recheck, removed, told, error)
+
+
+def redraw(event: Event, path: tuple[PathStep, ...], net: Net) -> None:
+    counts: Counts = FiringCounts.of_net(net)
+    print(event, path, sorted(net.in_flight), net.last_landed, counts.reserved, counts.landed, counts.unended)
+    if isinstance(event, Launched):
+        when: datetime = event.launched_at
+        print(event.firing, event.transition, when.isoformat(), event.tokens, event.launch_value)
+    if isinstance(event, Reserved):
+        print(event.firing, event.transition, event.reserved_at.isoformat(), event.tokens)
+    if isinstance(event, Landed):
+        said: Optional[str] = event.note
+        print(event.firing, said)
+
+
+# --- Batch firing: one firing does its transition several times ----------------------------------
+
+
+def throw(lumps: list[str], wheel: str, firing: FiringInfo) -> list[str]:
+    times: Optional[int] = firing.times
+    assert times is not None and len(lumps) == 2 * times
+    return [f"pot of {first} and {second} on the {wheel}" for first, second in zip(lumps[::2], lumps[1::2])]
+
+
+async def throw_a_batch() -> None:
+    net = NetOperations.build([
+        Place("Clay", str, [f"lump {n}" for n in range(1, 8)]),
+        Place("Wheel", str, ["wheel"]),
+        Transition("Throw", throw, batch=True, batch_at_least=2, batch_at_most=3,
+                   inputs=[Arcs.take("lumps", "Clay", list_of=2), Arcs.read("wheel", "Wheel")],
+                   outputs=[Arcs.output("pot", "Greenware")]),
+        Place("Greenware", str),
+    ])
+    thrown: Optional[Firing] = await NetOperations.fire(net, "Throw", wait=True)
+    assert thrown is not None and len(net.place("Greenware").tokens) == 3
+    assert len(net.place("Clay").tokens) == 1
+
+
+# --- A firing reserved, then launched on request -------------------------------------------------
+
+
+def approve(order: int, firing: FiringInfo) -> int:
+    rush = firing.launch_value
+    firing.note("rushed" if rush is True else "")
+    return order * 2 if rush is True else order
+
+
+async def reserve_and_launch() -> None:
+    net = NetOperations.build([
+        Place("Orders", int, [1, 2, 3]),
+        Transition("Approve", approve, inputs=[Arcs.take("order", "Orders")], outputs=[Arcs.output("out", "Approved")],
+                   waits_for_launch=True, auto_concurrency=2),
+        Place("Approved", int),
+    ])
+    reserved: Optional[Firing] = await NetOperations.fire(net, "Approve")
+    assert reserved is not None and reserved.reserved and reserved.reserved_at is not None
+    waiting: tuple[FiringReserved, ...] = NetOperations.firings_reserved(net)
+    print([(each.firing, each.transition, each.reserved_at.isoformat(), each.tokens) for each in waiting])
+    launched: Firing = await NetOperations.launch(net, "Approve", value=True, wait=True)
+    assert launched is reserved
+    note: Optional[str] = launched.outcome.note if launched.outcome is not None else None
+    print(note)
+    second = await NetOperations.fire(net, "Approve")
+    assert second is not None
+    await NetOperations.launch(net, firing=second.id, value="later", threads=2, wait=True)
+    try:
+        await NetOperations.launch(net, "Approve")
+    except NotReservedError as refusal:
+        print(refusal.net, refusal.transition, refusal.firing, refusal.waits)
+    button = ControlSpec.launch("Approve", "Approve")
+    slider = ControlSpec.launch("Approve", "Rate", kind="slider", config={"start": 0, "stop": 5})
+    command: Launch = Launch("Approve", 3)
+    print(button.action, slider.kind, command, FiringCounts.of_net(net).reserved)
+    third = await NetOperations.fire(net, "Approve")
+    assert third is not None
+    NetOperations.switch_off(net, "Approve")
+    cancelled: Firing = await NetOperations.cancel(net, firing=third.id)
+    print(cancelled.outcome.kind if cancelled.outcome is not None else None)
+    try:
+        await NetOperations.cancel(net, "Approve")
+    except NotReservedError as refusal:
+        print(refusal.cancel)
+    stop = ControlSpec.cancel("Approve", "Stop", kind="toggle")
+    cancel: Cancel = Cancel(firing=3)
+    print(stop.action, cancel, Cancel("Approve"))
+
+
+# --- A net's clock ---------------------------------------------------------------------------------
+
+
+def stamp(order: int, firing: FiringInfo) -> int:
+    launched: datetime = firing.launched_at
+    print(launched.isoformat())
+    return order
+
+
+async def keep_time() -> None:
+    source: RealTime = ManualTime(datetime(2026, 12, 12, 9, 0).astimezone())
+    clock: Clock = Clock.simulated(datetime(2026, 12, 12, 9, 0).astimezone(), rate=0, source=source)
+    net = NetOperations.build([
+        Place("Orders", int, [1]),
+        Transition("Stamp", stamp, inputs=[Arcs.take("order", "Orders")], outputs=[Arcs.output("out", "Done")]),
+        Place("Done", int),
+    ], clock=clock)
+    now: datetime = NetOperations.now(net)
+    moved: datetime = NetOperations.advance(net, by=timedelta(seconds=30))
+    NetOperations.advance(net, to=moved + timedelta(minutes=1))
+    NetOperations.set_clock_rate(net, 60)
+    rate: Optional[float] = NetOperations.clock_rate(net)
+    if isinstance(source, ManualTime):
+        source.move_on(timedelta(seconds=1))
+    named: Optional[RealTime] = clock.source
+    print(now, rate, clock.kind, clock.rate, named, RealTime().time_of_day(), RealTime().elapsed())
+    await NetOperations.fire(net, wait=True)
+    try:
+        NetOperations.advance(net)
+    except DueFirstError as refusal:
+        print(refusal.transition, refusal.net, refusal.due)
+    except ValueError as nothing_due:
+        print(nothing_due)
+    try:
+        NetOperations.set_clock_rate(NetOperations.build([Place("P", int)]), 1)
+    except ClockNotSimulatedError as refusal:
+        print(refusal.act)
+    restored = NetOperations.build([Place("P", int)])
+    NetOperations.set_clock(restored, Clock.simulated(datetime(2026, 12, 12, 9, 0).astimezone(), rate=1))
+    print(NetOperations.clock_rate(restored), NetOperations.now(restored))
+
+
+def opening_hours(start: datetime, opens: int) -> datetime:
+    return start.replace(hour=opens, minute=0, second=0, microsecond=0) + timedelta(days=1)
+
+
+def ping(beat: int, firing: FiringInfo) -> int:
+    due_at: Optional[datetime] = firing.due_at
+    print(due_at)
+    return beat
+
+
+async def wait_for_the_clock() -> None:
+    cadence: Timing = Timings.every(timedelta(seconds=10), anchor=datetime(2026, 12, 12, 9, 0, 7).astimezone())
+    words: str = Timings.length_words(timedelta(minutes=5))
+    assert words == "5min"
+    net = NetOperations.build([
+        Place("Beat", int, [1]), Place("Door", int, [1]), Place("Opened", int),
+        Transition("Ping", ping, inputs=[Arcs.take("beat", "Beat")], outputs=[Arcs.output("again", "Beat")],
+                   timing=cadence),
+        Transition("Open", lambda door: door, inputs=[Arcs.take("door", "Door")], outputs=[Arcs.output("o", "Opened")],
+                   timing=Timings.function(opening_hours, name="opening_hours")),
+        Transition("Chase", lambda beat: beat, inputs=[Arcs.read("beat", "Beat")], outputs=[],
+                   timing=Timings.after(timedelta(minutes=5))),
+        Transition("Report", lambda beat: beat, inputs=[Arcs.read("beat", "Beat")], outputs=[],
+                   timing=Timings.daily_at("08:00", "+01:00")),
+    ], params={"opens": 9}, clock=Clock.simulated(datetime(2026, 12, 12, 9, 0).astimezone()))
+    since: Optional[datetime] = NetOperations.enabled_since(net, "Ping")
+    due: Optional[datetime] = NetOperations.due(net, "Ping")
+    next_due: Optional[datetime] = NetOperations.next_due(net)
+    failed: bool = NetOperations.timing_failed(net, "Open")
+    standing: Standing = Firable.of_net(net)["Ping"]
+    print(since, due, next_due, failed, standing.enabled_since, standing.due, standing.timing_failed)
+    try:
+        await NetOperations.fire(net, "Ping")
+    except NotDueError as refusal:
+        print(refusal.net, refusal.transition, refusal.due, refusal.act)
+    summary: RunSummary = await Runner.run(RunContext(net=net), until=datetime(2026, 12, 12, 9, 1).astimezone())
+    fired = await NetOperations.fire(net)
+    if fired is not None:
+        print(fired.due_at)
+    print(summary.waiting, NetOperations.real_time(net).elapsed())
+
+
+def ship(parcel: int, firing: FiringInfo) -> int:
+    deadline_at: Optional[datetime] = firing.deadline_at
+    print(deadline_at)
+    return parcel
+
+
+async def land_by_a_deadline() -> None:
+    within: Timing = Timings.after(timedelta(minutes=5))
+    net = NetOperations.build([
+        Place("Parcels", int, [1]), Place("Shipped", int),
+        Transition("Ship", ship, inputs=[Arcs.take("parcel", "Parcels")], outputs=[Arcs.output("p", "Shipped")],
+                   net_time_deadline=within),
+    ], clock=Clock.simulated(datetime(2026, 12, 12, 9, 0).astimezone()))
+    shipping = await NetOperations.fire(net, "Ship")
+    for flying in NetOperations.firings_in_flight(net):
+        print(flying.deadline_at)
+    if shipping is not None:
+        deadline_at: Optional[datetime] = shipping.deadline_at
+        print(deadline_at, await NetOperations.wait(net, [shipping]))
+    try:
+        raise DeadlinePassedError("Ship", 1, datetime(2026, 12, 12, 9, 5).astimezone(), abandoned=False)
+    except DeadlinePassedError as late:
+        print(late.transition_name, late.firing, late.deadline_at, late.abandoned)
 
 
 async def drive() -> RunSummary:
     inbox: asyncio.Queue = asyncio.Queue()
-    ctx = RunContext(graph=scaler(), mode=ExecutionMode.CONCURRENT, observers=(redraw,), inbox=inbox,
-                     error_after_n_firings=100)
+    ctx = RunContext(net=scaler(), mode=ExecutionMode.CONCURRENT, inbox=inbox, error_after_n_firings=100, threads=4)
+    watching: Observation = NetOperations.observe(ctx.net, redraw)
+    own: Observer = redraw
+    NetOperations.unobserve(ctx.net, watching)
+    NetOperations.observe(ctx.net, own, inside=False, stop_on_failure=True)
+    failures: int = ctx.net.observer_failures
+    print(failures)
+    capacity: Optional[ThreadCapacity] = ctx.capacity
+    if capacity is not None:
+        print(capacity.cap, capacity.bodies, BodyThreads.in_use(capacity), BodyThreads.waiting(ctx.net, capacity))
+    cap: int = RunContext(net=scaler()).threads + BodyThreads.available()
     inbox.put_nowait(Extend("Input", [4]))
-    inbox.put_nowait(SetParam("Scale", {"factor": 3}))
-    inbox.put_nowait(Disable("Scale"))
-    inbox.put_nowait(Enable("Scale"))
+    inbox.put_nowait(SwitchOff("Scale"))
+    inbox.put_nowait(SwitchOn("Scale"))
     inbox.put_nowait(Fire("Scale"))
-    inbox.put_nowait(SetNetParam("speed", 2))
+    inbox.put_nowait(SetParam("speed", 2))
     inbox.put_nowait(SetTokens("Output", []))
+    last: int = ctx.net.place("Input").token_ids[-1]
+    inbox.put_nowait(Replace("Input", last, 5))
+    inbox.put_nowait(Remove("Input", last))
     applied: int = Runner.drain_inbox(ctx)
     summary = await Runner.run(ctx, stop_after_n_firings=1)
     if not summary.quiesced:
         summary = await Runner.run(ctx)
-    print(applied, summary.n_fired, summary.fired, tokens_of(ctx.graph, "Output"))
+    scaled: Counts = FiringCounts.of_transition(ctx.net, "Scale")
+    standing: dict[str, Enabling] = EnablingDegrees.of_net(ctx.net)
+    degree: int = standing["Scale"].enabling_degree + EnablingDegrees.room(ctx.net, ctx.net.transitions[0])
+    waiting: bool = EnablingDegrees.of(ctx.net, ctx.net.transitions[0]).waiting_for_free_token
+    firable: dict[str, Standing] = Firable.of_net(ctx.net)
+    outranked: bool = firable["Scale"].firable and firable["Scale"].priority is not None
+    refusal: type[Exception] = OutrankedError
+    print(applied, summary.counts.launched, summary.transition_counts, scaled.failed, ctx.n_launched)
+    print(tokens_of(ctx.net, "Output"), degree, waiting, outranked, refusal, cap)
 
     sequential = RunContext(scaler(), ExecutionMode.SEQUENTIAL, stop=asyncio.Event())
-    fired_now: int = await Runner.step(sequential)
-    graph: ExecutableGraph = await Runner.run_to_completion(sequential)
+    one: Optional[Firing] = await NetOperations.fire(sequential.net, wait=True)
+    fired_now = 0 if one is None else 1
+    net: Net = await Runner.run_to_completion(sequential)
     assert sequential.stop is not None
     sequential.stop.set()
-    await Runner.run_indefinitely(sequential, tick=0.01)
-    print(fired_now, tokens_of(graph, "Output"))
+    await Runner.run_indefinitely(sequential, pace=0.01)
+    print(fired_now, tokens_of(net, "Output"))
     return summary
+
+
+# --- Large data, shared ------------------------------------------------------------------------
+
+
+class Frame:
+    """Stands for a data frame: large, and of a class pydantic has no schema for."""
+
+    def __init__(self, rows: list[float]) -> None:
+        self.rows = rows
+
+
+class Batch(BaseModel, frozen=True):
+    name: str
+    frame: Shared[Frame]
+
+
+class Summary(BaseModel):
+    name: str
+    rows: int
+
+
+def summarise(batch: Batch) -> Summary:
+    frame = batch.frame.value
+    assert_type(frame, Frame)
+    return Summary(name=batch.name, rows=len(frame.rows))
+
+
+async def share() -> None:
+    net = NetOperations.build([
+        Place("Batches", Batch, [Batch(name="May", frame=Shared(Frame([1.0, 2.0])))]),
+        Transition("Summarise", summarise, inputs=[Arcs.take("batch", "Batches")],
+                   outputs=[Arcs.output("summary", "Summaries")]),
+        Place("Summaries", Summary),
+    ])
+    await NetOperations.fire(net, wait=True)
+    print(tokens_of(net, "Summaries"))
+
+
+# --- Passing a token on -----------------------------------------------------------------------
+
+
+def sort(order: Order) -> PassOn[Order]:
+    passed = PassOn(order)
+    assert_type(passed.token, Order)
+    return passed
+
+
+def sift(orders: list[Order]) -> Results:
+    """The orders with a courier passed on, a new one for each other: two arcs, since an
+    arc passes tokens on or carries new ones."""
+    passed: list[PassOn[Order]] = [PassOn(order) for order in orders if order.courier]
+    return Results(sifted=passed, assigned=[Order(item=o.item, courier="Ada") for o in orders if not o.courier])
+
+
+async def pass_on() -> None:
+    net = NetOperations.build([
+        Place("Orders", Order, [Order(item="Kite", courier="Dot")]),
+        Transition("Sort", sort, inputs=[Arcs.take("order", "Orders")],
+                   outputs=[Arcs.output("sorted", "Sorted", passes_on="order")]),
+        Place("Sorted", Order),
+        Transition("Sift", sift, inputs=[Arcs.take("orders", "Sorted", list_of="all", at_least=1)],
+                   outputs=[Arcs.output("sifted", "Sifted", passes_on="orders", at_least=0),
+                            Arcs.output("assigned", "Assigned", at_most=Arcs.as_many_as("orders"))]),
+        Place("Sifted", Order),
+        Place("Assigned", Order),
+    ])
+    await Runner.run(RunContext(net))
+    print(tokens_of(net, "Sifted"))
+
+
+# --- What a body returns: by arc name, by type, through a distribution function ---------------
+
+
+def deliver(order: Order) -> Results:
+    return Results(delivered=PassOn(order), receipts=[f"receipt for {order.item}"])
+
+
+def label(order: Order) -> Order:
+    return order
+
+
+def by_courier(order: Order) -> Results:
+    return Results(**{"by courier": order} if order.courier else {"unassigned": order})
+
+
+async def give_results() -> None:
+    net = NetOperations.build([
+        Place("Orders", Order, [Order(item="Kite", courier="Dot"), Order(item="Bell", courier="")]),
+        Place("Delivered", Order),
+        Place("Receipts", str),
+        Place("Labelled", Order),
+        Place("By Courier", Order),
+        Place("Unassigned", Order),
+        Transition("Deliver", deliver, inputs=[Arcs.take("order", "Orders")],
+                   outputs=[Arcs.output("delivered", "Delivered", passes_on="order"),
+                            Arcs.output("receipts", "Receipts")]),
+        Transition("Label", label, inputs=[Arcs.take("order", "Delivered")],
+                   outputs=[Arcs.output("labelled", "Labelled")]),
+        Transition("Sort", label, output_distribution_function=by_courier,
+                   inputs=[Arcs.take("order", "Labelled")],
+                   outputs=[Arcs.output("by courier", "By Courier", at_least=0, at_most=1),
+                            Arcs.output("unassigned", "Unassigned", at_least=0, at_most=1)]),
+    ])
+    assert_type(Results(receipts="a").by_arc["receipts"], Any)
+    await Runner.run(RunContext(net))
+    print(tokens_of(net, "By Courier"), tokens_of(net, "Unassigned"))
 
 
 # --- Errors ------------------------------------------------------------------------------------
@@ -379,19 +1002,25 @@ def charge(order: Order) -> str:
 
 
 async def fail() -> None:
-    graph = ExecutableGraphOperations.construct_graph([
-        ListPlaceNode("Orders", Order, [Order(item="Kite", courier="Dot")]),
-        FunctionTransitionNode("Charge", charge),
-        ArgumentEdgeToTransition("Orders", "Charge", "order"),
-        ReturnedEdgeFromTransition("Charge", "Receipts"),
-        ListPlaceNode("Receipts", str),
+    net = NetOperations.build([
+        Place("Orders", Order, [Order(item="Kite", courier="Dot")]),
+        Transition(
+            "Charge", charge,
+            inputs=[Arcs.take("order", "Orders")],
+            outputs=[Arcs.output("receipts", "Receipts")],
+        ),
+        Place("Receipts", str),
     ])
+    charged = await NetOperations.fire(net, "Charge", wait=True)
+    failure: Optional[TransitionFailedError] = None if charged is None or charged.outcome is None else charged.outcome.error
+    if failure is not None:
+        print(failure.transition_name, failure.consumed, repr(failure.__cause__))
     try:
-        await ExecutableGraphOperations.execute_graph(graph)
-    except TransitionFailedError as error:
-        print(error.transition_name, error.consumed, error.restored, repr(error.__cause__))
+        await Runner.run(RunContext(net))
+    except TransitionFailedError as raised:
+        print(raised.transition_name)
     try:
-        await Runner.run(RunContext(graph=quickstart(), error_after_n_firings=1))
+        await Runner.run(RunContext(net=quickstart(), error_after_n_firings=1))
     except TooManyFiringsError as error:
         print(error, error.summary)
     except PetritypeError as error:
@@ -400,11 +1029,23 @@ async def fail() -> None:
 
 async def main() -> None:
     await run_the_quickstart()
-    every_edge_by_keyword()
+    every_arc_by_keyword()
+    every_guard()
     await query_the_depot()
     await run_the_world()
     await drive()
+    rescaled()
+    knobs_and_tokens(scaler())
+    kept_between_calls()
+    await share()
+    await pass_on()
+    await give_results()
     await fail()
+    await throw_a_batch()
+    await reserve_and_launch()
+    await keep_time()
+    await wait_for_the_clock()
+    await land_by_a_deadline()
 
 
 if __name__ == "__main__":

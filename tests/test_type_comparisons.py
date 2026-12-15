@@ -80,9 +80,9 @@ class TestCompareTypes:
         expected = MyModel
         assert CompareTypes.between_value_and_type(value, expected)
 
-    # def test_between_value_and_type_given_list_place_node(self):
-    #     value = ListPlaceNode()
-    #     expected = ListPlaceNode
+    # def test_between_value_and_type_given_place(self):
+    #     value = Place()
+    #     expected = Place
     #     assert CompareTypes.between_value_and_type(value, expected)
 
     def test_between_value_and_type_given_dict_with_custom_base_model(self):
@@ -160,6 +160,12 @@ class TestCompareTypes:
             (Optional[int], Optional[str], False),
             (int, Optional[int], False),
             (Optional[int], str, False),
+            (Annotated[int, "m"], int, True),
+            (int, Annotated[int, "m"], True),
+            (Annotated[int, "m"], Annotated[int, "n"], True),
+            (Annotated[list[int], "m"], list[int], True),
+            (Annotated[int, "m"], str, False),
+            (str, Annotated[int, "m"], False),
         ]
     )
     def test_between_annotations_with_simple_types(self, annotation1, annotation2, expected_result):
@@ -189,24 +195,6 @@ class TestCompareTypes:
             annotation_not_in_list=annotation_not_in_list,
             annotation_maybe_in_list=annotation_maybe_in_list,
         )
-        assert result == expected_result
-
-    @pytest.mark.parametrize(
-        "annotation1, annotation2, expected_result",
-        [
-            (Optional[int], Optional[int], True),
-            (Optional[str], Optional[str], True),
-            (Optional[int], list[str], False),
-            (Optional[int], int, False),
-            (int, Optional[int], False),
-            (list[int], tuple[int], False),
-            (Optional[int], list[int], False),
-            (Optional[int], list[Optional[int]], True),
-            (Optional[int], list[Optional[str]], False),
-        ]
-    )
-    def test_between_annotations_where_both_maybe_in_list(self, annotation1, annotation2, expected_result):
-        result = CompareTypes.between_annotations_where_both_maybe_in_list(annotation1, annotation2)
         assert result == expected_result
 
 

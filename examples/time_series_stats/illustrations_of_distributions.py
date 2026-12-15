@@ -18,7 +18,7 @@ def _(mo):
         # Illustrations of the time-series statistics helpers
 
         This notebook is **not** a Petri net — it plots the building blocks used by the
-        `stats_executable_graph` example so the numbers behind that graph are easy to see:
+        `stats_net` example so the numbers behind that net are easy to see:
 
         1. A noisy sine-wave time series, with the rolling-window boundaries marked.
         2. The exponentially decaying weights applied within one window.

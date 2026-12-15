@@ -1,10 +1,8 @@
 import ast
-import inspect
 
 import pytest
 
 from petritype.core.ast_extraction import (
-    ASTAnnAssign,
     ASTClass,
     ASTFunction,
     ASTModule,
@@ -15,51 +13,6 @@ from petritype.core.data_structures import COMMON_TYPES, ImportPath, TypeVariabl
 
 
 class TestTypeAnnotation:
-
-    def test_outermost_type_case_with_str(self):
-        annotation = "str"
-        result = TypeAnnotation.outermost_type(annotation)
-        assert result == "str"
-
-    def test_outermost_type_case_with_typed_dict(self):
-        annotation = "dict[str, ScrapeDocument]"
-        result = TypeAnnotation.outermost_type(annotation)
-        assert result == "dict"
-
-    def test_outermost_type_case_with_optional(self):
-        annotation = "Optional[Union[str, int]]"
-        result = TypeAnnotation.outermost_type(annotation)
-        assert result == "Optional"
-
-    def test_outermost_type_case_with_union(self):
-        annotation = "Union[str, int]"
-        result = TypeAnnotation.outermost_type(annotation)
-        assert result == "Union"
-
-    def test_outermost_type_case_with_bar_union(self):
-        annotation = "str | int"
-        result = TypeAnnotation.outermost_type(annotation)
-        assert result == "Union"
-
-    def test_outermost_type_case_with_bar_optional_left(self):
-        annotation = "None | str"
-        result = TypeAnnotation.outermost_type(annotation)
-        assert result == "Optional"
-
-    def test_outermost_type_case_with_bar_optional_right(self):
-        annotation = "str | None"
-        result = TypeAnnotation.outermost_type(annotation)
-        assert result == "Optional"
-
-    def test_outermost_type_case_with_bar_optional_both(self):
-        annotation = "None | str | None"
-        result = TypeAnnotation.outermost_type(annotation)
-        assert result == "Optional"
-
-    def test_outermost_type_case_with_bar_optional_both_01(self):
-        annotation = "None | str | bool | int"
-        result = TypeAnnotation.outermost_type(annotation)
-        assert result == "Optional"
 
     def test_subtypes_optional_str(self):
         annotation = "Optional[str]"
@@ -152,21 +105,6 @@ class TestASTModule:
         )
         assert model_var.parent_type == "pydantic.BaseModel"
         assert model_var.attribute_types == {"name": "str"}
-
-
-class TestASTAnnAssign:
-
-    def test_extract_types_has_non_mutable_default(self):
-        sig = inspect.signature(ASTAnnAssign.extract_types)
-        assert sig.parameters["excluded_types"].default is None
-
-        node = ast.parse("x: dict[str, MyType]").body[0]
-        assert isinstance(node, ast.AnnAssign)
-        assert ASTAnnAssign.extract_types(node) == {"dict", "str", "MyType"}
-        assert ASTAnnAssign.extract_types(node, excluded_types=None) == {"dict", "str", "MyType"}
-        assert ASTAnnAssign.extract_types(node, excluded_types={"dict", "str"}) == {"MyType"}
-        with pytest.raises(ValueError, match="Expected a set"):
-            ASTAnnAssign.extract_types(node, excluded_types=["str"])  # type: ignore[arg-type]
 
 
 class TestASTClass:

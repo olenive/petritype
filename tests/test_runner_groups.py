@@ -7,7 +7,6 @@ a net with no groups, and that a firing names no group.
 """
 
 import sys
-from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -15,10 +14,10 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from petritype import petri_net  # noqa: E402
-from petritype.core.executable_graph_components import (  # noqa: E402
-    ExecutableGraph,
-    ExecutableGraphOperations,
-    ListPlaceNode,
+from petritype.core.net_components import (  # noqa: E402
+    Net,
+    NetOperations,
+    Place,
 )
 from petritype.runner.owner import Owner  # noqa: E402
 from petritype.runner.registry import Registry  # noqa: E402
@@ -27,7 +26,6 @@ from tests.protocol_nets.levels import levels  # noqa: E402
 
 pytestmark = pytest.mark.asyncio
 
-NOW = datetime(2026, 11, 21, 9, 0, 0, tzinfo=timezone.utc)
 BOX = [{"place": "Box"}]
 
 
@@ -40,11 +38,13 @@ class Harness:
 
     async def send(self, method, params=None):
         self.next_id += 1
-        out = await self.owner.handle({"id": str(self.next_id), "method": method, "params": params or {}}, NOW)
+        out = await self.owner.handle({"id": str(self.next_id), "method": method, "params": params or {}})
         lines = list(out.lines)
-        while out.launch is not None:
-            out = await self.owner.completed(await out.launch.coroutine, NOW)
+        queue = list(out.launches)
+        while queue:
+            out = await self.owner.completed(await queue.pop(0).coroutine)
             lines.extend(out.lines)
+            queue.extend(out.launches)
         return lines
 
 
@@ -100,9 +100,9 @@ async def test_an_inner_nets_topology_lists_its_own_groups_by_path_and_by_nested
 
 
 @petri_net(name="crates", description="A crate holds a box, a net carried by a token")
-def crates() -> ExecutableGraph:
-    return ExecutableGraphOperations.construct_graph([
-        ListPlaceNode("Crates", ExecutableGraph, [box()], nested=True),
+def crates() -> Net:
+    return NetOperations.build([
+        Place("Crates", Net, [box()], nested=True),
     ])
 
 
@@ -129,8 +129,10 @@ async def test_a_firing_and_the_log_name_no_group():
     harness = await loaded(groups, "groups")
     lines = []
     for _ in range(3):  # Sort, Pack into the box's tray, the box's Seal
-        lines += await harness.send("step")
-    assert [line["result"]["transition"] for line in lines if "result" in line] == ["Sort", "Pack", "Seal"]
+        lines += await harness.send("fire", {"wait": True})
+    assert [[firing["transition"] for firing in line["result"]["firings"]] for line in lines if "result" in line] == [
+        ["Sort"], ["Pack"], ["Seal"],
+    ]
     lines += await harness.send("get_log")
     lines += await harness.send("get_state", {"path": BOX})
     assert not mentions_group([line for line in lines if "topology" not in line.get("result", {})])

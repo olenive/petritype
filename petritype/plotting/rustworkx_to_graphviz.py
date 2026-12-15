@@ -1,6 +1,7 @@
 import io
 import subprocess
-from typing import Any, Callable, Optional, Sequence, Union
+import json
+from typing import Any, Callable, Iterable, Mapping, Optional, Sequence, Union
 from petritype._optional import require
 
 require("rustworkx", "viz")
@@ -11,16 +12,20 @@ from petritype.core.data_structures import (
     FunctionFullName, FunctionWithAnnotations, NodeIndex, TypeName, TypeRelationship, TypeVariableWithAnnotations
 )
 from petritype.core.events import PlaceKey, Port
-from petritype.core.executable_graph_components import (
-    ExecutableGraph, FunctionTransitionNode, ListPlaceNode, MapPlaceNames, NestedNets, SubnetPlaceNode,
+from petritype.core.net_components import (
+    DEFAULT_WAIT_BETWEEN_TRIES, Arcs, EncapsulatedNets, Firable, InputArc, Net, NetOperations, OutputArc,
+    PlaceLimits, Reach, Transition, Place, NestedNets, SubnetPlace,
 )
-from petritype.core.keys import Filter
+from petritype.core.filters import Filter, Guard
+from petritype.core.timings import Timing
+from petritype.core.priorities import Priority
+from petritype.core.keys import Filtering, Keys
 from petritype.core.relationship_graph_components import (
     FunctionToTypeEdges, TypeToFunctionEdges, TypeToTypeEdges
 )
 from petritype.core.type_names import TypeNames
 from petritype.plotting.rustworkx_graph import (
-    RustworkxArgumentEdgeData, RustworkxGraph, RustworkxReadEdgeData, RustworkxReturnedEdgeData
+    RustworkxGraph, RustworkxInputArcData, RustworkxOutputArcData, RustworkxReachArcData,
 )
 from petritype.helpers.structures import SafeMerge
 
@@ -45,47 +50,225 @@ class NodeLabel:
         return token_info
 
     @staticmethod
-    def inner_nets(token: any) -> dict[str, ExecutableGraph]:
-        """The nets a token holds, by name, for a descend view: each is an
-        ``ExecutableGraph`` that ``RustworkxGraph.from_executable_graph`` renders
-        like any other net."""
-        return NestedNets.of(token)
-
-    @staticmethod
     def default_place(
-        node: ListPlaceNode, token_summariser: Optional[Callable[[Any], str]] = None,
-        filter: Optional[Filter] = None, params: Optional[dict[str, Any]] = None,
+        node: Place, token_summariser: Optional[Callable[[Any], str]] = None,
+        filter: Optional[Filter] = None, params: Optional[Mapping[str, Any]] = None,
+        held: Optional[Mapping[int, Sequence[int]]] = None,
+        held_taken: Sequence[tuple[Any, int, Optional[Mapping[str, Any]]]] = (),
     ) -> str:
         """A place's label: its name and type, then one line per token, each
         written by ``token_summariser`` (``default_token_summariser`` if none is
-        given). With a ``filter`` (``petritype.core.keys``) only the tokens it
+        given). With a ``filter`` (``petritype.core.filters``) only the tokens it
         keeps are listed, the header reads ``matching / count`` and a last line
         says how many the filter hides, so a hidden token is never mistaken for
-        an absent one; ``params`` are the net's, for a clause that names one."""
+        an absent one; ``params`` are the net's, for a filter that names one.
+
+        A token a firing holds has its line marked ``(held by firing 3)``, or
+        ``(held by firings 3 and 5)`` when several do: one in the place, read by a
+        firing reserved or launched or kept by an abandoned function, by its id in
+        ``held`` (token id to the holding firings, ``NetOperations.token_held_by``);
+        and one a firing reserved took, which stays drawn in its place, listed after
+        the place's own as ``held_taken``, each token with its firing and the keys
+        it was taken with (``NetOperations.firings_reserved``). The filter reads the
+        keys each token is kept with (``Keys.kept_at``), asking no key function.
+
+        A place's limits follow its name and type, each on a line of its own
+        (``limit_lines``). Escaped for a quoted string (``escape_quoted``);
+        ``place_text`` is the text itself."""
+        return NodeLabel.escape_quoted(
+            NodeLabel.place_text(node, token_summariser, filter, params, held, held_taken),
+        )
+
+    @staticmethod
+    def place_text(
+        node: Place, token_summariser: Optional[Callable[[Any], str]] = None,
+        filter: Optional[Filter] = None, params: Optional[Mapping[str, Any]] = None,
+        held: Optional[Mapping[int, Sequence[int]]] = None,
+        held_taken: Sequence[tuple[Any, int, Optional[Mapping[str, Any]]]] = (),
+    ) -> str:
+        """The text of ``default_place``, not yet escaped, for a label of another
+        form (``with_cells``)."""
         if token_summariser is None:
             token_summariser = NodeLabel.default_token_summariser
+        holders = held or {}
+
+        def line(token: Any, firings: Sequence[int]) -> str:
+            said = token_summariser(token)
+            if not firings:
+                return said
+            if len(firings) == 1:
+                return f"{said} (held by firing {firings[0]})"
+            *first, last = firings
+            return f"{said} (held by firings {', '.join(str(each) for each in first)} and {last})"
+
+        ids = list(node.token_ids)
+        pairs: list[tuple[Any, Sequence[int]]] = []
+        kept: list[Optional[Mapping[str, Any]]] = []
+        for at, token in enumerate(node.tokens):
+            pairs.append((token, holders.get(ids[at], ()) if at < len(ids) else ()))
+            kept.append(Keys.kept_at(node, at, token) if filter is not None else None)
+        for token, firing, keys in held_taken:
+            pairs.append((token, (firing,)))
+            kept.append(keys)
         type_name = TypeNames.of(node.type)
+        limits = "".join(f"\n{each}" for each in NodeLabel.limit_lines(node))
         if filter is None:
-            label = f"{node.name}\n({type_name})"
-            value_strings = [token_summariser(x) for x in node.tokens]
+            label = f"{node.name}\n({type_name}){limits}"
+            value_strings = [line(token, firing) for token, firing in pairs]
         else:
-            kept = [x for x in node.tokens if filter.keeps(node, x, params or {})]
-            label = f"{node.name}\n({type_name}) {len(kept)} / {len(node.tokens)}"
-            value_strings = [token_summariser(x) for x in kept]
-            hidden = len(node.tokens) - len(kept)
+            shown = [
+                (token, firing) for (token, firing), keys in zip(pairs, kept)
+                if Filtering.keeps(filter, node, token, params or {}, keys)
+            ]
+            label = f"{node.name}\n({type_name}) {len(shown)} / {len(pairs)}{limits}"
+            value_strings = [line(token, firing) for token, firing in shown]
+            hidden = len(pairs) - len(shown)
             if hidden:
                 value_strings.append(f"({hidden} hidden by filter)")
         tokens_string = "\n".join(value_strings)
-        return NodeLabel.escape_quoted(f"{label}\n{tokens_string}")
+        return f"{label}\n{tokens_string}"
 
     @staticmethod
-    def default_transition(node: FunctionTransitionNode) -> str:
-        return NodeLabel.escape_quoted(f"{node.name}\n({TypeNames.callable_name(node.function)})")
+    def limit_lines(node: Place) -> list[str]:
+        """A place's limits as its label writes them, each a line under its name
+        (``PlaceLimits``): ``capacity 5`` and ``keeps 2``, each only where declared;
+        and, for a place with a capacity where firings hold tokens out or room for
+        tokens coming, ``3 here, 1 out, 1 coming``, a part that is 0 left out."""
+        lines = []
+        if node.capacity is not None:
+            lines.append(f"capacity {node.capacity}")
+        if node.minimum:
+            lines.append(f"keeps {node.minimum}")
+        if node.capacity is not None:
+            holding = PlaceLimits._holding(node)
+            if holding.out or holding.coming:
+                parts = [(holding.present, "here"), (holding.out, "out"), (holding.coming, "coming")]
+                lines.append(", ".join(f"{number} {word}" for number, word in parts if number))
+        return lines
+
+    @staticmethod
+    def default_transition(node: Transition, failing: Optional[tuple[int, Timing, bool]] = None) -> str:
+        """A transition's label: its rows (``transition_rows``)."""
+        return NodeLabel.escape_quoted("\n".join(row for row, _what in NodeLabel.transition_rows(node, failing)))
+
+    @staticmethod
+    def transition_rows(node: Transition, failing: Optional[tuple[int, Timing, bool]] = None) -> list[tuple[str, str]]:
+        """The rows of a transition's box, each with what it is in words: its name;
+        its auto-concurrency as ``×3`` when above 1, as an arc's weight is drawn only
+        above 1; ``batch``, or ``batch 5..10`` with a bound, where it fires in batches
+        (``Transition.batch``); its ``per_thread`` as ``10 per thread`` when not 1; its priority,
+        ``priority 5`` for a number other than 0 and ``priority urgency`` for a
+        function named ``urgency``; its timing (``Timing.words``), ``every 10s``,
+        ``after 30s``, ``daily at 08:00 +01:00`` or a designer's timing by its name;
+        its net-time deadline, ``lands by after 5min``, ``lands by daily at 17:00
+        +00:00`` or ``lands by`` and a designer's function's name;
+        its guard (``guard_label``) as one bracketed line,
+        as coloured Petri nets draw a guard; its mark when it reads external state,
+        ``reads external state: the clock, rechecked every 1s`` (``ExternalState``);
+        ``waits for launch`` when it waits for its launch (``Transition.waits_for_launch``);
+        its tries where above 1 with its wait between them (``Timing.wait_words``),
+        ``tries 3, waits 1s doubling``, and ``switched off when failed`` where a failure
+        switches it off, each as ``failing``, its net's resolution (``Retries``),
+        gives them, else as it declares them;
+        and its body's name in round brackets: ``Load\n×2\n10 per thread\npriority
+        5\n[parcel.zone = van.zone and fits]\n(load)``."""
+        rows = [(node.name, "the transition's name")]
+        if node.auto_concurrency > 1:
+            rows.append((
+                f"×{node.auto_concurrency}",
+                f"auto-concurrency, up to {node.auto_concurrency} firings in flight at once",
+            ))
+        if node.batch:
+            least, most = node.batch_at_least or 1, node.batch_at_most
+            rows.append((
+                "batch" if least == 1 and most is None else f"batch {least}..{'any' if most is None else most}",
+                f"batch firing: one firing does its transition as many times as its tokens and limits allow, "
+                f"{least} at least and {'any number' if most is None else most} at most",
+            ))
+        if node.per_thread != 1:
+            rows.append((
+                f"{node.per_thread} per thread",
+                f"{node.per_thread} of its bodies are counted for each thread of the run's capacity, each running "
+                f"on a thread of its own",
+            ))
+        priority = node.priority
+        if isinstance(priority, Priority) or priority != 0:
+            words = priority.function if isinstance(priority, Priority) else Firable.words(priority)
+            rows.append((f"priority {words}", "holds back transitions of lower priority in this net"))
+        if node.timing is not None:
+            rows.append((
+                node.timing.words(),
+                "its timing: once enabled, it is firable from the instant its timing answers for when it became "
+                "enabled or was last chosen",
+            ))
+        if node.net_time_deadline is not None:
+            rows.append((
+                f"lands by {node.net_time_deadline.words()}",
+                "its net-time deadline: each firing must have landed by the instant this answers for its launch, on "
+                "the net's clock, or it fails",
+            ))
+        if node.guard is not None:
+            rows.append((
+                f"[{NodeLabel.guard_label(node.guard)}]", "guard, which must pass for the transition to be enabled",
+            ))
+        if node.reads_external_state is not None:
+            rows.append((
+                node.reads_external_state.words(),
+                "its guard, a filter or its priority reads what the net does not hold, so the net asks again "
+                "rather than keeping the answer",
+            ))
+        if node.waits_for_launch:
+            rows.append((
+                "waits for launch",
+                "a firing chosen is reserved, its tokens taken, and its body runs once it is launched",
+            ))
+        if failing is None:
+            failing = (
+                node.tries or 1, node.wait_between_tries or DEFAULT_WAIT_BETWEEN_TRIES,
+                bool(node.switched_off_when_failed),
+            )
+        tries, wait, switched_off = failing
+        if tries > 1:
+            rows.append((
+                f"tries {tries}, {wait.wait_words()}",
+                f"a firing whose function fails or runs past its real-time limit is tried again, up to {tries} "
+                f"tries, keeping its tokens, after its wait",
+            ))
+        if switched_off:
+            rows.append((
+                "switched off when failed",
+                "a firing that fails, a cancel excepted, switches the transition off and ends no run",
+            ))
+        rows.append((f"({TypeNames.callable_name(node.function)})", "the function the transition runs"))
+        return rows
+
+    @staticmethod
+    def transition_tooltip(node: Transition, failing: Optional[tuple[int, Timing, bool]] = None) -> str:
+        """A transition's ``tooltip``: a line for each of its rows (``transition_rows``),
+        in the box's order, starting with what the row shows and saying what it is."""
+        return NodeLabel.quoted_text(
+            "\n".join(f"{row}: {what}" for row, what in NodeLabel.transition_rows(node, failing)),
+        )
+
+    @staticmethod
+    def guard_label(guard: Guard) -> str:
+        """A guard as a reader writes one, never cut short: ``parcel.zone =
+        van.zone`` for ``same_key``, a designer's guard by its name, and ``all_of``
+        as its guards joined by ``and``, an inner one in brackets, as a filter's
+        text is written (``filter_label``)."""
+        if guard.function == "all_of":
+            return " and ".join(
+                f"({NodeLabel.guard_label(each)})" if each.function == "all_of" else NodeLabel.guard_label(each)
+                for each in guard.guards or ()
+            )
+        if guard.function == "same_key":
+            return " = ".join(f"{side.arc}.{side.key}" for side in guard.arcs or ())
+        return guard.function
 
     @staticmethod
     def drawable(text: str) -> str:
         """``text`` with the characters Graphviz cannot draw as they are made
-        drawable (since 2026-11-28): a tab becomes four spaces, a carriage return a
+        drawable: a tab becomes four spaces, a carriage return a
         line break (a carriage return and line feed one line break), and a NUL is
         left out. Graphviz draws a tab and a carriage return in ways of its own,
         and a NUL ends its input, so ``dot`` failed. Only the drawing changes: names
@@ -140,84 +323,318 @@ class NodeLabel:
         character of a port's name reaches the drawing's syntax."""
         return {
             Port(place.name, port.name): f"port{index}"
-            for place in places if isinstance(place, SubnetPlaceNode)
+            for place in places if isinstance(place, SubnetPlace)
             for index, port in enumerate(place.ports)
         }
 
     @staticmethod
-    def subnet_place(node: SubnetPlaceNode) -> str:
-        """A closed subnet place's record label, for ``shape=Mrecord`` (a box with
+    def caption(tie_break: str, selector: Optional[str]) -> Optional[str]:
+        """The one caption line a net is drawn with when it settles a conflict other
+        than by its first declared transition: ``selector: prefer_reject`` for a net
+        with a selector, whose tie-break is then not used, else ``ties: last
+        declared`` or ``ties: round robin``; ``None`` for the default."""
+        if selector is not None:
+            return f"selector: {selector}"
+        if tie_break == "first_declared":
+            return None
+        return "ties: " + tie_break.replace("_", " ")
+
+    @staticmethod
+    def net_caption(net: Net) -> Optional[str]:
+        """``net``'s caption line (``caption``)."""
+        EncapsulatedNets.ensure_body_may_read(net, "drawing it")
+        selector = net.transition_selector
+        return NodeLabel.caption(net.tie_break, selector.function if selector is not None else None)
+
+    @staticmethod
+    def reached_places(nodes: Iterable[Any]) -> dict[PlaceKey, tuple[str, ...]]:
+        """For each place whose tokens carry nets, by the key the arcs name it by (a
+        port by its pair), the places of those nets that a reach of an arc at it
+        names, in the order first named: the transitions among ``nodes`` in their
+        order, each one's arcs in the topology's order (``Arcs.in_order``) and each
+        arc's entries as declared. A place no reach names is not listed."""
+        found: dict[PlaceKey, list[str]] = {}
+        for node in nodes:
+            if not isinstance(node, Transition):
+                continue
+            for arc in Arcs.in_order(node):
+                if isinstance(arc, InputArc):
+                    for entry in arc.reaches:
+                        names = found.setdefault(arc.place, [])
+                        if entry.place not in names:
+                            names.append(entry.place)
+        return {key: tuple(names) for key, names in found.items()}
+
+    @staticmethod
+    def reach_cell(
+        holder: PlaceKey, place: str, reached: Mapping[PlaceKey, Sequence[str]], cells: Mapping[Port, str],
+    ) -> Optional[str]:
+        """The record field the cell of ``place``, a place of the nets the tokens of
+        ``holder`` carry, is drawn as (``reached_places``), by position:
+        ``reach0``, ``reach1``, ... on a place, and ``port0reach0`` ... on the cell
+        of a port (``port_cells``); ``None`` where no reach names it."""
+        names = reached.get(holder, ())
+        if place not in names:
+            return None
+        field = f"reach{list(names).index(place)}"
+        return f"{cells[holder]}{field}" if isinstance(holder, Port) else field
+
+    @staticmethod
+    def with_cells(text: str, fields: Sequence[tuple[str, str]]) -> str:
+        """A record label, for ``shape=Mrecord``, of ``text`` above a row of cells,
+        each ``(field, name)`` a cell headed by the name, as a subnet place shows a
+        cell per port (``subnet_place``): ``{Rank\\n(Taxi)|{<reach0> Driver|<reach1>
+        Log}}``. Each part is escaped for a record (``record_text``)."""
+        cells = "|".join(f"<{field}> " + NodeLabel.record_text(name) for field, name in fields)
+        return "{" + NodeLabel.record_text(text) + "|{" + cells + "}}"
+
+    @staticmethod
+    def subnet_place(node: SubnetPlace, reached: Optional[Mapping[PlaceKey, Sequence[str]]] = None) -> str:
+        """An encapsulated subnet place's record label, for ``shape=Mrecord`` (a box with
         rounded corners): its name as the title, the template that built its
-        subnet below it when there is one, as a place shows its type, then one cell
-        per port, in the subnet's order, with the port's name and its count. An
-        edge ends at a port's cell through the cell's field (``port_cells``)."""
-        title = node.name if node.graph.template is None else f"{node.name}\n({node.graph.template})"
-        cells = "|".join(
-            f"<port{index}> " + NodeLabel.record_text(port.name + "\n" + str(len(port.tokens)))
-            for index, port in enumerate(node.ports)
-        )
+        subnet below it when there is one, as a place shows its type, and the
+        subnet's caption line below that when it has one (``net_caption``), then one
+        cell per port, in the subnet's order, with the port's name and its count. An
+        arc ends at a port's cell through the cell's field (``port_cells``). A port
+        whose tokens carry nets that a reach names (``reached``, as
+        ``reached_places`` gives it) holds a cell for each of those places under
+        its name, as a place does (``with_cells``)."""
+        title = node.name if node.subnet.template is None else f"{node.name}\n({node.subnet.template})"
+        caption = NodeLabel.net_caption(node.subnet)
+        if caption is not None:
+            title = f"{title}\n{caption}"
+        each = []
+        for index, port in enumerate(node.ports):
+            words = NodeLabel.record_text(port.name + "\n" + str(len(port.tokens)))
+            inner = (reached or {}).get(Port(node.name, port.name), ())
+            if inner:
+                row = "|".join(
+                    f"<port{index}reach{position}> " + NodeLabel.record_text(name) for position, name in enumerate(inner)
+                )
+                each.append(f"{{<port{index}> {words}|{{{row}}}}}")
+            else:
+                each.append(f"<port{index}> {words}")
+        cells = "|".join(each)
         if not cells:
             return "{" + NodeLabel.record_text(title) + "}"
         return "{" + NodeLabel.record_text(title) + "|{" + cells + "}}"
 
     @staticmethod
     def filter_label(filter: Filter) -> str:
-        """A keyed edge's filter as a reader writes one, as petritype-dot writes
-        it: its clauses joined by `` and ``, a constant clause as ``class in {Bird,
-        Mammal}`` (a boolean as ``true`` or ``false``), a parameter clause as
-        ``class = $season``, a clause that reads another input as ``name =
-        Orders.courier`` (a port's as ``Level 1/Lobby.courier``), and ``any`` for
-        a filter with no clauses. Its places and prefix are left out: an edge
-        reads one place."""
-        if not filter.clauses:
-            return "any"
+        """An arc's filter as a reader writes one, the words petritype-dot and the
+        viewer's inspector use: a comparison as ``weight > 20.5`` or, with a net
+        parameter, ``weight > $limit``, a value as JSON writes it, so the string
+        ``class = "Bird"`` and the value ``flying = true`` cannot be mistaken;
+        ``zone in {7, 9}``; ``courier absent`` and ``courier present``; a
+        designer's filter by its name, ``even_zone``,
+        and one over all as ``two_heaviest over all``; and ``all_of`` as its
+        filters joined by ``and``, an inner one in brackets."""
 
         def spelt(value: Any) -> str:
-            return ("true" if value else "false") if isinstance(value, bool) else str(value)
+            return json.dumps(value, ensure_ascii=False)
 
-        def clause_text(clause) -> str:
-            if clause.input is not None:
-                source = clause.input
-                where = f"{source.place}/{source.port}" if isinstance(source, Port) else source
-                return f"{clause.key} = {where}.{clause.input_key}"
-            if clause.param is not None:
-                return f"{clause.key} = ${clause.param}"
-            return f"{clause.key} in {{{', '.join(spelt(value) for value in clause.values)}}}"
-
-        return " and ".join(clause_text(clause) for clause in filter.clauses)
-
-    @staticmethod
-    def reaches_label(reaches: Sequence[str]) -> str:
-        """The ports an edge declares it reaches in its tokens' nets, as petritype-dot
-        writes them: ``reaches Orders In, Shots Out``, in the order declared."""
-        return "reaches " + ", ".join(reaches)
-
-    @staticmethod
-    def edge_label(edge: Any, first: Optional[str] = None) -> dict[str, str]:
-        """An edge's ``label`` attribute, quoted (``quoted_text``) since rustworkx
-        quotes a label without escaping it, or nothing for an edge with nothing to
-        say: ``first`` (a read-all edge's ``*``) or the keyed edge's filter
-        (``filter_label``), then, since 2026-11-23, the ports the edge reaches
-        (``reaches_label``) as the last line, the lines joined by Graphviz's ``\\n``."""
-        lines = [first] if first is not None else []
-        where = getattr(edge, "where", None)
-        if where is not None:
-            lines.append(NodeLabel.filter_label(where))
-        reaches = getattr(edge, "reaches", ())
-        if reaches:
-            lines.append(NodeLabel.reaches_label(reaches))
-        return {"label": NodeLabel.quoted_text("\n".join(lines))} if lines else {}
+        signs = {
+            "equal": "=", "not_equal": "!=", "less_than": "<", "at_most": "<=", "greater_than": ">", "at_least": ">=",
+        }
+        function = filter.function
+        if function == "all_of":
+            return " and ".join(
+                f"({NodeLabel.filter_label(each)})" if each.function == "all_of" else NodeLabel.filter_label(each)
+                for each in filter.filters or ()
+            )
+        if function == "one_of":
+            return f"{filter.key} in {{{', '.join(spelt(value) for value in filter.values or ())}}}"
+        if function in ("absent", "present"):
+            return f"{filter.key} {function}"
+        if filter.key is not None:
+            against = f"${filter.parameter}" if filter.parameter is not None else spelt(filter.value)
+            return f"{filter.key} {signs[function]} {against}"
+        return f"{function} over all" if filter.over is not None else function
 
     @staticmethod
-    def edge_port(edge: Any, cells: dict[Port, str]) -> dict[str, str]:
-        """The attribute that ends an edge on a port at the port's cell: the edge's
-        tail for an input edge, a non-consuming one included, its head for an
-        output edge; nothing for an edge on a place of the net's own."""
-        if isinstance(edge, RustworkxReturnedEdgeData):
-            cell = cells.get(edge.target_place_node_name)
+    def arc_port(
+        arc: Any, cells: Mapping[Port, str], reached: Optional[Mapping[PlaceKey, Sequence[str]]] = None,
+    ) -> dict[str, str]:
+        """The attribute that ends an arc on a port at the port's cell: the arc's
+        tail for an input arc, a non-consuming one included, its head for an
+        output arc; nothing for an arc on a place of the net's own. A reach
+        entry's arrow ends at the cell of its place (``reach_cell``, ``reached`` as
+        ``reached_places`` gives it): its head for what the body puts, its tail
+        for what it removes."""
+        if isinstance(arc, RustworkxReachArcData):
+            cell = NodeLabel.reach_cell(arc.place, arc.entry.place, reached or {}, cells)
+            if cell is None:
+                return {}
+            return {"headport": cell} if arc.puts else {"tailport": cell}
+        if isinstance(arc, RustworkxOutputArcData):
+            cell = cells.get(arc.place)
             return {"headport": cell} if cell is not None else {}
-        cell = cells.get(getattr(edge, "source_place_node_name", None))
+        cell = cells.get(arc.place) if isinstance(arc, RustworkxInputArcData) else None
         return {"tailport": cell} if cell is not None else {}
+
+
+class ArcMarks:
+    """How an input arc that takes, reads or inhibits is drawn, as the viewer draws
+    it: no words on the arc but ``cancels reserved``, and one number at most, each
+    part of it saying one thing.
+
+    - The head, at the transition, says what the arc does: an arrowhead for an
+      arc that takes or reads, a small hollow circle (``odot``) for an inhibitor
+      arc.
+    - The line says whether tokens stay and whether there is a filter: solid in
+      the full colour, black, for an arc that takes; dotted and fainter, dim grey,
+      for one that leaves its tokens, a read arc or an inhibitor arc; dashed for a
+      filter; a dash and a dot by turns for a filter on an arc whose tokens stay.
+      Graphviz has no such style, so that line is a series of coloured and
+      transparent segments (``dash_dot``), each a fraction of the arc's length.
+    - The tail, at the place, says how many: nothing for one token, handed as
+      itself; the number wherever the arc declares ``list_of``, a 1 included, so
+      that a number says the body is handed a list, and an inhibitor arc's count
+      above 1 (``taillabel``); a small square for all (``arrowtail``), hollow for a
+      least of 0 and filled for a least of 1 or more. A higher least is written
+      beside the filled square, since Graphviz cannot write inside an arrow's
+      shape. A bare number is exact and a number at a square a least. An arc that
+      cancels what is reserved in the nets its tokens carry writes
+      ``cancels reserved`` there too, on a line of its own above the number, as an
+      output arc writes ``passes on``.
+
+    What the filter is, is the arc's ``tooltip``.
+
+    An output arc is a plain black line whose head, at the place, says what it
+    declares (``of_output``): nothing for one new token; how many otherwise
+    (``Arcs.count_words``), and above that, on a line of its own, ``passes on``
+    and the input arc whose tokens it passes on, where the number is left out
+    when it is as many as that arc took.
+
+    An arc's reach is drawn as arrows between its transition and a cell for each
+    place reached on the place that holds the nets (``of_reach``,
+    ``NodeLabel.reached_places``): one into the cell for what the body puts there,
+    and one out of it for what the body removes, each a plain black line that
+    writes its number at the cell as an arc of the same numbers would."""
+
+    @staticmethod
+    def of(arc: InputArc, fired: bool = False) -> dict[str, str]:
+        """The Graphviz attributes of ``arc``, recoloured magenta when its
+        transition fired last (``fired``), as every arc that takes or reads is;
+        an arc that takes is then drawn thicker."""
+        stays = arc.does != "take"
+        colour = "magenta" if fired else ("dimgray" if stays else "black")
+        attrs: dict[str, str] = {}
+        if arc.filter is not None and stays:
+            attrs["color"] = ArcMarks.dash_dot(colour)
+        else:
+            attrs["color"] = colour
+            if arc.filter is not None:
+                attrs["style"] = "dashed"
+            elif stays:
+                attrs["style"] = "dotted"
+        attrs["penwidth"] = "2" if fired and not stays else "1"
+        head = "odot" if arc.does == "inhibit" else ("normal" if stays else None)
+        if head is not None:
+            attrs["arrowhead"] = head
+        if arc.list_of == "all":
+            attrs["dir"] = "both"
+            attrs["arrowtail"] = "box" if arc.at_least >= 1 else "obox"
+            if arc.at_least > 1:
+                attrs["taillabel"] = str(arc.at_least)
+        elif arc.list_of is not None:
+            attrs["taillabel"] = str(arc.list_of)
+        elif arc.does == "inhibit" and arc.count != 1:
+            attrs["taillabel"] = str(arc.count)
+        if arc.cancels_reserved:
+            number = attrs.get("taillabel")
+            words = "cancels reserved" if number is None else f"cancels reserved\n{number}"
+            attrs["taillabel"] = f'"{NodeLabel.quoted_text(words)}"'
+        if arc.filter is not None:
+            attrs["tooltip"] = NodeLabel.quoted_text(NodeLabel.filter_label(arc.filter))
+        return attrs
+
+    @staticmethod
+    def output_label(arc: Union[OutputArc, Reach], passes_on_arc: Optional[InputArc] = None) -> Optional[str]:
+        """What an output arc declares, or a reach entry puts, as its head writes
+        it: ``passes on parcels`` on a line above the number, the number left out
+        where it is the default, as many as that arc took, a count of 1 included
+        where that arc takes a fixed 1; the number alone, ``3``, ``as many as
+        parcels``, ``0..1``, ``1..any``, for one that passes nothing on, ``0..any``
+        for a reach entry that states no number, and ``None`` for one token, a
+        count of 1 included. ``passes_on_arc`` is the input arc it passes on, as
+        its transition declares it, needed only for a count of 1 on one that passes
+        on: ``ValueError`` without it there, and for an input arc of another name."""
+        number = Arcs.count_words(arc)
+        if arc.passes_on is None:
+            return None if number == "1" else number
+        said = f"output arc {arc.name!r}" if isinstance(arc, OutputArc) else f"the reach of {arc.place!r}"
+        if passes_on_arc is not None and passes_on_arc.name != arc.passes_on:
+            raise ValueError(
+                f"{said} passes on the tokens of input arc {arc.passes_on!r}, not of "
+                f"{passes_on_arc.name!r}: give that arc"
+            )
+        if arc.count == 1 and passes_on_arc is None:
+            raise ValueError(
+                f"{said} passes on the tokens of input arc {arc.passes_on!r} with a count of 1, "
+                f"which is drawn only where that arc does not take a fixed 1: give passes_on_arc"
+            )
+        default = number == f"as many as {arc.passes_on}" or (
+            arc.count == 1 and passes_on_arc is not None and Arcs.weight(passes_on_arc) == 1
+        )
+        return f"passes on {arc.passes_on}" if default else f"passes on {arc.passes_on}\n{number}"
+
+    @staticmethod
+    def of_output(arc: OutputArc, passes_on_arc: Optional[InputArc] = None) -> dict[str, str]:
+        """The Graphviz attributes that say what an output arc declares: its
+        ``output_label`` as the ``headlabel``, at the place, where an input arc
+        writes its number at its tail; nothing for one new token.
+        ``passes_on_arc`` is as for ``output_label``."""
+        label = ArcMarks.output_label(arc, passes_on_arc)
+        return {} if label is None else {"headlabel": f'"{NodeLabel.quoted_text(label)}"'}
+
+    @staticmethod
+    def of_reach(edge: RustworkxReachArcData, fired: bool = False) -> dict[str, str]:
+        """The Graphviz attributes of a reach entry's arrow, a plain line, black, or
+        magenta and thicker when its transition fired last (``fired``), whose
+        direction shows the movement. It writes its number at the cell, as an arc
+        of the same numbers would and with no sign: what the body puts, at the
+        head of the arrow into the cell, as an output arc writes it
+        (``output_label``), ``passes on bus`` included, and ``0..any`` for a put of
+        any number; what it removes, at the tail of the arrow out of the cell
+        (``Arcs.removal_words``). Exactly one writes nothing."""
+        attrs = {"color": "magenta" if fired else "black", "penwidth": "2" if fired else "1"}
+        if edge.puts:
+            label = ArcMarks.output_label(edge.entry, edge.passes_on_arc)
+            if label is not None:
+                attrs["headlabel"] = f'"{NodeLabel.quoted_text(label)}"'
+            return attrs
+        words = Arcs.removal_words(edge.entry)
+        if words != "1":
+            attrs["taillabel"] = f'"{NodeLabel.quoted_text(words)}"'
+        return attrs
+
+    @staticmethod
+    def of_edge(edge: Any) -> dict[str, str]:
+        """``of`` for an edge of a net's rustworkx graph that is an input arc, in its
+        resting colours, ``of_output`` for an output arc and ``of_reach`` for a
+        reach entry's arrow."""
+        if isinstance(edge, RustworkxInputArcData):
+            return ArcMarks.of(edge.arc)
+        if isinstance(edge, RustworkxOutputArcData):
+            return ArcMarks.of_output(edge.arc, edge.passes_on_arc)
+        if isinstance(edge, RustworkxReachArcData):
+            return ArcMarks.of_reach(edge)
+        return {}
+
+    @staticmethod
+    def dash_dot(colour: str, repeats: int = 7) -> str:
+        """A Graphviz colour list that draws a line in ``colour`` as a dash and a
+        dot by turns: ``repeats`` dashes, dots and gaps, the gaps transparent,
+        and a last dash, the fractions adding up to the whole arc. Quoted, since
+        rustworkx writes a value as given and ``dot`` reads ``;`` as the end of a
+        statement."""
+        dash, gap, dot = 0.07, 0.025, 0.012
+        last = round(1 - repeats * (dash + gap + dot + gap), 3)
+        if last <= 0:
+            raise ValueError(f"{repeats} repeats of a dash and a dot do not fit on one arc")
+        parts = [f"{colour};{dash}", f"transparent;{gap}", f"{colour};{dot}", f"transparent;{gap}"] * repeats
+        return '"' + ":".join([*parts, f"{colour};{last}"]) + '"'
 
 
 class RustworkxToGraphviz:
@@ -326,96 +743,120 @@ class RustworkxToGraphviz:
 
     @staticmethod
     def activation_coloured_attr_functions(
-        graph: ExecutableGraph,
+        net: Net,
         token_summariser=NodeLabel.default_token_summariser,
         filter: Optional[Filter] = None,
     ) -> tuple[
-        Callable[[Union[ListPlaceNode, FunctionTransitionNode]], dict[str, Union[str, int, float, bool]]],
+        Callable[[Union[Place, Transition]], dict[str, Union[str, int, float, bool]]],
         Callable[[str], dict[str, Union[str, int, float, bool]]]
     ]:
-        """Generate a function that returns node attributes for the flow graph.
+        """The node and arc attribute functions for the drawing of a net.
 
-        This is used to colour nodes depending on recent graph activation history stored in the ExecutableGraph.
+        The transition whose firing landed last (``Net.last_landed``) is outlined in magenta,
+        and so are the places its arcs touch, with those arcs: the place of every input arc
+        but an inhibitor arc, and the place of every output arc, whether or not that firing
+        put a token there. A transition with a firing in flight is drawn gold instead, and
+        one with a firing reserved and none in flight is filled ``lightgoldenrod1`` and
+        keeps its outline. A token a firing holds is marked in its place's list, and a
+        token a reservation took stays drawn there, marked (``NodeLabel.default_place``).
         With a ``filter`` every place lists only the tokens it keeps and says how many it hides
         (``NodeLabel.default_place``).
 
         A subnet place is drawn closed, as one box with rounded corners holding a cell per
-        port with the port's name and count (``NodeLabel.subnet_place``); an edge on a port
+        port with the port's name and count (``NodeLabel.subnet_place``); an arc on a port
         ends at the port's cell, and the box is outlined when the last firing touched one of
         its ports. Filters apply per net, so the cells count every token: a port is filtered
         in its subnet's own drawing, where it is drawn as the port of any net is.
 
         A port of the net drawn, a place it marks ``port=True``, has one dotted outline, as
-        petritype-dot draws one (since 2026-11-28, where it had a second ring): ``dotted`` is
-        added to its ``style`` (``NodeLabel.add_style``), so it is drawn ``"filled,dotted"``
-        and stays filled. A second ring looked like a place inside a place, and nothing is
-        drawn as if nested unless it is a nested net. A place of a net declared open
-        (``graph.open``, since 2026-11-28), which takes tokens from outside at every place,
-        has a dashed outline, ``dashed`` added in the same way, so it is drawn
-        ``"filled,dashed"``; a port of an open net is dotted and not dashed, never both, its
+        petritype-dot draws one: ``dotted`` is added to its ``style``
+        (``NodeLabel.add_style``), so it is drawn ``"filled,dotted"`` and stays filled. A
+        second ring looked like a place inside a place, and nothing is drawn as if nested
+        unless it is a nested net. A place of a net declared exposed (``net.exposed``),
+        which takes tokens from outside at every place, has a dashed outline, ``dashed``
+        added in the same way, so it is drawn ``"filled,dashed"``; a port of an exposed net is dotted and not dashed, never both, its
         mark as a port winning. A subnet place's box is drawn as before, the subnet's own
-        drawing showing its ports and whether it is open. These marks are kept few and quiet
+        drawing showing its ports and whether it is exposed. These marks are kept few and quiet
         so that the activations, the outlines of the last firing, and the tokens moving are
         what catch the eye. An attribute function that wraps this one keeps the dots and the
         dashes when it adds a style keyword of its own with ``NodeLabel.add_style`` and loses
         them when it sets ``style`` outright; its ``fillcolor``, ``color`` and ``penwidth``
         leave them as they are.
 
-        A keyed edge (``TakeWhereEdge``, ``MutateWhereEdge``) is drawn as a take or a mutate edge
-        with its filter written on it (``NodeLabel.filter_label``), as petritype-dot draws one.
+        An input arc is drawn by its head, its line and its tail, with no words on it, and
+        its filter in its tooltip (``ArcMarks``). It is recoloured magenta
+        when its transition fired last, but for an inhibitor arc, which touches nothing, and
+        whose place the outline of the last firing leaves out unless another arc of the
+        transition is on it.
 
-        A read edge (since 2026-11-23) is a dotted dim grey arrow towards the transition, told
-        apart from a snapshot's dashed one: a ``ReadWhereEdge`` with its filter written on it,
-        a ``ReadAllEdge`` with a hollow arrowhead and the label ``*``, as petritype-dot draws them.
-
-        An input edge that declares the ports it reaches in its tokens' nets (``reaches``, since
-        2026-11-23) has the line ``reaches Orders In, Shots Out`` as its label's last line, after
-        its filter or its ``*`` (``NodeLabel.edge_label``), as petritype-dot writes it.
+        A place whose tokens carry nets that an arc's reach names is drawn as a box with
+        rounded corners, its label above a cell for each place reached, in the order first
+        named (``NodeLabel.reached_places``, ``NodeLabel.with_cells``), as a subnet place
+        shows its ports; a port of a subnet place so reached holds those cells under its
+        name. Each entry of the reach is an arrow between the transition and its cell, into
+        the cell for what the body puts and out of it for what it removes
+        (``ArcMarks.of_reach``), recoloured magenta with the arc that takes the tokens.
         """
+        EncapsulatedNets.ensure_body_may_read(net, "drawing it")
 
-        # Extract the last entry from each kind of history
-        last_transition = graph.transition_history[-1] if graph.transition_history else None
-        last_output_place = graph.output_place_history[-1] if graph.output_place_history else None
-
-        # The places the last firing touched, by the keys its edges name them by (a port by
-        # its pair), and the transition itself, to be outlined in magenta. Every argument
-        # edge took from its place (the input history holds one copy per argument edge),
-        # every non-consuming edge handed over from its place, and the output history holds
-        # the very places the firing deposited into, matched here by identity to their keys.
+        # The places by the keys the arcs name them by, a port by its pair.
         magenta_outlined_places: set[PlaceKey] = set()
-        magenta_outlined_transition = last_transition.name if last_transition else None
-        if last_transition:
-            for edge in (*graph.argument_edges, *graph.snapshot_edges, *graph.mutate_edges, *graph.read_edges):
-                if edge.transition_node_name == last_transition.name:
-                    magenta_outlined_places.add(edge.place_node_name)
-        if last_output_place:
-            deposited = {id(place) for place in last_output_place}
-            magenta_outlined_places |= {
-                key for key, place in MapPlaceNames.to_list_place_nodes(graph).items() if id(place) in deposited
-            }
-        cells = NodeLabel.port_cells(graph.places)
+        magenta_outlined_transition = net.last_landed
+        fired = net.transition_named(net.last_landed) if net.last_landed is not None else None
+        if fired is not None:
+            magenta_outlined_places |= {arc.place for arc in fired.inputs if arc.does != "inhibit"}
+            magenta_outlined_places |= {arc.place for arc in fired.outputs}
+        cells = NodeLabel.port_cells(net.places)
+        reached = NodeLabel.reached_places(net.transitions)
+        # The transitions with a firing reserved, and each token a reservation took, with
+        # its place, to be drawn in that place.
+        reservations = NetOperations.firings_reserved(net)
+        reserved_transitions = {reservation.transition for reservation in reservations}
+        reserved_taken: dict[PlaceKey, list[tuple[Any, int, Optional[Mapping[str, Any]]]]] = {}
+        for reservation in reservations:
+            for position, (token, value) in enumerate(zip(reservation.tokens, reservation.values)):
+                if token.does != "read":
+                    keys = reservation.keys[position] if position < len(reservation.keys) else None
+                    reserved_taken.setdefault(token.place, []).append((value, reservation.firing, keys))
+
+        def held(place: Place) -> dict[int, list[int]]:
+            """The firings that hold each token of ``place`` that one holds, by its id."""
+            found: dict[int, list[int]] = {}
+            for token_id in place.token_ids:
+                holders = NetOperations.token_held_by(net, place.name, token_id)
+                if holders:
+                    found[token_id] = [holder.firing for holder in holders]
+            return found
 
         def node_attr_fn(node):
-            if isinstance(node, ListPlaceNode):
+            if isinstance(node, Place):
+                text = NodeLabel.place_text(
+                    node, token_summariser, filter, net.params, held(node), reserved_taken.get(node.name, ()),
+                )
+                inner = reached.get(node.name, ())
                 attrs = {
-                    "label": NodeLabel.default_place(node, token_summariser, filter, graph.params),
+                    "label": NodeLabel.escape_quoted(text),
                     'fillcolor': 'deepskyblue',
                     'style': 'filled',
                     'shape': 'oval',
                     'color': 'black',  # default outline color
                     'penwidth': '1'
                 }
+                if inner:
+                    # A cell for each place of its tokens' nets a reach names.
+                    attrs["label"] = NodeLabel.with_cells(text, [(f"reach{at}", name) for at, name in enumerate(inner)])
+                    attrs["shape"] = "Mrecord"
                 if node.port:
-                    NodeLabel.add_style(attrs, 'dotted')  # a port of this net, dotted in an open net too
-                elif graph.open:
-                    NodeLabel.add_style(attrs, 'dashed')  # an open net: written from outside at any place
+                    NodeLabel.add_style(attrs, 'dotted')  # a port of this net, dotted in an exposed net too
+                elif net.exposed:
+                    NodeLabel.add_style(attrs, 'dashed')  # an exposed net: written from outside at any place
                 if node.name in magenta_outlined_places:
                     attrs['color'] = 'magenta'
                     attrs['penwidth'] = '2'
                 return attrs
-            elif isinstance(node, SubnetPlaceNode):
+            elif isinstance(node, SubnetPlace):
                 attrs = {
-                    "label": NodeLabel.subnet_place(node),
+                    "label": NodeLabel.subnet_place(node, reached),
                     'fillcolor': 'lightskyblue',
                     'style': 'filled',
                     'shape': 'Mrecord',
@@ -426,102 +867,59 @@ class RustworkxToGraphviz:
                     attrs['color'] = 'magenta'
                     attrs['penwidth'] = '2'
                 return attrs
-            elif isinstance(node, FunctionTransitionNode):
+            elif isinstance(node, Transition):
                 attrs = {
                     "label": NodeLabel.default_transition(node),
+                    "tooltip": NodeLabel.transition_tooltip(node),
                     'fillcolor': 'lightgreen',
                     'style': 'filled',
                     'shape': 'box',
                     'color': 'black',  # default outline color
                     'penwidth': '1'
                 }
-                if node.name in graph.in_flight:
+                if node.name in net.in_flight:
                     # Body is executing right now (concurrent mode) — show it "working".
                     attrs['fillcolor'] = 'gold'
                     attrs['color'] = 'darkorange'
                     attrs['penwidth'] = '2'
-                elif node.name == magenta_outlined_transition:
-                    attrs['color'] = 'magenta'
-                    attrs['penwidth'] = '3'
+                else:
+                    if node.name in reserved_transitions:
+                        # A firing reserved, waiting for its launch; its outline is as ever.
+                        attrs['fillcolor'] = 'lightgoldenrod1'
+                    if node.name == magenta_outlined_transition:
+                        attrs['color'] = 'magenta'
+                        attrs['penwidth'] = '3'
                 return attrs
             else:
                 raise ValueError("Invalid node data type.")
 
-        def edge_attr_fn(edge: str) -> dict[str, Union[str, int, float, bool]]:
+        def edge_attr_fn(arc: str) -> dict[str, Union[str, int, float, bool]]:
 
-            def should_be_magenta(edge_data) -> bool:
-                if isinstance(edge_data, RustworkxArgumentEdgeData):
+            def should_be_magenta(arc_data) -> bool:
+                if isinstance(arc_data, (RustworkxInputArcData, RustworkxOutputArcData, RustworkxReachArcData)):
                     return (
-                        edge_data.target_transition_node_name == magenta_outlined_transition
-                        and edge_data.source_place_node_name in magenta_outlined_places
+                        arc_data.transition == magenta_outlined_transition
+                        and arc_data.place in magenta_outlined_places
                     )
-                elif isinstance(edge_data, RustworkxReturnedEdgeData):
-                    return (
-                        edge_data.source_transition_node_name == magenta_outlined_transition
-                        and edge_data.target_place_node_name in magenta_outlined_places
-                    )
-                elif isinstance(edge_data, RustworkxReadEdgeData):
-                    return (
-                        edge_data.target_transition_node_name == magenta_outlined_transition
-                        and edge_data.source_place_node_name in magenta_outlined_places
-                    )
-                else:
-                    raise ValueError(f"Invalid edge data type: {type(edge_data)}")
+                raise ValueError(f"Invalid arc data type: {type(arc_data)}")
 
-            # An edge on a port ends at the port's cell of its subnet place's box.
-            port = NodeLabel.edge_port(edge, cells)
-            # A keyed edge is drawn as its plain kind, with its filter written on it, and an edge
-            # that declares the ports it reaches has them as its label's last line (both since
-            # 2026-11-23).
-            label = NodeLabel.edge_label(edge)
-            if isinstance(edge, RustworkxReadEdgeData):
-                # Non-consuming edges keep their distinct shape but recolour magenta when their
-                # transition fires, like the consuming / producing edges. Resting colour is the same
-                # dark grey.
-                colour = 'magenta' if should_be_magenta(edge) else 'dimgray'
-                if edge.read:
-                    # A read edge: a dotted arrow towards the transition, the live token looked at,
-                    # told apart from a snapshot's dashed copy. A read-where carries its filter, and
-                    # a read-all a hollow head, since it reads an empty place too, and the label *.
-                    return {
-                        'style': 'dotted',
-                        'color': colour,
-                        'arrowhead': 'empty' if edge.read_all else 'normal',
-                        'penwidth': '1',
-                        **port,
-                        **(NodeLabel.edge_label(edge, "*") if edge.read_all else label),
-                    }
-                if edge.mutate:
-                    # MutateEdge: bidirectional, dot ends, slightly thicker — reads AND writes.
-                    return {
-                        'dir': 'both',
-                        'arrowhead': 'dot',
-                        'arrowtail': 'dot',
-                        'color': colour,
-                        'penwidth': '2',
-                        **port,
-                        **label,
-                    }
-                # SnapshotEdge: a dashed arrow towards the transition — a non-consuming read.
-                # SurveyEdge: the same with a hollow head — it reads an empty place too.
-                return {
-                    'style': 'dashed',
-                    'color': colour,
-                    'arrowhead': 'empty' if edge.survey else 'normal',
-                    'penwidth': '1',
-                    **port,
-                    **label,
-                }
+            # An arc on a port ends at the port's cell of its subnet place's box, and a
+            # reach entry's arrow at the cell of its place.
+            port = NodeLabel.arc_port(arc, cells, reached)
+            if isinstance(arc, RustworkxReachArcData):
+                return {**ArcMarks.of_reach(arc, should_be_magenta(arc)), **port}
+            declared = arc.arc if isinstance(arc, RustworkxInputArcData) else None
+            if declared is not None:
+                # An inhibitor arc touches nothing, so it is never recoloured.
+                fired = declared.does != "inhibit" and should_be_magenta(arc)
+                return {**ArcMarks.of(declared, fired), **port}
 
-            if should_be_magenta(edge):
+            if should_be_magenta(arc):
                 attrs = {'color': 'magenta', 'penwidth': '2'}
             else:
                 attrs = {'color': 'black', 'penwidth': '1'}
-            if isinstance(edge, RustworkxArgumentEdgeData) and edge.drain:
-                # DrainEdge: a consuming arrow with a hollow head — it takes from an empty place too.
-                attrs['arrowhead'] = 'empty'
+            attrs.update(ArcMarks.of_output(arc.arc, arc.passes_on_arc))
             attrs.update(port)
-            attrs.update(label)
             return attrs
 
         return node_attr_fn, edge_attr_fn
@@ -529,9 +927,9 @@ class RustworkxToGraphviz:
     @staticmethod
     def group_frames(pydigraph: PyDiGraph) -> list[tuple[str, list[NodeIndex]]]:
         """The groups of the net a rustworkx graph shows
-        (``RustworkxGraph.from_executable_graph``), each with the indices of its
+        (``RustworkxGraph.from_net``), each with the indices of its
         nodes, read off the ``group`` of the place, subnet place or transition a
-        node holds. In the net's order (``ExecutableGraph.groups``), since the
+        node holds. In the net's order (``Net.groups``), since the
         graph holds the places in declaration order and then the transitions.
         Empty for a net with no groups."""
         frames: dict[str, list[NodeIndex]] = {}
@@ -551,13 +949,22 @@ class RustworkxToGraphviz:
         """The Graphviz source of a net's rustworkx graph: what ``to_dot`` writes,
         with each group drawn as a cluster, a dotted frame whose title is the
         group's name, holding the group's places, subnet places and transitions,
-        the clusters in the groups' order. The frame is dotted since 2026-11-28,
-        where it was dashed, so that it is not mistaken for the longer dashes of an
-        open net's places. A frame is named by its position
+        the clusters in the groups' order. The frame is dotted, not
+        dashed, so that it is not mistaken for the longer dashes of an
+        exposed net's places. A frame is named by its position
         (``cluster_0``, ``cluster_1``, ...) and its title is quoted
         (``NodeLabel.quoted_text``), so no character of a group's name reaches
         the drawing's syntax. A net with no groups gets ``to_dot``'s source as it
-        is."""
+        is. A net that settles a conflict other than by its first declared transition
+        has its caption line under it (``NodeLabel.caption``, from the graph's
+        ``attrs``), unless ``graph_attr`` gives a ``label``."""
+        attrs = getattr(pydigraph, "attrs", None)
+        caption = (
+            NodeLabel.caption(attrs.get("tie_break", "first_declared"), attrs.get("selector"))
+            if isinstance(attrs, dict) else None
+        )
+        if caption is not None and "label" not in (graph_attr or {}):
+            graph_attr = {**(graph_attr or {}), "label": f'"{NodeLabel.quoted_text(caption)}"', "labelloc": "b"}
         source = pydigraph.to_dot(node_attr_fn, edge_attr_fn, graph_attr)
         frames = RustworkxToGraphviz.group_frames(pydigraph)
         if not frames:

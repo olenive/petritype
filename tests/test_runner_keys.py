@@ -5,30 +5,31 @@ and how it reports the tokens it hides."""
 
 import asyncio
 import sys
-from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
+from pydantic import BaseModel
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from examples.token_view_filtering.wildlife import wildlife  # noqa: E402
 from petritype import petri_net  # noqa: E402
-from petritype.core.executable_graph_components import (  # noqa: E402
-    ArgumentEdgeToTransition,
-    ExecutableGraph,
-    ExecutableGraphOperations,
-    FunctionTransitionNode,
-    ListPlaceNode,
-    ReturnedEdgeFromTransition,
+from petritype.core.events import Port  # noqa: E402
+from petritype.core.net_components import (  # noqa: E402
+    Key,
+    Arcs,
+    Net,
+    NetOperations,
+    Transition,
+    Place,
+    SubnetPlace,
 )
 from petritype.runner.owner import Owner  # noqa: E402
 from petritype.runner.registry import Registry  # noqa: E402
 
 pytestmark = pytest.mark.asyncio
 
-NOW = datetime(2026, 10, 9, 9, 0, 0, tzinfo=timezone.utc)
-BIRDS = {"clauses": [{"key": "class", "values": ["Bird"]}]}
+BIRDS = {"function": "equal", "key": "class", "value": "Bird"}
 
 
 class Harness:
@@ -38,12 +39,13 @@ class Harness:
 
     async def send(self, method, params=None):
         self.next_id += 1
-        out = await self.owner.handle({"id": str(self.next_id), "method": method, "params": params or {}}, NOW)
+        out = await self.owner.handle({"id": str(self.next_id), "method": method, "params": params or {}})
         lines = list(out.lines)
-        while out.launch is not None:
-            landing = await out.launch.coroutine
-            out = await self.owner.completed(landing, NOW)
+        queue = list(out.launches)
+        while queue:
+            out = await self.owner.completed(await queue.pop(0).coroutine)
             lines.extend(out.lines)
+            queue.extend(out.launches)
         return lines
 
 
@@ -61,6 +63,12 @@ def error(lines):
     return lines[-1]["error"]["code"]
 
 
+def fired(lines):
+    """The one firing a ``fire`` answered with."""
+    [firing] = result(lines)["firings"]
+    return firing
+
+
 async def loaded_wildlife():
     harness = Harness(wildlife)
     await harness.send("load", {"net": "wildlife"})
@@ -76,16 +84,56 @@ class TestKeysOnTheWire:
         harness = await loaded_wildlife()
         state = result(await harness.send("get_state"))
         assert state["topology"]["places"][0] == {
-            "name": "Forest", "type_name": "Species", "serializable": True, "key_names": ["species", "class", "diet"],
-            "port": True,
+            "name": "Forest", "type_name": "Species", "serializable": True, "port": True,
+            "keys": [{"name": "species", "kind": "string"}, {"name": "class", "kind": "string"},
+                     {"name": "diet", "kind": "string"}, {"name": "population", "kind": "whole"}],
         }
         robin, fox, deer, woodpecker = state["marking"]["places"]["Forest"]["tokens"]
-        assert robin["keys"] == {"species": "Robin", "class": "Bird", "diet": "Insectivore"}
-        assert fox["keys"] == {"species": "Fox", "class": "Mammal", "diet": "Omnivore"}
+        assert robin["keys"] == {"species": "Robin", "class": "Bird", "diet": "Insectivore", "population": 120}
+        assert fox["keys"] == {"species": "Fox", "class": "Mammal", "diet": "Omnivore", "population": 60}
         assert deer["keys"]["diet"] == "Herbivore" and woodpecker["keys"]["class"] == "Bird"
         assert "matching" not in state["marking"]["places"]["Forest"], "no filter set"
         page = result(await harness.send("get_place_tokens", {"place": "Tundra"}))
         assert [t["keys"]["species"] for t in page["tokens"]] == ["Fox", "Arctic Hare", "Lemming", "Snowy Owl"]
+
+    async def test_a_place_lists_each_key_with_its_kind_in_declared_order(self):
+        """§13.1: the kind words are ``string``, ``whole``, ``boolean`` and ``real``, for
+        a key by field and by function alike, and a port in its subnet place's
+        ``ports`` lists its keys as its own net does."""
+
+        class Seat(BaseModel):
+            guest: str
+            table: int
+            vegetarian: bool
+            bill: float
+
+        def table_of(seat: Seat) -> int:
+            return seat.table
+
+        def moved(seat: Seat) -> Seat:
+            return seat
+
+        @petri_net(name="dinner")
+        def dinner():
+            seats = Place("Seats", Seat, [Seat(guest="Ada", table=3, vegetarian=True, bill=12.5)],
+                          keys=("bill", "table", "vegetarian", "guest"), port=True)
+            return NetOperations.build([
+                SubnetPlace("Hall", NetOperations.build([seats])),
+                Place("Left", Seat, keys={"table": table_of, "guest": Key(lambda seat: seat.guest, kind=str)}),
+                Transition("Leave", moved, inputs=[Arcs.take("seat", Port("Hall", "Seats"))],
+                           outputs=[Arcs.output("seat", "Left")]),
+            ])
+
+        harness = Harness(dinner)
+        await harness.send("load", {"net": "dinner"})
+        places = result(await harness.send("get_state"))["topology"]["places"]
+        assert places[0]["ports"][0]["keys"] == [
+            {"name": "bill", "kind": "real"}, {"name": "table", "kind": "whole"},
+            {"name": "vegetarian", "kind": "boolean"}, {"name": "guest", "kind": "string"},
+        ]
+        assert places[1]["keys"] == [{"name": "table", "kind": "whole"}, {"name": "guest", "kind": "string"}]
+        inner = result(await harness.send("get_state", {"path": [{"place": "Hall"}]}))["topology"]["places"]
+        assert inner[0]["keys"] == places[0]["ports"][0]["keys"]
 
     async def test_a_place_without_keys_has_none(self):
         def grow(x: int) -> int:
@@ -93,38 +141,46 @@ class TestKeysOnTheWire:
 
         @petri_net(name="plain")
         def plain():
-            return ExecutableGraphOperations.construct_graph([
-                ListPlaceNode("In", int, [1]),
-                ArgumentEdgeToTransition("In", "Grow", "x"),
-                FunctionTransitionNode("Grow", grow),
-                ReturnedEdgeFromTransition("Grow", "Out"),
-                ListPlaceNode("Out", int),
+            return NetOperations.build([
+                Place("In", int, [1]),
+                Transition("Grow", grow, inputs=[Arcs.take("x", "In")], outputs=[Arcs.output("out", "Out")]),
+                Place("Out", int),
             ])
 
         harness = Harness(plain)
         await harness.send("load", {"net": "plain"})
         state = result(await harness.send("get_state"))
-        assert "key_names" not in state["topology"]["places"][0]
+        assert "keys" not in state["topology"]["places"][0]
         assert "keys" not in state["marking"]["places"]["In"]["tokens"][0]
-        lines = await harness.send("step")
-        assert len(lines[1]["params"]["produced"][0]) == 3, "no keys, no fifth element"
-        assert error(await harness.send("set_filter", {"filter": {"places": ["Nowhere"]}})) == "unknown_place"
+        lines = await harness.send("fire", {"wait": True})
+        landed = next(line for line in lines if line.get("method") == "landed")
+        [produced] = landed["params"]["produced"]
+        assert set(produced) == {"arc", "place", "id", "label"}, "no keys, no fill: neither field"
+        assert error(await harness.send("set_filter", {"places": ["Nowhere"]})) == "unknown_place"
         await harness.send("set_filter", {"filter": BIRDS})
         state = result(await harness.send("get_state"))
-        assert state["marking"]["places"]["Out"] == {"count": 1, "matching": 0, "tokens": []}, "a place without keys matches no clause"
+        assert state["marking"]["places"]["Out"] == {"count": 1, "matching": 0, "tokens": []}, \
+            "a place without the key keeps no token by it"
 
-    async def test_mutated_and_produced_carry_keys(self):
+    async def test_what_a_firing_produces_carries_keys(self):
         harness = await loaded_wildlife()
         await harness.send("set_param", {"param": "season", "value": "Summer"})  # no migrations
-        lines = await harness.send("step")  # Spread Savanna Wetland: a keyed mutate edge and a produced copy
-        assert result(lines)["transition"] == "Spread Savanna Wetland"
-        mutated = next(line for line in lines if line.get("method") == "mutated")
-        assert mutated["params"]["place"] == "Savanna"
-        assert mutated["params"]["keys"] == {"species": "Egret", "class": "Bird", "diet": "Insectivore"}
-        distributed = next(line for line in lines if line.get("method") == "distributed")
-        place, token_id, label, color, keys = distributed["params"]["produced"][0]
-        assert (place, color, keys["species"]) == ("Wetland", None, "Egret")
-        assert token_id != mutated["params"]["id"], "the copy is a token of its own"
+        # Spread Savanna Wetland: half the egrets back, half to the wetland
+        lines = await harness.send("fire", {"wait": True})
+        assert fired(lines)["transition"] == "Spread Savanna Wetland"
+        launched = next(line for line in lines if line.get("method") == "launched")
+        [taken] = launched["params"]["tokens"]
+        assert (taken["arc"], taken["place"], taken["does"]) == ("species", "Savanna", "take")
+        landed = next(line for line in lines if line.get("method") == "landed")
+        sent, kept = landed["params"]["produced"]
+        assert (sent["arc"], sent["place"], "fill" in sent, sent["keys"]["species"]) == (
+            "wetland", "Wetland", False, "Egret",
+        )
+        assert (kept["arc"], kept["place"], "fill" in kept) == ("species", "Savanna", False)
+        assert kept["keys"] == {
+            "species": "Egret", "class": "Bird", "diet": "Insectivore", "population": 750,
+        }, "the keys of the egret put back: half its population gone"
+        assert len({taken["id"], sent["id"], kept["id"]}) == 3, "each egret is a token of its own"
 
 
 # --- query and distinct --------------------------------------------------------------------------
@@ -145,10 +201,10 @@ class TestQueryAndDistinct:
 
     async def test_query_restricted_and_capped(self):
         harness = await loaded_wildlife()
-        mammals_there = {"clauses": [{"key": "class", "values": ["Mammal"]}], "places": ["Forest", "Tundra"]}
-        answer = result(await harness.send("query", {"filter": mammals_there, "token_limit": 3}))
+        mammals = {"function": "equal", "key": "class", "value": "Mammal"}
+        answer = result(await harness.send("query", {"filter": mammals, "places": ["Forest", "Tundra"], "token_limit": 3}))
         assert answer["count"] == 5 and [m["token"]["keys"]["species"] for m in answer["matches"]] == ["Fox", "Deer", "Fox"]
-        answer = result(await harness.send("query", {"filter": {"prefix": "Re"}}))
+        answer = result(await harness.send("query", {"prefix": "Re"}))
         assert [m["place"] for m in answer["matches"]] == ["Reef"] * 4
         everything = result(await harness.send("query"))
         assert everything["count"] == 20
@@ -157,7 +213,9 @@ class TestQueryAndDistinct:
         harness = await loaded_wildlife()
         await harness.send("set_filter", {"filter": BIRDS})
         assert result(await harness.send("query"))["count"] == 6
-        assert result(await harness.send("query", {"filter": {}}))["count"] == 20, "a given filter is used alone"
+        every = {"function": "present", "key": "class"}
+        assert result(await harness.send("query", {"filter": every}))["count"] == 20, "a given filter is used alone"
+        assert result(await harness.send("query", {"places": ["Reef"]}))["count"] == 4, "and given places alone"
         assert result(await harness.send("query"))["count"] == 6, "and leaves the connection's as it was"
 
     async def test_distinct(self):
@@ -171,6 +229,7 @@ class TestQueryAndDistinct:
         assert result(await harness.send("distinct", {"key": "colour"}))["values"] == []
         assert error(await harness.send("distinct", {"key": "class", "places": ["Nowhere"]})) == "unknown_place"
 
+    @pytest.mark.counts_calls
     async def test_distinct_while_a_body_runs_tells_one_from_true_and_extracts_only_its_key(self):
         gate = asyncio.Event()
         started = asyncio.Event()
@@ -187,48 +246,72 @@ class TestQueryAndDistinct:
             return x
 
         @petri_net(name="distinct-airborne")
-        def distinct_airborne() -> ExecutableGraph:
-            return ExecutableGraphOperations.construct_graph([
-                ListPlaceNode("Work", int, [99]),
-                ListPlaceNode("Done", int),
-                ListPlaceNode(
-                    "Vals", object, [1, True, 0, False, 1, True],
-                    keys={"v": lambda x: x, "other": other_key},
-                ),
-                ArgumentEdgeToTransition("Work", "Run", "x"),
-                FunctionTransitionNode("Run", slow),
-                ReturnedEdgeFromTransition("Run", "Done"),
+        def distinct_airborne() -> Net:
+            return NetOperations.build([
+                Place("Work", int, [99]),
+                Place("Done", int),
+                # A key has one kind: the whole numbers and the flags are two places' keys.
+                Place("Vals", object, [1, 0, 1], keys={"v": Key(lambda x: x, int), "other": Key(other_key, str)}),
+                Place("Flags", object, [True, False, True], keys={"v": Key(lambda x: x, bool)}),
+                Transition("Run", slow, inputs=[Arcs.take("x", "Work")], outputs=[Arcs.output("done", "Done")]),
             ])
 
         owner = Owner(Registry.from_factories([distinct_airborne]))
-        await owner.handle({"id": "1", "method": "load", "params": {"net": "distinct-airborne"}}, NOW)
-        step_out = await owner.handle({"id": "2", "method": "step", "params": {}}, NOW)
-        task = asyncio.create_task(step_out.launch.coroutine)
+        await owner.handle({"id": "1", "method": "load", "params": {"net": "distinct-airborne"}})
+        fire_out = await owner.handle({"id": "2", "method": "fire", "params": {}})
+        [launch] = fire_out.launches
+        task = asyncio.create_task(launch.coroutine)
         await started.wait()
 
         other_calls = 0
-        distinct_out = await owner.handle({"id": "3", "method": "distinct", "params": {"key": "v"}}, NOW)
+        distinct_out = await owner.handle({"id": "3", "method": "distinct", "params": {"key": "v"}})
         values = distinct_out.lines[-1]["result"]["values"]
-        assert [(type(v), v) for v in values] == [(int, 1), (bool, True), (int, 0), (bool, False)]
+        assert [(type(v), v) for v in values] == [(int, 1), (int, 0), (bool, True), (bool, False)]
         assert other_calls == 0
 
         gate.set()
         landing = await task
-        await owner.completed(landing, NOW)
+        await owner.completed(landing)
 
-    async def test_bad_filters(self):
+    @pytest.mark.parametrize("method", ["query", "set_filter"])
+    @pytest.mark.parametrize("params, says", [
+        ({"filter": []}, "an object"),
+        ({"filter": {"colour": "red"}}, 'no "function"'),
+        ({"filter": {"function": 3}}, "its name, a string"),
+        ({"filter": {"function": "even_zone"}}, "no standard filter is named 'even_zone'"),
+        ({"filter": {"function": "equal", "key": "class"}}, "a value or a parameter, exactly one"),
+        ({"filter": {"function": "equal", "key": "class", "value": "Bird", "parameter": "season"}}, "exactly one"),
+        ({"filter": {"function": "equal", "key": "class", "value": "Bird", "over": "all"}}, "has no over"),
+        ({"filter": {"function": "equal", "value": "Bird"}}, "needs its key"),
+        ({"filter": {"function": "absent", "key": "class", "value": "Bird"}}, "has no value"),
+        ({"filter": {"function": "one_of", "key": "class", "values": []}}, "has no values"),
+        ({"filter": {"function": "one_of", "key": "class", "values": "Bird"}}, "are a list"),
+        ({"filter": {"function": "all_of", "filters": []}}, "joins no filters"),
+        ({"filter": {"function": "all_of", "filters": [{"function": "nope"}]}}, "no standard filter"),
+        ({"filter": {"function": "equal", "key": "class", "value": 1.5}}, "with 1.5, a number with a fraction"),
+        ({"filter": {"function": "equal", "key": "class", "value": True}}, "with True, true or false"),
+        ({"filter": {"function": "equal", "key": "class", "parameter": "nope"}}, "which the net does not have"),
+        ({"filter": {"function": "equal", "key": "class", "parameter": "spread_threshold"}}, "which is 200"),
+        ({"prefix": 3}, '"prefix" is a string'),
+        ({"places": "Forest"}, '"places" is a list'),
+    ])
+    async def test_bad_filters_are_invalid_params(self, method, params, says):
         harness = await loaded_wildlife()
-        assert error(await harness.send("query", {"filter": []})) == "invalid_params"
-        assert error(await harness.send("query", {"filter": {"clauses": [{"key": "class"}]}})) == "invalid_params"
-        assert error(await harness.send("query", {"filter": {"clauses": [{"key": "class", "values": [1.5]}]}})) == "invalid_params"
-        assert error(await harness.send("query", {"filter": {"colour": "red"}})) == "invalid_params"
-        assert error(await harness.send("query", {"filter": {"places": ["Nowhere"]}})) == "unknown_place"
-        assert error(await harness.send("set_filter", {"filter": {"clauses": [{"key": "class", "values": ["Bird"], "param": "x"}]}})) == "invalid_params"
+        (line,) = await harness.send(method, params)
+        assert line["error"]["code"] == "invalid_params" and says in line["error"]["message"], line
 
-    async def test_a_param_clause_reads_the_net_parameter(self):
+    async def test_a_place_the_query_does_not_cover_or_name_the_key_of_is_not_asked(self):
+        harness = await loaded_wildlife()
+        mismatched = {"function": "less_than", "key": "class", "value": 3}
+        assert error(await harness.send("query", {"filter": mismatched})) == "invalid_params"
+        assert error(await harness.send("query", {"places": ["Nowhere"]})) == "unknown_place"
+        unknown_key = {"function": "less_than", "key": "colour", "value": 3}
+        assert result(await harness.send("query", {"filter": unknown_key}))["count"] == 0, "no place declares it"
+
+    async def test_a_parameter_is_read_as_it_stands(self):
         harness = await loaded_wildlife()
         await harness.send("set_param", {"param": "season", "value": "Bird"})
-        answer = result(await harness.send("query", {"filter": {"clauses": [{"key": "class", "param": "season"}]}}))
+        answer = result(await harness.send("query", {"filter": {"function": "equal", "key": "class", "parameter": "season"}}))
         assert answer["count"] == 6
 
 
@@ -276,37 +359,35 @@ class TestProjection:
     async def test_a_firing_lists_only_matching_tokens(self):
         harness = await loaded_wildlife()  # autumn by default
         await harness.send("set_filter", {"filter": BIRDS})
-        lines = await harness.send("step")  # Migrate: a keyed take of the robin alone
-        assert result(lines)["transition"] == "Migrate Forest Wetland"
+        lines = await harness.send("fire", {"wait": True})  # Migrate: a keyed take of the robin alone
+        assert fired(lines)["transition"] == "Migrate Forest Wetland"
         launched = lines[0]["params"]
-        assert [place for place, _ in launched["consumed"]] == ["Forest"], "only the robin"
-        distributed = next(line for line in lines if line.get("method") == "distributed")["params"]
-        assert [(entry[0], entry[4]["species"]) for entry in distributed["produced"]] == [("Migrating", "Robin")]
+        assert [token["place"] for token in launched["tokens"]] == ["Forest"], "only the robin"
+        landed = next(line for line in lines if line.get("method") == "landed")["params"]
+        assert [(entry["place"], entry["keys"]["species"]) for entry in landed["produced"]] == [("Migrating", "Robin")]
         for migration in ("Migrate Forest Wetland", "Migrate Tundra Wetland"):
-            await harness.send("disable", {"transition": migration})
-        lines = await harness.send("step")  # Settle
-        distributed = next(line for line in lines if line.get("method") == "distributed")["params"]
-        assert [(entry[0], entry[4]["species"]) for entry in distributed["produced"]] == [("Wetland", "Robin")]
+            await harness.send("switch_off", {"transition": migration})
+        lines = await harness.send("fire", {"wait": True})  # Settle
+        landed = next(line for line in lines if line.get("method") == "landed")["params"]
+        assert [(entry["place"], entry["keys"]["species"]) for entry in landed["produced"]] == [("Wetland", "Robin")]
         state = result(await harness.send("get_state"))
         assert (state["marking"]["places"]["Forest"]["count"], state["marking"]["places"]["Forest"]["matching"]) == (3, 1)
         assert state["marking"]["places"]["Wetland"]["matching"] == 3
 
-    async def test_a_mutation_in_or_out_of_the_filter_is_added_or_removed(self):
+    async def test_a_token_taken_and_put_back_is_listed_only_in_the_filter(self):
         harness = await loaded_wildlife()
         await harness.send("set_param", {"param": "season", "value": "Summer"})  # no migrations
-        mammals = {"clauses": [{"key": "class", "values": ["Mammal"]}]}
+        mammals = {"function": "equal", "key": "class", "value": "Mammal"}
         await harness.send("set_filter", {"filter": mammals})
-        lines = await harness.send("step")  # Spread Savanna Wetland: the egret is a bird, hidden
-        assert result(lines)["transition"] == "Spread Savanna Wetland"
-        changes = [line for line in lines if line.get("method") in ("mutated", "hidden", "added", "removed")]
-        assert [(c["method"], c["params"].get("kind"), c["params"]["place"]) for c in changes] == [
-            ("hidden", "mutated", "Savanna"),
-        ]
-        distributed = next(line for line in lines if line.get("method") == "distributed")["params"]
-        assert distributed["produced"] == [], "the egret's copy is hidden too"
+        lines = await harness.send("fire", {"wait": True})  # Spread Savanna Wetland: the egret is a bird, hidden
+        assert fired(lines)["transition"] == "Spread Savanna Wetland"
+        assert not [line for line in lines if line.get("method") in ("mutated", "hidden", "added", "removed")]
+        assert next(line for line in lines if line.get("method") == "launched")["params"]["tokens"] == []
+        landed = next(line for line in lines if line.get("method") == "landed")["params"]
+        assert landed["produced"] == [], "the egret put back and the one sent on are hidden too"
         # A token that comes to match is reported as added, one that stops matching as removed,
         # whatever moved it: here the filter names a net parameter, and the parameter changes.
-        await harness.send("set_filter", {"filter": {"clauses": [{"key": "species", "param": "season"}]}})
+        await harness.send("set_filter", {"filter": {"function": "equal", "key": "species", "parameter": "season"}})
         lines = await harness.send("set_param", {"param": "season", "value": "Robin"})
         assert methods(lines) == ["param_changed", "added", "added", "result"], "both robins come into view"
         assert {line["params"]["place"] for line in lines[1:3]} == {"Forest", "Wetland"}
@@ -314,16 +395,29 @@ class TestProjection:
         assert [(line.get("method"), line.get("params", {}).get("place")) for line in lines[1:-1]] == [
             ("removed", "Forest"), ("removed", "Wetland"), ("added", "Forest"),
         ], "the robins leave, the deer comes"
-        await harness.send("disable", {"transition": "Spread Savanna Wetland"})
-        lines = await harness.send("step")  # Decline Forest mutates the deer, which stays in view
-        assert result(lines)["transition"] == "Decline Forest"
-        changes = [line for line in lines if line.get("method") in ("mutated", "hidden", "added", "removed")]
-        assert [c["method"] for c in changes] == ["mutated"] and changes[0]["params"]["keys"]["species"] == "Deer"
+        deer = lines[3]["params"]["id"]
+        await harness.send("switch_off", {"transition": "Spread Savanna Wetland"})
+        # Decline Forest takes the deer, in view, and puts a new one back
+        lines = await harness.send("fire", {"wait": True})
+        assert fired(lines)["transition"] == "Decline Forest"
+        assert not [line for line in lines if line.get("method") in ("mutated", "hidden", "added", "removed")]
+        assert next(line for line in lines if line.get("method") == "launched")["params"]["tokens"] == [
+            {"arc": "species", "place": "Forest", "id": deer, "does": "take"},
+        ]
+        landed = next(line for line in lines if line.get("method") == "landed")["params"]
+        [produced] = landed["produced"]
+        declined = produced["id"]
+        assert (produced["place"], produced["keys"]["species"], produced["keys"]["population"]) == (
+            "Forest", "Deer", 150,
+        ) and declined != deer
         lines = await harness.send("set_param", {"param": "season", "value": "Owl"})
         assert methods(lines) == ["param_changed", "removed", "result"], "and leaves it"
-        lines = await harness.send("step")  # Decline again: the deer is hidden now
-        changes = [line for line in lines if line.get("method") in ("mutated", "hidden", "added", "removed")]
-        assert [(c["method"], c["params"].get("kind")) for c in changes] == [("hidden", "mutated")]
+        assert lines[1]["params"]["id"] == declined
+        lines = await harness.send("fire", {"wait": True})  # Decline again: the deer is hidden now
+        assert fired(lines)["transition"] == "Decline Forest"
+        assert not [line for line in lines if line.get("method") in ("mutated", "hidden", "added", "removed")]
+        assert next(line for line in lines if line.get("method") == "launched")["params"]["tokens"] == []
+        assert next(line for line in lines if line.get("method") == "landed")["params"]["produced"] == []
 
     async def test_a_filter_on_an_inner_net_is_per_net(self):
         from examples.tokens_as_nets.transit import transit
@@ -331,11 +425,13 @@ class TestProjection:
         await harness.send("load", {"net": "transit"})
         state = result(await harness.send("get_state"))
         cabin = state["marking"]["places"]["Depot"]["tokens"][0]["nets"][0]["nested_id"]
-        await harness.send("set_filter", {"filter": {"places": ["Seats"]}, "nested_id": cabin})
+        await harness.send("set_filter", {"places": ["Seats"], "nested_id": cabin})
         inner = result(await harness.send("get_state", {"nested_id": cabin}))
         assert inner["marking"]["places"]["Door"]["matching"] == 0
         outer = result(await harness.send("get_state"))
         assert "matching" not in outer["marking"]["places"]["Depot"], "the outer net is unfiltered"
-        lines = await harness.send("step")  # Board Depot puts Ada at the cabin's door, hidden by its filter
+        # Board Depot puts Ada at the cabin's door, hidden by its filter
+        lines = await harness.send("fire", {"wait": True})
         inner_lines = [line["params"]["event"] for line in lines if line.get("method") == "nested"]
-        assert inner_lines[0]["method"] == "hidden" and inner_lines[0]["params"]["kind"] == "added"
+        assert inner_lines[0]["method"] == "held", "the bus taken, its cabin is told who holds it"
+        assert inner_lines[1]["method"] == "hidden" and inner_lines[1]["params"]["kind"] == "added"

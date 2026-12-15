@@ -2,12 +2,11 @@
 through ``--module`` (this directory is put on its ``PYTHONPATH``)."""
 
 from petritype import petri_net
-from petritype.core.executable_graph_components import (
-    ArgumentEdgeToTransition,
-    ExecutableGraphOperations,
-    FunctionTransitionNode,
-    ListPlaceNode,
-    ReturnedEdgeFromTransition,
+from petritype.core.net_components import (
+    Arcs,
+    NetOperations,
+    Transition,
+    Place,
 )
 
 
@@ -18,12 +17,10 @@ def greet(x: int) -> int:
 
 @petri_net(name="greeter", description="Prints from a body")
 def greeter(n: int = 1):
-    return ExecutableGraphOperations.construct_graph([
-        ListPlaceNode("In", int, list(range(n))),
-        ArgumentEdgeToTransition("In", "Greet", "x"),
-        FunctionTransitionNode("Greet", greet),
-        ReturnedEdgeFromTransition("Greet", "Out"),
-        ListPlaceNode("Out", int),
+    return NetOperations.build([
+        Place("In", int, list(range(n))),
+        Transition("Greet", greet, inputs=[Arcs.take("x", "In")], outputs=[Arcs.output("out", "Out")]),
+        Place("Out", int),
     ])
 
 

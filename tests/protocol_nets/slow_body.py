@@ -13,14 +13,13 @@ import time
 
 from pydantic import BaseModel
 
-from petritype import petri_net
-from petritype.core.executable_graph_components import (
-    ArgumentEdgeToTransition,
-    ExecutableGraph,
-    ExecutableGraphOperations,
-    FunctionTransitionNode,
-    ListPlaceNode,
-    ReturnedEdgeFromTransition,
+from petritype import PassOn, petri_net
+from petritype.core.net_components import (
+    Arcs,
+    Net,
+    NetOperations,
+    Transition,
+    Place,
 )
 
 
@@ -31,15 +30,13 @@ class Job(BaseModel):
 
 
 @petri_net(name="slow-body", description="One transition whose body sleeps")
-def slow_body(delay_s: float = 1.0) -> ExecutableGraph:
-    def work(job: Job) -> Job:
+def slow_body(delay_s: float = 1.0) -> Net:
+    def work(job: Job) -> PassOn[Job]:
         time.sleep(delay_s)
-        return job
+        return PassOn(job)
 
-    return ExecutableGraphOperations.construct_graph([
-        ListPlaceNode("In", Job, [Job(id=1), Job(id=2)]),
-        ListPlaceNode("Out", Job),
-        FunctionTransitionNode("Work", work),
-        ArgumentEdgeToTransition("In", "Work", "job"),
-        ReturnedEdgeFromTransition("Work", "Out"),
+    return NetOperations.build([
+        Place("In", Job, [Job(id=1), Job(id=2)]),
+        Place("Out", Job),
+        Transition("Work", work, inputs=[Arcs.take("job", "In")], outputs=[Arcs.output("job", "Out", passes_on="job")]),
     ])

@@ -1,32 +1,41 @@
 """Transit: vehicles whose cabins are Petri nets of their own (nets as tokens).
 
-The example of ``NETS_AS_TOKENS.md`` §2, and the conformance net ``transit`` of
-PROTOCOL.md §11. An outer net, the city, holds vehicle tokens standing at the
-stops of a loop (Depot, Central, Harbour, Airport, and round again) or in
-transit; each vehicle holds an inner net, its cabin, whose structure depends on
-the kind of vehicle (a bus seats and stands its passengers, a ferry has two
-decks, a shuttle only seats). The outer net never shares a place with a cabin:
-it reaches inside only through the vehicle tokens its bodies hold, and only at
-the cabin's ports, the places a cabin marks ``port=True``: putting passengers in
-at the door and taking them out, opening the doors, and posting an announcement.
-Each edge of the city that hands a body a vehicle names the ports that body
-reaches (``reaches``), and a body is held to them, so the drawing of the city
-shows every way it reaches into a cabin. Passengers are plain strings. The city
-is closed too, as every net not declared open is: its one port is ``Depot``,
+The conformance net ``transit`` of PROTOCOL.md §11. An outer net, the city,
+holds vehicle tokens standing at the stops of a loop (Depot, Central, Harbour,
+Airport, and round again) or in transit; each vehicle holds an inner net, its
+cabin, whose structure depends on the kind of vehicle (a bus seats and stands
+its passengers, a ferry has two decks, a shuttle only seats). The outer net
+never shares a place with a cabin: it reaches inside only through the vehicle
+tokens its bodies hold, and only at the cabin's ports, the places a cabin marks
+``port=True``: putting passengers in at the door and taking them out, opening
+the doors, and posting an announcement.
+Each arc of the city that takes a vehicle names the ports its body reaches
+(``reaches``), and a body is held to them, so the drawing of the city shows
+every way it reaches into a cabin, and what it puts and removes there: ``Board``
+moves the passenger it takes in at the door (``passes on``), and ``Alight`` removes
+the one passenger at the door and ``Arrive`` every closed door, putting none there.
+``Board`` and ``Alight`` pass the vehicle on back to its stop, where it keeps its
+id and its position. Passengers are plain strings, passed on (``PassOn``) as they
+move about a cabin. A vehicle whose destination changes,
+as it departs and as it arrives, is a new token that carries its cabin on. The city
+is encapsulated too, as every net not declared exposed is: its one port is ``Depot``,
 where a vehicle comes into service from outside (an ``inject`` of a saved
-vehicle, PROTOCOL.md §11).
+vehicle, PROTOCOL.md §12.5).
 
 The net runs its journey on its own. The vehicle's state is where its doors
 are: its cabin holds one token per door, the door's name, in one of two
 places, ``Doors Open`` and ``Doors Closed`` (a bus has one door, ``Front``; a
 ferry two, ``Bow`` and ``Stern``). A door open with no announcement standing
 is boarding, a door open with an announcement standing is alighting, every door
-closed is under way. The city's guards read it (board while boarding, alight
-while alighting, depart once every door is closed), the cabin closes the doors
-(``Close Doors``, one door a firing, once everyone at the door has settled) and
-``Arrive`` opens them in its own body as it puts up the announcement. So plain
+closed is under way. A cabin's own transitions say so with arcs: a read arc on
+``Doors Open`` and an inhibitor arc on ``Announcements`` for boarding, a read arc
+on ``Announcements`` for alighting. The city's guards are handed the vehicle and
+read its cabin (board while boarding, alight while alighting, depart once every
+door is closed), the cabin closes the doors (``Close Doors``, one door a firing,
+once everyone at the door has settled) and ``Arrive`` opens them in its own body
+as it puts up the announcement. So plain
 stepping, the city first and a cabin only when the city has nothing to fire,
-carries every passenger to ``Arrived`` with nothing disabled and no transition
+carries every passenger to ``Arrived`` with nothing switched off and no transition
 picked by name. A passenger who alights goes to ``Arrived``, never back onto a
 platform, where they would board again. That order is the city's own choice:
 every place that holds vehicles states the stepping rule ``"outer_first"``,
@@ -48,16 +57,15 @@ from typing import Literal, Optional, Union
 
 from pydantic import BaseModel
 
-from petritype import petri_net
-from petritype.core.events import Fired, InnerFiring, Nested, PathStep
-from petritype.core.executable_graph_components import (
-    ArgumentEdgeToTransition,
-    ExecutableGraph,
-    ExecutableGraphOperations,
-    FunctionTransitionNode,
-    ListPlaceNode,
-    MutateEdge,
-    ReturnedEdgeFromTransition,
+from petritype import Guards, PassOn, Results, petri_net
+from petritype.core.events import InnerFiring, Landed, Nested, PathStep
+from petritype.core.net_components import (
+    Arcs,
+    InputArc,
+    Net,
+    NetOperations,
+    Transition,
+    Place,
 )
 from petritype.core.nested import NestedNets
 from petritype.core.serialisation import Templates
@@ -76,28 +84,45 @@ NOT_PASSENGERS = ("Announcements", "Doors Open", "Doors Closed")
 class Vehicle(BaseModel):
     """A vehicle token: its cabin is an inner net, named ``cabin`` whatever the kind.
     Its JSON form is its fields with the cabin in its saved form (template,
-    marking, params, enabled), so a vehicle can be saved, injected and restored.
+    marking, params, switched_on), so a vehicle can be saved, injected and restored.
     ``destination`` is set only while the vehicle is in transit."""
 
     name: str
     kind: Kind
     destination: Optional[str] = None
-    cabin: ExecutableGraph
+    cabin: Net
 
-    def __petritype_nets__(self) -> dict[str, ExecutableGraph]:
+    def __petritype_nets__(self) -> dict[str, Net]:
         return {"cabin": self.cabin}
 
 
 # --- the inner nets: one template per kind -------------------------------------------------
 
 
-def passenger_moves(passenger: str) -> str:
-    return passenger
+def passenger_moves(passenger: str) -> PassOn[str]:
+    """A passenger moves on, passed on."""
+    return PassOn(passenger)
 
 
-def door_closes(door: str) -> str:
-    """One door closes: its name passes from ``Doors Open`` to ``Doors Closed``."""
-    return door
+def boards(passenger: str, doors_open: str) -> PassOn[str]:
+    """A passenger moves in from the door, while a door is open (``doors_open``, read) and
+    no announcement stands."""
+    return PassOn(passenger)
+
+
+def finds_a_place(passenger: str, seated: list[str], doors_open: str) -> PassOn[str]:
+    """A passenger at the door sits or stands, as the guard on ``seated`` allows."""
+    return PassOn(passenger)
+
+
+def makes_for_the_door(passenger: str, announcements: str) -> PassOn[str]:
+    """A passenger makes for the door while an announcement stands (``announcements``, read)."""
+    return PassOn(passenger)
+
+
+def door_closes(open_door: str) -> PassOn[str]:
+    """One door closes: its name passes from ``Doors Open`` to ``Doors Closed``, passed on."""
+    return PassOn(open_door)
 
 
 def discard(announcement: str) -> None:
@@ -105,23 +130,23 @@ def discard(announcement: str) -> None:
     return None
 
 
-def _count(graph: ExecutableGraph, place: str) -> int:
-    return len(graph.place(place).tokens)
+def _count(net: Net, place: str) -> int:
+    return len(net.place(place).tokens)
 
 
-def boarding(cabin: ExecutableGraph) -> bool:
+def boarding(cabin: Net) -> bool:
     """A door is open and no announcement stands: passengers may come aboard."""
     return _count(cabin, "Doors Open") > 0 and _count(cabin, "Announcements") == 0
 
 
-def alighting(cabin: ExecutableGraph) -> bool:
+def alighting(cabin: Net) -> bool:
     """An announcement stands: passengers make for the door. It stands only while the
     doors are open (``Arrive`` opens them as it puts it up, and ``Close Doors``
     waits until it is cleared)."""
     return _count(cabin, "Announcements") > 0
 
 
-def under_way(cabin: ExecutableGraph) -> bool:
+def under_way(cabin: Net) -> bool:
     """Every door is closed."""
     return _count(cabin, "Doors Open") == 0
 
@@ -132,10 +157,17 @@ def _doors_places(doors: tuple[str, ...]) -> list:
     three are ports: ``Arrive``, a body of the city, opens the doors and puts up
     the announcement."""
     return [
-        ListPlaceNode("Announcements", str, port=True),
-        ListPlaceNode("Doors Open", str, list(doors), port=True),
-        ListPlaceNode("Doors Closed", str, port=True),
+        Place("Announcements", str, port=True),
+        Place("Doors Open", str, list(doors), port=True),
+        Place("Doors Closed", str, port=True),
     ]
+
+
+def _empty(place: str) -> InputArc:
+    """An inhibitor arc that holds its transition back while ``place`` holds anyone,
+    named after the place; on ``Seats`` it is ``seated``, since ``seats`` names a
+    parameter."""
+    return Arcs.inhibit("seated" if place == "Seats" else place.lower().replace(" ", "_"), place)
 
 
 def _doors_transitions(passenger_places: tuple[str, ...]) -> list:
@@ -144,98 +176,134 @@ def _doors_transitions(passenger_places: tuple[str, ...]) -> list:
     announcement stands (nobody need be aboard: an empty vehicle closes up and moves
     on), so a vehicle with two doors fires it twice; ``Clear Announcement``
     consumes the announcement once nobody is aboard at all."""
-
-    def settled(graph: ExecutableGraph) -> bool:
-        return _count(graph, "Door") == 0 and _count(graph, "Announcements") == 0
-
-    def everyone_off(graph: ExecutableGraph) -> bool:
-        return all(_count(graph, place) == 0 for place in passenger_places)
-
     return [
-        FunctionTransitionNode("Close Doors", door_closes, guard=settled),
-        ArgumentEdgeToTransition("Doors Open", "Close Doors", "door"),
-        ReturnedEdgeFromTransition("Close Doors", "Doors Closed"),
-        FunctionTransitionNode("Clear Announcement", discard, guard=everyone_off),
-        ArgumentEdgeToTransition("Announcements", "Clear Announcement", "announcement"),
+        Transition(
+            "Close Doors", door_closes,
+            inputs=[Arcs.take("open_door", "Doors Open"), _empty("Door"), _empty("Announcements")],
+            outputs=[Arcs.output("doors_closed", "Doors Closed", passes_on="open_door")],
+        ),
+        Transition(
+            "Clear Announcement", discard,
+            inputs=[Arcs.take("announcement", "Announcements"), *(_empty(place) for place in passenger_places)],
+        ),
     ]
 
 
-def _seat_free(graph: ExecutableGraph) -> bool:
-    return _count(graph, "Seats") < graph.params["seats"] and boarding(graph)
+def _boarding() -> list[InputArc]:
+    """A door is open and no announcement stands: a read arc and an inhibitor arc."""
+    return [Arcs.read("doors_open", "Doors Open"), _empty("Announcements")]
+
+
+def _alighting() -> InputArc:
+    """An announcement stands: a read arc."""
+    return Arcs.read("announcements", "Announcements")
+
+
+def seat_free(seated: list[str], seats: int) -> bool:
+    """``Sit``'s guard: fewer are seated than the cabin has seats."""
+    return len(seated) < seats
+
+
+def seats_full(seated: list[str], seats: int) -> bool:
+    """``Stand``'s guard: every seat is taken."""
+    return len(seated) >= seats
+
+
+def _finding_a_place() -> list[InputArc]:
+    """The arcs of ``Sit`` and ``Stand``: a passenger from the door, everyone seated, for
+    the guard to count, and boarding."""
+    return [Arcs.take("passenger", "Door"), Arcs.read("seated", "Seats", list_of="all"), *_boarding()]
 
 
 @Templates.template("Cabin")
-def build_cabin(seats: int = 2, capacity: int = 6) -> ExecutableGraph:
+def build_cabin(seats: int = 2, capacity: int = 6) -> Net:
     """``Cabin`` (Bus, Tram), one door, ``Front``: while boarding, passengers at the
     door sit while there are seats, else stand; once alighting they go to the door
     from wherever they are."""
 
-    def no_seat_free(graph: ExecutableGraph) -> bool:
-        return _count(graph, "Seats") >= graph.params["seats"] and boarding(graph)
-
-    return ExecutableGraphOperations.construct_graph([
-        ListPlaceNode("Door", str, port=True),
-        ListPlaceNode("Seats", str),
-        ListPlaceNode("Standing", str),
+    return NetOperations.build([
+        Place("Door", str, port=True),
+        Place("Seats", str),
+        Place("Standing", str),
         *_doors_places(DOORS["Cabin"]),
-        FunctionTransitionNode("Sit", passenger_moves, guard=_seat_free),
-        ArgumentEdgeToTransition("Door", "Sit", "passenger"),
-        ReturnedEdgeFromTransition("Sit", "Seats"),
-        FunctionTransitionNode("Stand", passenger_moves, guard=no_seat_free),
-        ArgumentEdgeToTransition("Door", "Stand", "passenger"),
-        ReturnedEdgeFromTransition("Stand", "Standing"),
-        FunctionTransitionNode("Go To Door", passenger_moves, guard=alighting),
-        ArgumentEdgeToTransition("Seats", "Go To Door", "passenger"),
-        ReturnedEdgeFromTransition("Go To Door", "Door"),
-        FunctionTransitionNode("Go To Door From Standing", passenger_moves, guard=alighting),
-        ArgumentEdgeToTransition("Standing", "Go To Door From Standing", "passenger"),
-        ReturnedEdgeFromTransition("Go To Door From Standing", "Door"),
+        Transition(
+            "Sit", finds_a_place, guard=Guards.function(seat_free),
+            inputs=_finding_a_place(),
+            outputs=[Arcs.output("seats", "Seats", passes_on="passenger")],
+        ),
+        Transition(
+            "Stand", finds_a_place, guard=Guards.function(seats_full),
+            inputs=_finding_a_place(),
+            outputs=[Arcs.output("standing", "Standing", passes_on="passenger")],
+        ),
+        Transition(
+            "Go To Door", makes_for_the_door,
+            inputs=[Arcs.take("passenger", "Seats"), _alighting()],
+            outputs=[Arcs.output("door", "Door", passes_on="passenger")],
+        ),
+        Transition(
+            "Go To Door From Standing", makes_for_the_door,
+            inputs=[Arcs.take("passenger", "Standing"), _alighting()],
+            outputs=[Arcs.output("door", "Door", passes_on="passenger")],
+        ),
         *_doors_transitions(("Door", "Seats", "Standing")),
     ], params={"seats": seats, "capacity": capacity}, template="Cabin")
 
 
 @Templates.template("Deck")
-def build_deck(capacity: int = 40) -> ExecutableGraph:
+def build_deck(capacity: int = 40) -> Net:
     """``Deck`` (Ferry), two doors, ``Bow`` and ``Stern``: while boarding, passengers
     go below from the door; they may go up at any time; once alighting they come
     back to the door from either deck."""
 
-    return ExecutableGraphOperations.construct_graph([
-        ListPlaceNode("Door", str, port=True),
-        ListPlaceNode("Lower Deck", str),
-        ListPlaceNode("Upper Deck", str),
+    return NetOperations.build([
+        Place("Door", str, port=True),
+        Place("Lower Deck", str),
+        Place("Upper Deck", str),
         *_doors_places(DOORS["Deck"]),
-        FunctionTransitionNode("Go Below", passenger_moves, guard=boarding),
-        ArgumentEdgeToTransition("Door", "Go Below", "passenger"),
-        ReturnedEdgeFromTransition("Go Below", "Lower Deck"),
-        FunctionTransitionNode("Go Up", passenger_moves),
-        ArgumentEdgeToTransition("Lower Deck", "Go Up", "passenger"),
-        ReturnedEdgeFromTransition("Go Up", "Upper Deck"),
-        FunctionTransitionNode("Go To Door", passenger_moves, guard=alighting),
-        ArgumentEdgeToTransition("Lower Deck", "Go To Door", "passenger"),
-        ReturnedEdgeFromTransition("Go To Door", "Door"),
-        FunctionTransitionNode("Go To Door From Upper Deck", passenger_moves, guard=alighting),
-        ArgumentEdgeToTransition("Upper Deck", "Go To Door From Upper Deck", "passenger"),
-        ReturnedEdgeFromTransition("Go To Door From Upper Deck", "Door"),
+        Transition(
+            "Go Below", boards,
+            inputs=[Arcs.take("passenger", "Door"), *_boarding()],
+            outputs=[Arcs.output("lower_deck", "Lower Deck", passes_on="passenger")],
+        ),
+        Transition(
+            "Go Up", passenger_moves,
+            inputs=[Arcs.take("passenger", "Lower Deck")],
+            outputs=[Arcs.output("upper_deck", "Upper Deck", passes_on="passenger")],
+        ),
+        Transition(
+            "Go To Door", makes_for_the_door,
+            inputs=[Arcs.take("passenger", "Lower Deck"), _alighting()],
+            outputs=[Arcs.output("door", "Door", passes_on="passenger")],
+        ),
+        Transition(
+            "Go To Door From Upper Deck", makes_for_the_door,
+            inputs=[Arcs.take("passenger", "Upper Deck"), _alighting()],
+            outputs=[Arcs.output("door", "Door", passes_on="passenger")],
+        ),
         *_doors_transitions(("Door", "Lower Deck", "Upper Deck")),
     ], params={"capacity": capacity}, template="Deck")
 
 
 @Templates.template("Pod")
-def build_pod(seats: int = 4) -> ExecutableGraph:
+def build_pod(seats: int = 4) -> Net:
     """``Pod`` (Shuttle), one door, ``Front``: seats only, no standing, so it carries
     no more than it seats."""
 
-    return ExecutableGraphOperations.construct_graph([
-        ListPlaceNode("Door", str, port=True),
-        ListPlaceNode("Seats", str),
+    return NetOperations.build([
+        Place("Door", str, port=True),
+        Place("Seats", str),
         *_doors_places(DOORS["Pod"]),
-        FunctionTransitionNode("Sit", passenger_moves, guard=_seat_free),
-        ArgumentEdgeToTransition("Door", "Sit", "passenger"),
-        ReturnedEdgeFromTransition("Sit", "Seats"),
-        FunctionTransitionNode("Go To Door", passenger_moves, guard=alighting),
-        ArgumentEdgeToTransition("Seats", "Go To Door", "passenger"),
-        ReturnedEdgeFromTransition("Go To Door", "Door"),
+        Transition(
+            "Sit", finds_a_place, guard=Guards.function(seat_free),
+            inputs=_finding_a_place(),
+            outputs=[Arcs.output("seats", "Seats", passes_on="passenger")],
+        ),
+        Transition(
+            "Go To Door", makes_for_the_door,
+            inputs=[Arcs.take("passenger", "Seats"), _alighting()],
+            outputs=[Arcs.output("door", "Door", passes_on="passenger")],
+        ),
         *_doors_transitions(("Door", "Seats")),
     ], params={"seats": seats, "capacity": seats}, template="Pod")
 
@@ -252,26 +320,30 @@ def aboard(vehicle: Vehicle) -> int:
     return sum(len(place.tokens) for place in vehicle.cabin.places if place.name not in NOT_PASSENGERS)
 
 
-def board(passenger: str, vehicle: Vehicle) -> None:
-    """One passenger steps in at the door. A sink: it produces nothing."""
-    NestedNets.put(vehicle.cabin, "Door", [passenger])
+def board(passenger: str, vehicle: Vehicle) -> PassOn[Vehicle]:
+    """One passenger steps in at the door, moved into the cabin as the token taken,
+    and the vehicle is passed on where it stands."""
+    NestedNets.put(vehicle.cabin, "Door", [PassOn(passenger)])
+    return PassOn(vehicle)
 
 
-def alight(vehicle: Vehicle) -> str:
-    """The passenger nearest the door steps out, and has arrived."""
-    return NestedNets.take(vehicle.cabin, "Door")[0]
+def alight(vehicle: Vehicle) -> Results:
+    """The passenger nearest the door steps out, and has arrived; the vehicle is
+    passed on where it stands."""
+    return Results(arrived=NestedNets.take(vehicle.cabin, "Door")[0], vehicle=PassOn(vehicle))
 
 
 def departure_from(stop: str):
     """The body of ``Depart <stop>``. ``destination`` is the net parameter of that
     name, handed to the body because it declares a parameter so named and nothing
     else supplies it: when it names a place every departure goes there, and when it
-    is ``None`` the vehicle goes on to the next stop of the loop. It leaves the cabin
-    as it is: every door is closed already, which is what lets it depart."""
+    is ``None`` the vehicle goes on to the next stop of the loop. The vehicle that
+    departs is a new token, the one taken with its destination set, which carries
+    the cabin on. It leaves the cabin as it is: every door is closed already, which
+    is what lets it depart."""
 
     def depart(vehicle: Vehicle, destination: Optional[str]) -> Vehicle:
-        vehicle.destination = destination if destination is not None else NEXT_STOP[stop]
-        return vehicle
+        return vehicle.model_copy(update={"destination": destination if destination is not None else NEXT_STOP[stop]})
     depart.__name__ = f"depart_{stop.lower()}"
     return depart
 
@@ -281,85 +353,88 @@ def arrive(vehicle: Vehicle) -> Vehicle:
     Closed`` to ``Doors Open``) and announces where it is, which sets its
     passengers alighting. The doors open here, in the outer body, and not in an
     inner transition: they are all closed until then, so ``Depart`` would fire
-    again before the cabin had its turn."""
+    again before the cabin had its turn. What the body writes into the cabin lands
+    as the firing lands."""
     cabin = vehicle.cabin
     NestedNets.put(cabin, "Doors Open", NestedNets.take(cabin, "Doors Closed", _count(cabin, "Doors Closed")))
     NestedNets.put(cabin, "Announcements", [f"Arrived at {vehicle.destination}"])
     return vehicle
 
 
-def route_arrival(vehicle: Vehicle) -> dict[str, Vehicle]:
-    """Output distribution for ``Arrive``: to the place the destination names, which
-    the vehicle then forgets."""
-    destination, vehicle.destination = vehicle.destination, None
-    return {destination: vehicle}
+def route_arrival(vehicle: Vehicle) -> Results:
+    """Output distribution for ``Arrive``: along the output arc to the place the
+    destination names, a new token that has forgotten it and carries the cabin on."""
+    return Results(**{vehicle.destination.lower(): vehicle.model_copy(update={"destination": None})})
 
 
-def _front_vehicle(graph: ExecutableGraph, stop: str) -> Vehicle:
-    return graph.place(stop).tokens[0]
+# The city's guards: each is handed the vehicle its arc would hand the body, and reads its cabin.
 
 
-def can_board(stop: str):
-    def guard(graph: ExecutableGraph) -> bool:
-        vehicle = _front_vehicle(graph, stop)
-        return boarding(vehicle.cabin) and aboard(vehicle) < vehicle.cabin.params["capacity"]
-    guard.__name__ = f"can_board_at_{stop}"
-    return guard
+def can_board(vehicle: Vehicle) -> bool:
+    """The vehicle is boarding and has room."""
+    return boarding(vehicle.cabin) and aboard(vehicle) < vehicle.cabin.params["capacity"]
 
 
-def can_alight(stop: str):
-    def guard(graph: ExecutableGraph) -> bool:
-        cabin = _front_vehicle(graph, stop).cabin
-        return alighting(cabin) and _count(cabin, "Door") > 0
-    guard.__name__ = f"can_alight_at_{stop}"
-    return guard
+def can_alight(vehicle: Vehicle) -> bool:
+    """The vehicle is alighting and someone is at its door."""
+    return alighting(vehicle.cabin) and _count(vehicle.cabin, "Door") > 0
 
 
-def can_depart(stop: str):
-    def guard(graph: ExecutableGraph) -> bool:
-        return under_way(_front_vehicle(graph, stop).cabin)
-    guard.__name__ = f"can_depart_from_{stop}"
-    return guard
+def can_depart(vehicle: Vehicle) -> bool:
+    """Every door of the vehicle is closed."""
+    return under_way(vehicle.cabin)
 
 
-def city_nodes_and_edges(vehicles: dict[str, list[Vehicle]], waiting: dict[str, list[str]]) -> list:
-    """Every node and edge of the city, with the given seed: the vehicles standing
+def city_nodes_and_arcs(vehicles: dict[str, list[Vehicle]], waiting: dict[str, list[str]]) -> list:
+    """Every node and arc of the city, with the given seed: the vehicles standing
     at each stop and the passengers waiting on each platform. Every place of
     vehicles steps outer first: the city fires before its cabins. ``Depot`` is the
     city's port, where a new vehicle comes into service."""
     nodes = [
-        ListPlaceNode(stop, Vehicle, vehicles.get(stop, []), nested=True, stepping="outer_first", port=stop == "Depot")
+        Place(stop, Vehicle, vehicles.get(stop, []), nested=True, stepping="outer_first", port=stop == "Depot")
         for stop in LOCATIONS
     ]
-    nodes += [ListPlaceNode(f"Platform@{stop}", str, waiting.get(stop, [])) for stop in LOCATIONS]
+    nodes += [Place(f"Platform@{stop}", str, waiting.get(stop, [])) for stop in LOCATIONS]
     nodes += [
-        ListPlaceNode("In Transit", Vehicle, nested=True, stepping="outer_first"),
-        ListPlaceNode("Arrived", str),
+        Place("In Transit", Vehicle, nested=True, stepping="outer_first"),
+        Place("Arrived", str),
     ]
     for stop in LOCATIONS:
         nodes += [
-            FunctionTransitionNode(f"Board {stop}", board, guard=can_board(stop)),
-            ArgumentEdgeToTransition(f"Platform@{stop}", f"Board {stop}", "passenger"),
-            MutateEdge(stop, f"Board {stop}", "vehicle", reaches=("Door",)),
+            Transition(
+                f"Board {stop}", board, guard=Guards.function(can_board),
+                inputs=[
+                    Arcs.take("passenger", f"Platform@{stop}"),
+                    Arcs.take("vehicle", stop, reaches=(Arcs.reach("Door", passes_on="passenger"),)),
+                ],
+                outputs=[Arcs.output("vehicle", stop, passes_on="vehicle")],
+            ),
         ]
     for stop in LOCATIONS:
         nodes += [
-            FunctionTransitionNode(f"Alight {stop}", alight, guard=can_alight(stop)),
-            MutateEdge(stop, f"Alight {stop}", "vehicle", reaches=("Door",)),
-            ReturnedEdgeFromTransition(f"Alight {stop}", "Arrived"),
+            Transition(
+                f"Alight {stop}", alight, guard=Guards.function(can_alight),
+                inputs=[Arcs.take("vehicle", stop, reaches=(Arcs.reach("Door", removes=1),))],
+                outputs=[Arcs.output("arrived", "Arrived"), Arcs.output("vehicle", stop, passes_on="vehicle")],
+            ),
         ]
     for stop in LOCATIONS:
         nodes += [
-            FunctionTransitionNode(f"Depart {stop}", departure_from(stop), guard=can_depart(stop)),
-            ArgumentEdgeToTransition(stop, f"Depart {stop}", "vehicle"),
-            ReturnedEdgeFromTransition(f"Depart {stop}", "In Transit"),
+            Transition(
+                f"Depart {stop}", departure_from(stop), guard=Guards.function(can_depart),
+                inputs=[Arcs.take("vehicle", stop)],
+                outputs=[Arcs.output("in_transit", "In Transit")],
+            ),
         ]
     nodes += [
-        FunctionTransitionNode("Arrive", arrive, output_distribution_function=route_arrival),
-        ArgumentEdgeToTransition(
-            "In Transit", "Arrive", "vehicle", reaches=("Doors Closed", "Doors Open", "Announcements"),
+        Transition(
+            "Arrive", arrive, output_distribution_function=route_arrival,
+            inputs=[Arcs.take(
+                "vehicle", "In Transit",
+                reaches=(Arcs.reach("Doors Closed", removes_at_most="any"), "Doors Open", "Announcements"),
+            )],
+            outputs=[Arcs.output(stop.lower(), stop, at_least=0, at_most=1) for stop in LOCATIONS],
         ),
-        *[ReturnedEdgeFromTransition("Arrive", stop) for stop in LOCATIONS],
     ]
     return nodes
 
@@ -369,14 +444,12 @@ WAITING = {"Depot": ["Ada", "Bram", "Cato"], "Central": ["Dara", "Eve"], "Harbou
 PASSENGERS = tuple(passenger for queue in WAITING.values() for passenger in queue)
 
 
-def build_city(
-    record_events: bool = True, restore_tokens_on_failure: bool = False, destination: Optional[str] = None,
-) -> ExecutableGraph:
+def build_city(record_events: bool = True, destination: Optional[str] = None) -> Net:
     """The seed: a bus with two seats at the depot and a ferry at the harbour, both
     boarding and empty; seven passengers waiting on three platforms; no
     destination override unless one is given, so every vehicle follows the loop."""
-    return ExecutableGraphOperations.construct_graph(
-        city_nodes_and_edges(
+    return NetOperations.build(
+        city_nodes_and_arcs(
             vehicles={
                 "Depot": [Vehicle(name="Bus 1", kind="Bus", cabin=build_cabin(seats=2))],
                 "Harbour": [Vehicle(name="Ferry 1", kind="Ferry", cabin=build_deck())],
@@ -385,12 +458,11 @@ def build_city(
         ),
         params={"destination": destination},
         record_events=record_events,
-        restore_tokens_on_failure=restore_tokens_on_failure,
     )
 
 
 @petri_net(name="transit", description="Vehicles board, carry and alight passengers")
-def transit(destination: str | None = None) -> ExecutableGraph:
+def transit(destination: str | None = None) -> Net:
     """The city as the runner loads it. ``destination`` is the net parameter of
     that name, the override of the loop, and its annotation is its declared type:
     the runner decodes ``set_param`` by it (PROTOCOL.md §6.4), so the override
@@ -401,14 +473,19 @@ def transit(destination: str | None = None) -> ExecutableGraph:
 # --- stepping ---------------------------------------------------------------------------------
 
 
-async def step(city: ExecutableGraph) -> Optional[Union[str, InnerFiring]]:
+async def step(city: Net) -> Optional[Union[str, InnerFiring]]:
     """One firing, outer or inner, the engine's own choice: the city's first
-    fireable transition in declared order, else the first cabin with anything to
+    enabled transition in declared order, else the first cabin with anything to
     fire, in place order then token order (every place of vehicles is outer
     first). Returns what fired: the city's transition by name, a cabin's as an
     ``InnerFiring`` (``InnerFiring((PathStep("Depot", 1, "cabin"),), "Sit")``),
     or ``None`` if nothing could."""
-    return await ExecutableGraphOperations.fire_one_transition(city, *ExecutableGraphOperations.maps(city))
+    firing = await NetOperations.fire(city, wait=True)
+    if firing is None:
+        return None
+    if firing.outcome is not None and firing.outcome.error is not None:
+        raise firing.outcome.error
+    return InnerFiring(firing.path, firing.transition) if firing.path else firing.transition
 
 
 def where(path: tuple[PathStep, ...]) -> str:
@@ -425,18 +502,18 @@ def label(fired: Union[str, InnerFiring]) -> str:
     return fired
 
 
-def travelling(city: ExecutableGraph) -> int:
+def travelling(city: Net) -> int:
     """How many passengers have not arrived: waiting on a platform or aboard a vehicle."""
     waiting = sum(_count(city, f"Platform@{stop}") for stop in LOCATIONS)
     vehicles = [vehicle for place in (*LOCATIONS, "In Transit") for vehicle in city.place(place).tokens]
     return waiting + sum(aboard(vehicle) for vehicle in vehicles)
 
 
-def everyone_arrived(city: ExecutableGraph) -> bool:
+def everyone_arrived(city: Net) -> bool:
     return travelling(city) == 0
 
 
-async def journey(city: ExecutableGraph, budget: int = 200) -> list:
+async def journey(city: Net, budget: int = 200) -> list:
     """Step until every passenger is in ``Arrived``, or ``budget`` firings have been
     made, or nothing can fire; returns the city's event log. The vehicles never
     stop going round, so the passengers, not the net, say when the journey is over."""
@@ -449,9 +526,9 @@ async def journey(city: ExecutableGraph, budget: int = 200) -> list:
 def describe_log(events: list) -> list[str]:
     lines = []
     for event in events:
-        if isinstance(event, Nested) and isinstance(event.event, Fired):
+        if isinstance(event, Nested) and isinstance(event.event, Landed):
             lines.append(f"{event.event.transition}, in {where(event.path)}")
-        elif isinstance(event, Fired):
+        elif isinstance(event, Landed):
             lines.append(event.transition)
     return lines
 

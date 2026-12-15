@@ -1,153 +1,163 @@
 """The petritype Runner — observable, interactive execution of a net in selectable modes.
 
-Lifted from the `examples/execution_modes/` prototype. **One way to define a net** (an
-`ExecutableGraph`); **one `Runner`**; the execution mode is selected by `RunContext.mode`.
+Lifted from the `examples/execution_modes/` prototype. **One way to define a net** (a
+`Net`); **one `Runner`**; the execution mode is selected by `RunContext.mode`.
 
 Layers built so far:
-- **Execution (#7):** `SEQUENTIAL` / `CONCURRENT` firing over the engine's existing stages.
-- **Observation (#3, #6):** sync-or-async observers handed the *live graph by reference*
-  after each state change. Best-effort coalescing views; no lossless observer *stream* —
-  diffing ``graph.fired_counts`` snapshots via ``fired_since`` recovers every firing.
-  ``graph.in_flight`` names the transitions whose bodies are running, in both modes: in
-  sequential mode it holds the one firing transition for the length of its body, so a
-  thread reading the graph during a long synchronous body can tell what is working.
-  Observers are also notified when a transition goes in flight, in both modes, so one on
-  the event loop sees it working before its body runs (the order of calls is at
-  ``Observer``). An inline body holds the loop until it returns, so anything an observer
-  only schedules runs after the body; an async body lets that work run at its awaits, and
-  a body marked ``execution="thread"`` leaves the loop free.
-- **Input (#4):** typed commands placed on `RunContext.inbox` (an `asyncio.Queue` the caller
-  owns) and **drained between steps** — the runner is the only thing that mutates the graph.
-  A control/UI produces commands; it never touches the net.
-- **Real-time (#6):** `run_indefinitely` drives the net on an internal clock until `stop` is
-  set, draining input each tick and surviving idle ticks (it never stops just because nothing
-  is fireable).
-- **Offloaded bodies (#8):** a synchronous transition marked `execution="thread"` runs on a
-  thread-pool executor instead of the event loop, so blocking user code can't stall the runner.
-- **Non-consuming edges (#10):** a transition can be handed a place's tokens as an argument
-  without consuming them, through a snapshot, survey, mutate or read edge
-  (`transition_names_to_read_edges`, a name kept from before the read edges of 2026-11-23).
-- **Limits:** `Runner.run(ctx, stop_after_n_firings=N)` paces — it always returns a
+- **Execution:** `SEQUENTIAL` / `CONCURRENT` firing, built on the engine's launch and landing.
+- **Rounds:** a run goes by rounds. A round takes the input that has
+  arrived, launches step after step (``NetOperations.step``'s maximal step), and lands every
+  firing in the net and the nets inside it whose body has returned, net by net, each net's
+  in the order launched. Nothing lands while it launches, so a net that can always fire
+  makes one move a round. A round that changed anything is followed by the next at once;
+  otherwise the run waits, blocked, for a body to return, input, a stop, a real-time limit
+  or a deadline, never on a fixed time. In sequential mode a round is one firing, launched
+  and landed. The firings in flight are the nets' (``petritype.core.firings``): a run lands
+  every firing in flight in its net and every net inside it, at any depth, whoever
+  launched it, the nets of passive places included, and a ``Fire`` given as input
+  launches in the input step and lands with the round's firings.
+- **Observation:** an observer belongs to the net, not the run
+  (``NetOperations.observe``): it is called at every change, each input
+  applied, each launch, each landing or failure, in the net and the nets inside it, in
+  order, on the run's thread, with the event and the live net (``NetEvents``). The run
+  calls nothing else. ``net.in_flight`` names the transitions with a firing in flight, so a
+  thread reading the net during a long synchronous body can tell what is working; a
+  transition has up to its ``auto_concurrency`` firings in flight. A body on a thread, the
+  default for a synchronous body, leaves the loop free; a body declared ``inline`` holds the
+  loop until it returns.
+- **Input:** typed commands placed on `RunContext.inbox` (an `asyncio.Queue` the caller
+  owns) and **taken at the start of each round** — the runner is the only thing that mutates
+  the net. A control/UI produces commands; it never touches the net.
+- **Real-time:** `run_indefinitely` drives the net by rounds until `stop` is set,
+  waiting for input when nothing can fire (it never stops just because nothing is enabled);
+  its `pace` is the least time between the starts of two rounds.
+- **Bodies on threads:** a synchronous body runs on a thread unless its transition declares
+  it `inline`, so blocking user code can't stall the runner, and every firing ends by its
+  transition's `real_time_limit` (`RealTimeLimits`, `AbandonedFunctions`).
+- **Arcs that leave their tokens:** a transition can be handed a place's tokens as an
+  argument without taking them, through a read or survey arc (`transition_names_to_read_arcs`).
+- **Limits:** `Runner.run(ctx, stop_after_n_firings=N)` limits its firings — it always returns a
   `RunSummary` whose `quiesced` flag tells a stop from completion. `RunContext.
   error_after_n_firings` is a run-wide fuse: `TooManyFiringsError` is raised *before* the
-  net fires past it. Both count firings; `execute_graph`'s `max_transitions` is a
-  deprecated alias of its `stop_after_n_firings`.
-- **Validation & setup:** every entry point validates the full marking and builds the
-  adjacency maps once at entry (both modes), then fires on those maps — per-firing cost
-  no longer grows with net size. Mid-run tokens are validated at their own gates:
-  deposits by the engine, inbox commands as they are applied.
+  net launches past it. Both count launches, in every mode, whoever asked for them, the
+  run's own and a `Fire` or a `Launch` given as input; a reservation is not among them.
+- **Reservations:** a firing of a transition that waits for its launch
+  (``Transition.waits_for_launch``) is reserved as a run chooses it, and a `Launch` given as
+  input, or a `launch` control's press, launches it while its transition is switched on; a
+  `Cancel` or a `cancel` control's press cancels it. A run's firings in flight are the
+  launched ones: a run with only reservations left is at rest, waiting for input, and a run
+  that ends says so (``RunSummary.waiting``).
+- **Validation:** a token is checked where it enters, once: at build, by a deposit, by an
+  inbox command as it is applied, by a put or a load. No run, ``fire`` or ``step`` sweeps
+  the marking, which a program changes only through the library.
 - **Nested tokens:** a token of a ``nested`` place holds nets of its own (``NestedNets``),
   which every loop here runs as part of running the outer net, in the order each place's
-  stepping rule gives: sequential firing makes one deep step through
-  ``fire_one_transition``; the concurrent loops take the same three parts round the outer
-  net's launch sweep, which is the outer net's turn: an inner firing ahead of it
+  stepping rule gives: sequential firing makes one deep step (``NetOperations.fire`` naming
+  none); the concurrent loops take the same three parts round the outer net's launch
+  steps, which are the outer net's turn: an inner firing ahead of it
   (inner-first places, then the ring after its cursor), else the sweep, else one behind it
   (the rest of the ring, then the outer-first places once nothing outer is in flight). An
   inner firing runs inline while outer bodies may be in flight, never in a token one of
-  them holds through a mutate or a read edge, and never in the subnet of a subnet place one of whose
-  ports an outer firing in flight has an edge on. Inner firings count as firings of the
-  outer net under their ``InnerFiring``.
+  them holds through a read arc, and never in the subnet of a subnet place one of whose
+  ports an outer firing reserved or in flight has an arc on, other than an inhibitor arc. An inner
+  firing is counted by the net it fires in, and against the run's fuse and its
+  ``stop_after_n_firings`` as a launch.
 
 Design notes realised here:
 - **Functional, no `__init__`:** `Runner` is a namespace class of functions (matching
-  `ExecutableGraphOperations`); run-state lives in the `ExecutableGraph` (mutated in place)
+  `NetOperations`); run-state lives in the `Net` (mutated in place)
   plus a passive `RunContext` the caller owns.
 - **Commands target places, transitions or the net.** Places: `Extend` (append a list of
-  tokens) / `SetTokens` (replace; `[]` clears). Transitions: `SetParam` (merge kwargs),
-  `Enable` / `Disable`, `Fire` (fire it now if it is fireable). The net: `SetNetParam` (one
-  of ``graph.params``). Bad commands are dropped-and-logged, or raise under `RunContext.strict`.
-- **Closed nets:** every net is closed unless its definition declares it open, the net a
+  tokens) / `SetTokens` (replace; `[]` clears) / `Remove` and `Replace` (one token by its id).
+  Transitions: `SwitchOn` / `SwitchOff`, `Fire` (launch it now, or be refused with the reason),
+  `Launch` / `Cancel` (a reservation); a transition's constants are fixed when the net is
+  built. The net: `SetParam` (one of ``net.params``). Each is applied whole or refused whole.
+  Bad and refused commands are dropped and logged at warning level, or raise under
+  `RunContext.strict`.
+- **Encapsulated nets:** every net is encapsulated unless its definition declares it exposed, the net a
   `RunContext` drives included. A command the program makes is outside the net, so
-  `Extend` and `SetTokens` at a place of a closed net that is not one of its ports are
-  refused with `ClosedNetError`, raised in every context, strict or not, since the place
+  `Extend` and `SetTokens` at a place of an encapsulated net that is not one of its ports are
+  refused with `EncapsulatedNetError`, raised in every context, strict or not, since the place
   not being a port is a matter of the net's definition; a command a control of the net gives (`apply_control`, `by_control`) is
   inside and lands, pressed by the program or a viewer, and is refused to a body that holds the net,
   and to everyone while a body holds it, until the firing lands. The knobs and `Fire` stay with the
-  program (`ClosedNets`).
+  program (`EncapsulatedNets`).
 - **Controls:** a control-map ``{name: ControlSpec}`` binds widgets to commands; a net
   declares one with ``@petri_net(controls=...)`` and its place styles (``PlaceStyle``) with
   ``place_styles=...``, which the protocol runner serves to viewers (PROTOCOL.md §5.1, §6).
+  A control's function reads the net, changes nothing and gives one command or none.
 """
 
 from __future__ import annotations
 
 import asyncio
 import dataclasses
+import datetime
+import functools
 import inspect
 import logging
 import math
 import sys
-import time
-from bisect import bisect_left
-from concurrent.futures import Executor, ThreadPoolExecutor
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any, Awaitable, Callable, NoReturn, Optional, Sequence, Union
+from typing import Any, Callable, Literal, NoReturn, Optional, Sequence, Union
 
 from pydantic import BaseModel, ConfigDict
 
-from petritype.core.executable_graph_components import (
-    ClosedNets,
-    ExecutableGraph,
-    ExecutableGraphCheck,
-    ExecutableGraphOperations,
-    FiringTokenIds,
-    FunctionTransitionNode,
-    GraphEvents,
+from petritype.core.clock import LAST_WORDS, ClockStates, _instant
+from petritype.core.firings import Firing, Flights, Launching, _Flight
+from petritype.core.net_components import (
+    AbandonedFunction,
+    AbandonedFunctions,
+    BelowMinimumError,
+    BodyThreads,
+    BodyWrites,
+    CarrierBusyError,
+    Counts,
+    FiringCounts,
+    EncapsulatedNets,
+    FunctionStillRunningError,
+    HeldTokens,
+    Net,
+    NetCheck,
+    Retries,
+    NetHeldError,
+    KeptAnswers,
+    NetOperations,
+    NetParams,
+    NotDueError,
+    NotEnabledError,
+    NotReservedError,
+    Transition,
+    NetEvents,
     HeldByBodyError,
-    MapPlaceNames,
-    MapTransitionNames,
-    MutateEdge,
     NestedNets,
+    NetClocks,
+    OutrankedError,
     PetritypeError,
+    Place,
+    PlaceFullError,
+    PlaceLimits,
     Questions,
-    ReadAllEdge,
-    ReadEdge,
-    SnapshotEdge,
-    Stage1Plan,
-    SubnetPlaceNode,
+    SubnetPlace,
+    ThreadCapacity,
+    TimedTransitions,
     TokenIds,
-    default_transition_selector,
+    TokensBeingReadError,
+    UnknownTransitionError,
+    WaitingForThreadError,
+    _KeptKeys,
+    _Next,
+    _RunWatch,
+    _Writers,
+    _place_words,
 )
-from petritype.core.events import Added, InnerFiring, ParamChanged, PlaceKey, Removed, Toggled
+from petritype.core.events import ParamChanged, PlaceKey, Port
+from petritype.core.pass_on import PassOn
 from petritype.core.type_comparisons import CompareTypes
 
 _log = logging.getLogger(__name__)
 
-# An observer is handed the live graph after each state change. Sync or async.
-#
-# In sequential mode the calls come in this order: the initial marking (``step`` has
-# none), the effect of drained input, then for each firing one call at launch and one
-# after completion. At the launch call ``in_flight`` holds the one transition's name, the
-# consumed tokens are out of their places and not yet anywhere else, ``last_fired`` is
-# None, ``step_count`` and ``fired_counts`` are unchanged, and the log holds no ``Fired``
-# for the firing yet. An inline body holds the loop until it returns, so an observer's
-# own work completes before the body starts and anything it only schedules runs after
-# the body returns; an async body lets that scheduled work run at its awaits, and a body
-# marked ``execution="thread"`` leaves the loop free. A firing inside an inner net gets
-# only the call after it, and a ``Fire`` command's firing only the call after the drain.
-# The concurrent loops call observers when the set in flight changes and after deposits.
-Observer = Callable[[ExecutableGraph], Union[None, Awaitable[None]]]
-
-
-def fired_since(
-    previous: dict[Union[str, InnerFiring], int], current: dict[Union[str, InnerFiring], int],
-) -> dict[Union[str, InnerFiring], int]:
-    """Per-transition firing counts that occurred between two snapshots of
-    ``graph.fired_counts``. Keys with a zero delta are omitted. A firing inside an
-    inner net is keyed by its ``InnerFiring``, as ``fired_counts`` keys it.
-
-    The lossless way for an observer to answer "what fired since I last looked",
-    in every execution mode: snapshot ``dict(graph.fired_counts)`` (a copy — the
-    live dict keeps mutating), then diff it against the counts at the next
-    notification. ``graph.last_fired`` can name only one completion per
-    concurrent deposit batch; the counts lose nothing.
-    """
-    return {
-        name: count - previous.get(name, 0)
-        for name, count in current.items()
-        if count - previous.get(name, 0) != 0
-    }
 
 
 class RunSummary(BaseModel):
@@ -156,23 +166,41 @@ class RunSummary(BaseModel):
     forward-compatible; don't construct one yourself or match its fields exhaustively.
 
     - ``quiesced`` — True: nothing was left to fire. False: ``stop_after_n_firings``
-      ended the call and the net may have more work; call ``run`` again to continue
-      (state lives in the graph — nothing resumes by itself).
-    - ``n_fired``  — transition firings during this call.
-    - ``fired``    — per-transition firing counts for this call (zero-count names
-      omitted): the ``fired_since`` diff of the call's entry/exit snapshots. A
-      firing inside an inner net is counted under its ``InnerFiring``, the path to
-      the net and the transition's own name.
+      or ``until`` ended the call and the net may have more work; call ``run`` again
+      to continue (state lives in the net — nothing resumes by itself). Or, with
+      ``waiting`` set, nothing could launch though a transition is enabled.
+    - ``waiting`` — None, unless the call ended for one of these, the first that
+      holds told: a firing reserved waits for its launch, in words ``"firing 3 of
+      transition 'Approve' waits for a launch"``; the net waits for the clock,
+      ``"transition 'Ping' waits for the clock, due at 2026-12-12T09:00:10.000Z"``
+      (``waiting_for_clock``); or every token an enabled transition fits is in use
+      (``HeldTokens.waiting``), the words naming the transition and what holds its
+      tokens, the net not quiescent, a token in use being in its place. A run ends
+      for none of these while a firing is in flight in its net or a net inside it: it
+      lands that firing first.
+    - ``counts``   — the call's four counts (``Counts``): every reservation, launch,
+      landing and failure made in its net and every net inside it, at any depth,
+      while it went, whoever made it, the program included, a firing launched as it
+      was chosen counted as reserved and launched, a cancelled one as failed. A
+      firing in flight as the call started counts as landed or failed, not as
+      launched. The launches are those the fuse and ``stop_after_n_firings``
+      count, so the summary agrees with the limit that ended the call. They
+      describe the run; ``FiringCounts.of_net`` counts the net's own transitions
+      only.
+    - ``transition_counts`` — the counts that moved during the call for each of
+      the outer net's own transitions, by name (in place of ``fired``); a
+      firing inside a net within it is not among them.
 
-    Per-firing detail (timestamps, token values, orderings) is the observers' job —
-    see ``fired_since`` — not extra fields here.
+    Per-firing detail (timestamps, token values, orderings) is the events' job
+    (``NetOperations.observe``, ``Net.drain_events``), not extra fields here.
     """
 
     model_config = ConfigDict(frozen=True)
 
     quiesced: bool
-    n_fired: int
-    fired: dict[Union[str, InnerFiring], int]
+    counts: Counts = Counts()
+    transition_counts: dict[str, Counts] = {}
+    waiting: Optional[str] = None
 
 
 class TooManyFiringsError(PetritypeError, RuntimeError):
@@ -184,28 +212,6 @@ class TooManyFiringsError(PetritypeError, RuntimeError):
     def __init__(self, message: str, summary: Optional[RunSummary] = None):
         super().__init__(message)
         self.summary = summary
-
-
-class CancellationTimeoutError(PetritypeError, RuntimeError):
-    """A concurrent run that was ending cancelled the bodies still in flight, and
-    some had not stopped after the net's ``cancellation_timeout_seconds``: a body
-    that catches ``asyncio.CancelledError`` and carries on, or whose cleanup takes
-    longer. ``transitions`` names them. The run has let go of them: what they
-    consumed is in no place, what they return goes nowhere, and their claims are
-    released, so the marking is as partial as after any cancelled run. Raised when
-    the run would otherwise have ended without an error (it was stopped); when the
-    run was ending with an error of its own, the caller's cancellation, or an error
-    whose wait for the firings in flight to land ran out, that error is raised with
-    a note that says the same."""
-
-    def __init__(self, message: str, transitions: tuple[str, ...] = ()):
-        super().__init__(message)
-        self.transitions = transitions
-
-
-# The share of a net's cancellation timeout after which a run that is still waiting
-# for cancelled bodies says so in the log: three minutes of the default five.
-_CANCELLATION_WARNING_SHARE = 0.6
 
 
 class ExecutionMode(Enum):
@@ -222,8 +228,8 @@ class Extend:
     single token is a one-element list (`[token]`). ``place`` is a place's name, or a port
     of a subnet place by its pair, ``Port("Level 3", "Lobby")``: the net driven tells the
     change, naming the pair, and the port's subnet mints the new tokens' ids. The program
-    is outside the net, and a closed net, every net not declared open, takes it at a port
-    only (``ClosedNetError`` otherwise, ``ClosedNets``); a control's is inside."""
+    is outside the net, and an encapsulated net, every net not declared exposed, takes it at a port
+    only (``EncapsulatedNetError`` otherwise, ``EncapsulatedNets``); a control's is inside."""
 
     place: PlaceKey
     tokens: list
@@ -232,38 +238,55 @@ class Extend:
 @dataclass
 class SetTokens:
     """Replace a place's tokens with the provided list. `[]` clears the place. ``place``
-    is a ``PlaceKey``, and a closed net takes it at a port only, as for ``Extend``."""
+    is a ``PlaceKey``, and an encapsulated net takes it at a port only, as for ``Extend``."""
 
     place: PlaceKey
     tokens: list
 
 
 @dataclass
+class Remove:
+    """Remove the token whose id is ``token`` (``Place.token_ids``) from a place, telling
+    ``Removed``; the place's other tokens keep their ids. Refused as
+    ``NestedNets.remove`` refuses: a token the place does not hold, one a firing took
+    included (``KeyError``), one a firing in flight reads (``HeldByBodyError``) and one
+    whose leaving would break the place's minimum (``BelowMinimumError``). ``place`` is a
+    ``PlaceKey``, and an encapsulated net takes it at a port only, as for ``Extend``."""
+
+    place: PlaceKey
+    token: int
+
+
+@dataclass
+class Replace:
+    """Replace the token whose id is ``token`` by ``value``, keeping its id and its
+    position among the place's tokens, telling ``Mutated``. Refused as
+    ``NestedNets.replace`` refuses, and ``value`` as ``Extend`` refuses a token. ``place``
+    is a ``PlaceKey``, and an encapsulated net takes it at a port only, as for ``Extend``."""
+
+    place: PlaceKey
+    token: int
+    value: Any
+
+
+@dataclass
+class SwitchOn:
+    """Switch a transition on: it may be selected to fire again."""
+
+    transition: str
+
+
+@dataclass
+class SwitchOff:
+    """Switch a transition off: it is not selected to fire until switched on."""
+
+    transition: str
+
+
+@dataclass
 class SetParam:
-    """Merge `kwargs` into a transition's `kwargs` (tunable parameters)."""
-
-    transition: str
-    kwargs: dict
-
-
-@dataclass
-class Enable:
-    """(Re-)allow a transition to fire."""
-
-    transition: str
-
-
-@dataclass
-class Disable:
-    """Stop a transition from being selected to fire (toggle part of the process off)."""
-
-    transition: str
-
-
-@dataclass
-class SetNetParam:
-    """Set one of the net's own parameters (``graph.params``), which must have been
-    declared at construction."""
+    """Set one of the net's own parameters (``net.params``), which must have been
+    declared at construction, to a value of its kind (``NetParams._kept_kind``)."""
 
     param: str
     value: Any
@@ -271,72 +294,136 @@ class SetNetParam:
 
 @dataclass
 class Fire:
-    """Fire one transition now, if it is fireable (enabled, not in flight, its inputs there,
-    none of the tokens it would take or be handed claimed against it by a firing in flight,
-    and its guard passing); otherwise do nothing. What a ``fire`` control's press produces.
-    Fired through the engine's one-firing primitive with a selector pinned to it, outer net
-    only (no descent into inner nets), counted as any firing is. The claims are those the
-    concurrent loops launch by: a read edge shares its token with other readers, and a
-    mutate or a consuming edge needs its token alone."""
+    """Fire one transition by name: launch it now, outer net only, counted as any firing
+    is, or be refused with the reason, as ``NetOperations.fire`` naming it is:
+    ``UnknownTransitionError``, ``FunctionStillRunningError``, ``NetHeldError``,
+    ``NotEnabledError``, ``OutrankedError``, ``TokensBeingReadError``, ``CarrierBusyError``,
+    ``WaitingForThreadError``; raised under ``strict``, else logged at warning level. What
+    a ``fire`` control's press produces. It returns at launch: in a run it launches in the
+    input step and lands with the round's firings; applied by ``Runner.drain_inbox`` it
+    lands at the next call on the net that lands."""
 
     transition: str
 
 
-Command = Union[Extend, SetTokens, SetParam, Enable, Disable, SetNetParam, Fire]
+@dataclass
+class Launch:
+    """Launch a firing reserved (``Transition.waits_for_launch``), outer net only: the
+    oldest reserved of ``transition``, or the one whose id is ``firing``, one of the
+    two, handing it ``value`` (``FiringInfo.launch_value``): ``None``, a boolean, a
+    finite number or a text. Counted as a launch; or refused with the reason, as
+    ``NetOperations.launch`` is: ``UnknownTransitionError``,
+    ``FunctionStillRunningError``, ``NetHeldError``, ``NotReservedError``,
+    ``NotEnabledError`` while its transition is switched off, ``WaitingForThreadError``;
+    raised under ``strict``, else logged at warning level. What a ``launch`` control's
+    press produces. It returns at launch, as ``Fire`` does."""
+
+    transition: Optional[str] = None
+    value: Any = None
+    firing: Optional[int] = None
+
+
+@dataclass
+class Cancel:
+    """Cancel a firing reserved (``Transition.waits_for_launch``), outer net only, named
+    as a ``Launch`` names one: the oldest reserved of ``transition``, or the one whose
+    id is ``firing``, one of the two. It fails as cancelled, its tokens back, as
+    ``NetOperations.cancel`` cancels it, its transition switched on or off, and counts
+    as failed; or it is refused with the reason, as that is: ``UnknownTransitionError``,
+    ``HeldByBodyError``, ``NotReservedError``; raised under ``strict``, else logged at
+    warning level. What a ``cancel`` control's press produces."""
+
+    transition: Optional[str] = None
+    firing: Optional[int] = None
+
+
+Command = Union[Extend, SetTokens, Remove, Replace, SwitchOn, SwitchOff, SetParam, Fire, Launch, Cancel]
 
 
 @dataclass
 class RunContext:
-    """Passive bundle of run-state the caller owns (data only — no behaviour, no
-    hand-written ``__init__``).
+    """Passive bundle of run-state the caller owns (data only, its ``threads`` checked as
+    it is made — no hand-written ``__init__``).
 
-    - ``graph``     — the single source of truth (mutated in place).
+    - ``net``       — the single source of truth (mutated in place).
     - ``mode``      — selects the firing orchestrator.
-    - ``observers`` — notified with the live graph after each state change, and when a
-                      transition goes in flight.
-    - ``inbox``     — an ``asyncio.Queue`` of input commands; drained between steps.
-    - ``stop``      — an ``asyncio.Event``; set it to end ``run_indefinitely``.
+    - ``inbox``     — an ``asyncio.Queue`` of input commands, taken at the start of each
+                      round; a command put there wakes a run that waits.
+    - ``stop``      — an ``asyncio.Event``; set it to end ``run_indefinitely``, waiting
+                      or not.
     - ``strict``    — if True, a malformed command raises; otherwise it is dropped-and-logged.
-                      A write a closed net refuses raises either way (``ClosedNetError``).
-    - ``disabled``  — transition names currently disabled via ``Disable`` (runner-level, the
-                      engine stays unaware).
-    - ``thread_pool`` — executor for transitions marked ``execution="thread"``; ``None`` uses
-                      the default ThreadPoolExecutor.
+                      A write an encapsulated net refuses raises either way (``EncapsulatedNetError``).
+    - ``threads``   — a concurrent run's capacity in threads, its cap:
+                      a whole number, at least 1, the system's number unless given
+                      (``BodyThreads.available``); 0, a negative, a number that is not
+                      whole, a boolean and text are refused. One number for the net and
+                      every net inside it. Each body in flight on a thread uses
+                      ``1 / per_thread`` of it (``Transition.per_thread``); an inline or
+                      async body uses none. A firing launches only when its body can start
+                      now, else its transition waits for a thread, its tokens in their
+                      places (``BodyThreads``). Each synchronous body that is not inline
+                      runs on a daemon thread of its own, had before the firing takes any
+                      token; one the system refuses is a wait while a body of the run is
+                      in flight, and with none ``ThreadUnavailableError``. A sequential run
+                      has one body in flight at a time, which every cap allows. In
+                      standard Python one thread runs Python code at a time, whatever the
+                      cap.
+    - ``capacity``  — while a concurrent run goes, its capacity in use (``ThreadCapacity``),
+                      for reading; ``None`` otherwise.
     - ``error_after_n_firings`` — run-wide fuse: if set, the Runner raises
-                      ``TooManyFiringsError`` the moment the net *attempts* firing
-                      number n+1 (checked before firing/launching, so a net that
-                      fires exactly n and quiesces succeeds). The tally spans every
+                      ``TooManyFiringsError`` the moment the run *attempts* to launch
+                      firing number n+1 (checked before launching, so a net that
+                      launches exactly n and quiesces succeeds). The tally spans every
                       call driven through this context — this is runaway protection,
-                      not pacing; for pacing pass ``stop_after_n_firings`` to
+                      not a limit on one call; for that pass ``stop_after_n_firings`` to
                       ``Runner.run``.
-    - ``n_fired``   — total firings driven through this context, maintained by the
-                      Runner (the fuse's tally).
-
-    One more field, ``_flight_state``, is the Runner's alone: not an argument, and not
-    shown or compared. While a concurrent loop runs on this context it holds the loop's
-    firings in flight with the claims each has on tokens, so that a ``Fire`` a drain
-    applies is held to the claims the loop launches by; the loop keeps it current and
-    empties it as it ends, however it ends. Otherwise it is empty.
+    - ``n_launched`` — the firings launched while a run goes through this context, in
+                      its net and every net inside it, whoever launched them, and those
+                      a ``Fire`` or ``Launch`` applied through it outside a run
+                      launched (``Runner.drain_inbox``), landed, failed or cancelled
+                      since (the fuse's tally); a reservation is counted at its
+                      launch.
     """
 
-    graph: ExecutableGraph
+    net: Net
     mode: ExecutionMode = ExecutionMode.SEQUENTIAL
-    observers: tuple[Observer, ...] = ()
     inbox: Optional[asyncio.Queue] = None
     stop: Optional[asyncio.Event] = None
     strict: bool = False
-    disabled: set[str] = field(default_factory=set)
-    thread_pool: Optional[Executor] = None
+    threads: int = field(default_factory=BodyThreads.available)
     error_after_n_firings: Optional[int] = None
-    n_fired: int = 0
-    _flight_state: dict[asyncio.Future, tuple] = field(
-        default_factory=dict, init=False, repr=False, compare=False,
-    )
+    n_launched: int = 0
+    capacity: Optional[ThreadCapacity] = field(default=None, init=False)
+    # The firings reserved through this context, a firing launched as it was chosen
+    # among them, and what became of the firings counted in ``n_launched``: landed and
+    # failed, at every depth, for ``RunSummary.counts`` (``_tally``).
+    _n_reserved: int = field(default=0, init=False, repr=False)
+    _n_landed: int = field(default=0, init=False, repr=False)
+    _n_failed: int = field(default=0, init=False, repr=False)
+    # When the run last woke for an answer the net keeps for a time (``_wait_for_a_change``),
+    # an instant on the net's clock in milliseconds: one up to it, not worked out again
+    # since, wakes it no more.
+    _rechecked_at: Optional[int] = field(default=None, init=False, repr=False)
+    # The reading of the net's clock as the run's last round began: a timed transition
+    # due by then was looked at, and wakes the run no more (``_wait_for_a_change``).
+    _looked_at: int = field(default=0, init=False, repr=False)
+    # The run's launches, landings and failures (``_tally``, its reservations left out)
+    # when it last went on at once, rather than end, because something could launch
+    # (``_goes_on``): it does not go on so again until a round has launched, landed or
+    # failed something, so it never spins. A round that only reserved does not count.
+    _went_on: Optional[tuple[int, int, int]] = field(default=None, init=False, repr=False)
+    # While a run goes through this context, the firings that failed in its tree since it
+    # started, one cancelled as asked for or declared left out, in the order told
+    # (``_told``); ``None`` while no run goes (``_in_a_run``).
+    _failures: Optional[list[Firing]] = field(default=None, init=False, repr=False)
+
+    def __post_init__(self) -> None:
+        BodyThreads.checked_cap(self.threads)
 
 
 # The widgets a control may be, and what its press does (for a viewer's lighting rule).
 CONTROL_KINDS = ("button", "toggle", "slider", "select", "text")
-CONTROL_ACTIONS = ("inject", "fire", "enable")
+CONTROL_ACTIONS = ("inject", "fire", "switch", "launch", "cancel")
 
 
 def _takes_net(function: Callable) -> bool:
@@ -362,22 +449,28 @@ class ControlSpec:
 
     - ``node``       — the place/transition the control targets (for labelling / future co-location).
     - ``kind``       — which widget: ``"button" | "toggle" | "slider" | "select" | "text"``. It
-                       fixes the value a press carries: a button's is ``True`` (clicked), a
-                       toggle's a boolean, a slider's a number, a select's one of its options,
-                       a text's a string.
+                       fixes the value a press carries: a button's none, so its function is
+                       handed ``None``; a toggle's a boolean, a slider's a number, a select's
+                       one of its options, a text's a string.
     - ``label``      — display label.
-    - ``to_command`` — ``value -> Command | None`` (turns the UI value into an inbox command);
-                       one that takes a second argument is handed the net as it stands too,
-                       ``(value, graph) -> Command | None``, for a command that depends on the
-                       marking. ``ControlSpec.command`` calls it either way.
+    - ``to_command`` — the control's function, ``value -> Command | None``: one command, or
+                       ``None`` for nothing to do. One that takes a second argument is handed
+                       the net as it stands too, ``(value, net) -> Command | None``, to read
+                       what it likes (a place's ``tokens`` and ``token_ids``, say). It
+                       changes nothing: a press asks it as a guard is asked (``Questions``),
+                       so a change it asks of any net is refused with ``ReadOnlyError``.
+                       ``ControlSpec.command`` calls it either way.
     - ``config``     — widget specifics (slider ``start``/``stop``/``step``, select ``options``,
                        text ``placeholder``, default ``value``).
     - ``action``     — what kind of thing a press does, for a viewer's lighting rule only:
-                       ``"fire"`` (lit while ``node`` is fireable), ``"enable"`` (a toggle
-                       showing ``node``'s switch), ``"inject"``, or ``None`` (always lit). The
-                       constructors ``inject``, ``fire`` and ``enable`` set it.
+                       ``"fire"`` (lit while ``node`` is enabled), ``"switch"`` (a toggle
+                       showing ``node``'s switch), ``"launch"`` (lit while ``node`` has a
+                       firing reserved and is switched on), ``"cancel"`` (lit while ``node``
+                       has a firing reserved), ``"inject"``, or ``None`` (always lit). The
+                       constructors ``inject``, ``fire``, ``switch``, ``launch`` and ``cancel``
+                       set it.
 
-    The declaration is checked as it is made (``ControlSpec.validate``, since 2026-11-28),
+    The declaration is checked as it is made (``ControlSpec.validate``),
     with ``ValueError``.
     """
 
@@ -393,8 +486,8 @@ class ControlSpec:
 
     @staticmethod
     def validate(spec: "ControlSpec") -> None:
-        """Refuse with ``ValueError`` a declaration no widget can show (since
-        2026-11-28): a ``kind`` or an ``action`` outside the vocabulary
+        """Refuse with ``ValueError`` a declaration no widget can show:
+        a ``kind`` or an ``action`` outside the vocabulary
         (``CONTROL_KINDS``, ``CONTROL_ACTIONS``), a ``node`` or a ``label`` that is no
         string, a ``to_command`` that cannot be called, a ``config`` that is no dict,
         and, in it, by kind: a toggle's ``value`` that is no boolean; a slider's
@@ -456,35 +549,59 @@ class ControlSpec:
     def inject(place: str, make: Callable[..., Any], label: str, kind: str = "button",
                config: Optional[dict] = None) -> "ControlSpec":
         """A control that adds a token to ``place``: ``make(value)`` is the token, or
-        ``make(value, graph)`` when it takes the net too (to number what it makes from the
+        ``make(value, net)`` when it takes the net too (to number what it makes from the
         marking, say). A press gives ``Extend(place, [token])``."""
         reads_net = _takes_net(make)
 
-        def to_command(value: Any, graph: Optional[ExecutableGraph] = None) -> Command:
-            return Extend(place, [make(value, graph) if reads_net else make(value)])
+        def to_command(value: Any, net: Optional[Net] = None) -> Command:
+            return Extend(place, [make(value, net) if reads_net else make(value)])
 
         return ControlSpec(place, kind, label, to_command, dict(config or {}), action="inject")
 
     @staticmethod
     def fire(transition: str, label: str) -> "ControlSpec":
-        """A button that fires ``transition`` once, if it is fireable (``Fire``)."""
+        """A button that fires ``transition`` once, if it is enabled (``Fire``)."""
         return ControlSpec(transition, "button", label, lambda _clicked: Fire(transition), action="fire")
 
     @staticmethod
-    def enable(transition: str, label: str, value: bool = True) -> "ControlSpec":
-        """A toggle that switches ``transition`` on (``Enable``) or off (``Disable``); ``value``
+    def switch(transition: str, label: str, value: bool = True) -> "ControlSpec":
+        """A toggle that switches ``transition`` on (``SwitchOn``) or off (``SwitchOff``); ``value``
         is the toggle's initial state."""
         return ControlSpec(
             transition, "toggle", label,
-            lambda on: Enable(transition) if on else Disable(transition),
-            {"value": value}, action="enable",
+            lambda on: SwitchOn(transition) if on else SwitchOff(transition),
+            {"value": value}, action="switch",
         )
 
     @staticmethod
-    def command(spec: "ControlSpec", value: Any, graph: Optional[ExecutableGraph] = None) -> Optional[Command]:
-        """``spec.to_command`` applied to ``value``, handed ``graph`` too when it takes one."""
+    def launch(transition: str, label: str, kind: str = "button", config: Optional[dict] = None) -> "ControlSpec":
+        """A control of any ``kind`` whose press launches the oldest firing reserved of
+        ``transition``, a transition that waits for its launch (``Launch``), handing it the
+        value its kind carries: a button none, a toggle its boolean, a slider its number,
+        a select or a text its text."""
+        button = kind == "button"
+
+        def to_command(value: Any) -> Command:
+            return Launch(transition, None if button else value)
+
+        return ControlSpec(transition, kind, label, to_command, dict(config or {}), action="launch")
+
+    @staticmethod
+    def cancel(transition: str, label: str, kind: str = "button", config: Optional[dict] = None) -> "ControlSpec":
+        """A control of any ``kind`` whose press cancels the oldest firing reserved of
+        ``transition``, a transition that waits for its launch (``Cancel``), whatever value
+        its kind carries."""
+
+        def to_command(_value: Any) -> Command:
+            return Cancel(transition)
+
+        return ControlSpec(transition, kind, label, to_command, dict(config or {}), action="cancel")
+
+    @staticmethod
+    def command(spec: "ControlSpec", value: Any, net: Optional[Net] = None) -> Optional[Command]:
+        """``spec.to_command`` applied to ``value``, handed ``net`` too when it takes one."""
         if _takes_net(spec.to_command):
-            return spec.to_command(value, graph)
+            return spec.to_command(value, net)
         return spec.to_command(value)
 
 
@@ -501,19 +618,24 @@ class PlaceStyle:
 def apply_control(ctx: RunContext, spec: ControlSpec, value: Any) -> Optional[Command]:
     """Turn a control's value into a command via ``ControlSpec.command`` (``spec.to_command``,
     handed the net when it takes it) and enqueue it on ``ctx.inbox`` (if any). Returns the
-    command, or ``None`` if the control produced nothing. The control never touches the graph
-    — only the inbox.
+    command, or ``None`` if the control produced nothing. The control never touches the net
+    — only the inbox: its function is asked as a guard is (``Questions``), so a change it
+    asks of any net is refused with ``ReadOnlyError``.
 
     A control is the net's own, so the command it gives is applied as from inside the net
-    (``by_control``, since 2026-11-23): an ``Extend`` it gives lands at any place of a closed
-    net, as a ``press`` of the protocol runner does. The program and a viewer press it; a body
+    (``by_control``): an ``Extend`` it gives lands at any place of an
+    encapsulated net, as a ``press`` of the protocol runner does. The program and a viewer press it; a body
     that holds the net, or a net it is inside, is refused with ``HeldByBodyError``, which fails
-    its firing (since 2026-11-28). While a body holds the net the program is refused it too,
-    with ``HeldByBodyError``, until the firing lands, and the body is not failed for it (since
-    2026-11-28): it is refused the net's knobs and a load into it likewise
-    (``ClosedNets.ensure_press``)."""
-    _ensure_pressable(ctx.graph, f"pressing control {spec.label!r}")
-    command = ControlSpec.command(spec, value, ctx.graph)
+    its firing. While a body holds the net the program is refused it too,
+    with ``HeldByBodyError``, until the firing lands, and the body is not failed for it: it is
+    refused the net's knobs and a load into it likewise (``EncapsulatedNets.ensure_press``).
+    So it is while a firing holds a net it is inside, at any depth
+    (``EncapsulatedNets.ensure_not_held_still``). A refused press asks the control nothing
+    and queues nothing."""
+    act = f"pressing control {spec.label!r}"
+    _ensure_pressable(ctx.net, act)
+    EncapsulatedNets.ensure_not_held_still(ctx.net, act)
+    command = _asked(spec, value, ctx.net)
     if command is not None:
         command = by_control(command)
         if ctx.inbox is not None:
@@ -521,15 +643,22 @@ def apply_control(ctx: RunContext, spec: ControlSpec, value: Any) -> Optional[Co
     return command
 
 
+def _asked(spec: ControlSpec, value: Any, net: Net) -> Optional[Command]:
+    """``ControlSpec.command`` as a press asks it, ``apply_control``'s and the protocol
+    runner's: as a question (``Questions``), so that a change the function asks of any
+    net is refused with ``ReadOnlyError``, raised when it returns even if it caught it."""
+    return Questions.ask("control", spec.label, ControlSpec.command, spec, value, net)
+
+
 # The mark a control's command carries: applied as from inside the net (``by_control``).
 _BY_CONTROL = "_petritype_by_control"
 
 
 def by_control(command: Command) -> Command:
-    """A copy of ``command`` marked as given by one of the net's own controls (since
-    2026-11-23). ``_apply_command`` applies it as from inside the net, so the rule on closed
-    nets (``ClosedNets``) does not refuse it, unless a body that holds the net applies it, or
-    anyone applies it while a body holds the net (since 2026-11-28). ``apply_control`` and the protocol runner's ``press`` mark what a
+    """A copy of ``command`` marked as given by one of the net's own controls.
+    ``_apply_command`` applies it as from inside the net, so the rule on encapsulated
+    nets (``EncapsulatedNets``) does not refuse it, unless a body that holds the net applies it, or
+    anyone applies it while a body holds the net. ``apply_control`` and the protocol runner's ``press`` mark what a
     control gives; a command the program makes itself is outside.
     Anything that is not a command is returned as it is, for ``_apply_command`` to refuse."""
     if not dataclasses.is_dataclass(command) or isinstance(command, type):
@@ -542,30 +671,22 @@ def by_control(command: Command) -> Command:
 # Why a body that holds a net may not press one of its controls.
 _CONTROL_WHY = (
     "its controls are pressed by the program and the viewer. Give the command to the program, or put a token "
-    "at a port the edge reaches for a transition of the net's own to act on."
+    "at a port the arc reaches for a transition of the net's own to act on."
 )
 
 
-def _ensure_pressable(graph: ExecutableGraph, act: str) -> None:
-    """Refuse with ``HeldByBodyError`` a control of ``graph`` pressed or applied by a
+def _ensure_pressable(net: Net, act: str) -> None:
+    """Refuse with ``HeldByBodyError`` a control of ``net`` pressed or applied by a
     running body that holds it, or a net it is inside, and by anyone while a body holds
-    it (both since 2026-11-28, ``ClosedNets.ensure_press``)."""
-    ClosedNets.ensure_press(graph, act, _CONTROL_WHY)
+    it (``EncapsulatedNets.ensure_press``)."""
+    EncapsulatedNets.ensure_press(net, act, _CONTROL_WHY)
 
 
 # --- helpers -----------------------------------------------------------------------------
 
 
-async def _notify(ctx: RunContext) -> None:
-    """Hand the live graph to each observer; await any that are coroutines."""
-    for observe in ctx.observers:
-        result = observe(ctx.graph)
-        if inspect.isawaitable(result):
-            await result
-
-
-def _transition_named(graph: ExecutableGraph, name: str) -> Optional[FunctionTransitionNode]:
-    for transition in graph.transitions:
+def _transition_named(net: Net, name: str) -> Optional[Transition]:
+    for transition in net.transitions:
         if transition.name == name:
             return transition
     return None
@@ -579,110 +700,175 @@ def _reject(ctx: RunContext, reason: str) -> bool:
     return False
 
 
-def _run_now(coroutine) -> Any:
-    """Run ``coroutine`` to completion from synchronous code: on a fresh event loop, in a
-    helper thread when this thread already runs one (``drain_inbox`` is synchronous and is
-    called from inside the Runner's own loops). The caller waits, as it waits for a
-    synchronous body."""
-    try:
-        asyncio.get_running_loop()
-    except RuntimeError:
-        return asyncio.run(coroutine)
-    with ThreadPoolExecutor(max_workers=1) as helper:
-        return helper.submit(asyncio.run, coroutine).result()
-
-
 def _fire_now(ctx: RunContext, cmd: Fire) -> bool:
-    """Apply a ``Fire``: if ``cmd.transition`` can fire now (not in flight, and by the rule
-    the concurrent sweep launches by, ``_launchable``: switched on in ``ctx`` and on the
-    graph, inputs there, no claim of a firing in flight against its own, guard passing),
-    fire it once through ``fire_one_transition`` with a selector pinned to it, the plan it
-    was checked with and no descent into inner nets, counted against the fuse; otherwise
-    do nothing. Returns True iff it fired. A body that fails raises
-    ``TransitionFailedError``, as a step's would. It passes no ``on_launch``, so observers
-    hear of the firing after the drain: ``drain_inbox`` is synchronous, and ``_run_now``
-    may run the firing on a helper thread's loop, where an observer would be called off
-    the loop's thread.
+    """Apply a ``Fire``: launch ``cmd.transition`` now, chosen by no selector, with no
+    descent into inner nets, counted against the fuse unless its firing is reserved
+    (``Transition.waits_for_launch``), by the rules a named ``fire``
+    launches by (``NetOperations.fire``): it returns at launch, and
+    the firing lands with the round's firings, or at the next call on the net that
+    lands. Returns True iff it launched.
 
-    The claims are those of the concurrent loop running on ``ctx`` (``_flight_state``),
-    and there are none when no such loop runs. The checked plan is the one taken, since
-    a body on a thread may change a token it holds while the caller waits, and so what a
-    keyed edge would choose if planned again. ``fire_one_transition`` names only its own
-    firing in ``graph.in_flight`` and empties it as it lands, so the names there before
-    are put back: the loop's firings are still in flight."""
-    graph = ctx.graph
-    transition = _transition_named(graph, cmd.transition)
-    if transition is None:
-        return _reject(ctx, f"unknown transition {cmd.transition!r}")
-    if not _controls_allowed(ctx, cmd, f"firing {cmd.transition!r} by name"):
+    A transition it cannot launch now is refused with the reason, and nothing changes:
+    ``UnknownTransitionError``, ``FunctionStillRunningError``, ``NetHeldError``,
+    ``NotEnabledError``, ``NotDueError``, ``OutrankedError``, ``TokensBeingReadError``,
+    ``CarrierBusyError`` or ``WaitingForThreadError``, raised under ``strict`` and
+    otherwise logged at warning level (``_refuse``): the reason is not lost, and a
+    run goes on. While a body holds the net, the program is refused with
+    ``HeldByBodyError`` the same way, and so is anyone while a firing holds a net it is
+    inside, at any depth (``_controls_allowed``). A guard, a filter or a
+    priority that raises, and no thread to be had (``ThreadUnavailableError``), raise
+    as they are. An observer that raises when told of the launch does not stop it;
+    its error is raised once the launch is whole."""
+    net = ctx.net
+    act = f"firing {cmd.transition!r} by name"
+    if net.transition_named(cmd.transition) is None:
+        return _refuse(ctx, UnknownTransitionError(cmd.transition, act))
+    if not _controls_allowed(ctx, cmd, act):
         return False
-    if transition.name in graph.in_flight:
-        return False
-    place_nodes, incoming, outgoing, read = ExecutableGraphOperations.maps(graph)
-    launchable = _launchable(ctx, transition, place_nodes, incoming, read, _holds_of(ctx._flight_state))
-    if launchable is None:
-        return False
-    plan, _claims = launchable
-    if _fuse_spent(ctx):
-        _blow_fuse(ctx, transition.name)
 
-    def pinned(_graph, fireable):
-        return transition if any(t is transition for t in fireable) else None
+    def fuse(transition: Transition) -> None:
+        if not transition.waits_for_launch and _fuse_spent(ctx):
+            _blow_fuse(ctx, transition.name)
 
-    running = graph.in_flight
+    capacity = ctx.capacity if ctx.capacity is not None else Launching.capacity(net, ctx.threads)
     try:
-        fired = _run_now(ExecutableGraphOperations.fire_one_transition(
-            executable_graph=graph,
-            place_names_to_nodes=place_nodes,
-            transition_names_to_incoming_edges=incoming,
-            transition_names_to_outgoing_edges=outgoing,
-            transition_names_to_read_edges=read,
-            transition_selector=pinned,
-            executor=ctx.thread_pool,
-            descend=False,
-            plans={transition.name: plan},
-        ))
-    finally:
-        graph.in_flight = running
-    if fired is None:
-        return False
-    ctx.n_fired += 1
+        flight = Launching.named(net, cmd.transition, capacity, act, before_launch=fuse)
+    except _REFUSALS as refusal:
+        return _refuse(ctx, refusal)
+    _chosen(ctx, flight)
+    if flight.observer_error is not None:
+        raise flight.observer_error
     return True
 
 
-def _refuse(ctx: RunContext, refusal: ValueError) -> bool:
-    """A knob or a firing by name refused because a body holds the net now
-    (``HeldByBodyError``): raised as it is under ``strict``, otherwise dropped and
-    logged, as any command the net cannot take at that moment is. A write a closed
-    net refuses is not dropped (``_tokens_allowed``)."""
+def _chosen(ctx: RunContext, flight: _Flight) -> None:
+    """Tally a firing chosen through ``ctx`` outside a run: reserved, and launched
+    unless it waits for its launch. A run counts what happens in its tree as it is
+    counted (``_counted``)."""
+    if _in_a_run(ctx):
+        return
+    ctx._n_reserved += 1
+    if not flight.reserved:
+        ctx.n_launched += 1
+
+
+def _launch_now(ctx: RunContext, cmd: Launch) -> bool:
+    """Apply a ``Launch``: launch a firing reserved, of ``cmd.transition`` or by its id,
+    handing it ``cmd.value``, counted against the fuse, by the rules
+    ``NetOperations.launch`` launches by: it returns at launch, and the firing lands as
+    one ``Fire`` launched does. Returns True iff it launched. A ``Launch`` that names
+    both or neither, or a value that is none of ``None``, a boolean, a finite number
+    and a text, is rejected (``_reject``); one the net cannot take now is refused with
+    the reason, ``UnknownTransitionError``, ``FunctionStillRunningError``,
+    ``NetHeldError``, ``NotReservedError`` or ``WaitingForThreadError``, as ``Fire`` is
+    (``_refuse``), and with ``HeldByBodyError`` while a body holds the net or a firing
+    holds it still, at any depth, as ``Fire`` is."""
+    net = ctx.net
+    if (cmd.transition is None) == (cmd.firing is None):
+        return _reject(ctx, "a Launch names a transition or a firing: one of the two, not both and not neither")
+    try:
+        value = Launching.checked_value(cmd.value)
+    except ValueError as error:
+        return _reject(ctx, str(error))
+    act = Launching.act(cmd.transition, cmd.firing)
+    if cmd.transition is not None and net.transition_named(cmd.transition) is None:
+        return _refuse(ctx, UnknownTransitionError(cmd.transition, act))
+    if not _controls_allowed(ctx, cmd, act):
+        return False
+
+    def fuse(transition: Transition) -> None:
+        if _fuse_spent(ctx):
+            _blow_fuse(ctx, transition.name)
+
+    capacity = ctx.capacity if ctx.capacity is not None else Launching.capacity(net, ctx.threads)
+    try:
+        flight = Launching.reservation(net, cmd.transition, cmd.firing, capacity, act, value, before_launch=fuse)
+    except _LAUNCH_REFUSALS as refusal:
+        return _refuse(ctx, refusal)
+    if not _in_a_run(ctx):
+        ctx.n_launched += 1  # a run counts it as it is counted (``_counted``)
+    if flight.observer_error is not None:
+        raise flight.observer_error
+    return True
+
+
+def _cancel_now(ctx: RunContext, cmd: Cancel) -> bool:
+    """Apply a ``Cancel``: fail as cancelled a firing reserved, of ``cmd.transition`` or
+    by its id, by the rules ``NetOperations.cancel`` cancels by, counted as failed.
+    Returns True iff it cancelled. A ``Cancel`` that names both or neither is rejected
+    (``_reject``); one the net cannot take now is refused with the reason,
+    ``UnknownTransitionError``, ``HeldByBodyError``, while a body holds the net or a
+    firing holds it still at any depth, or ``NotReservedError``, as a ``Launch`` is
+    (``_refuse``)."""
+    net = ctx.net
+    if (cmd.transition is None) == (cmd.firing is None):
+        return _reject(ctx, "a Cancel names a transition or a firing: one of the two, not both and not neither")
+    act = Launching.cancel_act(cmd.transition, cmd.firing)
+    if cmd.transition is not None and net.transition_named(cmd.transition) is None:
+        return _refuse(ctx, UnknownTransitionError(cmd.transition, act))
+    if not _controls_allowed(ctx, cmd, act):
+        return False
+    try:
+        Launching.cancellation(net, cmd.transition, cmd.firing, act)
+    except NotReservedError as refusal:
+        return _refuse(ctx, refusal)
+    if not _in_a_run(ctx):
+        ctx._n_failed += 1  # a run counts it as it is counted (``_counted``)
+    return True
+
+
+# What a firing by name is refused with, each a reason it cannot launch now
+# (``Launching.named``).
+_REFUSALS = (
+    UnknownTransitionError, FunctionStillRunningError, NetHeldError, NotEnabledError, NotDueError, OutrankedError,
+    TokensBeingReadError, CarrierBusyError, WaitingForThreadError,
+)
+
+# What a launch of a firing reserved is refused with (``Launching.reservation``).
+_LAUNCH_REFUSALS = (
+    UnknownTransitionError, FunctionStillRunningError, NetHeldError, NotReservedError, NotEnabledError,
+    WaitingForThreadError,
+)
+
+
+def _refuse(ctx: RunContext, refusal: Exception) -> bool:
+    """A command the net cannot take now, a knob or a firing by name: raised as it is
+    under ``strict``, otherwise logged at warning level and dropped, so that its
+    reason is not lost and a run goes on. A write an encapsulated net refuses is not
+    dropped (``_tokens_allowed``)."""
     if ctx.strict:
         raise refusal
     _log.warning("dropping refused command: %s", refusal)
     return False
 
 
+
 def _tokens_allowed(ctx: RunContext, cmd: Command, act: str) -> bool:
     """True when ``cmd`` may write its place: it is inside (``by_control``) or the net
-    lets it (``ClosedNets.ensure_tokens``). A closed net's refusal is raised as it is,
-    ``ClosedNetError``, in every context, strict or not: the place is not a port, which
+    lets it (``EncapsulatedNets.ensure_tokens``). An encapsulated net's refusal is raised as it is,
+    ``EncapsulatedNetError``, in every context, strict or not: the place is not a port, which
     is a matter of the net's definition and not of the input, so dropping the command
-    would leave a program waiting for a token that never arrives. A control's command
+    would leave a program waiting for a token that never arrives. So is a body's command
+    at a place of a net it took that its arc's reach does not name (``UndeclaredReachError``),
+    which fails its firing. A control's command
     applied by a body that holds the net is refused through ``_refuse``
-    (``_control_allowed``)."""
+    (``_control_allowed``), and so is any while a firing holds the net still, at any
+    depth, as the program's is (``_not_held_still``)."""
     if getattr(cmd, _BY_CONTROL, False):
-        return _control_allowed(ctx, act)
-    ClosedNets.ensure_tokens(ctx.graph, cmd.place, act)
+        return _control_allowed(ctx, act) and _not_held_still(ctx, f"{act} at {_place_words(cmd.place)}", cmd.place)
+    EncapsulatedNets.ensure_tokens(ctx.net, cmd.place, act)
     return True
 
 
 def _controls_allowed(ctx: RunContext, cmd: Command, act: str) -> bool:
-    """True when ``cmd`` may work a knob or fire by name: it is inside
-    (``by_control``) and no body that holds the net applies it, or no body holds the
-    net (``ClosedNets.ensure_controls``); otherwise refused through ``_refuse``."""
+    """True when ``cmd`` may work a knob, fire by name, launch or cancel: it is
+    inside (``by_control``) and no body that holds the net applies it, or no body
+    holds the net (``EncapsulatedNets.ensure_controls``), and no firing holds a net it
+    is inside (``_not_held_still``); otherwise refused through ``_refuse``."""
     if getattr(cmd, _BY_CONTROL, False):
-        return _control_allowed(ctx, act)
+        return _control_allowed(ctx, act) and _not_held_still(ctx, act)
     try:
-        ClosedNets.ensure_controls(ctx.graph, act)
+        EncapsulatedNets.ensure_controls(ctx.net, act)
     except HeldByBodyError as refusal:
         return _refuse(ctx, refusal)
     return True
@@ -691,917 +877,1177 @@ def _controls_allowed(ctx: RunContext, cmd: Command, act: str) -> bool:
 def _control_allowed(ctx: RunContext, act: str) -> bool:
     """True when a control's command (``by_control``) may be applied: unless a body
     that holds the net, or a net it is inside, applies it, or anyone applies it while
-    a body holds the net (both since 2026-11-28), which is refused through ``_refuse``.
+    a body holds the net, which is refused through ``_refuse``.
     The program's and a viewer's land while no body holds the net."""
     try:
-        _ensure_pressable(ctx.graph, f"{act} by a control")
+        _ensure_pressable(ctx.net, f"{act} by a control")
+    except HeldByBodyError as refusal:
+        return _refuse(ctx, refusal)
+    return True
+
+
+def _not_held_still(ctx: RunContext, act: str, place: Optional[PlaceKey] = None) -> bool:
+    """True unless a firing holds the net still: it took or reads the token that
+    carries the net, or a net it is inside, at any depth, or it is a firing of the
+    net around a subnet the net is or is inside, on one of its ports
+    (``EncapsulatedNets.ensure_not_held_still``), or, for a write at ``place``, a
+    port pair, on that subnet's ports (``ensure_not_held_at_a_port``), as
+    ``NetOperations`` refuses a fire, a launch, a cancel, a knob and a write there;
+    otherwise refused through ``_refuse``."""
+    try:
+        EncapsulatedNets.ensure_not_held_still(ctx.net, act)
+        if isinstance(place, Port):
+            EncapsulatedNets.ensure_not_held_at_a_port(ctx.net, act, place)
     except HeldByBodyError as refusal:
         return _refuse(ctx, refusal)
     return True
 
 
 def _apply_command(ctx: RunContext, cmd: Command) -> bool:
-    """Apply one input command to the live graph. Returns True if applied.
+    """Apply one input command to the live net (``_apply``), as one change: an
+    observer that raises as it is told is raised once the command is applied whole
+    (``NetEvents.one_change``). Returns True if applied."""
+    with NetEvents.one_change():
+        return _apply(ctx, cmd)
 
-    Token ids and events: ``Extend`` gives each new token a fresh id (``Added``);
-    ``SetTokens`` retires every old id (``Removed``) and gives every new token a
-    fresh one (``Added``); ``SetParam`` records one ``ParamChanged`` per keyword,
-    ``SetNetParam`` one with no transition; ``Enable``/``Disable`` record
-    ``Toggled`` only when the switch changed; ``Fire`` records the firing's events
-    when it fires (``_fire_now``) and nothing when it does not, which is not a
-    rejection (False, nothing logged).
 
-    Closed nets (``ClosedNets``): a command the program makes is outside the net, so
-    ``Extend`` and ``SetTokens`` at a place of a closed net (every net not declared
-    open) that is not one of its ports are refused with ``ClosedNetError``, raised in
-    every context, strict or not; and while a body of the net around it holds the
-    net, the knobs and ``Fire`` with ``HeldByBodyError``: raised under ``strict``,
+def _apply(ctx: RunContext, cmd: Command) -> bool:
+    """Apply one input command to the live net. Returns True if applied.
+
+    Token ids and events, told where the net is observed (``NetEvents``): ``Extend``
+    gives each new token a fresh id (``Added``); ``SetTokens`` retires every old id
+    (``Removed``), oldest first, and gives every new token a fresh one (``Added``), one
+    token at a time, so the net is as each event left it; ``Remove`` retires one id
+    (``Removed``) and ``Replace`` keeps it (``Mutated``), each refused as
+    ``_remove_now`` and ``_replace_now`` say; ``SetParam`` tells
+    ``ParamChanged``; ``SwitchOn``/``SwitchOff`` tell ``Switched`` only when the switch
+    changed; ``Fire`` tells the firing's events when it fires (``_fire_now``) and
+    nothing when it does not, which is not a rejection (False, nothing logged). A ``SetTokens`` that would remove a token a
+    firing reads (a body's failing its firing), and a ``Fire`` of a transition that fits only such tokens, are
+    refused with ``HeldByBodyError`` naming the firing (``HeldTokens``), raised under
+    ``strict``, else dropped and logged; so are an ``Extend`` and a ``SetTokens``, a body's
+    included, whose token carries a net on another clock with a firing reserved or in
+    flight in its tree (``NetClocks.ensure_may_enter``), and a body's firing then fails.
+    So are an ``Extend`` or a ``SetTokens`` that would take a place over its capacity
+    (``PlaceFullError``) and a ``SetTokens`` that would leave fewer tokens than before
+    and fewer than its minimum (``BelowMinimumError``, ``PlaceLimits``), nothing
+    changed, a body's counted with its earlier writes and failing its firing; and,
+    last, a ``SetTokens`` while a token of the place carries a net with a firing
+    reserved or in flight, at any depth (``HeldByBodyError``,
+    ``NetClocks.ensure_may_leave``), a body's failing its firing.
+
+    Encapsulated nets (``EncapsulatedNets``): a command the program makes is outside the net, so
+    ``Extend`` and ``SetTokens`` at a place of an encapsulated net (every net not declared
+    exposed) that is not one of its ports are refused with ``EncapsulatedNetError``, raised in
+    every context, strict or not, and so is a body's at a place its arc's reach does not
+    name (``UndeclaredReachError``); and while a body of the net around it holds the
+    net, or a firing holds a net it is inside, at any depth, the knobs, ``Fire``,
+    ``Launch`` and ``Cancel`` with ``HeldByBodyError``: raised under ``strict``,
     else dropped and logged, as any command the net cannot take at that moment. A command a control of the net gives
     (``by_control``) is inside, and the rule does not refuse it, unless a body that holds the net applies it,
-    or anyone applies it while a body holds the net (``HeldByBodyError``, both since 2026-11-28, raised or
-    dropped likewise)."""
-    graph = ctx.graph
-    TokenIds.resync(graph)
+    or anyone applies it while a body holds the net or a firing holds a net it is inside
+    (``HeldByBodyError``, raised or dropped likewise)."""
+    net = ctx.net
 
     if isinstance(cmd, Fire):
         return _fire_now(ctx, cmd)
 
+    if isinstance(cmd, Launch):
+        return _launch_now(ctx, cmd)
+
+    if isinstance(cmd, Cancel):
+        return _cancel_now(ctx, cmd)
+
+    if isinstance(cmd, Remove):
+        return _remove_now(ctx, cmd)
+
+    if isinstance(cmd, Replace):
+        return _replace_now(ctx, cmd)
+
     if isinstance(cmd, (Extend, SetTokens)):
-        place = graph.place_named(cmd.place)
+        place = _token_place(ctx, cmd.place)
         if place is None:
-            return _reject(ctx, f"unknown place {cmd.place!r}")
-        if isinstance(place, SubnetPlaceNode):
-            return _reject(
-                ctx, f"{cmd.place!r} is a subnet place, which holds no tokens of its own; name one of its ports",
-            )
+            return False
         if not isinstance(cmd.tokens, list):
             return _reject(
                 ctx, f"{type(cmd).__name__}.tokens must be a list, got {type(cmd.tokens).__name__}"
             )
         for token in cmd.tokens:
-            if not CompareTypes.between_value_and_type(token, place.type):
-                return _reject(
-                    ctx, f"token {token!r} does not match place {place.name!r} type {place.type!r}"
-                )
-            if place.nested:
-                try:
-                    NestedNets.ensure_nested_token(token, place)
-                except TypeError as error:
-                    return _reject(ctx, str(error))
-        if not _tokens_allowed(ctx, cmd, f"{'an Extend' if isinstance(cmd, Extend) else 'a SetTokens'}"):
+            problem = _token_problem(token, place)
+            if problem is not None:
+                return _reject(ctx, problem)
+        try:
+            keys = _KeptKeys.landed(place, cmd.tokens)
+        except (TypeError, ValueError) as error:
+            return _reject(ctx, str(error))
+        act = "an Extend" if isinstance(cmd, Extend) else "a SetTokens"
+        if not _tokens_allowed(ctx, cmd, act):
             return False
+        try:
+            NetClocks.ensure_may_enter(net, cmd.tokens, f"{act} at {_place_words(cmd.place)}")
+        except HeldByBodyError as refusal:
+            return _refuse(ctx, refusal)
+        # A body's write into a net it took with its token lands with its firing.
+        firing = BodyWrites.recording(net)
+        removing = len(place.tokens) if isinstance(cmd, SetTokens) else 0
+        if firing is not None:
+            try:
+                BodyWrites.ensure_reached(
+                    firing, net, cmd.place, place, len(cmd.tokens), f"{act} at {_place_words(cmd.place)}",
+                )
+                BodyWrites.ensure_removal_reached(firing, net, cmd.place, removing, f"{act} at {_place_words(cmd.place)}")
+                if isinstance(cmd, SetTokens):
+                    HeldTokens.ensure_free(net, cmd.place, place.token_ids, "a SetTokens")
+                BodyWrites.ensure_fits(
+                    firing, net, cmd.place, place, len(cmd.tokens), removing, f"{act} at {_place_words(cmd.place)}",
+                )
+                if isinstance(cmd, SetTokens):
+                    NetClocks.ensure_may_leave(place, place.token_ids, f"{act} at {_place_words(cmd.place)}")
+            except (PlaceFullError, BelowMinimumError, ValueError, HeldByBodyError) as refusal:
+                return _refuse(ctx, refusal)
+            if isinstance(cmd, SetTokens):
+                BodyWrites.remove(firing, net, cmd.place, place, list(place._token_ids))
+            BodyWrites.put(firing, net, cmd.place, cmd.tokens, keys)
+            return True
         # Told by this net, under the place as it names it (a port by its pair);
         # a port's new ids are its subnet's.
         if isinstance(cmd, SetTokens):
-            for token_id in place.token_ids:
-                GraphEvents.record(graph, Removed(cmd.place, token_id))
-            place.tokens = []
-            place._token_ids = []
-        for token_id in TokenIds.append(TokenIds.minter(graph, cmd.place), place, list(cmd.tokens)):
-            GraphEvents.record(graph, Added(cmd.place, token_id))
+            try:
+                HeldTokens.ensure_free(net, cmd.place, place.token_ids, "a SetTokens")
+            except HeldByBodyError as refusal:
+                return _refuse(ctx, refusal)
+        try:
+            PlaceLimits.ensure_write(place, cmd.place, len(cmd.tokens), removing, f"{act} at {_place_words(cmd.place)}")
+            if isinstance(cmd, SetTokens):
+                NetClocks.ensure_may_leave(place, place.token_ids, f"{act} at {_place_words(cmd.place)}")
+        except (PlaceFullError, BelowMinimumError, HeldByBodyError) as refusal:
+            return _refuse(ctx, refusal)
+        if isinstance(cmd, SetTokens):
+            if NetEvents.observed(net):
+                TokenIds._remove_oldest_told(net, cmd.place, place, len(place.tokens))
+            else:
+                if place.tokens:
+                    NetEvents.changed(net)
+                _Writers.clear(place)
+        TokenIds._put_told(net, cmd.place, place, list(cmd.tokens), keys)
         return True
 
     if isinstance(cmd, SetParam):
-        transition = _transition_named(graph, cmd.transition)
-        if transition is None:
-            return _reject(ctx, f"unknown transition {cmd.transition!r}")
-        if not isinstance(cmd.kwargs, dict):
-            return _reject(ctx, f"SetParam.kwargs must be a dict, got {type(cmd.kwargs).__name__}")
-        if "" in cmd.kwargs:
-            return _reject(ctx, "SetParam names a keyword by the empty string; a name holds at least one character")
-        if not _controls_allowed(ctx, cmd, f"setting the keywords of {cmd.transition!r}"):
-            return False
-        transition.kwargs = {**(transition.kwargs or {}), **cmd.kwargs}
-        for param in cmd.kwargs:
-            GraphEvents.record(graph, ParamChanged(cmd.transition, param))
-        return True
-
-    if isinstance(cmd, SetNetParam):
-        if not isinstance(cmd.param, str) or cmd.param not in graph.params:
+        if not isinstance(cmd.param, str) or cmd.param not in net.params:
             return _reject(ctx, f"the net declares no parameter {cmd.param!r}")
         if not _controls_allowed(ctx, cmd, f"setting parameter {cmd.param!r}"):
             return False
-        graph.params[cmd.param] = cmd.value
-        GraphEvents.record(graph, ParamChanged(None, cmd.param))
+        try:
+            value = NetParams._kept_kind(net, cmd.param, cmd.value)
+        except TypeError as error:
+            return _reject(ctx, str(error))
+        _Writers.set_param(net, cmd.param, value)
+        NetEvents.changed(net)
+        if NetEvents.observed(net):
+            NetEvents.tell(net, ParamChanged(cmd.param))
         return True
 
-    if isinstance(cmd, (Enable, Disable)):
-        if _transition_named(graph, cmd.transition) is None:
+    if isinstance(cmd, (SwitchOn, SwitchOff)):
+        if _transition_named(net, cmd.transition) is None:
             return _reject(ctx, f"unknown transition {cmd.transition!r}")
-        enabled = isinstance(cmd, Enable)
-        if not _controls_allowed(ctx, cmd, f"switching {cmd.transition!r} {'on' if enabled else 'off'}"):
+        on = isinstance(cmd, SwitchOn)
+        if not _controls_allowed(ctx, cmd, f"switching {cmd.transition!r} {'on' if on else 'off'}"):
             return False
-        was_enabled = cmd.transition not in ctx.disabled
-        if enabled:
-            ctx.disabled.discard(cmd.transition)
-        else:
-            ctx.disabled.add(cmd.transition)
-        if enabled != was_enabled:
-            GraphEvents.record(graph, Toggled(cmd.transition, enabled))
+        NetOperations._switch(net, cmd.transition, on)
         return True
 
     return _reject(ctx, f"unrecognised command {cmd!r}")
 
 
-def _selector_for(ctx: RunContext):
-    """A transition selector that drops disabled transitions from the candidates and lets
-    the graph's own policy choose among the rest, or None (engine default) when nothing is
-    disabled. Recomputed each step since ``disabled`` may change between drains.
-
-    Disabling only narrows *which* transitions may fire; it must not change *how* one is
-    chosen. So the survivors go to the graph's ``transition_selector`` if set, else
-    ``default_transition_selector`` (priority, then ``tie_break``) — the same resolution
-    ``fire_one_transition`` uses. The previous version returned the first non-disabled
-    transition, silently discarding priority, a custom selector and ``tie_break`` for as
-    long as anything was disabled."""
-    if not ctx.disabled:
+def _token_place(ctx: RunContext, key: PlaceKey) -> Optional[Place]:
+    """The place of ``ctx.net`` that holds tokens under ``key``; ``None``, the command
+    rejected (``_reject``), for a place the net does not have and a subnet place named
+    alone, which holds no tokens of its own."""
+    place = ctx.net.place_named(key)
+    if place is None:
+        _reject(ctx, f"unknown place {key!r}")
         return None
-    _ensure_switches_allowed(ctx)
-    disabled = ctx.disabled
-
-    def selector(graph, fireable):
-        remaining = [t for t in fireable if t.name not in disabled]
-        if not remaining:
-            return None
-        return (graph.transition_selector or default_transition_selector)(graph, remaining)
-
-    return selector
+    if isinstance(place, SubnetPlace):
+        _reject(ctx, f"{key!r} is a subnet place, which holds no tokens of its own; name one of its ports")
+        return None
+    return place
 
 
-def _ensure_switches_allowed(ctx: RunContext) -> None:
-    """Refuse with ``HeldByBodyError`` a run of a net a body holds, or a net inside
-    one, while ``ctx.disabled`` switches transitions off (since 2026-11-28): switched
-    off in a context, transitions choose which of the rest fires, which is firing
-    by name, and a transition's switch is a knob, so both stay with the program and
-    the runner while no body holds the net. Both drivers refuse it alike, before
-    anything fires: the sequential one used to refuse it as a selector of the
-    caller's own, and the concurrent one let the switches choose."""
-    if ctx.disabled:
-        ClosedNets.ensure_controls(ctx.graph, "a run with transitions its RunContext switches off")
+def _token_problem(token: Any, place: Place) -> Optional[str]:
+    """Why ``token`` may not be put into ``place``, as a command's: a ``Results``, a
+    token not of the place's type, or, at a nested place, one that holds no net it may
+    hold; ``None`` when it may."""
+    try:
+        NetCheck.ensure_not_results(token, place.name)
+    except TypeError as error:
+        return str(error)
+    if not CompareTypes.between_value_and_type(token, place.type):
+        return f"token {token!r} does not match place {place.name!r} type {place.type!r}"
+    if place.nested:
+        try:
+            NestedNets.ensure_nested_token(token, place)
+        except (TypeError, ValueError) as error:
+            return str(error)
+    return None
 
 
-def _prepare(graph: ExecutableGraph) -> tuple[dict, dict, dict, dict]:
-    """Validate the full marking and build the adjacency maps the loops fire on —
-    once per entry point, not once per firing (both modes; previously sequential
-    validated every token on every step and concurrent never validated at all).
-    Returns ``(place_nodes, incoming, outgoing, read)``.
+def _one_token(ctx: RunContext, cmd: Union[Remove, Replace]) -> Optional[Place]:
+    """The place a ``Remove`` or a ``Replace`` names, which may take it: ``None``, the
+    command rejected (``_reject``), for an unknown place, a subnet place named alone and
+    a token id that is no whole number, or refused, as for ``Extend``, by the rule on
+    encapsulated nets (``_tokens_allowed``)."""
+    place = _token_place(ctx, cmd.place)
+    if place is None:
+        return None
+    name = type(cmd).__name__
+    if isinstance(cmd.token, bool) or not isinstance(cmd.token, int):
+        _reject(ctx, f"a {name} names its token by its id, a whole number, not {cmd.token!r}")
+        return None
+    if not _tokens_allowed(ctx, cmd, f"a {name}"):
+        return None
+    return place
 
-    Hoisting is safe because nothing mid-run invalidates either: no inbox command
-    changes topology (``SetTokens`` rebinds ``place.tokens`` on the node object the
-    maps reference; ``SetParam`` merges into ``transition.kwargs`` in place), and
-    tokens arriving later are validated at their own gates — deposits by stage 3,
-    inbox commands by ``_apply_command``."""
-    ExecutableGraphCheck.ensure_all_token_types_match_place_types(graph)
-    return (
-        MapPlaceNames.to_list_place_nodes(graph),
-        MapTransitionNames.to_incoming_edges(graph),
-        MapTransitionNames.to_outgoing_edges(graph),
-        MapTransitionNames.to_read_edges(graph),
+
+def _no_token(cmd: Union[Remove, Replace]) -> KeyError:
+    """The refusal of a ``Remove`` or a ``Replace`` of a token its place does not hold."""
+    return KeyError(f"{_place_words(cmd.place)} holds no token {cmd.token}")
+
+
+def _remove_now(ctx: RunContext, cmd: Remove) -> bool:
+    """Apply a ``Remove``: the token ``cmd.token`` leaves its place, telling ``Removed``,
+    by the refusals ``NestedNets.remove`` gives, in its order, the rule on encapsulated
+    nets judged as for ``Extend``: a token the place does not hold, one a firing took
+    included (``KeyError``), one a firing reads (``HeldByBodyError``), the
+    place's minimum (``BelowMinimumError``) and a token whose net has a firing reserved
+    or in flight (``HeldByBodyError``), each raised under ``strict`` and otherwise
+    logged (``_refuse``). A body's removal from a net its firing took lands with its
+    firing (``BodyWrites``), and is refused first where its arc's reach does not allow
+    it (``BodyWrites.ensure_removal_reached``), then for a token the place does not
+    hold, one a firing reads and one whose net has a firing reserved or in flight as
+    the program's is, failing its firing; the place's minimum is judged as the firing
+    lands, on the whole of the body's writes there.
+    Returns True if applied."""
+    net = ctx.net
+    place = _one_token(ctx, cmd)
+    if place is None:
+        return False
+    act = f"a Remove at {_place_words(cmd.place)}"
+    firing = BodyWrites.recording(net)
+    if firing is not None:
+        try:
+            BodyWrites.ensure_removal_reached(firing, net, cmd.place, 1, act)
+        except ValueError as refusal:
+            return _refuse(ctx, refusal)
+    if cmd.token not in place._token_ids:
+        refusal = _no_token(cmd)
+        if firing is not None:
+            EncapsulatedNets.note(net, refusal)
+        return _refuse(ctx, refusal)
+    if firing is not None:
+        try:
+            HeldTokens.ensure_free(net, cmd.place, [cmd.token], "a Remove")
+            BodyWrites.ensure_fits(firing, net, cmd.place, place, 0, 1, act)
+            NetClocks.ensure_may_leave(place, [cmd.token], act)
+        except (PlaceFullError, BelowMinimumError, ValueError, HeldByBodyError) as refusal:
+            return _refuse(ctx, refusal)
+        BodyWrites.remove(firing, net, cmd.place, place, [cmd.token])
+        return True
+    try:
+        HeldTokens.ensure_free(net, cmd.place, [cmd.token], "a Remove")
+        PlaceLimits.ensure_write(place, cmd.place, 0, 1, act)
+        NetClocks.ensure_may_leave(place, [cmd.token], act)
+    except (HeldByBodyError, BelowMinimumError) as refusal:
+        return _refuse(ctx, refusal)
+    TokenIds._remove_told(net, cmd.place, place, cmd.token)
+    return True
+
+
+def _replace_now(ctx: RunContext, cmd: Replace) -> bool:
+    """Apply a ``Replace``: the token ``cmd.token`` becomes ``cmd.value``, keeping its id
+    and its position, telling ``Mutated``, by the refusals ``NestedNets.replace`` gives,
+    in its order, the rule on encapsulated nets judged as for ``Extend``: a body replaces
+    no token (``ValueError``, failing its firing), the new token is checked as an
+    ``Extend``'s is (``_reject``), then a token the place does not hold (``KeyError``), one
+    a firing in flight reads, a net the new token carries with a firing reserved or in
+    flight on another clock, and a net the old token carries with one
+    (``HeldByBodyError``), each raised under ``strict`` and otherwise
+    logged (``_refuse``). Returns True if applied."""
+    net = ctx.net
+    place = _one_token(ctx, cmd)
+    if place is None:
+        return False
+    act = f"a Replace at {_place_words(cmd.place)}"
+    if BodyWrites.recording(net) is not None:
+        refusal = ValueError(
+            f"{act} by a body: a body changes a token of a net it took by taking it and putting a new one, "
+            f"which land with its firing"
+        )
+        EncapsulatedNets.note(net, refusal)
+        return _refuse(ctx, refusal)
+    token = cmd.value
+    problem = (
+        f"{act} by a PassOn: a replacement is a new token" if isinstance(token, PassOn)
+        else _token_problem(token, place)
     )
+    if problem is not None:
+        return _reject(ctx, problem)
+    try:
+        keys = _KeptKeys.landed(place, [token])
+    except (TypeError, ValueError) as error:
+        return _reject(ctx, str(error))
+    if cmd.token not in place._token_ids:
+        return _refuse(ctx, _no_token(cmd))
+    try:
+        HeldTokens.ensure_free(net, cmd.place, [cmd.token], "a Replace")
+        NetClocks.ensure_may_enter(net, [token], act)
+        NetClocks.ensure_may_leave(place, [cmd.token], act)
+    except HeldByBodyError as refusal:
+        return _refuse(ctx, refusal)
+    TokenIds._replace_told(net, cmd.place, place, cmd.token, token, keys)
+    return True
+
+
+def _prepare(net: Net) -> tuple[dict, dict, dict]:
+    """Build the adjacency maps, once as a run starts: ``(place_nodes, incoming,
+    read)``. The marking is not swept: each token was checked where it entered.
+
+    A body runs no net it took or read with its token, nor a net inside one
+    (``EncapsulatedNets.ensure_not_driven``); no net runs while a
+    function abandoned in its tree still runs, unless its transition is switched off
+    when it fails, when the run waits for it (``Retries.ensure_run_may_launch``),
+    nor while it is held still (``NetHeldError``)."""
+    EncapsulatedNets.ensure_not_driven(net, "a run")
+    Retries.ensure_run_may_launch(net, "a run")
+    Launching.held(net, "a run")
+    return NetOperations.maps(net)
 
 
 def _fuse_spent(ctx: RunContext) -> bool:
-    return ctx.error_after_n_firings is not None and ctx.n_fired >= ctx.error_after_n_firings
+    return ctx.error_after_n_firings is not None and ctx.n_launched >= ctx.error_after_n_firings
 
 
 def _blow_fuse(ctx: RunContext, transition_name: str) -> None:
     raise TooManyFiringsError(
-        f"error_after_n_firings={ctx.error_after_n_firings} spent after {ctx.n_fired} "
+        f"error_after_n_firings={ctx.error_after_n_firings} spent after {ctx.n_launched} "
         f"firings, and {transition_name!r} attempted to fire"
     )
 
 
 def _check_fuse(ctx: RunContext, place_nodes: dict, incoming: dict, read: dict) -> None:
-    """Sequential-path fuse check on prebuilt maps: raise iff the fuse is spent *and*
-    a firing would be attempted (some non-disabled transition is fireable, here or in
-    an inner net a deep step enters). Costs one int compare until the fuse is spent.
-    It blames what the deep step would try first: an inner net ahead of the outer
-    net's own turn, then the outer net's first fireable transition, then an inner net
-    behind it. A custom selector that would have vetoed every fireable transition is
-    not consulted: a fireable net with a spent fuse counts as attempting. (The
-    concurrent loops don't need this sweep: they check the fuse right before each
-    launch and each inner turn, where fireability is already established.)"""
+    """Sequential-path fuse check: raise iff the fuse is spent *and* a launch would be
+    attempted (some switched-on transition is enabled, and due if it is timed, here or
+    in an inner net a deep step enters, that does not wait for its launch, at any
+    depth). It blames what the
+    deep step would try first: an inner net ahead of the outer net's own turn, then
+    the outer net's first enabled transition, then an inner net behind it. Priority
+    is not consulted. (The concurrent loops check the fuse right before each launch
+    and each inner turn.)"""
     if not _fuse_spent(ctx):
         return
-    graph = ctx.graph
-    nested = NestedNets.any_nested(graph)
-    if nested and NestedNets.any_fireable(graph, "ahead"):
+    net = ctx.net
+    nested = NestedNets.any_nested(net)
+    if nested and NestedNets._any_enabled(net, "ahead", reserving=False):
         _blow_fuse(ctx, "an inner net")
-    for transition in graph.transitions:
-        if transition.name in ctx.disabled:
-            continue
-        if ExecutableGraphCheck.transition_is_fireable(
+    for transition in net.transitions:
+        if transition.waits_for_launch:
+            continue  # its firing would be reserved, not launched
+        if transition.timing is not None and not TimedTransitions.due_now(net, transition):
+            continue  # it waits out its delay: no runaway
+        if NetCheck.transition_is_enabled(
             transition=transition,
-            executable_graph=graph,
-            transition_names_to_incoming_edges=incoming,
+            net=net,
+            transition_names_to_incoming_arcs=incoming,
             place_names_to_nodes=place_nodes,
-            transition_names_to_read_edges=read,
+            transition_names_to_read_arcs=read,
         ):
             _blow_fuse(ctx, transition.name)
-    if nested and NestedNets.any_fireable(graph, "behind"):
+    if nested and NestedNets._any_enabled(net, "behind", reserving=False):
         _blow_fuse(ctx, "an inner net")
 
 
-async def _fire_one(ctx: RunContext, place_nodes: dict, incoming: dict, outgoing: dict, read: dict) -> bool:
-    """Fire at most one transition on prebuilt maps (sequential semantics), honouring
-    ``Disable`` and tallying the fuse. Returns True iff something fired.
-
-    ``last_fired`` is reset before each attempt — the same contract as one
-    ``execute_graph`` call, so a no-fire attempt leaves it ``None`` (a quiesced
-    sequential run still ends with ``last_fired is None``, as before)."""
-    ctx.graph.last_fired = None
-    fired_name = await ExecutableGraphOperations.fire_one_transition(
-        executable_graph=ctx.graph,
-        place_names_to_nodes=place_nodes,
-        transition_names_to_incoming_edges=incoming,
-        transition_names_to_outgoing_edges=outgoing,
-        transition_names_to_read_edges=read,
-        transition_selector=_selector_for(ctx),
-        executor=ctx.thread_pool,
-        on_launch=lambda: _notify(ctx),
-    )
-    if fired_name is None:
-        return False
-    ctx.n_fired += 1
-    return True
-
-
-@dataclass(frozen=True)
-class _Claims:
-    """Per-token and whole-place reader/writer claims for one concurrent firing.
-
-    ``need_*`` are checked atomically against all currently active ``hold_*``
-    claims before launch (preventing concurrent data races and preserving strict
-    FIFO head-of-line waiting without lock deadlocks). ``hold_*`` stay active
-    while the body runs: consumed tokens are removed synchronously at launch and
-    snapshots deep-copy synchronously at launch, so only live ``MutateEdge``
-    (exclusive) and ``ReadEdge`` (shared) claims remain held in flight.
-    """
-
-    need_exclusive_tokens: frozenset[tuple[PlaceKey, int]] = frozenset()
-    need_shared_tokens: frozenset[tuple[PlaceKey, int]] = frozenset()
-    need_exclusive_places: frozenset[PlaceKey] = frozenset()
-    need_shared_places: frozenset[PlaceKey] = frozenset()
-    hold_exclusive_tokens: frozenset[tuple[PlaceKey, int]] = frozenset()
-    hold_shared_tokens: frozenset[tuple[PlaceKey, int]] = frozenset()
-    hold_exclusive_places: frozenset[PlaceKey] = frozenset()
-    hold_shared_places: frozenset[PlaceKey] = frozenset()
-
-
-def _claims_from_plan(plan: Stage1Plan) -> _Claims:
-    """Derive reader/writer claims from a validated ``Stage1Plan``."""
-    need_ex_tok: set[tuple[PlaceKey, int]] = set()
-    need_sh_tok: set[tuple[PlaceKey, int]] = set()
-    need_ex_place: set[PlaceKey] = set()
-    need_sh_place: set[PlaceKey] = set()
-    hold_ex_tok: set[tuple[PlaceKey, int]] = set()
-    hold_sh_tok: set[tuple[PlaceKey, int]] = set()
-    hold_ex_place: set[PlaceKey] = set()
-    hold_sh_place: set[PlaceKey] = set()
-
-    for item in plan.incoming:
-        key = item.edge.place_node_name
-        if item.takes_every:
-            need_ex_place.add(key)
-        else:
-            idx = item.indices[0]
-            if idx < len(item.place._token_ids):
-                need_ex_tok.add((key, item.place._token_ids[idx]))
-            else:
-                need_ex_place.add(key)
-
-    for item in plan.reads:
-        edge = item.edge
-        key = edge.place_node_name
-        if isinstance(edge, MutateEdge):
-            if item.takes_every:
-                need_ex_place.add(key)
-                hold_ex_place.add(key)
-            else:
-                idx = item.indices[0]
-                if idx < len(item.place._token_ids):
-                    pair = (key, item.place._token_ids[idx])
-                    need_ex_tok.add(pair)
-                    hold_ex_tok.add(pair)
-                else:
-                    need_ex_place.add(key)
-                    hold_ex_place.add(key)
-        elif isinstance(edge, ReadEdge):
-            if isinstance(edge, ReadAllEdge) or item.takes_every:
-                need_sh_place.add(key)
-                hold_sh_place.add(key)
-            else:
-                idx = item.indices[0]
-                if idx < len(item.place._token_ids):
-                    pair = (key, item.place._token_ids[idx])
-                    need_sh_tok.add(pair)
-                    hold_sh_tok.add(pair)
-                else:
-                    need_sh_place.add(key)
-                    hold_sh_place.add(key)
-        elif isinstance(edge, SnapshotEdge):
-            if item.takes_every:
-                need_sh_place.add(key)
-            else:
-                idx = item.indices[0]
-                if idx < len(item.place._token_ids):
-                    need_sh_tok.add((key, item.place._token_ids[idx]))
-                else:
-                    need_sh_place.add(key)
-
-    return _Claims(
-        need_exclusive_tokens=frozenset(need_ex_tok),
-        need_shared_tokens=frozenset(need_sh_tok),
-        need_exclusive_places=frozenset(need_ex_place),
-        need_shared_places=frozenset(need_sh_place),
-        hold_exclusive_tokens=frozenset(hold_ex_tok),
-        hold_shared_tokens=frozenset(hold_sh_tok),
-        hold_exclusive_places=frozenset(hold_ex_place),
-        hold_shared_places=frozenset(hold_sh_place),
-    )
-
-
-@dataclass(slots=True)
-class _Holds:
-    """The claims the firings in flight hold while their bodies run, gathered into sets
-    to look a claim up in: tokens and whole places, exclusive and shared, and the places
-    of the held tokens. Gathered once for a sweep or a ``Fire`` (``_holds_of``), and
-    added to as a sweep launches (``_add_holds``)."""
-
-    exclusive_tokens: set[tuple[PlaceKey, int]] = field(default_factory=set)
-    shared_tokens: set[tuple[PlaceKey, int]] = field(default_factory=set)
-    exclusive_places: set[PlaceKey] = field(default_factory=set)
-    shared_places: set[PlaceKey] = field(default_factory=set)
-    exclusive_token_places: set[PlaceKey] = field(default_factory=set)
-    shared_token_places: set[PlaceKey] = field(default_factory=set)
-
-
-def _holds_anything(claims: _Claims) -> bool:
-    """Whether a firing launched with ``claims`` holds a token or a place while its body
-    runs, through a mutate or a read edge."""
-    return bool(
-        claims.hold_exclusive_tokens or claims.hold_shared_tokens
-        or claims.hold_exclusive_places or claims.hold_shared_places
-    )
-
-
-def _add_holds(holds: _Holds, claims: _Claims) -> None:
-    """Add to ``holds`` what a firing launched with ``claims`` holds while its body runs."""
-    if not _holds_anything(claims):
-        return
-    holds.exclusive_tokens.update(claims.hold_exclusive_tokens)
-    holds.shared_tokens.update(claims.hold_shared_tokens)
-    holds.exclusive_places.update(claims.hold_exclusive_places)
-    holds.shared_places.update(claims.hold_shared_places)
-    holds.exclusive_token_places.update(place for place, _ in claims.hold_exclusive_tokens)
-    holds.shared_token_places.update(place for place, _ in claims.hold_shared_tokens)
-
-
-def _holds_of(flight_state: dict) -> _Holds:
-    """What the firings in ``flight_state`` hold."""
-    holds = _Holds()
-    for _transition, _args, _firing_ids, claims in flight_state.values():
-        _add_holds(holds, claims)
-    return holds
-
-
-def _held_places(claims: _Claims) -> set[PlaceKey]:
-    """The places where a firing launched with ``claims`` holds a token or the whole place."""
-    return {
-        *claims.hold_exclusive_places,
-        *claims.hold_shared_places,
-        *(place for place, _ in claims.hold_exclusive_tokens),
-        *(place for place, _ in claims.hold_shared_tokens),
-    }
-
-
-def _conflicts(claims: _Claims, holds: _Holds) -> bool:
-    """True iff ``claims`` conflicts with a claim held in flight (``holds``): it needs
-    alone a token or a place that a firing holds, or shares one that a firing holds
-    alone. A claim on a whole place meets every claim on one of its tokens."""
-    if not (holds.exclusive_tokens or holds.shared_tokens or holds.exclusive_places or holds.shared_places):
-        return False
-    for place in claims.need_exclusive_places:
-        if (
-            place in holds.exclusive_places
-            or place in holds.shared_places
-            or place in holds.exclusive_token_places
-            or place in holds.shared_token_places
-        ):
-            return True
-    for place in claims.need_shared_places:
-        if place in holds.exclusive_places or place in holds.exclusive_token_places:
-            return True
-    for pair in claims.need_exclusive_tokens:
-        place = pair[0]
-        if (
-            pair in holds.exclusive_tokens
-            or pair in holds.shared_tokens
-            or place in holds.exclusive_places
-            or place in holds.shared_places
-        ):
-            return True
-    for pair in claims.need_shared_tokens:
-        if pair in holds.exclusive_tokens or pair[0] in holds.exclusive_places:
-            return True
-    return False
-
-
-def _launchable(
-    ctx: RunContext,
-    transition: FunctionTransitionNode,
-    place_nodes: dict,
-    incoming: dict,
-    read: dict,
-    holds: _Holds,
-    planned: Optional[dict[str, Optional[tuple[Stage1Plan, _Claims]]]] = None,
-) -> Optional[tuple[Stage1Plan, _Claims]]:
-    """The plan and the claims of a firing of ``transition`` now, beside the firings in
-    flight whose claims ``holds`` gathers, or None when it cannot fire: switched off in
-    ``ctx`` or on the graph, its tokens not there, one of its claims against a claim
-    held in flight (``_conflicts``), or its guard failing, asked in that order. The one
-    rule both the concurrent sweep and a ``Fire`` command launch by; whether the
-    transition is in flight already is the caller's to check.
-
-    ``planned`` is a sweep's: the plan and claims of each transition planned on the
-    marking as it stands, or None for one whose tokens are not there. A transition
-    found there is not planned again, and one planned is put there; the sweep takes
-    out those a launch may have changed. The guard is asked every time."""
-    graph = ctx.graph
-    if transition.name in ctx.disabled or transition.name in graph.disabled:
-        return None
-    if planned is not None and transition.name in planned:
-        found = planned[transition.name]
+def _counted(ctx: RunContext, moment: str) -> None:
+    """A firing's count moved in the net of the run going through ``ctx`` or in a net
+    inside it, whoever made it (``Flights.watch``): the run counts it too (``_tally``),
+    as a reservation, a launch, a landing or a failure."""
+    if moment == "reserved":
+        ctx._n_reserved += 1
+    elif moment == "launched":
+        ctx.n_launched += 1
+    elif moment == "landed":
+        ctx._n_landed += 1
     else:
-        plan = ExecutableGraphOperations.plan_stage_1(
-            transition=transition,
-            transition_names_to_incoming_edges=incoming,
-            place_names_to_nodes=place_nodes,
-            transition_names_to_read_edges=read,
-            net_params=graph.params,
-            check_filters=True,
-        )
-        found = None if plan is None else (plan, _claims_from_plan(plan))
-        if planned is not None:
-            planned[transition.name] = found
-    if found is None or _conflicts(found[1], holds):
-        return None
-    if transition.guard is not None and not bool(Questions.ask("guard", transition.name, transition.guard, graph)):
-        return None
-    return found
+        ctx._n_failed += 1
 
 
-def _exposure(
-    transitions: Sequence[FunctionTransitionNode], place_nodes: dict, incoming: dict, read: dict,
-) -> tuple[dict[int, list[int]], list[int]]:
-    """For a sweep: by place node (its ``id``, so a node two keys name is one), the
-    positions in ``transitions`` of those with an input edge on it, of any kind; and
-    the positions of those with a guard."""
-    on_place: dict[int, list[int]] = {}
-    guarded: list[int] = []
-    for position, transition in enumerate(transitions):
-        for edge in (*incoming.get(transition.name, ()), *read.get(transition.name, ())):
-            node = place_nodes.get(edge.place_node_name)
-            if node is not None:
-                on_place.setdefault(id(node), []).append(position)
-        if transition.guard is not None:
-            guarded.append(position)
-    return on_place, guarded
+def _told(ctx: RunContext, handle: Firing, cancelled: bool) -> None:
+    """A firing failed in the net of the run going through ``ctx`` or in a net inside
+    it, whoever launched it and whoever landed or cancelled it (``Flights.watch``):
+    unless it was ``cancelled`` as asked for or declared, it is kept, so that the run
+    ends at its first chance with the first such failure (``_ends_on_a_failure``)."""
+    if not cancelled and ctx._failures is not None:
+        ctx._failures.append(handle)
 
 
-def _keep_candidate(
-    positions: list[int],
-    candidates: list[FunctionTransitionNode],
-    launchable: dict[str, tuple[int, Stage1Plan, _Claims]],
-    position: int,
-    transition: FunctionTransitionNode,
-    found: Optional[tuple[Stage1Plan, _Claims]],
-) -> None:
-    """Put ``transition``, at ``position`` in declaration order, among a sweep's
-    candidates with what ``_launchable`` found, or take it out when that is None."""
-    at = bisect_left(positions, position)
-    present = at < len(positions) and positions[at] == position
-    if found is None:
-        if present:
-            del positions[at]
-            del candidates[at]
-            del launchable[transition.name]
-        return
-    if not present:
-        positions.insert(at, position)
-        candidates.insert(at, transition)
-    launchable[transition.name] = (position, *found)
+def _in_a_run(ctx: RunContext) -> bool:
+    """Whether a run goes through ``ctx``, which counts what happens in its tree."""
+    return ctx._failures is not None
 
 
-def _offered(
-    chosen: Any,
-    offered: list[FunctionTransitionNode],
-    positions: list[int],
-    launchable: dict[str, tuple[int, Stage1Plan, _Claims]],
-) -> bool:
-    """``chosen in offered``, looked for first where it was offered, which spares a
-    comparison of every transition before it."""
-    entry = launchable.get(chosen.name) if isinstance(chosen, FunctionTransitionNode) else None
-    if entry is not None:
-        at = bisect_left(positions, entry[0])
-        if at < len(offered) and offered[at] is chosen:
-            return True
-    return chosen in offered
+def _watching(ctx: RunContext) -> _RunWatch:
+    """A run starts: from now until ``_unwatching`` it is told of its tree, every count
+    that moves (``_counted``) and every firing that fails (``_told``)."""
+    ctx._failures = []
+    watch = _RunWatch(failed=functools.partial(_told, ctx), counted=functools.partial(_counted, ctx))
+    Flights.watch(ctx.net, watch)
+    return watch
 
 
-def _launch(ctx: RunContext, transition: FunctionTransitionNode, place_nodes: dict, incoming: dict,
-            outgoing: dict, read: dict, *, plan: Optional[Stage1Plan] = None) -> tuple[asyncio.Future, FiringTokenIds, dict]:
-    """Concurrent-mode launch: consume the inputs synchronously (no await, so peers
-    can't grab the same tokens), then start the body as a background task. The task
-    resolves to ``(outputs, duration_ms)``, timed around the body itself rather than
-    around the loop's wait for it. The nets the body is handed are held until it
-    returns, and what the rule on closed nets refused meanwhile fails the task
-    (``ClosedNets``, since 2026-11-23)."""
-    firing_ids = FiringTokenIds()
-    with ClosedNets.moving(ctx.graph):
-        args, _ = ExecutableGraphOperations.stage_1_extract_argument_tokens_from_places(
-            transition=transition,
-            transition_names_to_incoming_edges=incoming,
-            place_names_to_nodes=place_nodes,
-            transition_names_to_read_edges=read,
-            firing_ids=firing_ids,
-            # The parameters a keyed edge's clause may name, as the fireability check read them.
-            net_params=ctx.graph.params,
-            plan=plan,
-            record_input_places=False,
-            executable_graph=ctx.graph,
-        )
-
-    async def timed_body():
-        try:
-            started = time.perf_counter()
-            outputs = await ExecutableGraphOperations.stage_2_call_transition_function(
-                transition=transition,
-                tokens_kwargs=args,
-                transition_names_to_outgoing_edges=outgoing,
-                place_names_to_nodes=place_nodes,
-                allow_token_copying=ctx.graph.allow_token_copying,
-                executor=ctx.thread_pool,
-                net_params=ctx.graph.params,
-                firing_ids=firing_ids,
-            )
-            ClosedNets.settle(firing_ids)
-            return outputs, (time.perf_counter() - started) * 1000.0
-        finally:
-            ClosedNets.release(firing_ids)
-
-    return asyncio.ensure_future(timed_body()), firing_ids, args
+def _unwatching(ctx: RunContext, net: Net, watch: _RunWatch) -> None:
+    """A run on ``net`` has ended: it is told nothing more."""
+    Flights.unwatch(net, watch)
+    ctx._failures = None
 
 
-def _launch_sweep(
-    ctx: RunContext,
-    place_nodes: dict,
-    incoming: dict,
-    outgoing: dict,
-    read: dict,
-    in_flight: dict[asyncio.Future, str],
-    flight_state: dict[asyncio.Future, tuple],
-    remaining_cap: Optional[int] = None,
-) -> int:
-    """Launch as many non-conflicting transitions as possible in one concurrent
-    sweep, honouring ``priority``, ``tie_break``, ``transition_selector``,
-    ``disabled``, guards, and per-token reader/writer claims.
-
-    Each time round, the transitions that can launch (not in flight, and by
-    ``_launchable``: switched on, tokens there, no claim against one held in flight,
-    guard passing) are handed to the graph's selector in declaration order, and the one
-    it picks is launched, after the fuse is checked, until none can or
-    ``remaining_cap`` is reached.
-
-    What a launch changes is all that is looked at again. The claims held in flight
-    are gathered once, and each launch adds its own. A plan is kept for the sweep and
-    made again only after a launch took from a place the transition has an input edge
-    on, of any kind: a plan reads only those places, and a launch moves tokens only out
-    of the places it takes from. A transition with an input edge on a place where a
-    launch holds a token, or the whole place, has its claims checked again, and every
-    guard is asked again each time round, since a guard may read the whole net. The
-    rest can launch, or not, as before, so the selector is handed the lists it would be
-    handed if every transition were planned again, and a time round costs the
-    selector, the guards and what the last launch touched."""
-    graph = ctx.graph
-    _ensure_switches_allowed(ctx)
-    transitions = graph.transitions
-    airborne = set(in_flight.values())
-    selector = graph.transition_selector or default_transition_selector
-    holds = _holds_of(flight_state)
-    planned: dict[str, Optional[tuple[Stage1Plan, _Claims]]] = {}
-    # The transitions that can launch, in declaration order, with their positions in it;
-    # and by name each one's position, plan and claims.
-    positions: list[int] = []
-    candidates: list[FunctionTransitionNode] = []
-    launchable: dict[str, tuple[int, Stage1Plan, _Claims]] = {}
-    exposure: Optional[tuple[dict[int, list[int]], list[int]]] = None
-    last: Optional[tuple[Stage1Plan, _Claims]] = None
-    launched = 0
-
-    while remaining_cap is None or launched < remaining_cap:
-        if last is None:
-            for position, transition in enumerate(transitions):
-                if transition.name in airborne:
-                    continue
-                found = _launchable(ctx, transition, place_nodes, incoming, read, holds, planned)
-                if found is not None:
-                    positions.append(position)
-                    candidates.append(transition)
-                    launchable[transition.name] = (position, *found)
-        elif len(airborne) == len(transitions):
-            break  # every transition is in flight: none can launch
-        else:
-            if exposure is None:
-                exposure = _exposure(transitions, place_nodes, incoming, read)
-            on_place, guarded = exposure
-            last_plan, last_claims = last
-            again: set[int] = set()
-            for node in {id(item.place) for item in last_plan.incoming}:
-                for position in on_place.get(node, ()):
-                    again.add(position)
-                    planned.pop(transitions[position].name, None)
-            if _holds_anything(last_claims):
-                for key in _held_places(last_claims):
-                    node = place_nodes.get(key)
-                    if node is not None:
-                        again.update(on_place.get(id(node), ()))
-            again.update(guarded)
-            for position in sorted(again):
-                transition = transitions[position]
-                if transition.name in airborne:
-                    continue
-                found = _launchable(ctx, transition, place_nodes, incoming, read, holds, planned)
-                _keep_candidate(positions, candidates, launchable, position, transition, found)
-
-        if not candidates:
-            break
-        offered = list(candidates)
-        chosen = Questions.ask("selector", None, selector, graph, offered)
-        if chosen is None:
-            break
-        if not _offered(chosen, offered, positions, launchable):
-            raise ValueError(
-                f"transition_selector returned {chosen!r}, which is not among the launchable transitions "
-                f"{[t.name for t in offered]}"
-            )
-        if _fuse_spent(ctx):
-            _blow_fuse(ctx, chosen.name)
-        position, plan, claims = launchable[chosen.name]
-        task, firing_ids, args = _launch(
-            ctx, chosen, place_nodes, incoming, outgoing, read, plan=plan,
-        )
-        in_flight[task] = chosen.name
-        flight_state[task] = (chosen, args, firing_ids, claims)
-        airborne.add(chosen.name)
-        launched += 1
-        ctx.n_fired += 1
-        _keep_candidate(positions, candidates, launchable, position, transitions[position], None)
-        _add_holds(holds, claims)
-        last = (plan, claims)
-
-    if launched:
-        NestedNets.took_own_turn(graph)
-    return launched
+def _ends_on_a_failure(ctx: RunContext) -> None:
+    """End the run at its first chance after a firing other than a cancelled one failed
+    in its tree while it went (``_told``): raise the first such failure told, its
+    ``TransitionFailedError``. What is in flight lands as the run ends (``_end_run``)."""
+    failures = ctx._failures
+    if failures:
+        outcome = failures[0].outcome
+        assert outcome is not None and outcome.error is not None
+        raise outcome.error
 
 
-def _complete(ctx: RunContext, task: asyncio.Future, transition: FunctionTransitionNode, consumed: dict,
-              firing_ids: FiringTokenIds, place_nodes: dict, incoming: dict) -> None:
-    """Concurrent-mode completion of one finished task: deposit its outputs and
-    record its events, or raise ``TransitionFailedError`` (restoring the inputs, ids
-    included, when ``graph.restore_tokens_on_failure`` is set)."""
-    graph = ctx.graph
-    with ClosedNets.moving(graph):
-        _land(graph, task, transition, consumed, firing_ids, place_nodes, incoming)
-    name = transition.name
-    graph.step_count += 1
-    graph.fired_counts[name] = graph.fired_counts.get(name, 0) + 1
-    # Convenience only: names *one* completion of this batch. Observers
-    # that need every firing should diff fired_counts via fired_since.
-    graph.last_fired = name
-
-
-def _land(graph: ExecutableGraph, task: asyncio.Future, transition: FunctionTransitionNode, consumed: dict,
-          firing_ids: FiringTokenIds, place_nodes: dict, incoming: dict) -> None:
-    """The deposit, or the failure, of a finished concurrent firing (``_complete``)."""
+def _land(ctx: RunContext, flight: _Flight) -> Firing:
+    """Land ``flight`` (``Flights.land``), counted as it lands (``_counted``), a landing
+    in a net inside gathered into the outer net's log (``NestedNets.drain``). An
+    observer attached with ``stop_on_failure`` that fails as it is told raises once the
+    landing is whole, and the run ends with that error."""
     try:
-        outputs, duration_ms = task.result()
-    except Exception as exception:
-        ExecutableGraphOperations.handle_failed_firing(
-            transition=transition,
-            exception=exception,
-            input_edge_names_to_tokens=consumed,
-            transition_names_to_incoming_edges=incoming,
-            place_names_to_nodes=place_nodes,
-            restore_tokens_on_failure=graph.restore_tokens_on_failure,
-            executable_graph=graph,
-            firing_ids=firing_ids,
-        )
-    ExecutableGraphOperations.deposit_and_record(
-        executable_graph=graph,
-        transition=transition,
-        output_place_names_to_tokens=outputs,
-        place_names_to_nodes=place_nodes,
-        firing_ids=firing_ids,
-        duration_ms=duration_ms,
-        allow_token_copying=graph.allow_token_copying,
-    )
+        return Flights.land(flight)
+    finally:
+        if flight.net is not ctx.net:
+            NestedNets.drain(ctx.net)
 
 
-def _release_all(flight_state: dict) -> None:
-    """The holds of every firing still in flight, released as a concurrent loop
-    ends, so that no net is left held by a body that will never be awaited."""
-    for entry in flight_state.values():
-        ClosedNets.release(entry[2])
+def _started(net: Net) -> list[_Flight]:
+    """The firings of ``net`` in flight whose bodies have started, in launch order: a
+    reservation is not among them."""
+    return [flight for flight in net._live.values() if flight.started]
 
 
-def _retrieve(task: asyncio.Future) -> None:
-    """Take a finished task's exception, if it has one, so that asyncio does not
-    report it as never retrieved: the run that cancelled the task has no use for it."""
-    if not task.cancelled():
-        task.exception()
+def _started_in_tree(net: Net, besides: Sequence[_Flight] = ()) -> list[_Flight]:
+    """The firings in flight whose bodies have started (``_started``) in ``net`` and
+    every net inside it, at any depth, whoever launched them, the nets of passive
+    places included: net by net in walk order, a net before the nets inside it
+    (``Flights.tree``), each net's in launch order. Those in ``besides`` are left out."""
+    return [flight for each in Flights.tree(net) for flight in _started(each) if flight not in besides]
 
 
-async def _wait_for_cancelled(tasks: list, names: dict, timeout: Optional[float]) -> tuple[str, ...]:
-    """Wait for cancelled ``tasks`` to finish, for ``timeout`` seconds at most (None:
-    without limit), logging a warning that names those still running once
-    ``_CANCELLATION_WARNING_SHARE`` of it has passed. Returns the names (from
-    ``names``, by task) of those that had not finished, in the order launched."""
-    waiting = set(tasks)
-    if timeout is None:
-        _, waiting = await asyncio.wait(waiting)
-    else:
-        warn_after = timeout * _CANCELLATION_WARNING_SHARE
-        _, waiting = await asyncio.wait(waiting, timeout=warn_after)
-        if waiting:
-            _log.warning(
-                "petritype: %d cancelled bod%s still running after %.6g s (%s); "
-                "the run stops waiting at %.6g s (cancellation_timeout_seconds)",
-                len(waiting), "y is" if len(waiting) == 1 else "ies are", warn_after,
-                ", ".join(names[task] for task in tasks if task in waiting), timeout,
-            )
-            _, waiting = await asyncio.wait(waiting, timeout=timeout - warn_after)
-    for task in tasks:
-        if task in waiting:
-            task.add_done_callback(_retrieve)
-        else:
-            _retrieve(task)
-    return tuple(names[task] for task in tasks if task in waiting)
+async def _land_returned(
+    ctx: RunContext, later: Sequence[_Flight] = (), raised: Optional[Callable[[str, Exception], None]] = None,
+) -> int:
+    """Land every firing in flight in the net and every net inside it, at any depth,
+    whoever launched it, whose body has returned, those out of time failed first
+    (``Flights.notice``): net by net in walk order, each net's in the order launched
+    (``_started_in_tree``), the round's inner firing (``later``) left to
+    ``_land_inner``. Each is tallied (``_land``). After each landing a failure told in
+    the run's tree ends the run (``_ends_on_a_failure``), whoever launched and landed
+    the firing, and what is left lands as the run ends. While the run goes, each
+    net's tries that are due launch once it has landed (``_launch_due``). As the run
+    ends, ``raised`` is given: a failure ends nothing then, no try launches, and what
+    an observer raises as a landing is told is handed to it with the transition's
+    name, and the landing goes on. Returns how many ended or launched."""
+    count = 0
+    for each in Flights.tree(ctx.net):
+        await Flights.notice(each)
+        for flight in _started(each):
+            if flight.done is None or flight in later:
+                continue
+            count += 1
+            _land_one(ctx, flight, raised)
+        if raised is None:
+            count += _launch_due(ctx, each)
+    return count
+
+
+def _abandoned_waited_for(
+    ctx: RunContext, limit: Optional[int], at_start: int,
+) -> list[AbandonedFunction]:
+    """The functions abandoned in the run's tree that it waits for before it launches
+    anything this round, none when none runs or the limit leaves no launch: each one's
+    transition is switched off when it fails. Where any is not,
+    ``FunctionStillRunningError`` ends the run, naming those
+    (``Retries.ensure_run_may_launch``)."""
+    if _launches_left(ctx, limit, at_start) == 0:
+        return []
+    return Retries.ensure_run_may_launch(ctx.net, "a launch")
+
+
+def _launch_due(ctx: RunContext, net: Optional[Net] = None) -> int:
+    """Launch the tries that are due in ``net``, or in every net of the run's tree
+    (``Flights.launch_due``), judged against the run's capacity in threads: what a
+    round does once it has landed and before it chooses anything new. An inline try
+    lands as it launches, and a failure told then ends the run. Returns how many
+    tries launched or ended."""
+    capacity = ctx.capacity
+    count = 0
+    for each in [net] if net is not None else Flights.tree(ctx.net):
+        if not Flights.between_tries(each):
+            continue
+        before = {flight.handle.id: flight.firing_ids.try_number for flight in Flights.between_tries(each)}
+        try:
+            Flights.launch_due(each, capacity)
+        finally:
+            if each is not ctx.net:
+                NestedNets.drain(ctx.net)
+        after = {flight.handle.id: flight.firing_ids.try_number for flight in Flights.between_tries(each)}
+        count += sum(1 for firing, tries in before.items() if after.get(firing) != tries)
+        _ends_on_a_failure(ctx)
+    return count
+
+
+def _land_one(ctx: RunContext, flight: _Flight, raised: Optional[Callable[[str, Exception], None]]) -> None:
+    """Land ``flight`` (``_land``): while the run goes, then end it on a failure told in
+    its tree (``_ends_on_a_failure``); as it ends (``raised`` given), hand what an
+    observer raised to ``raised`` instead."""
+    if raised is None:
+        _land(ctx, flight)
+        _ends_on_a_failure(ctx)
+        return
+    try:
+        _land(ctx, flight)
+    except Exception as error:
+        raised(flight.transition.name, error)
+
+
+def _land_inner(
+    ctx: RunContext, later: list[_Flight], raised: Optional[Callable[[str, Exception], None]] = None,
+) -> int:
+    """Land the inner firings in ``later``, whose bodies have returned, in the order
+    they were launched, each gathered into the outer net's log as it lands and tallied
+    (``_land_one``): while the run goes a failure told ends it, the rest left in
+    ``later``. Returns how many landed."""
+    landed = 0
+    while later:
+        flight = later.pop(0)
+        landed += 1
+        _land_one(ctx, flight, raised)
+    return landed
 
 
 def _lands_first(ending_with: Optional[BaseException]) -> bool:
-    """Whether a concurrent run ending with ``ending_with`` lands its firings in flight
-    before the error goes on: for every error (``Exception``), since the firings in
-    flight did nothing wrong. A failed firing (``TransitionFailedError``) lets its peers
-    land since 2026-11-28, as an error that is no firing's failure, a guard, a priority
-    or a selector that raised, the fuse, a refused command or an observer that raised,
-    already did. A cancellation from outside cancels them, and so does a stop, which
-    ends with no error."""
-    return isinstance(ending_with, Exception)
+    """Whether a run ending with ``ending_with`` lands its firings in flight before it
+    ends: for every way of ending but a cancellation, a stop and an error
+    (``Exception``) alike, since the firings in flight did nothing wrong. Each lands,
+    or fails, at the latest when it reaches its own real-time limit
+    (``RealTimeLimits``). A caller who wants out sooner cancels the run, which
+    cancels them."""
+    return ending_with is None or isinstance(ending_with, Exception)
 
 
-async def _land_in_flight(
-    ctx: RunContext, in_flight: dict, flight_state: dict, place_nodes: dict, incoming: dict,
-    ending_with: BaseException,
-) -> None:
-    """Let every body in flight finish, for the net's ``cancellation_timeout_seconds``
-    at most, and land each that did, in the order launched: its outputs deposited
-    and its events recorded, as a landing in the loop does, those that had finished
-    beside the firing whose failure ends the run included. A landing that fails
-    fails as in the loop (``restore_tokens_on_failure`` applies, ``Failed`` is
-    recorded) and is told in a note on ``ending_with``, the error the run ends
-    with, which stays the one raised. Bodies still running at the timeout stay in
-    ``in_flight``, for ``_cancel_and_cleanup``, and a note names them."""
-    if not in_flight:
+async def _land_in_flight(ctx: RunContext, later: list[_Flight], ending_with: Optional[BaseException]) -> None:
+    """Let every body in flight in the net and every net inside it finish, whoever
+    launched it, each by its own real-time limit or deadline at the latest, and land
+    each as a round does (``_land_returned``), then the round's inner firing whose body
+    had returned (``later``), launched after them all. Then the failures told in the
+    run's tree while it went, a cancelled one left out (``_told``), whoever landed them,
+    and what an observer that stops on failure raised as a landing was told: on an
+    error, ``ending_with``, each other than the error itself is told in a note on it,
+    and it stays the one raised; otherwise the first failure told is raised, or with
+    none the first an observer raised, with a note for each other."""
+    net = ctx.net
+    failures = ctx._failures if ctx._failures is not None else []
+    before = len(failures)
+    raised: list[tuple[str, Exception]] = []
+
+    def observer_raised(name: str, error: Exception) -> None:
+        raised.append((name, error))
+
+    while True:
+        await _land_returned(ctx, later, observer_raised)
+        flying = _started_in_tree(net, later)
+        if not flying:
+            break
+        await Flights.until_any_returns_or_starts(net, flying)
+    _land_inner(ctx, later, observer_raised)
+    told = [(at >= before, handle.transition, _error_of(handle)) for at, handle in enumerate(failures)]
+    if ending_with is not None:
+        for as_it_ended, name, error in told:
+            if error is ending_with:
+                continue
+            if as_it_ended:
+                ending_with.add_note(f"petritype: {name!r}, in flight as the run ended, failed as it landed: {_said(error)}")
+            else:
+                ending_with.add_note(f"petritype: {name!r} failed too, before the run ended: {_said(error)}")
+        for name, error in raised:
+            ending_with.add_note(f"petritype: {name!r}, in flight as the run ended, failed as it landed: {_said(error)}")
         return
-    graph = ctx.graph
-    timeout = graph.cancellation_timeout_seconds
-    done, _pending = await asyncio.wait(set(in_flight), timeout=timeout)
-    for task in [task for task in in_flight if task in done]:
-        name = in_flight.pop(task)
-        fired_transition, consumed, firing_ids, _claims = flight_state.pop(task)
+    met = [(name, error) for _as_it_ended, name, error in told] + raised
+    if met:
+        first = met[0][1]
+        for name, other in met[1:]:
+            first.add_note(f"petritype: {name!r}, in flight as the run stopped, failed too: {other}")
+        raise first
+
+
+def _error_of(handle: Firing) -> Exception:
+    """The ``TransitionFailedError`` a firing that failed carries (``FiringOutcome.error``)."""
+    outcome = handle.outcome
+    assert outcome is not None and outcome.error is not None
+    return outcome.error
+
+
+def _said(error: BaseException) -> str:
+    """An error in a note, its cause beside it."""
+    cause = error.__cause__
+    return f"{error}" if cause is None else f"{error} ({type(cause).__name__}: {cause})"
+
+
+async def _end_run(ctx: RunContext, later: list[_Flight], ending_with: Optional[BaseException]) -> None:
+    """How a run ends, from its ``finally``, ``ending_with`` the error it ends with, if
+    any: the firings in flight in the net and the nets inside it, and an inner firing
+    whose body has returned (``later``), land first unless the run is cancelled
+    (``_lands_first``), and whatever is still in flight then is cancelled and let go
+    of (``_cancel_and_cleanup``)."""
+    if _lands_first(ending_with):
         try:
-            _complete(ctx, task, fired_transition, consumed, firing_ids, place_nodes, incoming)
-        except Exception as failed:
-            ending_with.add_note(f"petritype: {name!r}, in flight as the run ended, failed as it landed: {failed}")
-    if in_flight:
-        ending_with.add_note(
-            f"petritype: still running after {timeout:g} s (cancellation_timeout_seconds), so cancelled, not "
-            f"landed: {', '.join(in_flight.values())}. What they consumed is in no place."
-        )
-    graph.in_flight = set(in_flight.values())
-
-
-async def _end_concurrent_run(
-    ctx: RunContext, in_flight: dict, flight_state: dict, place_nodes: dict, incoming: dict,
-    ending_with: Optional[BaseException],
-) -> None:
-    """How a concurrent loop ends, from its ``finally``, ``ending_with`` the error it
-    ends with, if any: the firings in flight land first when it ends with an error,
-    a failed firing's included (``_lands_first``), and whatever is still in flight
-    is cancelled and let go of (``_cancel_and_cleanup``)."""
-    try:
-        if _lands_first(ending_with):
-            try:
-                await _land_in_flight(ctx, in_flight, flight_state, place_nodes, incoming, ending_with)
-            except BaseException as interrupted:  # cancelled while it waited
-                await _cancel_and_cleanup(in_flight, flight_state, ctx.graph, interrupted)
-                raise
-        await _cancel_and_cleanup(in_flight, flight_state, ctx.graph, ending_with)
-    finally:
-        ctx._flight_state = {}
+            await _land_in_flight(ctx, later, ending_with)
+        except BaseException as interrupted:  # cancelled while it waited, or a failure on a stop
+            await _cancel_and_cleanup(ctx, later, interrupted)
+            raise
+    await _cancel_and_cleanup(ctx, later, ending_with)
 
 
 async def _cancel_and_cleanup(
-    in_flight: dict, flight_state: dict, graph: ExecutableGraph, ending_with: Optional[BaseException] = None,
+    ctx: RunContext, later: list[_Flight], ending_with: Optional[BaseException] = None,
 ) -> None:
-    """Cancel all in-flight tasks, await cancellation of non-thread tasks so their
-    cleanup blocks run before holds are released, release any remaining holds, and
-    clear ``graph.in_flight``.
-
-    The wait is for the net's ``cancellation_timeout_seconds`` at most. Bodies that
-    have not stopped by then are let go of, and named: in a note on ``ending_with``,
-    the error the run is ending with, or, when it is ending with none, in a
-    ``CancellationTimeoutError`` raised here."""
-    pending = list(in_flight)
-    for task in pending:
+    """Cancel every firing in flight in the net and every net inside it, whoever
+    launched it, in the order a round lands them (``_started_in_tree``), and an inner
+    firing whose body had returned (``later``): an async body's task is cancelled and
+    given one turn of the loop to stop; each firing then fails as cancelled, or of the
+    kind of a body that had failed first, with what it took put back (``Flights.drop``),
+    its function abandoned if it still runs (``AbandonedFunctions``), the firings
+    ended one change for the timed transitions (``TimedTransitions.event``), each
+    inside gathered into the outer net's log. The abandoned functions are named in a
+    note on ``ending_with``, the error or cancellation the run ends with. An observer
+    that raises when told of a failure does not keep the others from ending."""
+    net = ctx.net
+    flights = _started_in_tree(net, later)
+    for flight in [*flights, *later]:
+        flight.cancelling = True  # whoever lands it while its task stops
+    tasks = [flight.task for flight in flights if flight.task is not None and not flight.task.done()]
+    for task in tasks:
         task.cancel()
-    awaitable = [
-        task for task in pending
-        if task in flight_state and flight_state[task][0].execution != "thread"
-    ]
-    stuck: tuple[str, ...] = ()
-    try:
-        if awaitable:
-            stuck = await _wait_for_cancelled(awaitable, in_flight, graph.cancellation_timeout_seconds)
-    finally:
-        _release_all(flight_state)
-        graph.in_flight = set()
-    if stuck:
-        message = (
-            f"cancelled but still running after {graph.cancellation_timeout_seconds:g} s "
-            f"(cancellation_timeout_seconds): {', '.join(stuck)}. The run has let go of "
-            f"them: what they consumed is in no place and what they return goes nowhere."
-        )
+    if tasks:
+        await asyncio.wait(tasks, timeout=0)
+        for task in tasks:
+            if task.done():
+                for flight in flights:
+                    if flight.task is task and flight.done is None:
+                        Flights._task_ended(flight, task)
+    abandoned: list[str] = []
+    observers_raised: list[Exception] = []
+    with TimedTransitions.event():  # the firings it cancels, one change
+        for flight in [*flights, *later]:
+            if flight.handle.outcome is not None:
+                continue
+            if flight.done is None:
+                AbandonedFunctions._let_go(flight.net, flight.transition.name, flight.firing_ids)
+            try:
+                Flights.drop(flight)  # counted as it fails (``_counted``)
+            except Exception as error:  # an observer told of the failure raised it, the firing ended
+                observers_raised.append(error)
+            finally:
+                if flight.net is not net:
+                    NestedNets.drain(net)
+            running = flight.firing_ids.running
+            if running is not None and running.abandoned is not None:
+                abandoned.append(flight.transition.name)
+    later.clear()
+    if observers_raised:
         if ending_with is None:
-            raise CancellationTimeoutError(message, stuck)
-        ending_with.add_note(f"petritype: {message}")
+            raise observers_raised[0]
+        for error in observers_raised:
+            ending_with.add_note(f"petritype: an observer raised as the run ended: {type(error).__name__}: {error}")
+    if abandoned and ending_with is not None:
+        ending_with.add_note(
+            f"petritype: still running as the run ended, so abandoned: {', '.join(abandoned)}. What they took is "
+            f"back in its place and, with what they read, in use until they return; what they return goes nowhere, "
+            f"and the net launches nothing until they return."
+        )
 
 
-def _held(flight_state: dict, place_nodes: dict) -> frozenset:
-    """The ``(place, token id)`` pairs the outer bodies in flight hold through a
-    mutate edge or a read edge (since 2026-11-23): tokens still in their places,
-    whose inner nets no inner firing may touch while such a body runs. A body handed
-    every token of a place to change (a mutate edge in list mode, which claims the
-    whole place) holds the place's own list, so it also holds whatever lands there
-    while it runs: every token now in such a place is among the pairs."""
-    pairs = {
-        pair for entry in flight_state.values()
-        for pair in (*entry[2].mutated, *entry[2].read)
-    }
-    for entry in flight_state.values():
-        for place in entry[3].hold_exclusive_places:
-            pairs.update((place, token_id) for token_id in place_nodes[place].token_ids)
-    return frozenset(pairs)
-
-
-async def _fire_inner(ctx: RunContext, part: str, held: frozenset = frozenset()) -> bool:
-    """Concurrent-mode turn for the inner nets of nested tokens: one inner firing,
-    inline, among the turns of one part of the outer net's round
-    (``NestedNets.take_turn``): ``"ahead"`` of its launch sweep, or ``"behind"`` it,
-    where the outer-first places wait until nothing outer is in flight. The tokens
-    in ``held`` are skipped, and so is the subnet of a subnet place while a body in
-    flight (``graph.in_flight``) has an edge on one of its ports. The fuse is checked
-    first, against what that part could fire. Counted on the graph as the sequential
-    path counts an inner firing, and tallied. Returns True iff something fired."""
-    graph = ctx.graph
-    if not NestedNets.any_nested(graph):
+async def _fire_inner(ctx: RunContext, part: Literal["ahead", "behind"], later: list[_Flight]) -> bool:
+    """A concurrent run's turn for the nets inside: one inner firing, its body run
+    here, among the turns of one part of the outer net's round
+    (``Launching.turn``): ``"ahead"`` of its launch steps, or ``"behind"`` them, where
+    the outer-first places wait until nothing outer is in flight. The nets of tokens
+    an outer firing in flight reads are skipped (``HeldTokens``), and so is the
+    subnet of a subnet place while a firing reserved or in flight has an arc other
+    than an inhibitor arc on one of its ports. The fuse is checked first, against what that
+    part could launch, a transition that waits for its launch passed over at every
+    depth. The firing is put in ``later`` to land in the land phase
+    (``_land_inner``). Counted by the inner net, and by the run as it is counted
+    there (``_counted``), a cancel while its body runs included. Its body counts in
+    the run's capacity (``ctx.capacity``). Returns True iff something fired."""
+    net = ctx.net
+    if not NestedNets.any_nested(net):
         return False
-    if _fuse_spent(ctx) and NestedNets.any_fireable(graph, part, held):
+    if _fuse_spent(ctx) and NestedNets._any_enabled(net, part, reserving=False):
         _blow_fuse(ctx, "an inner net")
-    fired = await NestedNets.take_turn(graph, part, executor=ctx.thread_pool, held=held)
-    if fired is None:
+    capacity = ctx.capacity
+    assert capacity is not None
+    return await Launching.turn(net, part, capacity, land=False, later=later) is not None
+
+
+def _launch_steps(ctx: RunContext, remaining_cap: Optional[int] = None) -> int:
+    """Launch one step after another (``Launching.maximal_step``), each judged on the marking
+    the one before left, until a step launches nothing or ``remaining_cap`` launches are
+    reached: a transition that a launch enables launches in the next step, at once,
+    not after a landing; a timed transition is chosen once in the round, and again
+    only in a later one. The fuse is checked before each launch; a reservation is no
+    launch. Returns how many firings the steps chose, reservations included."""
+    net = ctx.net
+    capacity = ctx.capacity
+    assert capacity is not None
+    chosen = launched = 0
+    timed_chosen: frozenset[str] = frozenset()
+
+    def before(transition: Transition) -> None:
+        if not transition.waits_for_launch and _fuse_spent(ctx):
+            _blow_fuse(ctx, transition.name)
+
+    def after(flight: _Flight) -> None:
+        _chosen(ctx, flight)
+        if flight.observer_error is not None:
+            raise flight.observer_error
+
+    while remaining_cap is None or launched < remaining_cap:
+        step = Launching.maximal_step(
+            net, capacity, limit=None if remaining_cap is None else remaining_cap - launched,
+            before_launch=before, after_launch=after, timed_chosen=timed_chosen,
+        )
+        if not step:
+            break
+        timed_chosen |= {flight.transition.name for flight in step if flight.transition.timing is not None}
+        chosen += len(step)
+        launched += sum(1 for flight in step if not flight.reserved)
+    return chosen
+
+
+def _launches_left(ctx: RunContext, limit: Optional[int], at_start: int) -> Optional[int]:
+    """How many launches a run's ``stop_after_n_firings`` (``limit``) leaves it, or
+    ``None`` for no limit. Every launch made in its tree since the run started counts,
+    whoever made it (``_counted``): the run's own choice, a firing inside a net within
+    the net, a ``Fire`` or a ``Launch`` given as input, and the program's fire, step
+    or launch; a reservation is not among them. ``at_start`` is
+    ``ctx.n_launched`` as the run started, so the limit agrees with the ``launched`` of
+    the run's summary (``_summarise``)."""
+    if limit is None:
+        return None
+    return max(0, limit - (ctx.n_launched - at_start))
+
+
+def _tally(ctx: RunContext) -> Counts:
+    """What the runs through ``ctx`` have reserved and launched so far, at every depth,
+    the launches being the fuse's tally (``n_launched``), and of those firings the ones
+    that landed and the ones that failed."""
+    return Counts(reserved=ctx._n_reserved, launched=ctx.n_launched, landed=ctx._n_landed, failed=ctx._n_failed)
+
+
+def _summarise(
+    ctx: RunContext, previous: dict[str, Counts], tallied: Counts, quiesced: bool, waiting: Optional[str] = None,
+) -> RunSummary:
+    """The summary of a call that began with the outer net's counts ``previous``
+    (``FiringCounts.by_transition``) and the run's tally ``tallied`` (``_tally``):
+    what the call launched, landed and failed, at every depth, and what moved
+    since for each of the outer net's own transitions."""
+    moved: dict[str, Counts] = {}
+    for name, now in FiringCounts.by_transition(ctx.net).items():
+        before = previous.get(name, Counts())
+        if now != before:
+            moved[name] = Counts(
+                reserved=now.reserved - before.reserved,
+                launched=now.launched - before.launched,
+                landed=now.landed - before.landed,
+                failed=now.failed - before.failed,
+            )
+    ran = _tally(ctx)
+    counts = Counts(
+        reserved=ran.reserved - tallied.reserved,
+        launched=ran.launched - tallied.launched,
+        landed=ran.landed - tallied.landed,
+        failed=ran.failed - tallied.failed,
+    )
+    return RunSummary(quiesced=quiesced, counts=counts, transition_counts=moved, waiting=waiting)
+
+
+def _why_waiting(
+    net: Net, maps: tuple[dict, dict, dict], stuck: Optional[_Next] = None,
+) -> Optional[str]:
+    """Why a run that ends with nothing to launch and nothing in flight in its tree has
+    not quiesced, in words, or ``None``: a firing reserved waits for its launch
+    (``waiting_for_launch``), the net waits for the clock (``waiting_for_clock``, or
+    ``stuck``, something due on a clock that stands still that the run cannot bring
+    about, as ``KeptAnswers.due`` tells it), or a transition waits for a free token
+    (``HeldTokens.waiting``). Where several hold, the first is told."""
+    reserved = waiting_for_launch(net)
+    if reserved is not None:
+        return reserved
+    clock = waiting_for_clock(net) if stuck is None else _clock_words(net, *stuck)
+    if clock is not None:
+        return clock
+    switched = waiting_switched_off(net)
+    if switched is not None:
+        return switched
+    return HeldTokens.waiting(net, maps)
+
+
+def waiting_switched_off(net: Net) -> Optional[str]:
+    """The first firing between tries in ``net``, or else in a net inside it, whose
+    next try waits for its transition to be switched on, in words, or ``None``:
+    ``"firing 3 of transition 'Charge' waits between tries for its transition to be
+    switched on"`` (``Retries``)."""
+    for each in Flights.tree(net):
+        for flight in Flights.between_tries(each):
+            if flight.transition.name not in each.switched_off:
+                continue
+            if each is net:
+                return (
+                    f"firing {flight.handle.id} of transition {flight.transition.name!r} waits between tries for its "
+                    f"transition to be switched on"
+                )
+            return (
+                f"a firing of transition {flight.transition.name!r} in a net inside waits between tries for its "
+                f"transition to be switched on"
+            )
+    return None
+
+
+def waiting_for_launch(net: Net) -> Optional[str]:
+    """The first firing reserved in ``net``, or else in a net inside it, in words, or
+    ``None`` when none is: ``"firing 3 of transition 'Approve' waits for a launch"``,
+    and ``"a firing of transition 'Sit' in a net inside waits for a launch"``."""
+    for each in Flights.tree(net):
+        reserved = Flights.reserved(each)
+        if not reserved:
+            continue
+        first = reserved[0]
+        if each is net:
+            return f"firing {first.handle.id} of transition {first.transition.name!r} waits for a launch"
+        return f"a firing of transition {first.transition.name!r} in a net inside waits for a launch"
+    return None
+
+
+def waiting_for_clock(net: Net) -> Optional[str]:
+    """The timed transition ``net`` waits for, in words, or ``None``: the one due
+    first of those enabled and not yet due in the net or a net its deep step enters
+    (``TimedTransitions.earliest``), or the next try or deadline of a firing between
+    tries there (``Retries``), ``"transition 'Ping' waits for the clock, due at
+    2026-12-12T09:00:10.000Z"``, and ``"transition 'Ping' in a net inside waits for
+    the clock, due at ..."``. A net waits for the clock when, besides, nothing is
+    firable and nothing is in flight: on a clock that stands still it is then at
+    rest, and on one that moves a run sleeps until the instant."""
+    found = TimedTransitions.earliest(net, after=ClockStates.reading(net._clock))
+    if found is None:
+        return None
+    at, where, name = found
+    for flight in Flights.between_tries(where):
+        if flight.transition.name != name:
+            continue
+        if Retries.due_at(where, flight) == at:
+            return _clock_words(net, at, where, name, "try", flight.handle.id)
+        if flight.firing_ids.deadline_ms == at:
+            return _clock_words(net, at, where, name, "deadline", flight.handle.id)
+    return _clock_words(net, *found)
+
+
+def _clock_words(
+    net: Net, due: int, where: Net, name: str, kind: Literal["due", "recheck", "deadline", "try"] = "due",
+    firing: Optional[int] = None,
+) -> str:
+    """That ``net`` waits for the clock, for transition ``name`` of ``where`` due at
+    ``due`` to fire, to be asked again, or, for the net-time deadline of its firing
+    ``firing``, to land (``waiting_for_clock``, ``KeptAnswers.due``)."""
+    when = ClockStates.words(ClockStates.instant(due))
+    inside = "" if where is net else " in a net inside"
+    if kind == "deadline":
+        return f"transition {name!r}{inside} waits for the clock, its firing {firing} due to land by {when}"
+    if kind == "try":
+        return f"transition {name!r}{inside} waits for the clock, its firing {firing} due to try again at {when}"
+    what = "" if kind == "due" else " to be asked again"
+    return f"transition {name!r}{inside} waits for the clock, due{what} at {when}"
+
+
+def _checked_until(net: Net, until: Any) -> Optional[float]:
+    """``until`` as a run takes it, an aware datetime, as exact milliseconds on the
+    net's clock, or ``None``. ``TypeError`` for anything else, ``ValueError`` for a
+    naive datetime, for an instant before the clock's reading and for one after the
+    last instant a net's clock keeps, which it never reads."""
+    if until is None:
+        return None
+    instant = _instant(until, "the instant a run goes until")
+    reading = ClockStates.reading(net._clock)
+    exact = ClockStates.exact_ms(instant)
+    if exact < reading:
+        raise ValueError(
+            f"a run until {ClockStates.words(instant)} is refused: the net's clock reads "
+            f"{ClockStates.words(ClockStates.instant(reading))}, and a clock never goes back"
+        )
+    if ClockStates.after_the_last(instant):
+        raise ValueError(
+            f"a run until {instant.isoformat()} is refused: it is past {LAST_WORDS}, the last instant a net's "
+            f"clock keeps"
+        )
+    return exact
+
+
+async def _at_rest(
+    ctx: RunContext, held: list[Command], maps: tuple[dict, dict, dict], until: Optional[float],
+) -> Optional[tuple[bool, Optional[str]]]:
+    """A run that ends, whose round changed nothing with nothing in flight in the net
+    or a net inside it: what it ends with, whether the net quiesced and why not
+    (``_why_waiting``), or ``None`` to go on.
+
+    On a clock that stands still a net that waits for the clock is at rest: the run
+    ends, unless it goes ``until`` an instant, when it advances the clock to the next
+    instant anything is due at or before it and goes on, and, with nothing more due
+    by then, to ``until`` itself and ends. Something due that the run cannot bring
+    about, in a net no step of it enters, ends it there, waiting for the clock.
+
+    On a clock that moves, a net that waits for the clock is not at rest. Without
+    ``until`` the run sleeps until the next due instant of a timed transition in a
+    net its step enters, or a recheck there if sooner, and goes on; with nothing
+    timed due later it ends. With ``until`` it ends once the clock reads ``until``
+    (``_until_reached``) and not before: it sleeps until the next due instant or
+    recheck in a net its step enters, or ``until`` if sooner, and goes on.
+
+    The wake is worked out from the answers the round's choice asked for, which
+    hold within it (``KeptAnswers``). Working out why the run ends asks external
+    state again: where the answer lets something launch now, the run goes on at once
+    rather than end (``_ends``). A net-time deadline (``NetTimeDeadlines``) is no
+    instant the run advances to; with nothing in flight, none is due."""
+    net = ctx.net
+    clock = net._clock
+    reading = ClockStates.reading(clock)
+    if ClockStates.stands_still(clock):
+        found = KeptAnswers.due(net) if until is not None else None
+        if until is not None and found is not None and reading < found.at <= until \
+                and (found.kind != "deadline" or Retries.waits_between(found)):
+            NetOperations.advance(net, to=ClockStates.instant(found.at))
+            return None
+        # Due by ``until`` and not brought about by the run: it ends where the clock got to.
+        stuck = found if until is not None and found is not None and found.at <= until else None
+        if until is not None and stuck is None and until > ClockStates.exact(clock):
+            NetOperations.advance(net, to=ClockStates.instant(math.ceil(until)))
+        return _ends(ctx, maps, stuck)
+    waits = TimedTransitions.earliest(net, after=reading)
+    recheck = KeptAnswers.earliest(net, after=reading)
+    if until is not None and reading < until:
+        wakes = [math.ceil(until), *(() if waits is None else (waits[0],)), *(() if recheck is None else (recheck,))]
+        await _wait_for_a_change(ctx, held, stoppable=False, at=min(wakes))
+        return None
+    if until is None and waits is not None:
+        wake = waits[0] if recheck is None else min(waits[0], recheck)
+        await _wait_for_a_change(ctx, held, stoppable=False, at=wake)
+        return None
+    return _ends(ctx, maps)
+
+
+def _ends(
+    ctx: RunContext, maps: tuple[dict, dict, dict], stuck: Optional[_Next] = None,
+) -> Optional[tuple[bool, Optional[str]]]:
+    """What a run at rest ends with, whether its net quiesced and why not
+    (``_why_waiting``), or ``None`` to go on, where working the reason out asked
+    external state again (``HeldTokens.waiting`` begins a reading) and the answer
+    lets something launch now (``_goes_on``)."""
+    waiting = _why_waiting(ctx.net, maps, stuck)
+    if _goes_on(ctx):
+        return None
+    return waiting is None, waiting
+
+
+def _goes_on(ctx: RunContext) -> bool:
+    """Whether a run about to end goes on at once instead: a transition in its tree
+    reads external state, and something can launch now in a net its step enters
+    (``NestedNets.can_fire``, ``any_enabled``), by an answer asked again as the run
+    worked out why it ends. A run goes on so once until a round has launched, landed
+    or failed something (``RunContext._went_on``): a round that launched nothing
+    after it, or only reserved, has it end as before, so it never spins."""
+    net = ctx.net
+    if not KeptAnswers.tree(net).external:
         return False
-    ctx.n_fired += 1
+    counts = _tally(ctx)
+    tally = (counts.launched, counts.landed, counts.failed)
+    if ctx._went_on == tally:
+        return False
+    if not (NestedNets._can_fire(net, reserving=True) or NestedNets._any_enabled(net, None, reserving=True)):
+        return False
+    ctx._went_on = tally
     return True
 
 
-def _summarise(previous: dict[str, int], graph: ExecutableGraph, quiesced: bool) -> RunSummary:
-    fired = fired_since(previous, graph.fired_counts)
-    return RunSummary(quiesced=quiesced, n_fired=sum(fired.values()), fired=fired)
+def _until_reached(net: Net, until: Optional[float]) -> bool:
+    """Whether a run given ``until`` on a clock that moves has come to it: the clock
+    reads ``until`` or later. It then launches nothing more and ends."""
+    clock = net._clock
+    return until is not None and not ClockStates.stands_still(clock) and ClockStates.reading(clock) >= until
 
 
-async def _sleep_or_stop(ctx: RunContext, tick: float) -> bool:
-    """Sleep one tick, or return early if ``ctx.stop`` is set. Returns True iff stop was
-    requested (so the caller should break out of its loop)."""
-    if ctx.stop is None:
-        await asyncio.sleep(tick)
-        return False
+def _at_until(net: Net, maps: tuple[dict, dict, dict], later: Sequence[_Flight] = ()) -> tuple[bool, Optional[str]]:
+    """What a run that has come to ``until`` on a clock that moves (``_until_reached``)
+    ends with: as at rest (``_why_waiting``) with nothing in flight in the net or a
+    net inside it, nothing of the round's to land (``later``) and nothing that could
+    launch, and else as a limit ends it, ``False`` with no reason; what is in flight
+    lands as the run ends (``_end_run``)."""
+    flying = bool(later) or any(Flights.in_flight(each) for each in Flights.tree(net))
+    if flying or NestedNets._can_fire(net, reserving=True) or NestedNets._any_enabled(net, None, reserving=True):
+        return False, None
+    waiting = _why_waiting(net, maps)
+    return waiting is None, waiting
+
+
+def _checked_pace(pace: Any) -> Optional[float]:
+    """``pace`` as ``run_indefinitely`` takes it: a number of seconds above 0, or
+    ``None`` for none. A boolean, a number that is 0, negative or not finite, and
+    anything that is not a number are refused."""
+    if pace is None:
+        return None
+    if isinstance(pace, bool) or not isinstance(pace, (int, float)):
+        raise TypeError(
+            f"pace is the least time in seconds from the start of one round to the start of the next: a number "
+            f"above 0, or None for none; got {pace!r}"
+        )
+    if not math.isfinite(pace) or pace <= 0:
+        raise ValueError(
+            f"pace is the least time in seconds from the start of one round to the start of the next: a number "
+            f"above 0, or None for none; got {pace!r}"
+        )
+    return float(pace)
+
+
+def _stopped(ctx: RunContext) -> bool:
+    return ctx.stop is not None and ctx.stop.is_set()
+
+
+def _take_input(ctx: RunContext, held: list[Command]) -> int:
+    """A round's input: the command a blocked wait took from the inbox
+    (``_wait_for_a_change``), then every command queued, applied in the order they
+    came (``_apply_command``); a ``Fire`` launches here. Returns how many were taken,
+    applied or dropped."""
+    taken = 0
+    while held:
+        _apply_command(ctx, held.pop(0))
+        taken += 1
+    if ctx.inbox is None:
+        return taken
+    while True:
+        try:
+            cmd = ctx.inbox.get_nowait()
+        except asyncio.QueueEmpty:
+            break
+        _apply_command(ctx, cmd)
+        taken += 1
+    return taken
+
+
+async def _wait_for_a_change(
+    ctx: RunContext, held: list[Command], *, stoppable: bool, at: Optional[int] = None,
+    returns: Sequence[AbandonedFunction] = (),
+) -> None:
+    """Block a run whose round changed nothing until one of these: a body in flight in
+    the net or a net inside it returns, whoever launched it (``_started_in_tree``), or
+    one starts there, a firing launched meanwhile, which the next round waits for
+    (``Flights.until_any_returns_or_starts``), or a firing there fails, which ends the
+    run (``Flights.watch``), at once if one has; a real-time limit or a net-time
+    deadline of one passes; input arrives in ``ctx.inbox``;
+    the net's clock reads the due instant of a timed transition that the last round
+    found not yet due (``TimedTransitions.earliest``), or ``at``; for a run that
+    ``ctx.stop`` ends, the stop is set, or an answer the net keeps for a time stops
+    holding, a transition that reads external state rechecked after a time
+    (``NetOperations.recheck_in``), when the net's clock reads its instant. A clock
+    that stands still comes to an instant only when moved. One wake serves for the
+    earliest instant, however many wait. No polling: with none of these to wait on,
+    only a cancellation ends the wait. A command the wait takes from the inbox is put
+    in ``held``, for the next round to take first; one taken as the run is cancelled
+    goes back at the end of the inbox."""
+    inbox, stop = ctx.inbox, ctx.stop if stoppable else None
+    if (inbox is not None and not inbox.empty()) or (stop is not None and stop.is_set()) or ctx._failures:
+        return
+    flying = _started_in_tree(ctx.net)
+    if any(flight.done is not None for flight in flying):
+        return
+    recheck = KeptAnswers.earliest(ctx.net, after=ctx._rechecked_at) if stoppable else None
+    clock = ctx.net._clock
+    reading = ClockStates.reading(clock)
+    if recheck is not None and reading >= recheck:
+        ctx._rechecked_at = recheck
+        return
+    timed = TimedTransitions.earliest(ctx.net, after=ctx._looked_at)
+    wake = min((each for each in (recheck, timed[0] if timed is not None else None, at) if each is not None),
+               default=None)
+    if wake is not None and wake != recheck and reading >= wake:
+        return  # due already: the next round looks
+    getter = asyncio.ensure_future(inbox.get()) if inbox is not None else None
+    stopper = asyncio.ensure_future(stop.wait()) if stop is not None else None
+    timer = asyncio.ensure_future(ClockStates.until_reading(clock, wake)) if wake is not None else None
+    loop = asyncio.get_running_loop()
+    returned = [
+        asyncio.ensure_future(AbandonedFunctions.returned(record)) for record in returns
+        if record._future is not None and record.loop is loop
+    ]
+    if any(record.returned.is_set() for record in returns):
+        for each in returned:
+            each.cancel()
+        return  # one returned already: the next round tells it
+    also = [helper for helper in (getter, stopper, timer, *returned) if helper is not None]
+    cancelled = False
     try:
-        await asyncio.wait_for(ctx.stop.wait(), timeout=tick)
-        return True
-    except asyncio.TimeoutError:
-        return False
+        await Flights.until_any_returns_or_starts(ctx.net, flying, also)
+    except asyncio.CancelledError:
+        cancelled = True
+        raise
+    finally:
+        for each in returned:
+            each.cancel()
+        if timer is not None and not timer.done():
+            timer.cancel()
+        if stopper is not None and not stopper.done():
+            stopper.cancel()
+        if getter is not None:
+            if not getter.done():
+                getter.cancel()  # a command it had not taken stays in the inbox
+            elif not getter.cancelled() and getter.exception() is None:
+                if cancelled:
+                    try:
+                        inbox.put_nowait(getter.result())  # type: ignore[union-attr]
+                    except asyncio.QueueFull:
+                        _log.warning("dropping a command taken from a full inbox as the run was cancelled")
+                else:
+                    held.append(getter.result())
+
+
+async def _between_rounds(ctx: RunContext, started: float, pace: Optional[float], stoppable: bool) -> None:
+    """Before the next round: what is left of ``pace`` since this one started at
+    ``started``, both real time read from the source of the net's clock
+    (``RealTime.elapsed``), ended early by a stop, or else one turn of the event loop,
+    so that bodies, the program's own tasks and a stop get their turn however fast
+    the rounds go."""
+    source = ctx.net._clock.source
+    if pace is None or started + pace - source.elapsed() <= 0:
+        await asyncio.sleep(0)
+        return
+    stop = ctx.stop if stoppable else None
+    paced = asyncio.ensure_future(ClockStates.until_elapsed(source, started + pace))
+    stopped = asyncio.ensure_future(stop.wait()) if stop is not None else None
+    try:
+        await asyncio.wait({paced} if stopped is None else {paced, stopped}, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        for each in (paced, stopped):
+            if each is not None and not each.done():
+                each.cancel()
 
 
 # --- the runner --------------------------------------------------------------------------
@@ -1613,9 +2059,11 @@ class Runner:
     @staticmethod
     def drain_inbox(ctx: RunContext) -> int:
         """Apply all currently-queued input commands, in FIFO order. Synchronous (no await),
-        so it is safe to call between fires without interleaving a torn marking. Returns the
-        number of commands applied. A ``Fire`` fires its transition here, if it is fireable,
-        and is waited for (``_fire_now``); one that finds it not fireable is not counted."""
+        so it is safe to call between calls on the net without interleaving a torn
+        marking. Returns the number of commands applied. A ``Fire`` launches its
+        transition here (``_fire_now``) and returns at launch: its firing lands at the
+        next call on the net that lands (``NetOperations.wait``, ``catch_up``, a
+        ``fire``, a ``step`` or a run); one refused is not counted."""
         if ctx.inbox is None:
             return 0
         applied = 0
@@ -1629,291 +2077,348 @@ class Runner:
         return applied
 
     @staticmethod
-    async def run(ctx: RunContext, *, stop_after_n_firings: Optional[int] = None) -> RunSummary:
-        """Drive the net using ``ctx.mode`` until it quiesces — or, if
-        ``stop_after_n_firings`` is set, until that many firings have run this call —
-        and report what happened.
+    async def run(
+        ctx: RunContext, *, stop_after_n_firings: Optional[int] = None, until: Optional[datetime.datetime] = None,
+    ) -> RunSummary:
+        """Drive the net using ``ctx.mode``, by rounds, until it quiesces — or, if
+        ``stop_after_n_firings`` is set, until that many firings have launched this
+        call — and report what happened. A round takes the input in ``ctx.inbox``,
+        launches and lands what has returned (``run_indefinitely``); a round that
+        changes nothing, with nothing in flight, ends the call, and with bodies in
+        flight waits for one to return or for input. ``ctx.stop`` does not end this
+        call; a cancellation does.
+
+        A run lands every firing in flight in its net and in every net inside it, at
+        any depth, whoever launched it, the nets of passive places included, where
+        it launches nothing: one in flight as it starts, and one the program launches
+        while it goes. It waits for such a firing as for one of its own, waking as its
+        body returns and at its real-time limit or deadline, when it fails it. The
+        program's handle on it tells the outcome afterwards. The run counts every
+        reservation, launch, landing and failure in its tree while it goes, whoever
+        made it (``RunSummary.counts``): one launched before it started counts as
+        landed or failed, and the program's launches count against its limit and its
+        fuse as its own do. A firing reserved, which waits for its launch,
+        is none of these until it is launched: the run launches no reservation
+        itself, and a ``Launch`` given as input launches only one of the net's own.
+
+        While a run goes, a firing that fails in its net or in a net inside it, at
+        any depth, ends it, whoever launched the firing and whoever landed it: the
+        run, the program's own wait or catch-up, a fire that waited, or the
+        program's fire of an inline body. The run ends at its first chance after the
+        failure: it launches nothing more, lets what is in flight land, as below,
+        and raises the first such failure told, with a note for each other; a stop
+        does not keep it from raising. A firing that was cancelled ends nothing: one
+        the program cancels, reserved or in flight, one a ``Cancel`` cancels, given
+        as input or by a control, and one an arc's ``cancels_reserved`` cancels,
+        whoever launched it; it is counted failed, and the run goes on. A firing
+        whose body itself ended as cancelled or raised what no firing catches
+        (``SystemExit``), or whose event loop closed under it, was cancelled at no
+        one's asking: it ends the run. A failure before the run started ends
+        nothing.
 
         Always returns a ``RunSummary``. ``summary.quiesced`` distinguishes "nothing
         left to fire" from "the limit stopped this call — work may remain"; a stopped
         run continues from exactly where it left off on the next ``run`` call (state
-        lives in the graph; nothing resumes by itself). In concurrent mode the limit
-        caps *launches* — firings already in flight finish and deposit before the call
-        returns.
+        lives in the net; nothing resumes by itself). The limit caps *launches* —
+        firings already in flight finish and deposit before the call returns. A call
+        that ends because every token an enabled transition fits is in use has not
+        quiesced either, and ``summary.waiting`` says why.
 
         If ``ctx.error_after_n_firings`` is spent and the net attempts another firing,
         raises ``TooManyFiringsError`` with the interrupted call's summary attached.
         Cancellation behaves as on ``run_to_completion``.
 
-        In concurrent mode a run that ends on an error (a failed firing, a guard,
-        priority or selector that raised, the fuse) lets the other firings in flight
-        land before the error goes on, for the net's ``cancellation_timeout_seconds``
-        at most (since 2026-11-28); a cancellation from outside cancels them.
+        A run that ends on an error (a failed firing, a guard, priority or selector
+        that raised, the fuse) lets the other firings in flight land before the error
+        goes on, each by its own real-time limit at the latest (``RealTimeLimits``); a
+        cancellation from outside cancels them.
+
+        Refused as it starts with ``FunctionStillRunningError`` while a function
+        abandoned in the net's tree still runs (``AbandonedFunctions``), and with
+        ``NetHeldError`` while the net is held still.
+
+        ``stop_after_n_firings`` and the fuse count launches, in both modes: every
+        launch in the net and the nets inside it while the run goes, whoever made it,
+        the run's own choice, an inner net's firing, a ``Fire`` or a ``Launch`` given
+        as input and the program's own fire, step or launch, so the limit agrees with
+        ``summary.counts.launched``; a reservation is not counted, and the fuse passes
+        over a transition that waits for its launch, at every depth.
+
+        A net that waits for the clock, a timed transition enabled and not yet due
+        with nothing firable and nothing in flight (``waiting_for_clock``), is at rest
+        on a clock that stands still: the call ends, ``summary.waiting`` saying so
+        (a firing that waits for its launch is told first), and
+        ``NetOperations.next_due`` tells when. On a clock that moves it is not: the
+        call sleeps until the next due instant and goes on, so a net with a cadence
+        needs a limit. ``until``, an aware datetime no earlier than the clock's
+        reading and no later than 9999-12-31T23:59:59.999Z, the last instant a
+        net's clock keeps (``ValueError`` otherwise), is one: on a clock that stands
+        still, whenever the net is at rest and something is due at or before it, the run
+        advances the clock to that instant (``NetOperations.advance``) and goes on,
+        and, with nothing more due by then, advances it to ``until`` and ends; what
+        is due there in a net no step enters, which the run cannot bring about, ends
+        it there, waiting for the clock. On a clock that moves, the call ends once the
+        clock reads ``until``, launching nothing more, and not before: at rest it
+        sleeps until the next due instant or recheck, or ``until``. A call that ends
+        for another reason leaves the clock where it got to. A firing's net-time
+        deadline (``Transition.net_time_deadline``) is waited for as its real-time
+        limit is: on a clock that moves the run wakes at it, and on one that stands
+        still only an ``advance`` reaches it, the run waiting meanwhile, since a
+        firing in flight keeps it from rest.
         """
-        previous = dict(ctx.graph.fired_counts)
+        until_ms = _checked_until(ctx.net, until)
+        previous, tallied = FiringCounts.by_transition(ctx.net), _tally(ctx)
         try:
             if ctx.mode is ExecutionMode.CONCURRENT:
-                quiesced = await Runner._run_concurrent(ctx, stop_after_n_firings)
+                quiesced, waiting = await Runner._concurrent_rounds(
+                    ctx, ends=True, stop_after_n_firings=stop_after_n_firings, until=until_ms,
+                )
             else:
-                quiesced = await Runner._run_sequential(ctx, stop_after_n_firings)
+                quiesced, waiting = await Runner._sequential_rounds(
+                    ctx, ends=True, stop_after_n_firings=stop_after_n_firings, until=until_ms,
+                )
         except TooManyFiringsError as error:
-            error.summary = _summarise(previous, ctx.graph, quiesced=False)
+            error.summary = _summarise(ctx, previous, tallied, quiesced=False)
             raise
-        return _summarise(previous, ctx.graph, quiesced)
+        return _summarise(ctx, previous, tallied, quiesced, waiting)
 
     @staticmethod
-    async def run_to_completion(ctx: RunContext) -> ExecutableGraph:
-        """Drive the net to quiescence using ``ctx.mode``, draining input between steps and
-        notifying observers as it goes. Equivalent to ``Runner.run(ctx)`` (which also
-        reports what fired), returning the graph instead of a summary.
+    async def run_to_completion(ctx: RunContext, *, until: Optional[datetime.datetime] = None) -> Net:
+        """Drive the net to quiescence using ``ctx.mode``, by rounds, taking input as
+        it goes. Equivalent to ``Runner.run(ctx)`` (which also
+        reports what fired), returning the net instead of a summary.
 
         Cancellation — e.g. ``asyncio.wait_for(Runner.run_to_completion(ctx), timeout=...)``
-        — lands between steps and at ``await`` points inside async transition bodies. A
-        synchronous body delays it until the body returns; a body offloaded with
-        ``execution="thread"`` cannot be interrupted at all — its future is abandoned while
-        the thread runs to completion (orphaned work, held locks). In concurrent mode,
-        in-flight tasks are cancelled on the way out. Tokens consumed by interrupted firings
-        are not restored: the graph is mutated in place, so after cancellation the caller's
-        reference shows the partial marking — useful for diagnosis, not a consistent final
-        state.
+        — lands between rounds and at ``await`` points inside async transition bodies,
+        which are cancelled. An inline body delays it until the body returns; a body on
+        a thread cannot be interrupted at all. Every firing in flight in the net and the
+        nets inside it, whoever launched it, is cancelled on the way out and fails as
+        cancelled: what it took is back where it was, ``Failed`` of kind
+        ``"cancelled"`` is recorded and counted, and a function that still runs is
+        abandoned (``AbandonedFunctions``): refused any change to a net, its result
+        going nowhere, and the net launching nothing until it returns. The
+        ``asyncio.CancelledError`` goes on to the caller. ``until`` is as for ``run``.
         """
-        await Runner.run(ctx)
-        return ctx.graph
+        await Runner.run(ctx, until=until)
+        return ctx.net
 
     @staticmethod
-    async def run_indefinitely(ctx: RunContext, *, tick: float = 0.1) -> None:
-        """Drive the net on an internal clock — forever — draining input each tick and
-        notifying observers, until ``ctx.stop`` is set (or the task is cancelled).
+    async def run_indefinitely(ctx: RunContext, *, pace: Optional[float] = None) -> None:
+        """Drive the net by rounds, forever, until ``ctx.stop`` is set (or the task is
+        cancelled), taking input from ``ctx.inbox`` each round.
 
-        Unlike ``run_to_completion`` it does **not** stop on an idle tick: nothing fireable just
-        means the net is waiting for input or a time-based guard. This is the net-driven /
-        real-time regime (#6) — the caller launches it as a task and ends it via ``ctx.stop``.
-        Observers are awaited between ticks, so keep them cheap; a slow renderer would throttle
-        the clock.
+        Unlike ``run_to_completion`` it does **not** stop when nothing can fire: it waits,
+        blocked, with no polling, until a body returns, input arrives in ``ctx.inbox``,
+        ``ctx.stop`` is set, a real-time limit passes, or the net's clock reads the next
+        due instant of a timed transition (a clock that stands still reads it only
+        when advanced, and the run is idle meanwhile). A round that changed anything is
+        followed by the next at once (after one turn of the event loop), so a net that
+        never rests runs as fast as the machine allows.
 
-        Cancellation behaves as on ``run_to_completion``: it lands between ticks and at
-        ``await`` points inside async bodies; a synchronous body finishes first; an
-        ``execution="thread"`` body cannot be interrupted (the thread runs to completion).
-        In concurrent mode, in-flight tasks are cancelled on the way out — their consumed
-        tokens are not restored, so the graph shows the partial marking. A stop cancels them
-        too; an error, a failed firing included, lets them land first, as on ``run``.
+        ``pace``, in seconds, a number above 0 or ``None`` (the default, none), is the
+        least time from the start of one round to the start of the next: it slows the
+        rounds and never changes their order, and a stop ends its wait. An observer of
+        the net is called at every change, on the run's thread, so a slow one slows the
+        run too.
 
-        ``ctx.error_after_n_firings`` applies here too: an idle net past the fuse keeps
-        ticking (nothing is attempting to fire), but the moment a firing is attempted,
+        Cancellation behaves as on ``run_to_completion``. A stop, and an error, a failed
+        firing included, let the firings in flight land first, each by its own
+        real-time limit at the latest, as on ``run``; a firing that fails in the
+        tree as the run goes, or as a stop lands what is in flight, is raised, as on
+        ``run``.
+
+        ``ctx.error_after_n_firings`` applies here too: an idle net past the fuse waits
+        (nothing is attempting to fire), but the moment a firing is attempted,
         ``TooManyFiringsError`` is raised out of this call with the summary attached.
         """
-        previous = dict(ctx.graph.fired_counts)
+        pace = _checked_pace(pace)
+        previous, tallied = FiringCounts.by_transition(ctx.net), _tally(ctx)
         try:
             if ctx.mode is ExecutionMode.CONCURRENT:
-                await Runner._tick_concurrent(ctx, tick)
+                await Runner._concurrent_rounds(ctx, ends=False, pace=pace)
             else:
-                await Runner._tick_sequential(ctx, tick)
+                await Runner._sequential_rounds(ctx, ends=False, pace=pace)
         except TooManyFiringsError as error:
-            error.summary = _summarise(previous, ctx.graph, quiesced=False)
+            error.summary = _summarise(ctx, previous, tallied, quiesced=False)
             raise
 
     @staticmethod
-    async def step(ctx: RunContext) -> int:
-        """Drain queued input, then fire a single transition (sequential semantics). Returns
-        the number fired (0 or 1). The observer-driven primitive: the caller renders, then
-        decides when to call ``step`` again (a button, an animation-complete signal, a timer).
-        Honours ``ctx.error_after_n_firings`` — a step past a spent fuse raises before
-        firing anything.
-        """
-        if Runner.drain_inbox(ctx):
-            await _notify(ctx)
-        place_nodes, incoming, outgoing, read = _prepare(ctx.graph)
-        try:
-            _check_fuse(ctx, place_nodes, incoming, read)
-        except TooManyFiringsError as error:
-            # The fuse fires before anything is consumed, so this call ran nothing.
-            error.summary = RunSummary(quiesced=False, n_fired=0, fired={})
-            raise
-        fired = await _fire_one(ctx, place_nodes, incoming, outgoing, read)
-        if fired:
-            await _notify(ctx)
-        return 1 if fired else 0
+    async def _sequential_rounds(
+        ctx: RunContext, *, ends: bool, stop_after_n_firings: Optional[int] = None, pace: Optional[float] = None,
+        until: Optional[float] = None,
+    ) -> tuple[bool, Optional[str]]:
+        """A run that fires one transition at a time, by rounds. A round first ends
+        the run on a failure told in its tree (``_ends_on_a_failure``), as it does
+        after each landing and each wait; then takes the
+        input that has arrived; then, when nothing of the net is in flight and the
+        limit is not reached (``_launches_left``, the input's launches counted), makes
+        one deep step (``NetOperations.fire`` naming none: a firing inside a net within
+        it is launched, run and landed there); then lands what has returned in the net
+        and the nets inside it, whoever launched it (``_land_returned``), and waits for
+        every firing of the net in flight, its own and those the program or a ``Fire``
+        launched, landing what returns meanwhile there and inside.
 
-    @staticmethod
-    async def _run_sequential(ctx: RunContext, stop_after_n_firings: Optional[int] = None) -> bool:
-        """Returns True if the net quiesced, False if ``stop_after_n_firings`` ended
-        the call first (work may remain)."""
-        place_nodes, incoming, outgoing, read = _prepare(ctx.graph)
-        await _notify(ctx)  # initial marking
-        fired_this_call = 0
-        while True:
-            if stop_after_n_firings is not None and fired_this_call >= stop_after_n_firings:
-                return False
-            if Runner.drain_inbox(ctx):
-                await _notify(ctx)  # show the input's effect even before anything fires
-            _check_fuse(ctx, place_nodes, incoming, read)
-            if not await _fire_one(ctx, place_nodes, incoming, outgoing, read):
-                return True
-            fired_this_call += 1
-            await _notify(ctx)
-
-    @staticmethod
-    async def _run_concurrent(ctx: RunContext, stop_after_n_firings: Optional[int] = None) -> bool:
-        """Returns True if the net quiesced, False if ``stop_after_n_firings`` capped
-        this call's launches (work may remain). In-flight firings always finish and
-        deposit before returning.
-
-        Each time round: an inner firing ahead of the outer net's turn, if one has a
-        firing; else the outer net's turn, one launch sweep of every fireable
-        transition (which moves the ring's cursor to the outer net when it launches
-        something); else, when the sweep launched nothing, an inner firing behind
-        it. An inner firing counts against ``stop_after_n_firings`` as a launch
-        does."""
-        graph = ctx.graph
-        place_nodes, incoming, outgoing, read = _prepare(graph)
-
-        await _notify(ctx)  # initial marking
-        in_flight: dict[asyncio.Future, str] = {}
-        # What each task consumed, so a failed firing can put its tokens back, and what
-        # it claims; on ctx too, so that a Fire the drain applies is held to the claims.
-        flight_state: dict[asyncio.Future, tuple] = {}
-        ctx._flight_state = flight_state
-        launched_this_call = 0
+        A round that took input, launched or landed anything is followed by the next at
+        once (``_between_rounds``). Otherwise a run that ``ends`` ends with nothing in
+        flight in its net or a net inside it, and else waits, blocked, for a body there
+        to return, its limit or deadline, input or, for a run that does not end, a stop
+        (``_wait_for_a_change``). Returns
+        whether the net quiesced, and why not when nothing could fire though a
+        transition is enabled (``_why_waiting``): False if ``stop_after_n_firings`` ended
+        the call first (work may remain), or with the reason."""
+        net = ctx.net
+        maps = _prepare(net)
+        place_nodes, incoming, read = maps
+        cap = BodyThreads.checked_cap(ctx.threads)
+        held: list[Command] = []
+        later: list[_Flight] = []
+        at_start = ctx.n_launched
+        watch = _watching(ctx)
         try:
             while True:
-                if Runner.drain_inbox(ctx):
-                    await _notify(ctx)
-                # An observer or a body may have assigned place.tokens directly.
-                TokenIds.resync(graph)
-
-                capped = (
-                    stop_after_n_firings is not None
-                    and launched_this_call >= stop_after_n_firings
-                )
-                # The turns ahead of the outer net's own.
-                inner_turn = not capped and await _fire_inner(ctx, "ahead", _held(flight_state, place_nodes))
-                if inner_turn:
-                    launched_this_call += 1
-                launched_this_sweep = 0
-                if not capped and not inner_turn:
-                    remaining_cap = (
-                        stop_after_n_firings - launched_this_call
-                        if stop_after_n_firings is not None
-                        else None
-                    )
-                    launched_this_sweep = _launch_sweep(
-                        ctx, place_nodes, incoming, outgoing, read,
-                        in_flight, flight_state, remaining_cap=remaining_cap,
-                    )
-                    launched_this_call += launched_this_sweep
-                    if (
-                        stop_after_n_firings is not None
-                        and launched_this_call >= stop_after_n_firings
-                    ):
-                        capped = True
-
-                if set(in_flight.values()) != graph.in_flight:
-                    graph.in_flight = set(in_flight.values())
-                    await _notify(ctx)  # newly in-flight transitions light up as "working"
-
-                if not capped and not inner_turn and not launched_this_sweep:
-                    # The turns behind the outer net's own: the rest of the ring, bodies
-                    # in flight or not, then the outer-first places once none is.
-                    inner_turn = await _fire_inner(ctx, "behind", _held(flight_state, place_nodes))
-                    if inner_turn:
-                        launched_this_call += 1
-                if inner_turn:
-                    await _notify(ctx)
-
-                if not in_flight:
-                    if inner_turn:
-                        continue  # an inline firing moved the marking: go round again
-                    # Either the net quiesced, or the pacing cap stopped the launch
-                    # sweep (work may remain).
-                    return not capped
-
-                if inner_turn:
-                    # An inner net fired while bodies are in flight: let them run, take
-                    # what has landed meanwhile, and go round again without waiting.
-                    await asyncio.sleep(0)
-                    done = {task for task in in_flight if task.done()}
-                else:
-                    done, _pending = await asyncio.wait(set(in_flight), return_when=asyncio.FIRST_COMPLETED)
-                if not done:
-                    continue
-                # In the order launched, as the tick loop and _land_in_flight land, so
-                # that of two failures in one batch the one launched first is raised.
-                for task in [task for task in in_flight if task in done]:
-                    in_flight.pop(task)
-                    fired_transition, consumed, firing_ids, _claims = flight_state.pop(task)
-                    if task.exception() is not None:
-                        graph.in_flight = set(in_flight.values())
-                    # Raises TransitionFailedError carrying the consumed tokens if the
-                    # body failed; restores them first when graph.restore_tokens_on_failure is set.
-                    _complete(ctx, task, fired_transition, consumed, firing_ids, place_nodes, incoming)
-                graph.in_flight = set(in_flight.values())
-                await _notify(ctx)  # tokens deposited — branches advanced one stage
+                _ends_on_a_failure(ctx)
+                if not ends and _stopped(ctx):
+                    return False, None
+                if _launches_left(ctx, stop_after_n_firings, at_start) == 0:
+                    return False, None
+                if _until_reached(net, until):
+                    return _at_until(net, maps)
+                started = net._clock.source.elapsed()
+                ctx._looked_at = ClockStates.reading(net._clock)
+                ctx.capacity = Launching.capacity(net, cap)
+                took = _take_input(ctx, held)
+                waiting_on = _abandoned_waited_for(ctx, stop_after_n_firings, at_start)
+                if not waiting_on:
+                    took += _launch_due(ctx)
+                fired = False
+                if not waiting_on and not Flights.in_flight(net) \
+                        and _launches_left(ctx, stop_after_n_firings, at_start) != 0:
+                    _check_fuse(ctx, place_nodes, incoming, read)
+                    found = await Launching.choice(net, ctx.capacity, land=True)
+                    if found is not None:
+                        fired = True
+                        if isinstance(found, Firing):
+                            # A firing inside a net within it, landed within the call
+                            # unless it is reserved, counted as it moved (``_counted``).
+                            assert found.outcome is not None or found.reserved or found.between_tries
+                            _ends_on_a_failure(ctx)
+                        elif found.observer_error is not None:
+                            raise found.observer_error
+                landed = await _land_returned(ctx)
+                while _started(net):
+                    _ends_on_a_failure(ctx)
+                    await Flights.until_any_returns_or_starts(net, _started_in_tree(net))
+                    landed += await _land_returned(ctx)
+                _ends_on_a_failure(ctx)
+                if not took and not fired and not landed:
+                    if ends and not _started_in_tree(net) and not waiting_on:
+                        ended = await _at_rest(ctx, held, maps, until)
+                        if ended is not None:
+                            return ended
+                    else:
+                        await _wait_for_a_change(ctx, held, stoppable=not ends, returns=waiting_on)
+                await _between_rounds(ctx, started, pace, stoppable=not ends)
         finally:
-            # Don't orphan in-flight bodies: asyncio.wait does not cancel what it
-            # waits on, and an abandoned task's outputs would never be deposited.
-            # On an error, a failed firing's included, the firings in flight land
-            # first; on a cancellation or a stop they are cancelled.
-            await _end_concurrent_run(ctx, in_flight, flight_state, place_nodes, incoming, sys.exception())
+            try:
+                await _end_run(ctx, later, sys.exception())
+            finally:
+                ctx.capacity = None
+                _unwatching(ctx, net, watch)
 
     @staticmethod
-    async def _tick_sequential(ctx: RunContext, tick: float) -> None:
-        place_nodes, incoming, outgoing, read = _prepare(ctx.graph)
-        await _notify(ctx)
-        while not (ctx.stop is not None and ctx.stop.is_set()):
-            if Runner.drain_inbox(ctx):
-                await _notify(ctx)
-            _check_fuse(ctx, place_nodes, incoming, read)
-            if await _fire_one(ctx, place_nodes, incoming, outgoing, read):
-                await _notify(ctx)
-            if await _sleep_or_stop(ctx, tick):
-                return
+    async def _concurrent_rounds(
+        ctx: RunContext, *, ends: bool, stop_after_n_firings: Optional[int] = None, pace: Optional[float] = None,
+        until: Optional[float] = None,
+    ) -> tuple[bool, Optional[str]]:
+        """A concurrent run, by rounds. One round, in this order: end the run on a
+        failure told in its tree (``_ends_on_a_failure``), as it does again after the
+        inner firing ahead, after each landing and before a wait; take the input that
+        has arrived (a ``Fire`` launches here); the launch phase, an inner firing ahead
+        of the outer net's turn if one has a firing, else the outer net's turn, one
+        step after another until one launches nothing (``_launch_steps``, which moves
+        the ring's cursor to the outer net when it launches something), else, when they
+        launched nothing, an inner firing behind it; the land phase, every firing in
+        the net and the nets inside it whose body has returned, whoever launched it,
+        landed net by net, each net's in the order launched, those out of time failed
+        (``_land_returned``), and then the round's inner firing, without waiting for a
+        body. Nothing lands in the launch phase: an inline body runs as it launches and
+        an inner firing's body as it is chosen, and both land in the land phase, so a
+        net that can always fire makes one move a round.
 
-    @staticmethod
-    async def _tick_concurrent(ctx: RunContext, tick: float) -> None:
-        """One turn a tick, in the order of ``_run_concurrent``: an inner firing ahead
-        of the outer net's turn if one has a firing, else the launch sweep, else an
-        inner firing behind it; then whatever has landed is distributed."""
-        graph = ctx.graph
-        place_nodes, incoming, outgoing, read = _prepare(graph)
+        A round that took input, launched or landed anything is followed by the next
+        at once (``_between_rounds``). Otherwise a run that ``ends`` ends when nothing
+        is in flight in the net or a net inside it, and else waits, blocked, until a
+        body there returns, a real-time limit or deadline passes, input arrives, or,
+        for a run that does not end, ``ctx.stop`` is set (``_wait_for_a_change``).
 
-        await _notify(ctx)
-        in_flight: dict[asyncio.Future, str] = {}
-        # What each task consumed, so a failed firing can put its tokens back, and what
-        # it claims; on ctx too, so that a Fire the drain applies is held to the claims.
-        flight_state: dict[asyncio.Future, tuple] = {}
-        ctx._flight_state = flight_state
+        Returns whether the net quiesced, and why not when nothing could launch though
+        a transition is enabled: False if ``stop_after_n_firings`` capped this call's
+        launches (work may remain), or with the reason (``_why_waiting``). In-flight
+        firings always finish and deposit before returning. Every launch in the tree
+        while the run goes counts against ``stop_after_n_firings``, whoever made it
+        (``_launches_left``). The capacity in threads
+        (``ctx.threads``, ``ctx.capacity``) bounds every launch, inner ones included,
+        and counts every body in flight in the net and the nets inside it, whoever
+        launched it (``BodyThreads``)."""
+        net = ctx.net
+        maps = _prepare(net)
+        cap = BodyThreads.checked_cap(ctx.threads)
+        # The round's inner firing once its body has returned, until it lands.
+        later: list[_Flight] = []
+        held: list[Command] = []
+        at_start = ctx.n_launched
+        watch = _watching(ctx)
         try:
-            while not (ctx.stop is not None and ctx.stop.is_set()):
-                changed = bool(Runner.drain_inbox(ctx))
-                # An observer or a body may have assigned place.tokens directly.
-                TokenIds.resync(graph)
+            while True:
+                _ends_on_a_failure(ctx)
+                if not ends and _stopped(ctx):
+                    return False, None
+                if _until_reached(net, until):
+                    return _at_until(net, maps, later)
+                started = net._clock.source.elapsed()
+                ctx._looked_at = ClockStates.reading(net._clock)
+                ctx.capacity = Launching.capacity(net, cap)
+                took = _take_input(ctx, held)
 
-                inner_turn = await _fire_inner(ctx, "ahead", _held(flight_state, place_nodes))
-                launched_this_sweep = (
-                    0
-                    if inner_turn
-                    else _launch_sweep(
-                        ctx, place_nodes, incoming, outgoing, read, in_flight, flight_state,
-                    )
-                )
+                # The launch phase, once the input's launches are counted.
+                chosen = 0
+                inner_turn = False
+                waiting_on = _abandoned_waited_for(ctx, stop_after_n_firings, at_start)
+                if not waiting_on:
+                    took += _launch_due(ctx)  # the tries due first, before anything new is chosen
+                if not waiting_on and _launches_left(ctx, stop_after_n_firings, at_start) != 0:
+                    inner_turn = await _fire_inner(ctx, "ahead", later)
+                    _ends_on_a_failure(ctx)  # told while the inner body ran: nothing more launches
+                    if not inner_turn:
+                        chosen = _launch_steps(ctx, remaining_cap=_launches_left(ctx, stop_after_n_firings, at_start))
+                        if not chosen:
+                            # The turns behind the outer net's own: the rest of the ring,
+                            # bodies in flight or not, then the outer-first places once none is.
+                            inner_turn = await _fire_inner(ctx, "behind", later)
 
-                for task in [t for t in in_flight if t.done()]:
-                    in_flight.pop(task)
-                    fired_transition, consumed, firing_ids, _claims = flight_state.pop(task)
-                    # Raises TransitionFailedError carrying the consumed tokens if the
-                    # body failed; restores them first when graph.restore_tokens_on_failure is set.
-                    _complete(ctx, task, fired_transition, consumed, firing_ids, place_nodes, incoming)
-                    changed = True
+                # The land phase.
+                landed = await _land_returned(ctx, later) + _land_inner(ctx, later)
+                _ends_on_a_failure(ctx)
 
-                graph.in_flight = set(in_flight.values())
-                if not inner_turn and not launched_this_sweep:
-                    # The rest of the ring, then the outer-first places once nothing is in flight.
-                    inner_turn = await _fire_inner(ctx, "behind", _held(flight_state, place_nodes))
-                changed = changed or inner_turn or bool(launched_this_sweep)
-
-                if changed:
-                    await _notify(ctx)
-                if await _sleep_or_stop(ctx, tick):
-                    return
+                if not took and not chosen and not inner_turn and not landed:
+                    if ends and not _started_in_tree(net) and not waiting_on:
+                        # The firing limit stopped the launches (work may remain), or
+                        # nothing can launch: the net quiesced, unless a transition is
+                        # enabled and every token it fits is in use.
+                        if _launches_left(ctx, stop_after_n_firings, at_start) == 0:
+                            return False, None
+                        ended = await _at_rest(ctx, held, maps, until)
+                        if ended is not None:
+                            return ended
+                    else:
+                        await _wait_for_a_change(ctx, held, stoppable=not ends, returns=waiting_on)
+                await _between_rounds(ctx, started, pace, stoppable=not ends)
         finally:
-            await _end_concurrent_run(ctx, in_flight, flight_state, place_nodes, incoming, sys.exception())
+            # Don't orphan in-flight bodies: on an error, a failed firing's included,
+            # and on a stop, the firings in flight land first; on a cancellation they
+            # are cancelled.
+            try:
+                await _end_run(ctx, later, sys.exception())
+            finally:
+                ctx.capacity = None
+                _unwatching(ctx, net, watch)

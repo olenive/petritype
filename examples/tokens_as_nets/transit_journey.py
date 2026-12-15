@@ -22,7 +22,7 @@ def _(mo):
         right, the cabin of the bus we follow, found by its stable `net_id` wherever the bus is.
 
         **Nothing drives this net but its own rules.** Each **Step** is one firing of the
-        engine's choosing: the city's first fireable transition, else the first cabin with
+        engine's choosing: the city's first enabled transition, else the first cabin with
         anything to fire, since every place of vehicles has the stepping rule `outer_first`.
         The journey works because the vehicle's state is where its doors are.
         Each door is a token, the door's name, in one of two places of the cabin, `Doors Open`
@@ -43,9 +43,10 @@ def _(mo):
         - **◀ Back / Forward ▶** — move through the states already visited.
         - **↺ Reset** — rebuild the city.
 
-        A thick grey line with a dot at each end is a *mutate edge*: the transition reads the
-        place's front token and may change it in place. `Board` and `Alight` reach into a cabin
-        through one; `Depart` and `Arrive` move the vehicle itself.
+        `Board` and `Alight` take the first vehicle at the stop, oldest first, that their guard
+        accepts, reach into its cabin (the arrows to the cells on the stop) and pass it on back to
+        the stop, where it keeps its place; `Depart` and `Arrive` take the vehicle and put out
+        a new one, its destination changed, that carries its cabin on.
         """
     )
     return
@@ -58,7 +59,7 @@ def _():
     from PIL import Image
     from rustworkx.visualization import graphviz_draw
 
-    from petritype.core.executable_graph_components import NestedNets
+    from petritype.core.net_components import NestedNets
     from petritype.plotting.rustworkx_graph import RustworkxGraph
     from petritype.plotting.rustworkx_to_graphviz import RustworkxToGraphviz
     from transit import PASSENGERS, build_city, everyone_arrived, label, step
@@ -80,19 +81,19 @@ def _():
 
 @app.cell
 def _(Image, NestedNets, RustworkxGraph, RustworkxToGraphviz, graphviz_draw, io):
-    def draw(graph, pydigraph=None):
-        """A net as a PIL image, activation colours from its own history."""
-        node_attr_fn, edge_attr_fn = RustworkxToGraphviz.activation_coloured_attr_functions(graph)
+    def draw(net, pydigraph=None):
+        """A net as a PIL image, its last landing outlined."""
+        node_attr_fn, edge_attr_fn = RustworkxToGraphviz.activation_coloured_attr_functions(net)
         return graphviz_draw(
-            pydigraph or RustworkxGraph.from_executable_graph(graph),
+            pydigraph or RustworkxGraph.from_net(net),
             node_attr_fn=node_attr_fn, edge_attr_fn=edge_attr_fn, method="dot",
         )
 
     def snapshot(session, caption):
         """The city and, beside it, the followed cabin, appended to the history as
         ``(caption, png_bytes, width)``."""
-        city = draw(session["graph"], session["pydigraph"])
-        found = NestedNets.find(session["graph"], session["cabin_id"])
+        city = draw(session["net"], session["pydigraph"])
+        found = NestedNets.find(session["net"], session["cabin_id"])
         picture = city
         if found is not None:
             cabin = draw(found[1])
@@ -112,14 +113,14 @@ def _(PASSENGERS, everyone_arrived, label, snapshot, step):
         """One firing, the engine's own choice. Returns 1, or 0 once everyone has arrived
         (the vehicles never stop, so the passengers say when the journey is over) unless
         ``keep_going`` asks to watch them go round."""
-        graph = session["graph"]
-        if everyone_arrived(graph) and not keep_going:
+        net = session["net"]
+        if everyone_arrived(net) and not keep_going:
             return 0
-        fired = await step(graph)
+        fired = await step(net)
         if fired is None:
             return 0
         session["log"].append(label(fired))
-        arrived = len(graph.place("Arrived").tokens)
+        arrived = len(net.place("Arrived").tokens)
         snapshot(session, f"Firing {len(session['log'])} — {label(fired)}  ·  arrived {arrived} of {len(PASSENGERS)}")
         return 1
 
@@ -139,11 +140,11 @@ def _(mo):
 @app.cell
 def _(RustworkxGraph, build_city, reset_button, snapshot):
     _ = reset_button  # rebuild a fresh city whenever Reset is clicked
-    _graph = build_city()
+    _net = build_city()
     session = {
-        "graph": _graph,
-        "pydigraph": RustworkxGraph.from_executable_graph(_graph),
-        "cabin_id": _graph.place("Depot").tokens[0].cabin.net_id,
+        "net": _net,
+        "pydigraph": RustworkxGraph.from_net(_net),
+        "cabin_id": _net.place("Depot").tokens[0].cabin.net_id,
         "history": [],
         "log": [],
         "cursor": 0,

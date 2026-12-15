@@ -1,6 +1,6 @@
 [project]
 name = "petritype"
-version = "0.6.0"
+version = "0.7.0"
 description = "Typed, executable, visual Petri nets in Python."
 readme = "README.md"
 requires-python = ">=3.12"
@@ -91,6 +91,8 @@ ignore = ["E402", "E501", "B905"]
 include = ["tests/typecheck", "examples/quickstart.py"]
 typeCheckingMode = "standard"
 pythonVersion = "3.12"
+# A comment that silences a check must silence one: user_code.py shows what is flagged.
+reportUnnecessaryTypeIgnoreComment = "error"
 
 [tool.pytest.ini_options]
 # The single test suite lives in tests/. Pinned so collection can't silently pick up

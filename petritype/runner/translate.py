@@ -3,7 +3,7 @@ colours, JSON forms, transition detail and topology, and the controls and place
 styles a net declares beside it.
 
 Moved from petritype-server's ``worker/net_runner.py`` and ``engine.py`` (the
-label rule, ``.color`` resolution, signature introspection, ``inject``
+label rule, ``.fill`` resolution, signature introspection, ``inject``
 decoding), minus what the protocol dropped: layout, ``id(token)`` ids and
 ``Type@timestamp_hash`` spellings.
 """
@@ -12,19 +12,28 @@ from __future__ import annotations
 
 import inspect
 import json
-from typing import Any, Callable, Optional, Union, get_origin, get_type_hints
+import math
+import re
+import types
+import typing
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from typing import Any, Callable, Mapping, Optional, Union
 
 from pydantic import BaseModel
 
 from petritype.core import serialisation as _serialisation
-from petritype.core.events import PathStep, PlaceKey, Port
-from petritype.core.executable_graph_components import (
-    DrainEdge, ExecutableGraph, ListPlaceNode, MapPlaceNames, MutateWhereEdge, NestedNets, ReadAllEdge,
-    ReadWhereEdge, SubnetPlaceNode, SurveyEdge, TakeWhereEdge, _Refusals,
+from petritype.core.clock import EPOCH
+from petritype.core.events import LaunchValue, PathStep, PlaceKey, Port
+from petritype.core.net_components import (
+    Arcs, AsManyAs, ExternalState, Net, NestedNets, OutputArc, Place, RealTimeLimits, Reach, Retries, SubnetPlace,
+    Transition, _Refusals,
 )
-from petritype.core.keys import Clause, Filter, Keys, is_key_value
+from petritype.core.filters import STANDARD, Filter, FilterJson, GuardJson, Parameter
+from petritype.core.priorities import Priority
+from petritype.core.timings import Timing
+from petritype.core.keys import Filtering, Keys, Query
 from petritype.core.serialisation import JsonForm
-from petritype.core.type_comparisons import CompareTypes
 from petritype.core.type_names import TypeNames
 from petritype.runner import protocol as wire
 from petritype.runner.protocol import ErrorCode, ProtocolError
@@ -35,7 +44,7 @@ from petritype.runner.protocol import ErrorCode, ProtocolError
 LABEL_CAP = 1000
 CUT_MARKER = "..."
 
-# Friendly colour names a token's ``.color`` may use, resolved here so a viewer
+# Friendly colour names a token's ``.fill`` may use, resolved here so a viewer
 # never needs the table (the server's table, unchanged).
 COLOR_NAMES = {
     "red": "#ef4444",
@@ -57,6 +66,93 @@ JSON_SCALARS = _serialisation.JSON_SCALARS
 # text's ``value``, if any, stays off the wire.
 KINDS_WITH_INITIAL = frozenset({"toggle", "slider", "select"})
 
+# A key's kind as the wire words it (§13.1), by the Python type of its values.
+KEY_KIND_WORDS: dict[type, wire.KeyKindWord] = {str: "string", int: "whole", bool: "boolean", float: "real"}
+
+
+# An instant as the wire writes it (§2), which a request may give back: in UTC, with or
+# without three digits of milliseconds.
+_INSTANT = re.compile(r"(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{3}))?Z")
+
+
+class WireTimes:
+    """Instants and lengths as the wire writes and reads them (§2): an instant is ISO
+    8601 in UTC with three digits of milliseconds and ``Z``; a length is a number of
+    seconds, as ``real_time_limit`` and ``recheck_every`` are. A net parameter that
+    holds a length or an instant is written and read so in ``describe``, ``load`` and
+    ``set_param`` (§6.1, §6.4)."""
+
+    @staticmethod
+    def iso(moment: datetime) -> str:
+        """ISO 8601 in UTC with milliseconds and ``Z``; a naive time is taken as UTC."""
+        if moment.tzinfo is None:
+            moment = moment.replace(tzinfo=timezone.utc)
+        return moment.astimezone(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+    @staticmethod
+    def instant(value: Any, key: str) -> datetime:
+        """An instant a request gives, ISO 8601 in UTC with ``Z``, with or without three
+        digits of milliseconds, no earlier than 1970-01-01T00:00:00Z, and nothing else;
+        anything else is ``invalid_params``, naming ``key``."""
+        found = _INSTANT.fullmatch(value) if isinstance(value, str) else None
+        if found is None:
+            raise ProtocolError(
+                ErrorCode.INVALID_PARAMS,
+                f"{key} must be an instant, ISO 8601 in UTC such as \"2026-12-12T09:00:00.000Z\", not {value!r}",
+            )
+        year, month, day, hour, minute, second, millisecond = found.groups()
+        try:
+            instant = datetime(
+                int(year), int(month), int(day), int(hour), int(minute), int(second),
+                int(millisecond or 0) * 1000, tzinfo=timezone.utc,
+            )
+        except ValueError as error:
+            raise ProtocolError(ErrorCode.INVALID_PARAMS, f"{key} is no instant: {error}") from error
+        if instant < EPOCH:
+            raise ProtocolError(ErrorCode.INVALID_PARAMS, f"{key} is no earlier than 1970-01-01T00:00:00Z, not {value!r}")
+        return instant
+
+    @staticmethod
+    def length(value: Any, key: str) -> timedelta:
+        """A length a request gives: a number of seconds, finite, 0 or more; anything
+        else, a boolean and a text among them, is ``invalid_params``, naming ``key``."""
+        fits = isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and value >= 0
+        if not fits:
+            raise ProtocolError(ErrorCode.INVALID_PARAMS, f"{key} is a length, a number of seconds, 0 or more, not {value!r}")
+        try:
+            return timedelta(seconds=value)
+        except OverflowError as error:
+            raise ProtocolError(ErrorCode.INVALID_PARAMS, f"{key} is too long: {value!r} seconds") from error
+
+    @staticmethod
+    def to_wire(value: Any) -> Any:
+        """``value`` as the wire writes it: a length as its seconds, an instant as its
+        text, anything else as it is."""
+        if isinstance(value, timedelta):
+            return value.total_seconds()
+        if isinstance(value, datetime):
+            return WireTimes.iso(value)
+        return value
+
+    @staticmethod
+    def decoder(annotation: Any) -> Optional[Callable[[Any, str], Any]]:
+        """How a parameter declared ``annotation`` is read from the wire when it holds a
+        length, a ``timedelta``, or an instant, a ``datetime``, each perhaps
+        ``Optional``, ``null`` then counting as ``None``: a number of seconds
+        (``length``), or an instant's text as the wire writes it (``instant``).
+        ``None`` for any other annotation."""
+        optional = False
+        if typing.get_origin(annotation) in (Union, types.UnionType):
+            members = [member for member in typing.get_args(annotation) if member is not type(None)]
+            optional = len(members) < len(typing.get_args(annotation))
+            if len(members) != 1:
+                return None
+            annotation = members[0]
+        read = {timedelta: WireTimes.length, datetime: WireTimes.instant}.get(annotation)
+        if read is None or not optional:
+            return read
+        return lambda value, key: None if value is None else read(value, key)
+
 
 class Labels:
     """Functions that render a token as the protocol's short ``label`` (§5.3)."""
@@ -71,8 +167,8 @@ class Labels:
     @staticmethod
     def full(token: Any) -> str:
         """The uncut rendering: the pydantic JSON dump if it works, else ``repr``.
-        A model that holds a NaN or an infinity gets ``repr`` too (since
-        2026-11-27): the dump writes each as ``null``, which reads as a value
+        A model that holds a NaN or an infinity gets ``repr`` too:
+        the dump writes each as ``null``, which reads as a value
         that is missing, and ``repr`` writes ``nan`` and ``inf``."""
         if isinstance(token, BaseModel):
             try:
@@ -92,17 +188,17 @@ class Labels:
         return Labels.cut(Labels.full(token))
 
 
-class Colors:
-    """Functions that resolve a token's ``.color`` to a CSS hex string."""
+class Fills:
+    """Functions that resolve a token's ``.fill`` to a CSS hex string."""
 
     @staticmethod
     def of(token: Any) -> Optional[str]:
-        """A ``#``-prefixed ``.color`` as given, a known name from ``COLOR_NAMES``,
-        else ``None`` (no ``color`` on the wire). The server fell back to grey for
-        an unknown or missing colour; the protocol makes ``color`` optional, so
+        """A ``#``-prefixed ``.fill`` as given, a known name from ``COLOR_NAMES``,
+        else ``None`` (no ``fill`` on the wire). The server fell back to grey for
+        an unknown or missing colour; the protocol makes ``fill`` optional, so
         the runner sends none rather than invent one."""
         try:
-            raw = getattr(token, "color", None)
+            raw = getattr(token, "fill", None)
         except Exception:
             return None
         if not raw or not isinstance(raw, str):
@@ -120,8 +216,9 @@ class Places:
 
     @staticmethod
     def ref(key: PlaceKey) -> Union[str, dict]:
-        """A place where the wire names it by position, in a ``consumed`` or
-        ``produced`` entry: its name, or ``{"place", "port"}`` for a port."""
+        """A place where the wire names it by position, in a log entry's
+        ``consumed`` or ``produced`` (§8): its name, or ``{"place", "port"}`` for a
+        port."""
         return {"place": key.place, "port": key.port} if isinstance(key, Port) else key
 
     @staticmethod
@@ -155,29 +252,31 @@ class Tokens:
     @staticmethod
     def entry(
         token_id: int, token: Any, place_type_name: str, nets: Optional[list[wire.NestedNet]] = None,
-        keys: Optional[dict] = None,
+        keys: Optional[dict] = None, held_by: Optional[list[wire.HeldBy]] = None,
     ) -> wire.Token:
-        """``{id, label, color?, type_name?, keys?, nets?}``; ``type_name`` only
-        when the token's own type name differs from its place's; ``keys`` (§13.1)
-        and ``nets`` (§12.2) as given."""
+        """``{id, label, fill?, type_name?, keys?, nets?, held_by?}``; ``type_name``
+        only when the token's own type name differs from its place's; ``keys``
+        (§13.1), ``nets`` (§12.2) and the firings that hold it (§5.3) as given."""
         own = type(token).__name__
         return wire.Token(
             id=str(token_id),
             label=Labels.of(token),
-            color=Colors.of(token),
+            fill=Fills.of(token),
             type_name=own if own != place_type_name else None,
             keys=keys if keys is not None else None,
             nets=nets or None,
+            held_by=held_by or None,
         )
 
     @staticmethod
-    def keys(place: ListPlaceNode, token: Any) -> Optional[dict]:
-        """The token's keys when its place declares some, else ``None``; a key
-        that will not derive is left out rather than failing the read."""
+    def keys(place: Place, token: Any, kept: Optional[Mapping[str, Any]] = None) -> Optional[dict]:
+        """The token's keys when its place declares some, else ``None``: ``kept``,
+        those its place keeps for it, when given (``Keys.of``); keys that cannot be
+        worked out are sent as none rather than failing the read."""
         if not place.keys:
             return None
         try:
-            return Keys.of(place, token)
+            return Keys.of(place, token, kept)
         except Exception:
             return {}
 
@@ -199,17 +298,14 @@ class Tokens:
         return entries
 
     @staticmethod
-    def produced(place: PlaceKey, token_id: int, token: Any, keys: Optional[dict] = None) -> list[Any]:
-        """A ``fired.produced`` element: ``[place, id, label, color?]``, or with
-        ``keys`` ``[place, id, label, color | null, keys]`` (§7.1); a port's
-        ``place`` is ``{"place", "port"}`` (§12.7)."""
-        element: list[Any] = [Places.ref(place), str(token_id), Labels.of(token)]
-        color = Colors.of(token)
-        if keys is not None:
-            element.extend([color, keys])
-        elif color is not None:
-            element.append(color)
-        return element
+    def produced(arc: str, place: PlaceKey, token_id: int, token: Any, keys: Optional[dict] = None) -> wire.ProducedToken:
+        """A ``landed.produced`` entry (§7.1): the arc, the place with ``port``
+        beside it for a port (§12.7), the id and label, and ``fill`` and ``keys``
+        when the token has them."""
+        name, port = Places.split(place)
+        return wire.ProducedToken(
+            arc=arc, place=name, port=port, id=str(token_id), label=Labels.of(token), fill=Fills.of(token), keys=keys,
+        )
 
     @staticmethod
     def json_value(token: Any) -> Any:
@@ -297,27 +393,27 @@ class NetNames:
         return f"net {name!r}", f"net {name!r}"
 
     @staticmethod
-    def inner(graph: ExecutableGraph) -> tuple[str, str]:
+    def inner(net: Net) -> tuple[str, str]:
         """A net inside the loaded net: by its template and nested id, or by its
         nested id alone when no template built it."""
-        if graph.template is not None:
-            named = f"net {graph.template!r} (nested_id {graph.net_id})"
+        if net.template is not None:
+            named = f"net {net.template!r} (nested_id {net.net_id})"
         else:
-            named = f"the net with nested_id {graph.net_id}"
+            named = f"the net with nested_id {net.net_id}"
         return named, named
 
     @staticmethod
-    def not_loaded(graph: ExecutableGraph, around: bool) -> tuple[str, str]:
+    def not_loaded(net: Net, around: bool) -> tuple[str, str]:
         """A net that is not loaded (one a factory built, say): by its template,
         or as a net that is not loaded, ``around`` saying whether it is the net
         around the one refused, which ``that net`` names again."""
-        if graph.template is not None:
-            named = f"net {graph.template!r} (not loaded)"
+        if net.template is not None:
+            named = f"net {net.template!r} (not loaded)"
             return named, named
         return "a net that is not loaded", "that net" if around else "the net"
 
     @staticmethod
-    def said(error: BaseException, name: Callable[[ExecutableGraph, bool], tuple[str, str]],
+    def said(error: BaseException, name: Callable[[Net, bool], tuple[str, str]],
              act: Optional[str] = None) -> str:
         """``error``'s message: a refusal of the library's with each net named by
         ``name`` and ``act`` for what was refused when given, any other error as
@@ -351,53 +447,69 @@ class Serializable:
         return JsonForm.decode(place_type, payload)
 
 
-class Filters:
+@dataclass(frozen=True)
+class ConnectionFilter:
+    """What a ``query`` keeps or a connection is shown (§13.3, §13.4): the tokens
+    ``filter`` keeps (every token without one), within ``places`` and the places
+    whose name begins with ``prefix`` when given. A place that does not declare a
+    key the filter names keeps none."""
+
+    filter: Optional[Filter] = None
+    places: Optional[tuple[PlaceKey, ...]] = None
+    prefix: Optional[str] = None
+
+    def covers(self, key: PlaceKey) -> bool:
+        return Query.covers(key, self.places, self.prefix)
+
+    def keeps(
+        self, place: Place, token: Any, params: Mapping[str, Any], key: Optional[PlaceKey] = None,
+        kept: Optional[Mapping[str, Any]] = None,
+    ) -> bool:
+        """Whether ``token``, resting in ``place``, is kept, its keys ``kept`` when
+        given (``Filtering.keeps``); ``key`` is how the net names the place when that
+        is not its own name: a port, by its pair."""
+        if not self.covers(place.name if key is None else key):
+            return False
+        return self.filter is None or Filtering.keeps(self.filter, place, token, params, kept)
+
+
+class WireFilters:
     """Functions that read a filter off the wire and write one (§13.2)."""
 
     @staticmethod
-    def from_wire(raw: Any, place_names: Optional[set[PlaceKey]] = None) -> Filter:
-        """A ``Filter`` from ``{clauses?, places?, prefix?}``; ``invalid_params``
-        for a shape that is not one, ``unknown_place`` for a place not of the net.
-        A ``places`` entry is a place's name or ``{"place", "port"}`` for a port
-        place of one of the net's subnet places (§13.2); ``place_names`` holds
-        what the net can name, ports by their ``Port`` pairs. A clause with
-        ``input`` is ``invalid_params``, and the message says why: it reads the
-        token a firing gets from another place, so it means something only in a
-        keyed edge's filter (§13.2, since 2026-11-23)."""
-        if not isinstance(raw, dict):
-            raise ProtocolError(ErrorCode.INVALID_PARAMS, "a filter is an object")
-        unknown = set(raw) - {"clauses", "places", "prefix"}
-        if unknown:
-            raise ProtocolError(ErrorCode.INVALID_PARAMS, f"a filter has no {', '.join(map(repr, sorted(unknown)))}")
-        clauses = []
-        for clause in raw.get("clauses", []) or []:
-            if isinstance(clause, dict) and "input" in clause:
-                # A clause of a keyed edge's filter (§13.5), shown in a topology as declared.
-                raise ProtocolError(
-                    ErrorCode.INVALID_PARAMS,
-                    'a clause with "input" compares with the token a firing gets from another place, so it '
-                    "belongs only in a keyed edge's filter, not in a query or a connection's filter",
-                )
-            if not isinstance(clause, dict) or not isinstance(clause.get("key"), str):
-                raise ProtocolError(ErrorCode.INVALID_PARAMS, 'a clause is {"key", "values"} or {"key", "param"}')
-            if "param" in clause:
-                if not isinstance(clause["param"], str) or "values" in clause:
-                    raise ProtocolError(ErrorCode.INVALID_PARAMS, 'a clause has "values" or a string "param"')
-                clauses.append(Clause(clause["key"], param=clause["param"]))
-                continue
-            values = clause.get("values")
-            if not isinstance(values, list) or not values or not all(is_key_value(v) for v in values):
-                raise ProtocolError(
-                    ErrorCode.INVALID_PARAMS, 'a clause\'s "values" is a non-empty list of strings, integers or booleans',
-                )
-            clauses.append(Clause(clause["key"], tuple(values)))
-        places = raw.get("places")
-        if places is not None:
-            places = Filters.places(places, place_names, '"places"')
-        prefix = raw.get("prefix")
+    def from_wire(raw: Any) -> Filter:
+        """A standard filter from ``{"function", ...}`` (``FilterJson.read``);
+        ``invalid_params`` for a filter with no ``function``, a function that is
+        no standard filter's, and members that do not fit their function (a
+        standard one missing its key, both ``value`` and ``parameter``, and so
+        on)."""
+        try:
+            chosen = FilterJson.read(raw, by_name=False)
+        except LookupError as error:
+            raise ProtocolError(
+                ErrorCode.INVALID_PARAMS,
+                f"{error}; a query and a connection's filter take the standard filters only: "
+                f"{', '.join(sorted(STANDARD))}",
+            ) from None
+        except ValueError as error:
+            raise ProtocolError(ErrorCode.INVALID_PARAMS, str(error)) from None
+        return chosen
+
+    @staticmethod
+    def connection_filter(params: dict, place_names: Optional[set[PlaceKey]] = None) -> Optional[ConnectionFilter]:
+        """A request's ``filter``, ``places`` and ``prefix`` (§13.3, §13.4) as one
+        ``ConnectionFilter``, or ``None`` when it gives none of them. ``places`` is
+        read by ``places``; ``prefix`` is a string."""
+        raw_filter, raw_places, prefix = params.get("filter"), params.get("places"), params.get("prefix")
+        if raw_filter is None and raw_places is None and prefix is None:
+            return None
         if prefix is not None and not isinstance(prefix, str):
             raise ProtocolError(ErrorCode.INVALID_PARAMS, '"prefix" is a string')
-        return Filter(tuple(clauses), places, prefix)
+        return ConnectionFilter(
+            filter=WireFilters.from_wire(raw_filter) if raw_filter is not None else None,
+            places=WireFilters.places(raw_places, place_names, '"places"') if raw_places is not None else None,
+            prefix=prefix,
+        )
 
     @staticmethod
     def places(raw: Any, place_names: Optional[set[PlaceKey]], what: str) -> tuple[PlaceKey, ...]:
@@ -417,29 +529,9 @@ class Filters:
 
     @staticmethod
     def to_wire(filter: Filter) -> dict:
-        """A filter as declared (§13.2): a parameter clause unevaluated, and an
-        input clause as ``{key, input: {place, port?, key}}``, its place named as
-        an edge names one (§13.5)."""
-        out: dict = {"clauses": [Filters.clause_to_wire(c) for c in filter.clauses]}
-        if filter.places is not None:
-            out["places"] = [Places.ref(key) for key in filter.places]
-        if filter.prefix is not None:
-            out["prefix"] = filter.prefix
-        return out
-
-    @staticmethod
-    def clause_to_wire(clause: Clause) -> dict:
-        """``{key, values}``, ``{key, param}`` or ``{key, input: {place, port?, key}}``."""
-        if clause.input is not None:
-            place, port = Places.split(clause.input)
-            source: dict = {"place": place}
-            if port is not None:
-                source["port"] = port
-            source["key"] = clause.input_key
-            return {"key": clause.key, "input": source}
-        if clause.param is not None:
-            return {"key": clause.key, "param": clause.param}
-        return {"key": clause.key, "values": list(clause.values)}
+        """A filter as declared (§13.2, ``FilterJson.write``): a parameter named
+        and not evaluated, and a designer's filter by its name alone."""
+        return FilterJson.write(filter)
 
 
 class Details:
@@ -481,20 +573,35 @@ class Details:
         return detail
 
 
+class LaunchValues:
+    """A launch's value as the wire writes it (PROTOCOL.md §7.1)."""
+
+    @staticmethod
+    def to_wire(value: LaunchValue) -> LaunchValue:
+        """``value`` as a ``launched`` carries it: a whole number without a fraction,
+        ``3`` for ``3.0``, and any other value as it is, for JSON to write as it
+        writes it."""
+        if isinstance(value, float) and value.is_integer():
+            return int(value)
+        return value
+
+
 class Controls:
     """Functions that put a net's declared controls on the wire and check the value a
     ``press`` carries (PROTOCOL.md §5.1, §6). A control is a ``ControlSpec`` (read by
     its fields, so this module needs no runtime import)."""
 
     @staticmethod
-    def wire(controls: dict, graph: ExecutableGraph) -> list[wire.Control]:
+    def wire(controls: dict, net: Net) -> list[wire.Control]:
         """The control-map as ``topology.controls``, in declaration order: ``node``,
         ``action`` and ``config`` left out when absent or empty, and ``config.value``
         when the kind has no initial value (``KINDS_WITH_INITIAL``). ``ValueError`` for a
-        control named by the empty string (since 2026-11-28), a ``node`` that is no place
-        or transition of the net or a ``config`` that is not plain JSON, and pydantic's (a ``ValueError`` too) for a kind or an action outside
+        control named by the empty string, a ``node`` that is no place
+        or transition of the net, a ``launch`` or ``cancel`` control whose ``node`` is no
+        transition that waits for its launch, or a ``config`` that is not plain JSON, and pydantic's (a ``ValueError`` too) for a kind or an action outside
         the vocabulary."""
-        nodes = {place.name for place in graph.places} | {transition.name for transition in graph.transitions}
+        nodes = {place.name for place in net.places} | {transition.name for transition in net.transitions}
+        waiting = {transition.name for transition in net.transitions if transition.waits_for_launch}
         controls_on_the_wire = []
         for name, spec in controls.items():
             if name == "":
@@ -508,6 +615,12 @@ class Controls:
                 raise ValueError(f"control {name!r}: config is not plain JSON: {error}") from error
             if spec.node and spec.node not in nodes:
                 raise ValueError(f"control {name!r} names {spec.node!r}, no place or transition of the net")
+            if spec.action in ("launch", "cancel") and spec.node not in waiting:
+                does = "launches" if spec.action == "launch" else "cancels"
+                raise ValueError(
+                    f"control {name!r} {does} {spec.node!r}, which is no transition of the net that waits for its "
+                    f"launch; a {spec.action} control's node is a transition declared waits_for_launch"
+                )
             controls_on_the_wire.append(wire.Control(
                 name=name, label=spec.label, kind=spec.kind, node=spec.node or None,
                 action=spec.action, config=config or None,
@@ -517,10 +630,9 @@ class Controls:
     @staticmethod
     def value(spec: Any, params: dict) -> Any:
         """The value a ``press`` of ``spec`` carries, checked by its kind: none for a
-        ``button``, which hands ``to_command`` ``True`` (clicked, as a notebook's button
-        does); a boolean for a ``toggle``; a number for a ``slider``, within
-        ``config.start`` and ``config.stop`` where they are given; one of
-        ``config.options`` for a ``select``; a string for a ``text``.
+        ``button``, whose ``to_command`` is handed ``None``; a boolean for a ``toggle``; a
+        number for a ``slider``, within ``config.start`` and ``config.stop`` where they are
+        given; one of ``config.options`` for a ``select``; a string for a ``text``.
         ``invalid_params`` otherwise. Pydantic is not used: the JSON type is the rule,
         so ``true`` is no number and ``"3"`` no number either."""
         kind, config = spec.kind, spec.config or {}
@@ -528,7 +640,7 @@ class Controls:
         if kind == "button":
             if given:
                 raise ProtocolError(ErrorCode.INVALID_PARAMS, "a button takes no value")
-            return True
+            return None
         if not given:
             raise ProtocolError(ErrorCode.INVALID_PARAMS, f"a {kind} control needs a value")
         if kind == "toggle":
@@ -570,126 +682,213 @@ class Topologies:
             for name, style in place_styles.items():
                 if name not in places:
                     raise ValueError(f"a place style names {name!r}, no place of the net")
-                if isinstance(places[name], wire.SubnetPlace):
+                if isinstance(places[name], wire.TopologySubnetPlace):
                     raise ValueError(f"a place style names {name!r}, a subnet place, which holds no tokens to fill it")
                 places[name].style = wire.PlaceStyle(fill=getattr(style, "fill", None))
         topology.controls = controls or None
 
     @staticmethod
-    def takes_all(function: Callable, argument: str, place: ListPlaceNode) -> bool:
-        """Whether an argument edge hands the body every token as a list, by the
-        same test stage 1 applies."""
-        try:
-            argument_type = get_type_hints(function).get(argument)
-        except Exception:
-            return False
-        return get_origin(argument_type) is list and CompareTypes.between_annotations_where_one_maybe_in_list(
-            annotation_not_in_list=place.type,
-            annotation_maybe_in_list=argument_type,
-        )
-
-    @staticmethod
-    def place(place: ListPlaceNode, port: bool = False, group: Optional[str] = None) -> wire.Place:
-        """One place as the topology lists it; ``port`` for a port place in its
-        own net's topology, and ``group`` the group it is in there. A port
-        listed in its subnet place's ``ports`` is given neither (§5.1, §12.7)."""
-        return wire.Place(
+    def place(place: Place, port: bool = False, group: Optional[str] = None) -> wire.TopologyPlace:
+        """One place as the topology lists it, with its keys and their kinds in
+        declared order, ``optional`` on a key that may be absent; ``capacity`` where it
+        declares one and ``minimum`` where it declares one above 0, a port listed in
+        its subnet place's ``ports`` too; ``port`` for a port place in its own net's topology, and
+        ``group`` the group it is in there. A port listed in its subnet place's
+        ``ports`` is given neither (§5.1, §12.7, §13.1)."""
+        return wire.TopologyPlace(
             name=place.name,
             type_name=TypeNames.of(place.type),
             serializable=Serializable.place_type(place.type),
             nested=True if place.nested else None,
             stepping=place.stepping if place.nested else None,
             port=True if port else None,
-            key_names=list(place.key_names) if place.keys else None,
+            capacity=place.capacity,
+            minimum=place.minimum or None,
+            keys=[
+                wire.TopologyKey(name=name, kind=KEY_KIND_WORDS[key.kind], optional=True if key.optional else None)
+                for name, key in (place.keys or {}).items()
+            ] or None,
             group=group,
         )
 
     @staticmethod
-    def of(graph: ExecutableGraph) -> wire.Topology:
+    def external(state: Optional[ExternalState]) -> Optional[dict[str, Any]]:
+        """A transition's ``reads_external_state`` as the topology carries it (§5.1):
+        absent when it is unmarked, ``{}`` for the mark alone, and ``recheck_every``,
+        in seconds, and ``what`` when stated."""
+        if state is None:
+            return None
+        found: dict[str, Any] = {}
+        if state.recheck_every is not None:
+            found["recheck_every"] = state.seconds
+        if state.what is not None:
+            found["what"] = state.what
+        return found
+
+    @staticmethod
+    def timing(timing: Optional[Timing]) -> Optional[dict[str, Any]]:
+        """A transition's ``timing`` or ``net_time_deadline`` as the topology carries it
+        (§5.1), in a filter's shape: ``function``, then a standard timing's arguments
+        in the order it takes them, a length in seconds and an instant as every
+        instant is written, a parameter as ``{"parameter": name}``; a designer's
+        timing by its name alone. ``None`` for none."""
+        if timing is None:
+            return None
+        found: dict[str, Any] = {"function": timing.function}
+        if timing.call is not None:
+            return found
+        for member in ("length", "anchor", "time", "utc_offset"):
+            argument = getattr(timing, member)
+            if argument is None:
+                continue
+            found[member] = {"parameter": argument.name} if isinstance(argument, Parameter) else WireTimes.to_wire(argument)
+        return found
+
+    @staticmethod
+    def batch(transition: Transition) -> dict[str, Any]:
+        """A batch transition's bounds as the topology carries them (§5.1):
+        ``batch_at_least``, a number, and ``batch_at_most``, a number or ``"any"``;
+        nothing for a transition that does not fire in batches."""
+        if not transition.batch:
+            return {}
+        most = transition.batch_at_most
+        return {"batch_at_least": transition.batch_at_least, "batch_at_most": "any" if most is None else most}
+
+    @staticmethod
+    def numbers(arc: Union[OutputArc, Reach]) -> dict[str, Any]:
+        """How many tokens an output arc or a reach entry carries, as the topology
+        writes it (§5.1): ``count``, a number or ``{"as_many_as": arc}``, or
+        ``at_least`` and ``at_most``, the most a number, ``"any"`` or
+        ``{"as_many_as": arc}``, and ``passes_on`` where it passes tokens on. An output
+        arc that declares nothing carries ``count`` 1, and one that only passes on as
+        many as that arc took; a reach entry that declares no number carries none, and
+        one with a least alone ``"any"`` for its most (``Arcs.count_words``). A reach
+        entry carries what it removes, where it states it: ``removes``, or
+        ``removes_at_least`` and ``removes_at_most``, a least alone with ``"any"`` for
+        its most (``Arcs.removals``); one that removes and states no put carries no
+        number for what it puts."""
+
+        def number(value: Union[int, str, AsManyAs]) -> Union[int, str, wire.AsManyAs]:
+            return wire.AsManyAs(as_many_as=value.arc) if isinstance(value, AsManyAs) else value
+
+        found: dict[str, Any] = {}
+        if isinstance(arc, Reach) and arc.states_a_removal():
+            least, most = Arcs.removals(arc)
+            if isinstance(arc.removes, int):
+                found["removes"] = least
+            else:
+                found["removes_at_least"], found["removes_at_most"] = least, "any" if most is None else most
+        if arc.count is not None:
+            found["count"] = number(arc.count)
+        elif arc.at_most is not None:
+            found["at_least"], found["at_most"] = arc.at_least or 0, number(arc.at_most)
+        elif arc.passes_on is not None:
+            took = wire.AsManyAs(as_many_as=arc.passes_on)
+            if arc.at_least is None:
+                found["count"] = took
+            else:
+                found["at_least"], found["at_most"] = arc.at_least, took
+        elif isinstance(arc, Reach):
+            if arc.at_least is not None:
+                found["at_least"], found["at_most"] = arc.at_least, "any"
+        else:
+            found["count"] = 1
+        if arc.passes_on is not None:
+            found["passes_on"] = arc.passes_on
+        return found
+
+    @staticmethod
+    def of(net: Net) -> wire.Topology:
         """The net's shape. A place whose tokens hold nets carries ``nested`` and its
         ``stepping`` rule, the default included (§12.3). A subnet place is listed
         with its template's name as ``type_name`` (``""`` when its subnet was built
         without one), its ``ports`` in the subnet's order, as the subnet's own
         topology lists them without ``port``, and its ``stepping`` (§12.7). Each
         port place of the net carries ``port``, whichever net it is: the loaded
-        net, a net a token carries or a subnet (since 2026-11-23; until then only
-        a subnet showed its ports). An edge on a port names the subnet place
-        as its ``place`` and the port as its ``port``. An input edge's ``kind`` is
-        its class's (``take_where``, ``drain``, ``snapshot``, ``survey``, ``mutate``,
-        ``mutate_where``, and since 2026-11-23 ``read``, ``read_where`` and
-        ``read_all``), or for a plain argument edge ``take_all`` when its argument
-        takes every token as a list and ``take`` otherwise; a keyed edge carries
-        its ``filter`` as declared; and an input edge that declares the ports it
-        reaches in the nets its place's tokens carry carries them as ``reaches``,
-        in the order declared, left out when it names none (since 2026-11-23). The
-        place of those tokens declares no ports: each token's net shows its own.
-        The net's own groups are
-        ``groups``, in declared order, and each place, subnet place and transition in
-        one carries its ``group``; a port in ``ports`` carries none, its group being
-        its subnet's (§5.1). A net whose definition declares it open carries ``open``,
-        ``true``, and any other net none (since 2026-11-23)."""
-        places = MapPlaceNames.to_list_place_nodes(graph)
-        functions = {transition.name: transition.function for transition in graph.transitions}
-        edges: list[wire.Edge] = []
+        net, a net a token carries or a subnet. An arc on a port names the subnet
+        place as its ``place`` and the port as its ``port``. Each arc carries its
+        declared ``name``. An input arc carries what it ``does``: one that takes or
+        reads its ``list_of`` where it declares one, with its ``at_least`` for
+        ``"all"``, and an inhibitor arc its ``count``; its ``filter`` as declared when
+        it has one, and the places it reaches in the nets its place's tokens carry as
+        ``reaches``, each with what it declares there (``numbers``), in the order
+        declared, left out when it names none; an arc that takes carries
+        ``cancels_reserved``, ``true``, where it declares it, and nothing otherwise.
+        The place of those tokens declares no ports: each token's net shows its own. An output arc carries how many tokens it
+        carries and what it passes on (``numbers``). The net's
+        own groups are ``groups``, in declared order, and each place, subnet place
+        and transition in one carries its ``group``; a port in ``ports`` carries
+        none, its group being its subnet's (§5.1). A transition with a guard carries
+        it as ``guard`` (``GuardJson.write``), a designer's by its name alone, and every
+        transition its ``per_thread`` and its ``priority``, a number or its function's
+        name; a timed transition its ``timing`` and one with a net-time deadline its
+        ``net_time_deadline`` (``timing``); every transition its resolved ``tries`` and
+        ``switched_off_when_failed``, and one with more than 1 try its
+        ``wait_between_tries`` (``Retries``); a batch transition its bounds (``batch``). A net whose definition declares it exposed carries ``exposed``, ``true``,
+        and any other net none. Every net carries its ``tie_break``, and its
+        ``selector``'s name when it has one."""
+        arcs: list[wire.Arc] = []
 
-        def edge_on(edge, direction: str, **rest) -> wire.Edge:
-            place, port = Places.split(edge.place_node_name)
-            reaches = list(getattr(edge, "reaches", ())) or None
-            return wire.Edge(
-                place=place, port=port, transition=edge.transition_node_name, direction=direction, **rest,
+        def arc_on(arc, transition: str, direction: str, **rest) -> wire.Arc:
+            place, port = Places.split(arc.place)
+            reaches = [
+                wire.ReachEntry(place=reach.place, **Topologies.numbers(reach)) for reach in getattr(arc, "reaches", ())
+            ] or None
+            return wire.Arc(
+                name=arc.name, place=place, port=port, transition=transition, direction=direction, **rest,
                 reaches=reaches,
             )
 
-        # A reader may rely on this order (PROTOCOL.md §5.1): the argument edges as
-        # declared, which is the order a firing names its tokens in.
-        for edge in graph.argument_edges:
-            if isinstance(edge, TakeWhereEdge):
-                edges.append(edge_on(edge, "in", kind="take_where", filter=Filters.to_wire(edge.where)))
-                continue
-            if isinstance(edge, DrainEdge):
-                edges.append(edge_on(edge, "in", kind="drain"))
-                continue
-            takes_all = Topologies.takes_all(
-                functions[edge.transition_node_name], edge.argument, places[edge.place_node_name]
-            )
-            edges.append(edge_on(edge, "in", kind="take_all" if takes_all else "take"))
-        for edge in graph.snapshot_edges:
-            edges.append(edge_on(edge, "in", kind="survey" if isinstance(edge, SurveyEdge) else "snapshot"))
-        for edge in graph.mutate_edges:
-            if isinstance(edge, MutateWhereEdge):
-                edges.append(edge_on(edge, "in", kind="mutate_where", filter=Filters.to_wire(edge.where)))
-                continue
-            edges.append(edge_on(edge, "in", kind="mutate"))
-        for edge in graph.read_edges:
-            if isinstance(edge, ReadWhereEdge):
-                edges.append(edge_on(edge, "in", kind="read_where", filter=Filters.to_wire(edge.where)))
-                continue
-            edges.append(edge_on(edge, "in", kind="read_all" if isinstance(edge, ReadAllEdge) else "read"))
-        outputs: dict[str, int] = {}
-        for edge in graph.return_edges:
-            outputs[edge.transition_node_name] = outputs.get(edge.transition_node_name, 0) + 1
-        for edge in graph.return_edges:
-            several = outputs[edge.transition_node_name] > 1
-            edges.append(edge_on(edge, "out", slot=edge.return_index if several else None))
+        # The order of PROTOCOL.md §5.1, transition by transition (``Arcs.in_order``).
+        for transition in net.transitions:
+            for arc in Arcs.in_order(transition):
+                if isinstance(arc, OutputArc):
+                    arcs.append(arc_on(arc, transition.name, "out", **Topologies.numbers(arc)))
+                    continue
+                arcs.append(arc_on(
+                    arc, transition.name, "in", does=arc.does, list_of=arc.list_of, count=arc.count,
+                    at_least=arc.at_least if arc.list_of == "all" else None,
+                    filter=WireFilters.to_wire(arc.filter) if arc.filter is not None else None,
+                    cancels_reserved=True if arc.cancels_reserved else None,
+                ))
         return wire.Topology(
             places=[
-                wire.SubnetPlace(
+                wire.TopologySubnetPlace(
                     name=place.name,
-                    type_name=place.graph.template or "",
+                    type_name=place.subnet.template or "",
+                    subnet=True,
                     ports=[Topologies.place(port) for port in place.ports],
                     stepping=place.stepping,
                     group=place.group,
                 )
-                if isinstance(place, SubnetPlaceNode)
+                if isinstance(place, SubnetPlace)
                 else Topologies.place(place, port=place.port, group=place.group)
-                for place in graph.places
+                for place in net.places
             ],
             transitions=[
-                wire.Transition(name=transition.name, detail=Details.of(transition.function), group=transition.group)
-                for transition in graph.transitions
+                wire.TopologyTransition(
+                    name=transition.name, detail=Details.of(transition.function), group=transition.group,
+                    guard=GuardJson.write(transition.guard) if transition.guard is not None else None,
+                    inline=transition.inline, waits_for_launch=transition.waits_for_launch,
+                    real_time_limit=RealTimeLimits.of(net, transition),
+                    auto_concurrency=transition.auto_concurrency, per_thread=transition.per_thread,
+                    priority=transition.priority.function if isinstance(transition.priority, Priority)
+                    else transition.priority,
+                    reads_external_state=Topologies.external(transition.reads_external_state),
+                    timing=Topologies.timing(transition.timing),
+                    net_time_deadline=Topologies.timing(transition.net_time_deadline),
+                    tries=Retries.tries_of(net, transition),
+                    switched_off_when_failed=Retries.switched_off_when_failed(net, transition),
+                    wait_between_tries=Topologies.timing(Retries.wait_of(net, transition))
+                    if Retries.tries_of(net, transition) > 1 else None,
+                    **Topologies.batch(transition),
+                )
+                for transition in net.transitions
             ],
-            edges=edges,
-            groups=list(graph.groups) or None,
-            open=True if graph.open else None,
+            arcs=arcs,
+            groups=list(net.groups) or None,
+            exposed=True if net.exposed else None,
+            tie_break=net.tie_break,
+            selector=net.transition_selector.function if net.transition_selector is not None else None,
         )
 

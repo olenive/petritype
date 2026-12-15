@@ -1,37 +1,41 @@
 """Levels: a world whose places hold nets of their own (subnet places).
 
-A small world with two levels built from one template. The world has a
-``Door``, where heroes wait, and ``Outside``, where they end up; between them
-stand two subnet places, ``Level 1`` and ``Level 2``, each holding a net built
-by the template ``Level``. A level has two port places, ``Lobby`` and ``Exit
-Hall``, through which the world reaches it, and a place of its own, ``Arena``,
-which the world cannot see. A hero enters a level through its lobby, fights in
-its arena and leaves through its exit hall:
+A small world with two levels built from one registered template, ``Level``. The
+world has a ``Door``, where Ada, Bram and Cato wait, and ``Outside``, where they
+end up; between them stand two subnet places, ``Level 1`` and ``Level 2``. A
+level has two port places, ``Lobby`` and ``Exit Hall``, through which the world
+reaches it, and a place of its own, ``Arena``, which the world cannot see:
 
-- the world's ``Enter`` takes a hero from ``Door`` into level 1's lobby;
-- inside a level, ``Fight`` takes a hero from the lobby into the arena and
-  gives them the level's ``reward`` in experience, and ``Win`` takes them on to
-  the exit hall;
-- the world's ``Climb`` takes a hero from level 1's exit hall into level 2's
-  lobby, and ``Leave`` from level 2's exit hall to ``Outside``.
+- the world's ``Enter`` takes a hero from ``Door`` into level 1's lobby, ``Climb``
+  from level 1's exit hall into level 2's lobby, not having fought there yet, and
+  ``Leave`` from level 2's exit hall to ``Outside``;
+- inside a level, ``Walk In`` takes a hero from the lobby into the arena;
+  ``Fight``, an arc from the arena back to it, takes a hero who has not fought,
+  adds the level's ``reward`` to their ``xp`` and marks them as having fought;
+  ``Win`` takes a hero who has fought on to the exit hall.
 
-The world never reaches into a level any other way: its edges name a port by
-the pair ``Port("Level 1", "Lobby")``, and the level's arena is out of its reach.
-A hero crosses a border only by a firing of the world, which takes it from one
-place and puts it into another, as every firing does. While a hero rests in a
-port both nets see the same token, with the same id, minted by the level.
+The reward is the level's net parameter, 1 at level 1 and 2 at level 2, fixed
+when the template builds the level; nothing over the wire sets it. ``Fight`` and
+``Climb`` change the hero, so each gives a new token; the other transitions pass
+the hero on.
 
-Both levels keep the default stepping rule, ``"inner_first"``: whenever the
-world fires, every level is at rest. So the first hero clears level 1 before the
-second enters it, and every hero has cleared level 1 before the first climbs,
-since the world's own transitions are tried in the order they are declared. Run
-it to watch the journey, with the world's log showing each level's firings under
+The world never reaches into a level any other way: its arcs name a port by the
+pair ``Port("Level 1", "Lobby")``. The world marks no port and is encapsulated,
+so it shields its levels: a token from outside reaches a level only through the
+world's own transitions. While a hero rests in a port both nets see the same
+token, with the same id, minted by the level.
+
+Both levels keep the default stepping rule, ``"inner_first"``: whenever the world
+fires, every level is at rest, and the world tries its own transitions in the
+order they are declared. So each hero clears level 1 before the next enters it,
+every hero has cleared level 1 before the first climbs, and the journey takes 27
+firings. Run it to watch, with the world's log showing each level's firings under
 the path of the level they happened in::
 
     uv run python examples/subnet_places/levels.py
 
-or serve the world as a net process, ``levels-world``, which a viewer can host
-and open each level of (PROTOCOL.md §12.7)::
+or serve the world as the net ``levels``, which a viewer can host and open each
+level of (PROTOCOL.md §11, §12.7)::
 
     python -m petritype.runner --module examples.subnet_places.levels
 """
@@ -43,110 +47,139 @@ from typing import Optional, Union
 
 from pydantic import BaseModel
 
-from petritype import petri_net
-from petritype.core.events import Fired, InnerFiring, Nested, PathStep
-from petritype.core.executable_graph_components import (
-    ArgumentEdgeToTransition,
-    ExecutableGraph,
-    ExecutableGraphOperations,
-    FunctionTransitionNode,
-    ListPlaceNode,
-    ReturnedEdgeFromTransition,
+from petritype import Filters, PassOn, petri_net
+from petritype.core.events import InnerFiring, Landed, Nested, PathStep
+from petritype.core.net_components import (
+    Arcs,
+    Net,
+    NetOperations,
+    Transition,
+    Place,
 )
-from petritype.core.nested import Port, SubnetPlaceNode
+from petritype.core.nested import Port, SubnetPlace
 from petritype.core.serialisation import Templates
 
 
 class Hero(BaseModel):
-    """A hero, and the experience they have gained so far."""
+    """A hero, the experience gained so far, and whether they have fought in the
+    level they are in."""
 
     name: str
-    xp: int = 0
+    xp: int
+    fought: bool
+
+
+def moves(hero: Hero) -> PassOn[Hero]:
+    """A hero moves on unchanged, passed on: ``Walk In``, ``Win``, ``Enter`` and
+    ``Leave``."""
+    return PassOn(hero)
 
 
 # --- the subnet: one template, two levels ---------------------------------------------------
 
 
 def fight(hero: Hero, reward: int) -> Hero:
-    """The hero fights in the arena and gains the level's reward. ``reward`` is the
-    level's net parameter of that name, handed to the body because it declares a
-    parameter so named and nothing else supplies it."""
-    return hero.model_copy(update={"xp": hero.xp + reward})
+    """The hero fights, gains the level's reward and has fought: a new hero.
+    ``reward`` is the level's net parameter of that name, handed to the body
+    because it declares a parameter so named and no arc supplies it."""
+    return hero.model_copy(update={"xp": hero.xp + reward, "fought": True})
 
 
-def win(hero: Hero) -> Hero:
-    """The hero leaves the arena for the exit hall."""
-    return hero
+def has_not_fought(hero: Hero) -> bool:
+    """``Fight``'s filter."""
+    return not hero.fought
+
+
+def has_fought(hero: Hero) -> bool:
+    """``Win``'s filter."""
+    return hero.fought
 
 
 @Templates.template("Level")
-def build_level(reward: int = 1) -> ExecutableGraph:
+def level(reward: int = 1) -> Net:
     """A level: ``Lobby`` and ``Exit Hall`` are its ports, ``Arena`` is its own.
-    ``reward`` is how much experience a fight here gives."""
-    return ExecutableGraphOperations.construct_graph([
-        ListPlaceNode("Lobby", Hero, port=True),
-        ListPlaceNode("Arena", Hero),
-        ListPlaceNode("Exit Hall", Hero, port=True),
-        FunctionTransitionNode("Fight", fight),
-        ArgumentEdgeToTransition("Lobby", "Fight", "hero"),
-        ReturnedEdgeFromTransition("Fight", "Arena"),
-        FunctionTransitionNode("Win", win),
-        ArgumentEdgeToTransition("Arena", "Win", "hero"),
-        ReturnedEdgeFromTransition("Win", "Exit Hall"),
+    ``reward`` is the experience a fight here gives; the default is what rebuilding
+    a saved level starts from, before its saved parameters are loaded."""
+    return NetOperations.build([
+        Place("Lobby", Hero, port=True),
+        Place("Arena", Hero),
+        Place("Exit Hall", Hero, port=True),
+        Transition(
+            "Walk In", moves, inputs=[Arcs.take("hero", "Lobby")],
+            outputs=[Arcs.output("hero", "Arena", passes_on="hero")],
+        ),
+        Transition(
+            "Fight", fight,
+            inputs=[Arcs.take("hero", "Arena", filter=Filters.function(has_not_fought))],
+            outputs=[Arcs.output("hero", "Arena")],
+        ),
+        Transition(
+            "Win", moves,
+            inputs=[Arcs.take("hero", "Arena", filter=Filters.function(has_fought))],
+            outputs=[Arcs.output("hero", "Exit Hall", passes_on="hero")],
+        ),
     ], params={"reward": reward}, template="Level")
 
 
 # --- the world --------------------------------------------------------------------------------
 
 
-def moves(hero: Hero) -> Hero:
-    """A hero moves from one place to another, unchanged."""
-    return hero
-
-
 # The seed's heroes, waiting at the door in the order they arrived.
 HEROES = ("Ada", "Bram", "Cato")
 
 
-def build_world(record_events: bool = True) -> ExecutableGraph:
-    """The world: three heroes at the door, two levels from one template, level 2
-    giving twice level 1's reward, and nobody outside yet."""
-    return ExecutableGraphOperations.construct_graph([
-        ListPlaceNode("Door", Hero, [Hero(name=name) for name in HEROES]),
-        SubnetPlaceNode("Level 1", build_level(reward=1)),
-        SubnetPlaceNode("Level 2", build_level(reward=2)),
-        ListPlaceNode("Outside", Hero),
-        FunctionTransitionNode("Enter", moves),
-        ArgumentEdgeToTransition("Door", "Enter", "hero"),
-        ReturnedEdgeFromTransition("Enter", Port("Level 1", "Lobby")),
-        FunctionTransitionNode("Climb", moves),
-        ArgumentEdgeToTransition(Port("Level 1", "Exit Hall"), "Climb", "hero"),
-        ReturnedEdgeFromTransition("Climb", Port("Level 2", "Lobby")),
-        FunctionTransitionNode("Leave", moves),
-        ArgumentEdgeToTransition(Port("Level 2", "Exit Hall"), "Leave", "hero"),
-        ReturnedEdgeFromTransition("Leave", "Outside"),
-    ], record_events=record_events)
+def climb(hero: Hero) -> Hero:
+    """Up to level 2, not having fought there yet: a new hero, the same with
+    ``fought`` false."""
+    return hero.model_copy(update={"fought": False})
 
 
 @petri_net(
-    name="levels-world",
+    name="levels",
     description="Heroes clear two levels built from one template, entering by the lobby and leaving by the exit hall",
 )
-def world() -> ExecutableGraph:
-    """The world as the protocol runner serves it, built afresh at each load and reset."""
-    return build_world()
+def levels() -> Net:
+    """The world: three heroes at the door, two levels from one template, level 2
+    giving twice level 1's reward, and nobody outside yet. Built afresh at each load
+    and reset; it records its events, so ``journey`` can drain them."""
+    return NetOperations.build([
+        Place("Door", Hero, [Hero(name=name, xp=0, fought=False) for name in HEROES]),
+        SubnetPlace("Level 1", level(reward=1)),
+        SubnetPlace("Level 2", level(reward=2)),
+        Place("Outside", Hero),
+        Transition(
+            "Enter", moves,
+            inputs=[Arcs.take("hero", "Door")],
+            outputs=[Arcs.output("hero", Port("Level 1", "Lobby"), passes_on="hero")],
+        ),
+        Transition(
+            "Climb", climb,
+            inputs=[Arcs.take("hero", Port("Level 1", "Exit Hall"))],
+            outputs=[Arcs.output("hero", Port("Level 2", "Lobby"))],
+        ),
+        Transition(
+            "Leave", moves,
+            inputs=[Arcs.take("hero", Port("Level 2", "Exit Hall"))],
+            outputs=[Arcs.output("hero", "Outside", passes_on="hero")],
+        ),
+    ], record_events=True)
 
 
 # --- stepping ---------------------------------------------------------------------------------
 
 
-async def step(world: ExecutableGraph) -> Optional[Union[str, InnerFiring]]:
+async def step(world: Net) -> Optional[Union[str, InnerFiring]]:
     """One firing, the engine's own choice: a level's, while one has anything to
-    fire (both are inner first), else the world's first fireable transition in
+    fire (both are inner first), else the world's first enabled transition in
     declared order. Returns what fired: the world's transition by name, a level's
     as an ``InnerFiring`` (``InnerFiring((PathStep("Level 1"),), "Fight")``), or
     ``None`` once nothing can fire."""
-    return await ExecutableGraphOperations.fire_one_transition(world, *ExecutableGraphOperations.maps(world))
+    firing = await NetOperations.fire(world, wait=True)
+    if firing is None:
+        return None
+    if firing.outcome is not None and firing.outcome.error is not None:
+        raise firing.outcome.error
+    return InnerFiring(firing.path, firing.transition) if firing.path else firing.transition
 
 
 def where(path: tuple[PathStep, ...]) -> str:
@@ -166,7 +199,7 @@ def label(fired: Union[str, InnerFiring]) -> str:
     return fired
 
 
-async def journey(world: ExecutableGraph, budget: int = 100) -> list:
+async def journey(world: Net, budget: int = 100) -> list:
     """Step until nothing can fire or ``budget`` firings have been made; returns
     the world's event log. The world comes to rest by itself, every hero outside."""
     for _ in range(budget):
@@ -178,15 +211,15 @@ async def journey(world: ExecutableGraph, budget: int = 100) -> list:
 def describe_log(events: list) -> list[str]:
     lines = []
     for event in events:
-        if isinstance(event, Nested) and isinstance(event.event, Fired):
+        if isinstance(event, Nested) and isinstance(event.event, Landed):
             lines.append(f"{event.event.transition}, in {where(event.path)}")
-        elif isinstance(event, Fired):
+        elif isinstance(event, Landed):
             lines.append(event.transition)
     return lines
 
 
 def main() -> None:
-    world = build_world()
+    world = levels()
     events = asyncio.run(journey(world))
     for number, line in enumerate(describe_log(events), 1):
         print(f"{number:3}. {line}")

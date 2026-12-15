@@ -33,17 +33,18 @@ def _(mo):
 
 @app.cell
 def _():
-    import asyncio
     import io
+    import time
 
     from rustworkx.visualization import graphviz_draw
 
+    from petritype import NetOperations
     from petritype.plotting.rustworkx_to_graphviz import RustworkxToGraphviz
     from petritype.runtime import ExecutionMode, RunContext, Runner
 
-    import net
+    import shared_net
 
-    return ExecutionMode, RunContext, Runner, RustworkxToGraphviz, asyncio, graphviz_draw, io, net
+    return ExecutionMode, NetOperations, RunContext, Runner, RustworkxToGraphviz, graphviz_draw, io, shared_net, time
 
 
 @app.cell
@@ -59,30 +60,34 @@ def _(io, mo):
 
 @app.cell
 async def _(
-    ExecutionMode, RunContext, Runner, RustworkxToGraphviz, asyncio, graphviz_draw, half_image, io, mo, net
+    ExecutionMode, NetOperations, RunContext, Runner, RustworkxToGraphviz, graphviz_draw, half_image, mo, shared_net,
+    time,
 ):
-    net.reset_timeline()
-    _graph, _pydigraph = net.build_graph()
+    shared_net.reset_timeline()
+    _net, _pydigraph = shared_net.build_net()
 
-    def _draw(graph):
+    def _draw(net):
         # Colour by current activation; the attr functions read the live marking, so the
         # same pydigraph re-renders the up-to-date state each step.
-        _na, _ea = RustworkxToGraphviz.activation_coloured_attr_functions(graph)
+        _na, _ea = RustworkxToGraphviz.activation_coloured_attr_functions(net)
         return half_image(graphviz_draw(_pydigraph, node_attr_fn=_na, edge_attr_fn=_ea, method="dot"))
 
-    async def _observe(graph):
-        mo.output.replace(mo.vstack([mo.md("### Sequential — running…"), _draw(graph)]))
-        await asyncio.sleep(0.5)  # slow the animation for watchability (not the firing)
+    def _observe(event, _path, net):
+        # Called at every change, each launch and each landing, on the run's own thread.
+        _said = f"{type(event).__name__.lower()} {getattr(event, 'transition', '')}"
+        mo.output.replace(mo.vstack([mo.md(f"### Sequential — {_said}"), _draw(net)]))
+        time.sleep(0.25)  # slow the animation for watchability; the bodies run on threads of their own
 
-    _ctx = RunContext(graph=_graph, mode=ExecutionMode.SEQUENTIAL, observers=(_observe,))
+    NetOperations.observe(_net, _observe)
+    _ctx = RunContext(net=_net, mode=ExecutionMode.SEQUENTIAL)
     await Runner.run_to_completion(_ctx)
 
     # Resting view: final marking + the real timeline (animation pauses excluded).
     mo.vstack(
         [
-            _draw(_graph),
+            _draw(_net),
             mo.md("### Sequential timeline"),
-            mo.md(net.render_timeline(net.TIMELINE)),
+            mo.md(shared_net.render_timeline(shared_net.TIMELINE)),
         ]
     )
     return

@@ -1,7 +1,7 @@
 """A function in a class body that takes no ``self`` or ``cls`` is a ``@staticmethod``.
 
 The library groups stateless functions in namespace classes
-(``ExecutableGraphOperations.construct_graph(...)``, ``Runner.run(ctx)``). Python
+(``NetOperations.build(...)``, ``Runner.run(ctx)``). Python
 calls such a function through its class without the decorator, but type checkers
 do not: pyright reads an undecorated function in a class body as a method and
 binds the class to its first parameter, so every call a user makes through the

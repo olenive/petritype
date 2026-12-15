@@ -2,7 +2,7 @@ import ast
 from pydantic import BaseModel
 from pydantic.functional_validators import AfterValidator
 
-from typing import Annotated, Any, Optional, Sequence
+from typing import Annotated, Optional, Sequence
 from enum import Enum
 
 
@@ -31,7 +31,6 @@ type FunctionName = str  # or method
 type FunctionFullName = str
 type TypeName = str
 type ArgumentName = str
-type ReturnIndex = int
 type TypeAnnotation = str
 type ASTNodeForType = ast.ClassDef | ast.AnnAssign | ast.TypeAlias
 type TypeNameToASTNode = dict[TypeName, ASTNodeForType]
@@ -40,7 +39,6 @@ type ReturnType = Optional[TypeAnnotation]
 
 type PlaceNodeName = str
 type TransitionNodeName = str
-type KwArgs = dict[str, Any]
 
 
 class ImportPath(BaseModel):

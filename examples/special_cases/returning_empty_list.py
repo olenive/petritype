@@ -17,16 +17,23 @@ def _(mo):
         r"""
         # Special case — returning an empty list
 
-        Illustrates the case of sending an empty list to a `ListPlaceNode` destination.
-        The input `0` produces an empty list, which is routed to the output place without
-        creating any tokens there.
+        Illustrates the case of sending an empty list to a `Place` destination. What a list
+        becomes depends on the type of the place it goes to:
+
+        - `Integer Lists` holds `list[int]`, so a list is one token there. The input `0`
+          makes `Generate List of Integers` return `[]`, which lands in `Integer Lists` as a
+          token like any other list.
+        - `Final Output` holds `int`, so a list going there is a batch, one token per element.
+          When `Pass Through List` takes that `[]` and returns it, no token is added to
+          `Final Output`. Its arc says so: `at_least=0, at_most="any"`, drawn `0..any`,
+          where an arc that declares nothing carries exactly one token.
 
         The net is fired **live**, one transition at a time:
 
-        - **Step** — fire the next fireable transition and redraw the real (mutated) net.
+        - **Step** — fire the next enabled transition and redraw the real (mutated) net.
         - **Repeat Step** — keep firing until no transition can be fired successfully.
         - **◀ Back / Forward ▶** — move through the states you have already visited.
-        - **↺ Reset** — rebuild a fresh graph.
+        - **↺ Reset** — rebuild a fresh net.
         """
     )
     return
@@ -39,23 +46,21 @@ def _():
 
     from rustworkx.visualization import graphviz_draw
 
-    from petritype.core.executable_graph_components import (
-        ArgumentEdgeToTransition,
-        ExecutableGraphOperations,
-        FunctionTransitionNode,
-        ListPlaceNode,
-        ReturnedEdgeFromTransition,
+    from petritype.core.net_components import (
+        Arcs,
+        NetOperations,
+        Transition,
+        Place,
     )
     from petritype.plotting.rustworkx_graph import RustworkxGraph
     from petritype.plotting.rustworkx_to_graphviz import RustworkxToGraphviz
     from petritype.plotting.simple_graphviz import SimpleGraphvizVisualization
 
     return (
-        ArgumentEdgeToTransition,
-        ExecutableGraphOperations,
-        FunctionTransitionNode,
-        ListPlaceNode,
-        ReturnedEdgeFromTransition,
+        Arcs,
+        NetOperations,
+        Transition,
+        Place,
         RustworkxGraph,
         RustworkxToGraphviz,
         SimpleGraphvizVisualization,
@@ -93,8 +98,7 @@ def _():
         return [100 + x for x in range(n)]
 
     # A named (rather than lambda) transition function so it shows a clean name in the
-    # rendered graph instead of `build_graph.<locals>.<lambda>`. Left un-annotated to keep
-    # the same construct-time type-checking behaviour as the original lambda.
+    # rendered net instead of `build_net.<locals>.<lambda>`.
     def pass_through_list(lst):
         return lst
 
@@ -103,63 +107,60 @@ def _():
 
 @app.cell
 def _(
-    ArgumentEdgeToTransition,
-    ExecutableGraphOperations,
-    FunctionTransitionNode,
-    ListPlaceNode,
-    ReturnedEdgeFromTransition,
+    Arcs,
+    NetOperations,
+    Transition,
+    Place,
     RustworkxGraph,
     generate_list_of_integers,
     pass_through_list,
 ):
-    def build_graph():
-        """Construct a fresh graph and its rustworkx view."""
-        nodes_and_edges = [
-            ListPlaceNode(name="Input Number", type=int, tokens=[1, 2, 0, 3]),
-            ArgumentEdgeToTransition("Input Number", "Generate List of Integers", "n"),
-            FunctionTransitionNode(
+    def build_net():
+        """Construct a fresh net and its rustworkx view."""
+        nodes_and_arcs = [
+            Place(name="Input Number", type=int, tokens=[1, 2, 0, 3]),
+            Transition(
                 name="Generate List of Integers",
                 function=generate_list_of_integers,
+                inputs=[Arcs.take("n", "Input Number")],
+                outputs=[Arcs.output("integer_lists", "Integer Lists")],
             ),
-            ReturnedEdgeFromTransition("Generate List of Integers", "Integer Lists"),
-            ListPlaceNode(name="Integer Lists", type=list[int]),
-            ArgumentEdgeToTransition("Integer Lists", "Pass Through List", argument="lst"),
-            FunctionTransitionNode(name="Pass Through List", function=pass_through_list),
-            ReturnedEdgeFromTransition("Pass Through List", "Final Output"),
-            ListPlaceNode(name="Final Output", type=int),
+            Place(name="Integer Lists", type=list[int]),
+            Transition(
+                name="Pass Through List", function=pass_through_list,
+                inputs=[Arcs.take("lst", "Integer Lists")],
+                outputs=[Arcs.output("final_output", "Final Output", at_least=0, at_most="any")],
+            ),
+            Place(name="Final Output", type=int),
         ]
-        graph = ExecutableGraphOperations.construct_graph(nodes_and_edges)
-        pydigraph = RustworkxGraph.from_executable_graph(graph)
-        return graph, pydigraph
+        net = NetOperations.build(nodes_and_arcs)
+        pydigraph = RustworkxGraph.from_net(net)
+        return net, pydigraph
 
-    return (build_graph,)
+    return (build_net,)
 
 
 @app.cell
-def _(ExecutableGraphOperations, RustworkxToGraphviz, graphviz_draw, to_frame):
+def _(NetOperations, RustworkxToGraphviz, graphviz_draw, to_frame):
     async def fire_one(session):
-        """Fire one transition on the live graph.
+        """Fire one transition on the live net.
 
         Records a snapshot only if a transition actually fired. Returns the number of
-        transitions fired — 0 means nothing was fireable, which is the signal to stop
+        transitions fired — 0 means nothing was enabled, which is the signal to stop
         auto-stepping.
         """
-        graph = session["graph"]
+        net = session["net"]
         pydigraph = session["pydigraph"]
-        _, fired = await ExecutableGraphOperations.execute_graph(
-            executable_graph=graph,
-            stop_after_n_firings=1,
-            verbose=False,
-        )
-        if not fired:
+        firing = await NetOperations.fire(net, wait=True)
+        if firing is None:
             return 0
         index = len(session["history"])
-        node_attr_fn, edge_attr_fn = RustworkxToGraphviz.activation_coloured_attr_functions(graph)
+        node_attr_fn, edge_attr_fn = RustworkxToGraphviz.activation_coloured_attr_functions(net)
         image = graphviz_draw(
             pydigraph, node_attr_fn=node_attr_fn, edge_attr_fn=edge_attr_fn, method="dot"
         )
-        session["history"].append(to_frame(f"Transition {index} — fired {fired}", image))
-        return fired
+        session["history"].append(to_frame(f"Transition {index} — fired 1", image))
+        return 1
 
     return (fire_one,)
 
@@ -175,11 +176,11 @@ def _(mo):
 
 
 @app.cell
-def _(SimpleGraphvizVisualization, build_graph, reset_button, to_frame):
-    _ = reset_button  # rebuild a fresh graph whenever Reset is clicked
-    _graph, _pydigraph = build_graph()
+def _(SimpleGraphvizVisualization, build_net, reset_button, to_frame):
+    _ = reset_button  # rebuild a fresh net whenever Reset is clicked
+    _net, _pydigraph = build_net()
     session = {
-        "graph": _graph,
+        "net": _net,
         "pydigraph": _pydigraph,
         "history": [
             to_frame("Initial state — nothing fired yet", SimpleGraphvizVisualization.graph(_pydigraph))

@@ -1,36 +1,33 @@
 """The shared conformance net ``ballroom`` (PROTOCOL.md §11, §5.1, §13.5): two
-consuming edges of one transition on one place, in two forms, so that a
-transcript shows the order of a topology's edges that readers may rely on.
+consuming arcs of one transition on one place, in two forms, so that a
+transcript shows the order of a topology's arcs that readers may rely on.
 
 ``Dance`` takes a lady and a gentleman from one ``Floor`` through two keyed
-edges that differ only in their filter, the lady's declared first, so that its
+arcs that differ only in their filter, the lady's declared first, so that its
 ``consumed`` names the lady first although a gentleman stood before her.
-``Form a Set`` takes two couples from ``Couples`` through two plain take edges,
+``Form a Set`` takes two couples from ``Couples`` through two plain take arcs,
 two entries of the topology equal in every field. ``Form a Set`` is declared
 first, so that a set forms as soon as two couples stand. ``Dance`` fails for a
-gentleman named Fred, and the net restores what a failed firing took: this
-library sets that for the whole net (``restore_tokens_on_failure``), the Rust
-core for each transition, so the Rust twin sets it on both.
+gentleman named Fred, and the failed firing puts back what it took, as every
+failed firing does.
 
-Its names, places, transitions, keys and seed are fixed in PROTOCOL.md §11, so
-that the Rust runner can build the same net from the text alone and replay
-``tests/protocol/20_edge_order.json``, which steps it, and
-``21_edge_order_running.json``, which runs it. Nothing is written from outside,
+Its names, places, transitions, keys and seed match its Rust twin's (PROTOCOL.md §11), so that both
+runners replay ``tests/protocol/20_arc_order.json``, which steps it, and
+``21_arc_order_running.json``, which runs it. Nothing is written from outside,
 so the net has no port.
 """
 
 from pydantic import BaseModel
 
 from petritype import petri_net
-from petritype.core.executable_graph_components import (
-    ArgumentEdgeToTransition,
-    ExecutableGraph,
-    ExecutableGraphOperations,
-    FunctionTransitionNode,
-    ListPlaceNode,
-    ReturnedEdgeFromTransition,
+from petritype.core.net_components import (
+    Arcs,
+    Net,
+    NetOperations,
+    Transition,
+    Place,
 )
-from petritype.core.keys import Clause, Filter, TakeWhereEdge
+from petritype.core.filters import Filter, Filters
 
 
 class Dancer(BaseModel):
@@ -57,7 +54,7 @@ def dance(lady: Dancer, gentleman: Dancer) -> str:
 
 
 def role(name: str) -> Filter:
-    return Filter((Clause("role", values=(name,)),))
+    return Filters.equal("role", name)
 
 
 SEED = (("Ben", "gentleman"), ("Ada", "lady"), ("Dan", "gentleman"), ("Cleo", "lady"), ("Eve", "lady"),
@@ -65,17 +62,22 @@ SEED = (("Ben", "gentleman"), ("Ada", "lady"), ("Dan", "gentleman"), ("Cleo", "l
 
 
 @petri_net(name="ballroom", description="A dance takes a lady and a gentleman from the floor, and two couples form a set")
-def ballroom() -> ExecutableGraph:
-    return ExecutableGraphOperations.construct_graph([
-        ListPlaceNode("Floor", Dancer, [Dancer(name=name, role=kind) for name, kind in SEED], keys=("role",)),
-        ListPlaceNode("Couples", str),
-        ListPlaceNode("Sets", str),
-        FunctionTransitionNode("Form a Set", form_a_set),
-        ArgumentEdgeToTransition("Couples", "Form a Set", "first"),
-        ArgumentEdgeToTransition("Couples", "Form a Set", "second"),
-        ReturnedEdgeFromTransition("Form a Set", "Sets"),
-        FunctionTransitionNode("Dance", dance),
-        TakeWhereEdge("Floor", "Dance", "lady", where=role("lady")),
-        TakeWhereEdge("Floor", "Dance", "gentleman", where=role("gentleman")),
-        ReturnedEdgeFromTransition("Dance", "Couples"),
-    ], restore_tokens_on_failure=True)
+def ballroom() -> Net:
+    return NetOperations.build([
+        Place("Floor", Dancer, [Dancer(name=name, role=kind) for name, kind in SEED], keys=("role",)),
+        Place("Couples", str),
+        Place("Sets", str),
+        Transition(
+            "Form a Set", form_a_set,
+            inputs=[Arcs.take("first", "Couples"), Arcs.take("second", "Couples")],
+            outputs=[Arcs.output("set", "Sets")],
+        ),
+        Transition(
+            "Dance", dance,
+            inputs=[
+                Arcs.take("lady", "Floor", filter=role("lady")),
+                Arcs.take("gentleman", "Floor", filter=role("gentleman")),
+            ],
+            outputs=[Arcs.output("couple", "Couples")],
+        ),
+    ])

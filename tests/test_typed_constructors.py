@@ -1,4 +1,4 @@
-"""Each node and edge class tells a type checker the constructor it has at runtime.
+"""Each node class tells a type checker the constructor it has at runtime.
 
 ``PositionalArgsBaseModel.__init__`` takes a class's fields by position, in order,
 those in ``_keyword_only`` by keyword alone; pydantic tells a type checker that a
@@ -11,36 +11,39 @@ checks the declaration against the runtime: the class refuses one positional
 argument more than the declaration takes by position.
 
 ``tests/typecheck/user_code.py``, checked by pyright (``just typecheck``), is
-what shows that a checker reads these declarations.
+what shows that a checker reads these declarations. It is also a program, run here,
+so that what the checker passes stays code that runs under today's rules.
 """
 
 import ast
 import inspect
+import runpy
 import sys
 from dataclasses import dataclass
+from pathlib import Path
 
 import pytest
 from pydantic.fields import FieldInfo
 
 import petritype
-from petritype.core.executable_graph_components import PositionalArgsBaseModel
+from petritype.core.net_components import PositionalArgsBaseModel
 
 # Where a declaration deliberately takes more than its field's annotation says,
 # because a validator turns the argument into the field's type: (class, parameter)
 # to the annotation the declaration gives.
 WIDER_THAN_THE_FIELD = {
-    # ``_keys_as_extractors`` turns a sequence of attribute names into the dict.
-    ("ListPlaceNode", "keys"):
-        "Optional[Union[dict[str, Callable[[Any], Any]], list[str], tuple[str, ...]]]",
-    # pydantic turns a list of port names into the tuple, and refuses a bare string,
-    # which a ``Sequence[str]`` would let a type checker pass.
-    **{
-        (edge, "reaches"): "Union[tuple[str, ...], list[str]]"
-        for edge in (
-            "ArgumentEdgeToTransition", "DrainEdge", "MutateEdge", "MutateWhereEdge", "ReadAllEdge", "ReadEdge",
-            "ReadWhereEdge", "SnapshotEdge", "SurveyEdge", "TakeWhereEdge",
-        )
-    },
+    # ``_keys_with_kinds`` turns a sequence of field names, and a function given
+    # alone, into the dict of ``Key``.
+    ("Place", "keys"):
+        "Optional[Union[dict[str, Union[Key, Callable[[Any], Any]]], list[str], tuple[str, ...]]]",
+    # ``ReadOnlyTokens`` keeps a copy of the tokens given, as a list or any sequence.
+    ("Place", "tokens"): "Iterable[Any]",
+    # pydantic turns a list of arcs into the tuple.
+    ("Transition", "inputs"): "Sequence[InputArc]",
+    ("Transition", "outputs"): "Sequence[OutputArc]",
+    # ``_constants`` keeps a mapping of constants, a dict or another transition's,
+    # read-only.
+    ("Transition", "kwargs"): "Optional[Mapping[str, Any]]",
 }
 
 
@@ -131,14 +134,15 @@ def _default_problem(field: FieldInfo, default: ast.expr | None) -> str | None:
 
 
 def test_the_classes_are_found():
-    """The search finds the public node and edge classes, so a test below that
-    passes is not passing on nothing."""
+    """The search finds the public node classes, so a test below that passes is
+    not passing on nothing. The arcs are made by ``Arcs``, whose functions a type
+    checker reads as they are written, and take no positional fields."""
     names = {cls.__name__ for cls in CLASSES}
     public = {
         name for name in petritype.__all__
         if isinstance(getattr(petritype, name), type) and issubclass(getattr(petritype, name), PositionalArgsBaseModel)
     }
-    assert len(public) == 14
+    assert public == {"Key", "Place", "SubnetPlace", "Transition"}
     assert public <= names
 
 
@@ -173,3 +177,8 @@ def test_the_runtime_takes_as_many_by_position_as_declared(cls):
     by_position = sum(not parameter.keyword_only for parameter in _parameters(init))
     with pytest.raises(TypeError, match=rf"takes at most {by_position} positional arguments \({by_position + 1} given\)"):
         cls(*range(by_position + 1))
+
+
+def test_the_user_style_code_runs_without_raising():
+    """Run as a script, ``user_code.py`` checks what it asserts and raises nothing."""
+    runpy.run_path(str(Path(__file__).parent / "typecheck" / "user_code.py"), run_name="__main__")

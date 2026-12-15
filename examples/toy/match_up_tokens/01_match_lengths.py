@@ -18,9 +18,9 @@ def _(mo):
         # Match up tokens — match lengths
 
         ### Motivations
-        Sometimes we may want to operate on all the tokens in a given place node or nodes.
+        Sometimes we may want to operate on all the tokens in a given place or places.
         Here we have a simple example of using a transition function to pair up tokens from
-        two different place nodes.
+        two different places.
 
         ### This example
         String tokens are matched against integers corresponding to the number of characters
@@ -28,23 +28,26 @@ def _(mo):
         match up.
 
         ### Petri net mechanics
-        We use `list[...]` type annotations to indicate that, rather than being passed a
-        single token from a place node, *all* the tokens should be passed in. The
-        `output_distribution_function` specifies how to handle the returned tokens — here
-        unmatched tokens are returned to their original places.
+        Each input arc is declared with `list_of="all"` and `at_least=1`, so rather than a
+        single token from its place the body is handed *all* of them, as a list, once there
+        is at least one; the body's `list[...]` annotations agree with it. The
+        `output_distribution_function` says where the returned tokens go, by output arc name
+        (`Results`) — here unmatched tokens are passed on (`PassOn`) back to their places,
+        keeping their ids, along arcs that declare it: `passes_on="strings"` with
+        `at_least=0`, since anything from none to all the arc took may go back.
 
         To avoid a futile cycle (endlessly extracting and re-depositing the same tokens
         once no match remains), the transition carries a `guard` — a firing condition
         the engine checks alongside token availability: when no string/length match is
-        possible the transition is no longer fireable, so the run ends gracefully with
+        possible the transition is no longer enabled, so the run ends gracefully with
         the unmatched tokens still visible in their places.
 
         The net is fired **live**, one transition at a time:
 
-        - **Step** — fire the next fireable transition and redraw the real (mutated) net.
+        - **Step** — fire the next enabled transition and redraw the real (mutated) net.
         - **Repeat Step** — keep firing until no transition can be fired successfully.
         - **◀ Back / Forward ▶** — move through the states you have already visited.
-        - **↺ Reset** — rebuild a fresh graph.
+        - **↺ Reset** — rebuild a fresh net.
         """
     )
     return
@@ -54,32 +57,33 @@ def _(mo):
 def _():
     import io
     import time
-    from typing import Optional, Union
+    from typing import Optional
 
     from rustworkx.visualization import graphviz_draw
 
-    from petritype.core.executable_graph_components import (
-        ArgumentEdgeToTransition,
-        ExecutableGraphOperations,
-        FunctionTransitionNode,
-        ListPlaceNode,
-        ReturnedEdgeFromTransition,
+    from petritype import Guards, PassOn, Results
+    from petritype.core.net_components import (
+        Arcs,
+        NetOperations,
+        Transition,
+        Place,
     )
     from petritype.plotting.rustworkx_graph import RustworkxGraph
     from petritype.plotting.rustworkx_to_graphviz import RustworkxToGraphviz
     from petritype.plotting.simple_graphviz import SimpleGraphvizVisualization
 
     return (
-        ArgumentEdgeToTransition,
-        ExecutableGraphOperations,
-        FunctionTransitionNode,
-        ListPlaceNode,
+        Arcs,
+        Guards,
+        NetOperations,
+        PassOn,
+        Transition,
+        Place,
         Optional,
-        ReturnedEdgeFromTransition,
+        Results,
         RustworkxGraph,
         RustworkxToGraphviz,
         SimpleGraphvizVisualization,
-        Union,
         graphviz_draw,
         io,
         time,
@@ -109,105 +113,106 @@ def _(io, mo):
 
 
 @app.cell
-def _(Optional, Union):
+def _(Optional, PassOn, Results):
     def match_one_string_to_one_length(
         strings: list[str], lengths: list[int]
     ) -> tuple[list[str], list[int], Optional[tuple[str, int]]]:
-        """An impure function that pulls matching pairs out of the input lists."""
+        """An impure function that pulls a matching pair out of the input lists; the guard
+        has made sure there is one."""
         for s in strings:
             for length in lengths:
                 if len(s) == length:
                     strings.remove(s)
                     lengths.remove(length)
                     return strings, lengths, (s, length)
-        raise RuntimeError("No more matches found.")
 
-    def a_match_is_possible(graph):
-        """Guard for Match Lengths: True while some string/length pair can still match."""
-        strings = graph.place("Some Strings").tokens
-        lengths = graph.place("Some Lengths").tokens
+    def a_match_is_possible(strings: list[str], lengths: list[int]) -> bool:
+        """Guard for Match Lengths, handed every string and every length its arcs would take:
+        True while some string/length pair can still match."""
         return any(len(s) == length for s in strings for length in lengths)
 
     def distribute_result_tokens(
         result: tuple[list[str], list[int], Optional[tuple[str, int]]],
-    ) -> dict[str, Union[list[str], list[int], tuple[str, int]]]:
+    ) -> Results:
+        """The unmatched strings and lengths passed on back to their places, and the pair,
+        each along its output arc."""
         strings, lengths, matched_pair = result
         print("Distributing result tokens:")
         print(f"  Some Strings: {strings}")
         print(f"  Some Lengths: {lengths}")
         print(f"  Matched Pair: {matched_pair}")
-        return {
-            "Some Strings": strings,
-            "Some Lengths": lengths,
-            "Matched Pair": matched_pair,
-        }
+        return Results(
+            some_strings=[PassOn(string) for string in strings],
+            some_lengths=[PassOn(length) for length in lengths],
+            matched_pair=matched_pair,
+        )
 
     return a_match_is_possible, distribute_result_tokens, match_one_string_to_one_length
 
 
 @app.cell
 def _(
-    ArgumentEdgeToTransition,
-    ExecutableGraphOperations,
-    FunctionTransitionNode,
-    ListPlaceNode,
+    Arcs,
+    Guards,
+    NetOperations,
+    Transition,
+    Place,
     Optional,
-    ReturnedEdgeFromTransition,
     RustworkxGraph,
     a_match_is_possible,
     distribute_result_tokens,
     match_one_string_to_one_length,
 ):
-    def build_graph():
-        """Construct a fresh graph and its rustworkx view."""
-        nodes_and_edges = [
-            ListPlaceNode("Some Strings", str, ["a", "ab", "abc", "abcd"]),
-            ListPlaceNode("Some Lengths", int, [2, 3, 4, 5, 99]),
-            ArgumentEdgeToTransition("Some Strings", "Match Lengths", "strings"),
-            ArgumentEdgeToTransition("Some Lengths", "Match Lengths", "lengths"),
-            FunctionTransitionNode(
+    def build_net():
+        """Construct a fresh net and its rustworkx view."""
+        nodes_and_arcs = [
+            Place("Some Strings", str, ["a", "ab", "abc", "abcd"]),
+            Place("Some Lengths", int, [2, 3, 4, 5, 99]),
+            Transition(
                 "Match Lengths",
                 match_one_string_to_one_length,
                 output_distribution_function=distribute_result_tokens,
-                guard=a_match_is_possible,
+                guard=Guards.function(a_match_is_possible),
+                inputs=[
+                    Arcs.take("strings", "Some Strings", list_of="all", at_least=1),
+                    Arcs.take("lengths", "Some Lengths", list_of="all", at_least=1),
+                ],
+                outputs=[
+                    Arcs.output("some_strings", "Some Strings", passes_on="strings", at_least=0),
+                    Arcs.output("some_lengths", "Some Lengths", passes_on="lengths", at_least=0),
+                    Arcs.output("matched_pair", "Matched Pair"),
+                ],
             ),
-            ReturnedEdgeFromTransition("Match Lengths", "Some Strings"),
-            ReturnedEdgeFromTransition("Match Lengths", "Some Lengths"),
-            ReturnedEdgeFromTransition("Match Lengths", "Matched Pair"),
-            ListPlaceNode("Matched Pair", Optional[tuple[str, int]], []),
+            Place("Matched Pair", Optional[tuple[str, int]], []),
         ]
-        graph = ExecutableGraphOperations.construct_graph(nodes_and_edges)
-        pydigraph = RustworkxGraph.from_executable_graph(graph)
-        return graph, pydigraph
+        net = NetOperations.build(nodes_and_arcs)
+        pydigraph = RustworkxGraph.from_net(net)
+        return net, pydigraph
 
-    return (build_graph,)
+    return (build_net,)
 
 
 @app.cell
-def _(ExecutableGraphOperations, RustworkxToGraphviz, graphviz_draw, to_frame):
+def _(NetOperations, RustworkxToGraphviz, graphviz_draw, to_frame):
     async def fire_one(session):
-        """Fire one transition on the live graph.
+        """Fire one transition on the live net.
 
         Records a snapshot only if a transition actually fired. Returns the number of
-        transitions fired — 0 means nothing was fireable, which is the signal to stop
+        transitions fired — 0 means nothing was enabled, which is the signal to stop
         auto-stepping.
         """
-        graph = session["graph"]
+        net = session["net"]
         pydigraph = session["pydigraph"]
-        _, fired = await ExecutableGraphOperations.execute_graph(
-            executable_graph=graph,
-            stop_after_n_firings=1,
-            verbose=False,
-        )
-        if not fired:
+        firing = await NetOperations.fire(net, wait=True)
+        if firing is None:
             return 0
         index = len(session["history"])
-        node_attr_fn, edge_attr_fn = RustworkxToGraphviz.activation_coloured_attr_functions(graph)
+        node_attr_fn, edge_attr_fn = RustworkxToGraphviz.activation_coloured_attr_functions(net)
         image = graphviz_draw(
             pydigraph, node_attr_fn=node_attr_fn, edge_attr_fn=edge_attr_fn, method="dot"
         )
-        session["history"].append(to_frame(f"Transition {index} — fired {fired}", image))
-        return fired
+        session["history"].append(to_frame(f"Transition {index} — fired 1", image))
+        return 1
 
     return (fire_one,)
 
@@ -223,11 +228,11 @@ def _(mo):
 
 
 @app.cell
-def _(SimpleGraphvizVisualization, build_graph, reset_button, to_frame):
-    _ = reset_button  # rebuild a fresh graph whenever Reset is clicked
-    _graph, _pydigraph = build_graph()
+def _(SimpleGraphvizVisualization, build_net, reset_button, to_frame):
+    _ = reset_button  # rebuild a fresh net whenever Reset is clicked
+    _net, _pydigraph = build_net()
     session = {
-        "graph": _graph,
+        "net": _net,
         "pydigraph": _pydigraph,
         "history": [
             to_frame("Initial state — nothing fired yet", SimpleGraphvizVisualization.graph(_pydigraph))

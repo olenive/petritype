@@ -1,5 +1,5 @@
 import logging
-from typing import Any, Optional, Union, Sequence, Iterable
+from typing import Iterable, Optional, Sequence, Union
 
 from pydantic import BaseModel
 from petritype._optional import require
@@ -9,99 +9,69 @@ require("rustworkx", "viz")
 from rustworkx import PyDiGraph
 
 from petritype.core.data_structures import (
-    ArgumentName, FunctionFullName, NodeIndex, ReturnIndex, TransitionNodeName, TypeName,
-    TypeRelationship
+    FunctionFullName, NodeIndex, TransitionNodeName, TypeName, TypeRelationship
 )
 from petritype.core.events import PlaceKey, Port
-from petritype.core.executable_graph_components import (
-    ArgumentEdgeToTransition, DrainEdge, ExecutableGraph, MutateEdge, MutateWhereEdge, ReadAllEdge, ReadEdge,
-    ReadWhereEdge, ReturnedEdgeFromTransition, SnapshotEdge, SubnetPlaceNode, SurveyEdge, TakeWhereEdge,
+from petritype.core.net_components import (
+    Arcs, EncapsulatedNets, InputArc, Net, OutputArc, Reach, Retries, SubnetPlace, Transition,
 )
+from petritype.core.timings import Timing
 from petritype.core.relationship_graph_components import TypeToTypeEdges, TypeToFunctionEdges, FunctionToTypeEdges
 
 logger = logging.getLogger(__name__)
 
 
-class RustworkxArgumentEdgeData(BaseModel):
-    source_place_node_name: PlaceKey  # a place's name, or a port's Port pair
-    target_transition_node_name: TransitionNodeName
-    argument: ArgumentName
-    drain: bool = False  # True for DrainEdge: takes every token, zero or more
-    where: Optional[Any] = None  # a TakeWhereEdge's Filter, which a drawing writes on the edge
-    reaches: tuple[str, ...] = ()  # the ports the edge declares it reaches in its tokens' nets, since 2026-11-23
+class RustworkxInputArcData(BaseModel):
+    """An input arc as an edge of a net's drawing: the transition it leads to, and
+    the arc as its transition declares it, which says how it is drawn."""
 
-    def __hash__(self):
-        return hash((
-            self.source_place_node_name, self.target_transition_node_name, self.argument, self.drain, self.where,
-            self.reaches,
-        ))
+    model_config = {"frozen": True}
 
-    def __eq__(self, other):
-        if not isinstance(other, RustworkxArgumentEdgeData):
-            return NotImplemented
-        return (
-            self.source_place_node_name == other.source_place_node_name and
-            self.target_transition_node_name == other.target_transition_node_name and
-            self.argument == other.argument and
-            self.drain == other.drain and
-            self.where == other.where and
-            self.reaches == other.reaches
-        )
+    transition: TransitionNodeName
+    arc: InputArc
+
+    @property
+    def place(self) -> PlaceKey:
+        return self.arc.place
 
 
-class RustworkxReturnedEdgeData(BaseModel):
-    source_transition_node_name: TransitionNodeName
-    target_place_node_name: PlaceKey  # a place's name, or a port's Port pair
-    return_index: Optional[ReturnIndex]
+class RustworkxReachArcData(BaseModel):
+    """An arrow of a reach entry in a net's drawing, between the transition and the
+    cell of the entry's place on the place that holds the nets: ``puts``, from the
+    transition to the cell, for what the body puts there, and otherwise from the
+    cell to the transition, for what it removes (``Reach``). ``arc`` is the input
+    arc that takes the tokens whose nets the entry reaches, and ``passes_on_arc``
+    the input arc whose tokens the entry passes on, as declared, ``None`` where it
+    passes none on: what that arc takes says whether a count of 1 is drawn."""
 
-    def __hash__(self):
-        return hash((self.source_transition_node_name, self.target_place_node_name, self.return_index))
+    model_config = {"frozen": True}
 
-    def __eq__(self, other):
-        if not isinstance(other, RustworkxReturnedEdgeData):
-            return NotImplemented
-        return (
-            self.source_transition_node_name == other.source_transition_node_name and
-            self.target_place_node_name == other.target_place_node_name and
-            self.return_index == other.return_index
-        )
+    transition: TransitionNodeName
+    arc: InputArc
+    entry: Reach
+    puts: bool
+    passes_on_arc: Optional[InputArc] = None
+
+    @property
+    def place(self) -> PlaceKey:
+        return self.arc.place
 
 
-class RustworkxReadEdgeData(BaseModel):
-    """A non-consuming edge, one that leaves its tokens in their places: a snapshot
-    or survey, a mutate or mutate-where edge, or a read, read-where or read-all edge
-    (since 2026-11-23). The class keeps the name it had when the group was called
-    read edges."""
-    source_place_node_name: PlaceKey  # a place's name, or a port's Port pair
-    target_transition_node_name: TransitionNodeName
-    argument: ArgumentName
-    mutate: bool  # True for MutateEdge (reads and writes), False for SnapshotEdge (a copy) and a read edge
-    survey: bool = False  # True for SurveyEdge: a copy of every token, zero or more
-    where: Optional[Any] = None  # a MutateWhereEdge's or ReadWhereEdge's Filter, which a drawing writes on the edge
-    read: bool = False  # True for a ReadEdge, ReadWhereEdge or ReadAllEdge: the live tokens, to look at
-    read_all: bool = False  # True for ReadAllEdge: every token, live, zero or more
-    reaches: tuple[str, ...] = ()  # the ports the edge declares it reaches in its tokens' nets, since 2026-11-23
+class RustworkxOutputArcData(BaseModel):
+    """An output arc as an edge of a net's drawing: the transition it leads from,
+    the arc as its transition declares it, and the input arc whose tokens it
+    passes on (``passes_on``), as declared too, ``None`` for an arc that passes
+    nothing on. What that arc takes says whether a count of 1 is drawn."""
 
-    def __hash__(self):
-        return hash((
-            self.source_place_node_name, self.target_transition_node_name, self.argument, self.mutate, self.survey,
-            self.where, self.read, self.read_all, self.reaches,
-        ))
+    model_config = {"frozen": True}
 
-    def __eq__(self, other):
-        if not isinstance(other, RustworkxReadEdgeData):
-            return NotImplemented
-        return (
-            self.source_place_node_name == other.source_place_node_name and
-            self.target_transition_node_name == other.target_transition_node_name and
-            self.argument == other.argument and
-            self.mutate == other.mutate and
-            self.survey == other.survey and
-            self.where == other.where and
-            self.read == other.read and
-            self.read_all == other.read_all and
-            self.reaches == other.reaches
-        )
+    transition: TransitionNodeName
+    arc: OutputArc
+    passes_on_arc: Optional[InputArc]
+
+    @property
+    def place(self) -> PlaceKey:
+        return self.arc.place
 
 
 class RustworkxGraph:
@@ -129,128 +99,101 @@ class RustworkxGraph:
         return tuple(out)
 
     @staticmethod
-    def argument_edges_to_transitions(
-        edges_to_transitions: Iterable[ArgumentEdgeToTransition],
+    def arcs(
+        transitions: Iterable[Transition],
         place_names_to_indices: dict[PlaceKey, NodeIndex],
         transition_names_to_indices: dict[TransitionNodeName, NodeIndex],
-    ) -> Sequence[tuple[NodeIndex, NodeIndex, RustworkxArgumentEdgeData]]:
-        out = []
-        for edge in edges_to_transitions:
-            if not isinstance(edge, ArgumentEdgeToTransition):
-                raise ValueError("All edges must be of type ArgumentEdgeToTransition.")
-            out.append((
-                place_names_to_indices[edge.place_node_name],
-                transition_names_to_indices[edge.transition_node_name],
-                RustworkxArgumentEdgeData(
-                    source_place_node_name=edge.place_node_name,
-                    target_transition_node_name=edge.transition_node_name,
-                    argument=edge.argument,
-                    drain=isinstance(edge, DrainEdge),
-                    where=edge.where if isinstance(edge, TakeWhereEdge) else None,
-                    reaches=edge.reaches,
-                ),
-            ))
+    ) -> Sequence[tuple[
+        NodeIndex, NodeIndex, Union[RustworkxInputArcData, RustworkxOutputArcData, RustworkxReachArcData],
+    ]]:
+        """The arcs of the transitions as rustworkx edges, in the topology's order
+        (``Arcs.in_order``): transition by transition in declaration order, its
+        input arcs as declared with its inhibitor arcs after the others, then its
+        outputs. An input arc with a reach is followed by its entries' arrows, in
+        the order declared, each entry's arrow for what it puts before the one for
+        what it removes: an entry puts unless it states a removal and no put
+        (``RustworkxReachArcData``)."""
+        out: list = []
+        for transition in transitions:
+            here = transition_names_to_indices[transition.name]
+            inputs = {arc.name: arc for arc in transition.inputs}
+            for arc in Arcs.in_order(transition):
+                if isinstance(arc, OutputArc):
+                    passes_on_arc = inputs[arc.passes_on] if arc.passes_on is not None else None
+                    out.append((here, place_names_to_indices[arc.place], RustworkxOutputArcData(
+                        transition=transition.name, arc=arc, passes_on_arc=passes_on_arc,
+                    )))
+                    continue
+                there = place_names_to_indices[arc.place]
+                out.append((there, here, RustworkxInputArcData(transition=transition.name, arc=arc)))
+                for entry in arc.reaches:
+                    passes_on_arc = inputs[entry.passes_on] if entry.passes_on is not None else None
+                    if entry.states_a_put() or not entry.states_a_removal():
+                        out.append((here, there, RustworkxReachArcData(
+                            transition=transition.name, arc=arc, entry=entry, puts=True, passes_on_arc=passes_on_arc,
+                        )))
+                    if entry.states_a_removal():
+                        out.append((there, here, RustworkxReachArcData(
+                            transition=transition.name, arc=arc, entry=entry, puts=False,
+                        )))
         return tuple(out)
 
     @staticmethod
-    def returned_edges_from_transitions(
-        edges_from_transitions: Iterable[ReturnedEdgeFromTransition],
-        place_names_to_indices: dict[PlaceKey, NodeIndex],
-        transition_names_to_indices: dict[TransitionNodeName, NodeIndex],
-    ) -> Sequence[tuple[NodeIndex, NodeIndex, RustworkxReturnedEdgeData]]:
-        out = []
-        for edge in edges_from_transitions:
-            if not isinstance(edge, ReturnedEdgeFromTransition):
-                raise ValueError("All edges must be of type ReturnedEdgeFromTransition.")
-            out.append((
-                transition_names_to_indices[edge.transition_node_name],
-                place_names_to_indices[edge.place_node_name],
-                RustworkxReturnedEdgeData(
-                    source_transition_node_name=edge.transition_node_name,
-                    target_place_node_name=edge.place_node_name,
-                    return_index=edge.return_index,
-                ),
-            ))
-        return tuple(out)
+    def failing(pydigraph: PyDiGraph, transition: str) -> Optional[tuple[int, Timing, bool]]:
+        """What a firing of ``transition`` does when it fails, as ``from_net`` records
+        it from its net (``Retries``): its tries, its wait between tries and whether
+        it is switched off; ``None`` for a graph built any other way."""
+        attrs = getattr(pydigraph, "attrs", None)
+        failing = attrs.get("failing") if isinstance(attrs, dict) else None
+        return failing.get(transition) if isinstance(failing, dict) else None
 
     @staticmethod
-    def read_edges_to_transitions(
-        snapshot_edges: Iterable[SnapshotEdge],
-        mutate_edges: Iterable[MutateEdge],
-        place_names_to_indices: dict[PlaceKey, NodeIndex],
-        transition_names_to_indices: dict[TransitionNodeName, NodeIndex],
-        read_edges: Iterable[ReadEdge] = (),
-    ) -> Sequence[tuple[NodeIndex, NodeIndex, RustworkxReadEdgeData]]:
-        """The non-consuming edges of a net, snapshots and surveys, then mutate
-        edges, then read edges, as rustworkx edges."""
-        out = []
-        for edges, mutate in ((snapshot_edges, False), (mutate_edges, True), (read_edges, False)):
-            for edge in edges:
-                out.append((
-                    place_names_to_indices[edge.place_node_name],
-                    transition_names_to_indices[edge.transition_node_name],
-                    RustworkxReadEdgeData(
-                        source_place_node_name=edge.place_node_name,
-                        target_transition_node_name=edge.transition_node_name,
-                        argument=edge.argument,
-                        mutate=mutate,
-                        survey=isinstance(edge, SurveyEdge),
-                        where=edge.where if isinstance(edge, (MutateWhereEdge, ReadWhereEdge)) else None,
-                        read=isinstance(edge, ReadEdge),
-                        read_all=isinstance(edge, ReadAllEdge),
-                        reaches=edge.reaches,
-                    ),
-                ))
-        return tuple(out)
-
-    @staticmethod
-    def is_open(pydigraph: PyDiGraph) -> bool:
-        """Whether the net a rustworkx graph shows is declared open, as
-        ``from_executable_graph`` records it in the graph's ``attrs``; False for a
+    def is_exposed(pydigraph: PyDiGraph) -> bool:
+        """Whether the net a rustworkx graph shows is declared exposed, as
+        ``from_net`` records it in the graph's ``attrs``; False for a
         graph built any other way."""
         attrs = getattr(pydigraph, "attrs", None)
-        return isinstance(attrs, dict) and attrs.get("open") is True
+        return isinstance(attrs, dict) and attrs.get("exposed") is True
 
     @staticmethod
-    def from_executable_graph(executable_graph: ExecutableGraph) -> PyDiGraph:
+    def from_net(net: Net) -> PyDiGraph:
         """The net as a rustworkx graph: one node per place and per transition, one
-        edge per edge. A subnet place is one node, its ports are not nodes of their
-        own: an edge on a port joins the subnet place's node, and its data keeps the
+        edge per arc and per arrow of a reach entry, which joins the place the arc
+        takes from (``arcs``). A subnet place is one node, its ports are not nodes of their
+        own: an arc on a port joins the subnet place's node, and its data keeps the
         port's ``Port`` pair, so a drawing can end it at the port's cell. The graph's
-        ``attrs`` are ``{"open": executable_graph.open}`` (since 2026-11-28), so a
-        drawing made from it alone can draw an open net's places, its ports apart,
-        dashed (``is_open``)."""
-        graph = PyDiGraph(attrs={"open": executable_graph.open})
-        place_node_indices = graph.add_nodes_from(executable_graph.places)
-        transition_node_indices = graph.add_nodes_from(executable_graph.transitions)
+        ``attrs`` are ``{"exposed": net.exposed, "tie_break": net.tie_break,
+        "selector": its selector's name or None, "failing": {transition: (tries,
+        wait, switched off when failed)}}``, so a drawing made from it
+        alone can draw an exposed net's places, its ports apart, dashed
+        (``is_exposed``), the caption line of a net that settles a
+        conflict other than by its first declared transition, and what each
+        transition does when a firing fails as its net resolves it (``failing``)."""
+        EncapsulatedNets.ensure_body_may_read(net, "drawing it")
+        selector = net.transition_selector
+        graph = PyDiGraph(attrs={
+            "exposed": net.exposed,
+            "tie_break": net.tie_break,
+            "selector": selector.function if selector is not None else None,
+            "failing": {
+                transition.name: (
+                    Retries.tries_of(net, transition), Retries.wait_of(net, transition),
+                    Retries.switched_off_when_failed(net, transition),
+                )
+                for transition in net.transitions
+            },
+        })
+        place_node_indices = graph.add_nodes_from(net.places)
+        transition_node_indices = graph.add_nodes_from(net.transitions)
         place_names_to_indices: dict[PlaceKey, NodeIndex] = {}
-        for index, place in zip(place_node_indices, executable_graph.places):
+        for index, place in zip(place_node_indices, net.places):
             place_names_to_indices[place.name] = index
-            if isinstance(place, SubnetPlaceNode):
+            if isinstance(place, SubnetPlace):
                 for port in place.ports:
                     place_names_to_indices[Port(place.name, port.name)] = index
         transition_names_to_indices = {
             transition.name: index
-            for index, transition in zip(transition_node_indices, executable_graph.transitions)
+            for index, transition in zip(transition_node_indices, net.transitions)
         }
-        g_edges_to_transitions = RustworkxGraph.argument_edges_to_transitions(
-            edges_to_transitions=executable_graph.argument_edges,
-            place_names_to_indices=place_names_to_indices,
-            transition_names_to_indices=transition_names_to_indices,
-        )
-        g_edges_from_transitions = RustworkxGraph.returned_edges_from_transitions(
-            edges_from_transitions=executable_graph.return_edges,
-            place_names_to_indices=place_names_to_indices,
-            transition_names_to_indices=transition_names_to_indices,
-        )
-        g_read_edges = RustworkxGraph.read_edges_to_transitions(
-            snapshot_edges=executable_graph.snapshot_edges,
-            mutate_edges=executable_graph.mutate_edges,
-            place_names_to_indices=place_names_to_indices,
-            transition_names_to_indices=transition_names_to_indices,
-            read_edges=executable_graph.read_edges,
-        )
-        graph.add_edges_from(g_edges_to_transitions)
-        graph.add_edges_from(g_edges_from_transitions)
-        graph.add_edges_from(g_read_edges)
+        graph.add_edges_from(RustworkxGraph.arcs(net.transitions, place_names_to_indices, transition_names_to_indices))
         return graph

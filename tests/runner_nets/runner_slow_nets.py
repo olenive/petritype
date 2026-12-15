@@ -5,14 +5,13 @@
 import time
 
 from petritype import petri_net
-from petritype.core.executable_graph_components import (
-    ArgumentEdgeToTransition,
-    ExecutableGraph,
-    ExecutableGraphOperations,
-    FunctionTransitionNode,
-    ListPlaceNode,
-    ReturnedEdgeFromTransition,
-    SubnetPlaceNode,
+from petritype.core.net_components import (
+    Arcs,
+    Net,
+    NetOperations,
+    Transition,
+    Place,
+    SubnetPlace,
 )
 
 
@@ -23,12 +22,10 @@ def linger(x: int) -> int:
 
 @petri_net(name="sleeper")
 def sleeper():
-    return ExecutableGraphOperations.construct_graph([
-        ListPlaceNode("In", int, [1]),
-        ArgumentEdgeToTransition("In", "Linger", "x"),
-        FunctionTransitionNode("Linger", linger),
-        ReturnedEdgeFromTransition("Linger", "Out"),
-        ListPlaceNode("Out", int),
+    return NetOperations.build([
+        Place("In", int, [1]),
+        Transition("Linger", linger, inputs=[Arcs.take("x", "In")], outputs=[Arcs.output("out", "Out")]),
+        Place("Out", int),
     ])
 
 
@@ -36,12 +33,10 @@ def sleeper():
 def deep_sleeper():
     """A ship on the quay, a net its token carries, whose subnet place ``Hold``
     holds a ``sleeper``."""
-    hold = ExecutableGraphOperations.construct_graph([
-        ListPlaceNode("In", int, [1]),
-        ArgumentEdgeToTransition("In", "Linger", "x"),
-        FunctionTransitionNode("Linger", linger),
-        ReturnedEdgeFromTransition("Linger", "Out"),
-        ListPlaceNode("Out", int),
+    hold = NetOperations.build([
+        Place("In", int, [1]),
+        Transition("Linger", linger, inputs=[Arcs.take("x", "In")], outputs=[Arcs.output("out", "Out")]),
+        Place("Out", int),
     ], template="Sleeping Hold")
-    ship = ExecutableGraphOperations.construct_graph([SubnetPlaceNode("Hold", hold)], template="Sleeping Ship")
-    return ExecutableGraphOperations.construct_graph([ListPlaceNode("Quay", ExecutableGraph, [ship], nested=True)])
+    ship = NetOperations.build([SubnetPlace("Hold", hold)], template="Sleeping Ship")
+    return NetOperations.build([Place("Quay", Net, [ship], nested=True)])

@@ -20,17 +20,18 @@ def _(mo):
         A small, self-contained data-processing pipeline used in the documentation. It
         represents a hypothetical web scrape over dummy data, and shows how a token can
         **branch by type**: a transition returns one of several types, and the engine
-        routes each result to the place whose type it matches.
+        routes each result to the place whose type it matches. Each arc it may branch along
+        declares `at_least=0, at_most=1`, drawn `0..1`: a firing gives it one token or none.
 
         **Flow:** Input Parameters → *Scrape* → Response → *Classify* →
         {Successes, Uncertain}; Uncertain → *Special Cases* → {Successes, Failures}.
 
         The net is fired **live**, one transition at a time:
 
-        - **Step** — fire the next fireable transition and redraw the real (mutated) net.
+        - **Step** — fire the next enabled transition and redraw the real (mutated) net.
         - **Repeat Step** — keep firing until no transition can be fired successfully.
         - **◀ Back / Forward ▶** — move through the states you have already visited.
-        - **↺ Reset** — rebuild a fresh graph.
+        - **↺ Reset** — rebuild a fresh net.
         """
     )
     return
@@ -45,24 +46,22 @@ def _():
     from pydantic import BaseModel
     from rustworkx.visualization import graphviz_draw
 
-    from petritype.core.executable_graph_components import (
-        ArgumentEdgeToTransition,
-        ExecutableGraphOperations,
-        FunctionTransitionNode,
-        ListPlaceNode,
-        ReturnedEdgeFromTransition,
+    from petritype.core.net_components import (
+        Arcs,
+        NetOperations,
+        Transition,
+        Place,
     )
     from petritype.plotting.rustworkx_graph import RustworkxGraph
     from petritype.plotting.rustworkx_to_graphviz import RustworkxToGraphviz
     from petritype.plotting.simple_graphviz import SimpleGraphvizVisualization
 
     return (
-        ArgumentEdgeToTransition,
+        Arcs,
         BaseModel,
-        ExecutableGraphOperations,
-        FunctionTransitionNode,
-        ListPlaceNode,
-        ReturnedEdgeFromTransition,
+        NetOperations,
+        Transition,
+        Place,
         RustworkxGraph,
         RustworkxToGraphviz,
         SimpleGraphvizVisualization,
@@ -176,12 +175,11 @@ def _(io, mo):
 
 @app.cell
 def _(
-    ArgumentEdgeToTransition,
-    ExecutableGraphOperations,
+    Arcs,
+    NetOperations,
     FailedScrape,
-    FunctionTransitionNode,
-    ListPlaceNode,
-    ReturnedEdgeFromTransition,
+    Transition,
+    Place,
     RustworkxGraph,
     ScrapeParameters,
     ScrapedData,
@@ -191,8 +189,8 @@ def _(
     handle_special_cases,
     simulated_scrape_attempt,
 ):
-    def build_graph():
-        """Construct a fresh scraping graph and its rustworkx view.
+    def build_net():
+        """Construct a fresh scraping net and its rustworkx view.
 
         Four URLs are seeded: two clean ("valid/..."), one that scrapes an error
         ("wrong/..."), and one that is ambiguous ("difficult/..."). Classify routes the
@@ -205,56 +203,62 @@ def _(
             ScrapeParameters(url="difficult/page_01"),
             ScrapeParameters(url="valid/page_02"),
         ]
-        nodes_and_edges = [
-            ListPlaceNode("Input Parameters", ScrapeParameters, initial_parameters),
-            ListPlaceNode("Response", ScrapedData),
-            ListPlaceNode("Uncertain", UncertainScrapeResult),
-            ListPlaceNode("Failures", FailedScrape),
-            ListPlaceNode("Successes", SuccessfulScrape),
-            FunctionTransitionNode("Scrape", function=simulated_scrape_attempt),
-            FunctionTransitionNode("Classify", function=classify_scrape_data),
-            FunctionTransitionNode("Special Cases", function=handle_special_cases),
-            ArgumentEdgeToTransition("Input Parameters", "Scrape", "parameters"),
-            ReturnedEdgeFromTransition("Scrape", "Response"),
-            ArgumentEdgeToTransition("Response", "Classify", "data"),
-            ReturnedEdgeFromTransition("Classify", "Uncertain"),
-            ReturnedEdgeFromTransition("Classify", "Successes"),
-            ArgumentEdgeToTransition("Uncertain", "Special Cases", "data"),
-            ReturnedEdgeFromTransition("Special Cases", "Successes"),
-            ReturnedEdgeFromTransition("Special Cases", "Failures"),
+        nodes_and_arcs = [
+            Place("Input Parameters", ScrapeParameters, initial_parameters),
+            Place("Response", ScrapedData),
+            Place("Uncertain", UncertainScrapeResult),
+            Place("Failures", FailedScrape),
+            Place("Successes", SuccessfulScrape),
+            Transition(
+                "Scrape", function=simulated_scrape_attempt,
+                inputs=[Arcs.take("parameters", "Input Parameters")],
+                outputs=[Arcs.output("response", "Response")],
+            ),
+            Transition(
+                "Classify", function=classify_scrape_data,
+                inputs=[Arcs.take("data", "Response")],
+                outputs=[
+                    Arcs.output("uncertain", "Uncertain", at_least=0, at_most=1),
+                    Arcs.output("successes", "Successes", at_least=0, at_most=1),
+                ],
+            ),
+            Transition(
+                "Special Cases", function=handle_special_cases,
+                inputs=[Arcs.take("data", "Uncertain")],
+                outputs=[
+                    Arcs.output("successes", "Successes", at_least=0, at_most=1),
+                    Arcs.output("failures", "Failures", at_least=0, at_most=1),
+                ],
+            ),
         ]
-        graph = ExecutableGraphOperations.construct_graph(nodes_and_edges)
-        pydigraph = RustworkxGraph.from_executable_graph(graph)
-        return graph, pydigraph
+        net = NetOperations.build(nodes_and_arcs)
+        pydigraph = RustworkxGraph.from_net(net)
+        return net, pydigraph
 
-    return (build_graph,)
+    return (build_net,)
 
 
 @app.cell
-def _(ExecutableGraphOperations, RustworkxToGraphviz, graphviz_draw, to_frame):
+def _(NetOperations, RustworkxToGraphviz, graphviz_draw, to_frame):
     async def fire_one(session):
-        """Fire one transition on the live graph.
+        """Fire one transition on the live net.
 
         Records a snapshot only if a transition actually fired. Returns the number of
-        transitions fired — 0 means nothing was fireable, which is the signal to stop
+        transitions fired — 0 means nothing was enabled, which is the signal to stop
         auto-stepping.
         """
-        graph = session["graph"]
+        net = session["net"]
         pydigraph = session["pydigraph"]
-        _, fired = await ExecutableGraphOperations.execute_graph(
-            executable_graph=graph,
-            stop_after_n_firings=1,
-            verbose=False,
-        )
-        if not fired:
+        firing = await NetOperations.fire(net, wait=True)
+        if firing is None:
             return 0
         index = len(session["history"])
-        node_attr_fn, edge_attr_fn = RustworkxToGraphviz.activation_coloured_attr_functions(graph)
+        node_attr_fn, edge_attr_fn = RustworkxToGraphviz.activation_coloured_attr_functions(net)
         image = graphviz_draw(
             pydigraph, node_attr_fn=node_attr_fn, edge_attr_fn=edge_attr_fn, method="dot"
         )
-        session["history"].append(to_frame(f"Transition {index} — fired {fired}", image))
-        return fired
+        session["history"].append(to_frame(f"Transition {index} — fired 1", image))
+        return 1
 
     return (fire_one,)
 
@@ -270,11 +274,11 @@ def _(mo):
 
 
 @app.cell
-def _(SimpleGraphvizVisualization, build_graph, reset_button, to_frame):
-    _ = reset_button  # rebuild a fresh graph whenever Reset is clicked
-    _graph, _pydigraph = build_graph()
+def _(SimpleGraphvizVisualization, build_net, reset_button, to_frame):
+    _ = reset_button  # rebuild a fresh net whenever Reset is clicked
+    _net, _pydigraph = build_net()
     session = {
-        "graph": _graph,
+        "net": _net,
         "pydigraph": _pydigraph,
         "history": [
             to_frame("Initial state — nothing fired yet", SimpleGraphvizVisualization.graph(_pydigraph))

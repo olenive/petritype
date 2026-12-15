@@ -18,33 +18,32 @@ def _(mo):
         # Wildlife — token keys, queries and a filtered view
 
         Habitats are places; every token is one species in one habitat and carries its own
-        category as a **key** (`species`, `class`, `diet`; `examples/token_view_filtering/wildlife.py`, the example
-        of the token-keys design). The tabs below are built from `Query.distinct`, one per value
-        of `class`, plus **all**; pick one and the net is drawn through that filter: a place
-        lists only the tokens it keeps, its header reads `matching / count`, and it says how
-        many tokens the filter hides, so a hidden token is never mistaken for an absent one. The
-        table under the picture is the same question asked of the net directly,
-        `Query.matches(graph, filter)`.
+        category as a **key** (`species`, `class`, `diet`;
+        `examples/token_view_filtering/wildlife.py`). The tabs below are built from
+        `Query.distinct`, one per value of `class`, plus **all**; pick one and the net is
+        drawn through that filter: a place lists only the tokens it keeps, its header reads
+        `matching / count`, and it says how many tokens the filter hides, so a hidden token is
+        never mistaken for an absent one. The table under the picture is the same question
+        asked of the net directly, `Query.matches(net, filter)`.
 
         - **Season: Autumn** (the default) lets the birds migrate: `Migrate Forest Wetland`
-          and `Migrate Tundra Wetland` take, through a **keyed edge**, the oldest bird of
+          and `Migrate Tundra Wetland` take, through a **keyed arc**, the oldest bird of
           their habitat wherever it stands and leave every other token where it is. Switch it
-          off for summer and the migrations are no longer fireable.
+          off for summer and the migrations are no longer enabled.
         - **Step** fires one transition. From the seed, in autumn: the robin and the
           woodpecker leave the forest and the snowy owl the tundra, and `Settle` lands all
           three in the wetland; the savanna's egrets spread three times, half of them to the
           wetland each time (1500 → 750 → 375 → 187); the forest's deer thin five times
           (300 → 9, a floor of ten) and the tundra's lemmings crash five times (2000 → 62).
-          Nineteen firings, then nothing is fireable.
+          Nineteen firings, then nothing is enabled.
         - **↺ Reset** rebuilds the net.
 
-        **Reading the edges.** An arrow moves tokens (consumed from a place, produced into
-        one); a thick grey line with a dot at each end is a *mutate edge*, which hands the
-        transition a token live and leaves it there, with its id. Here every mutate edge is
-        keyed: `Spread Savanna Wetland` gets the savanna's oldest bird (the egret, not the
-        zebra in front of it), `Decline Forest` the forest's oldest herbivore and `Decline
-        Tundra` the lemmings, and each guard reads that same token. `Migrate` and `Settle`
-        move the token.
+        **Reading the arcs.** An arrow moves tokens (consumed from a place, produced into
+        one). `Spread Savanna Wetland` takes the savanna's oldest bird above the threshold (the
+        egret, not the zebra in front of it), `Decline Forest` the forest's oldest herbivore
+        above ten and `Decline Tundra` the lemmings above a hundred, each arc's filter saying
+        which, and each puts a new token with the smaller population back into its habitat.
+        `Migrate` and `Settle` move the token.
         """
     )
     return
@@ -57,20 +56,23 @@ def _():
 
     from rustworkx.visualization import graphviz_draw
 
-    from petritype.core.keys import Filter, Query
+    from petritype.core.filters import Filters
+    from petritype.core.keys import Query
     from petritype.plotting.rustworkx_graph import RustworkxGraph
     from petritype.plotting.rustworkx_to_graphviz import RustworkxToGraphviz
-    from petritype.runtime import RunContext, Runner, SetNetParam
+    from petritype import NetOperations
+    from petritype.runtime import RunContext, Runner, SetParam
     from wildlife import build_wildlife
 
     return (
-        Filter,
+        Filters,
+        NetOperations,
         Query,
         RunContext,
         Runner,
         RustworkxGraph,
         RustworkxToGraphviz,
-        SetNetParam,
+        SetParam,
         asyncio,
         build_wildlife,
         graphviz_draw,
@@ -89,16 +91,16 @@ def _(mo):
 @app.cell
 def _(Query, RunContext, RustworkxGraph, asyncio, build_wildlife, reset_button):
     _ = reset_button  # rebuild whenever Reset is clicked
-    _graph = build_wildlife()
+    _net = build_wildlife()
     session = {
-        "graph": _graph,
-        "pydigraph": RustworkxGraph.from_executable_graph(_graph),
-        "ctx": RunContext(graph=_graph, inbox=asyncio.Queue()),
+        "net": _net,
+        "pydigraph": RustworkxGraph.from_net(_net),
+        "ctx": RunContext(net=_net, inbox=asyncio.Queue()),
         "last_autumn": None,
     }
     # One tab per class the net holds, in order of first appearance, plus "all".
-    class_values = ["all", *Query.distinct(_graph, "class")]
-    diet_values = ["all", *Query.distinct(_graph, "diet")]
+    class_values = ["all", *Query.distinct(_net, "class")]
+    diet_values = ["all", *Query.distinct(_net, "diet")]
     return class_values, diet_values, session
 
 
@@ -110,15 +112,16 @@ def _(class_values, diet_values, mo):
 
 
 @app.cell
-def _(Filter, class_tab, diet_tab):
+def _(Filters, class_tab, diet_tab):
     def chosen_filter():
-        """The filter the tabs describe: AND across keys, nothing for ``all``."""
-        accepted = {}
-        if class_tab.value != "all":
-            accepted["class_"] = class_tab.value
-        if diet_tab.value != "all":
-            accepted["diet"] = diet_tab.value
-        return Filter.where(**accepted) if accepted else None
+        """The filter the tabs describe: every chosen key, nothing for ``all``."""
+        chosen = [
+            Filters.equal(key, tab.value) for key, tab in (("class", class_tab), ("diet", diet_tab))
+            if tab.value != "all"
+        ]
+        if not chosen:
+            return None
+        return chosen[0] if len(chosen) == 1 else Filters.all_of(*chosen)
 
     return (chosen_filter,)
 
@@ -127,13 +130,13 @@ def _(Filter, class_tab, diet_tab):
 def _(RustworkxToGraphviz, graphviz_draw, io, mo):
     def draw(session, flt):
         """The net through the filter: kept tokens listed, hidden ones counted."""
-        graph = session["graph"]
+        net = session["net"]
 
         def summarise(species):
             return f"{species.name} ({species.population})"
 
         node_attr_fn, edge_attr_fn = RustworkxToGraphviz.activation_coloured_attr_functions(
-            graph, summarise, filter=flt,
+            net, summarise, filter=flt,
         )
         image = graphviz_draw(session["pydigraph"], node_attr_fn=node_attr_fn, edge_attr_fn=edge_attr_fn, method="dot")
         buffer = io.BytesIO()
@@ -145,9 +148,10 @@ def _(RustworkxToGraphviz, graphviz_draw, io, mo):
 
 @app.cell
 async def _(
+    NetOperations,
     Query,
     Runner,
-    SetNetParam,
+    SetParam,
     autumn,
     chosen_filter,
     class_tab,
@@ -159,19 +163,18 @@ async def _(
     step_button,
 ):
     _ctx = session["ctx"]
-    _graph = _ctx.graph
+    _net = _ctx.net
     # The switch only produces a command; the runner applies it between steps.
     if autumn.value != session["last_autumn"]:
-        _ctx.inbox.put_nowait(SetNetParam("season", "Autumn" if autumn.value else "Summer"))
+        _ctx.inbox.put_nowait(SetParam("season", "Autumn" if autumn.value else "Summer"))
         session["last_autumn"] = autumn.value
+    Runner.drain_inbox(_ctx)
     if step_button.value:
-        await Runner.step(_ctx)
-    else:
-        Runner.drain_inbox(_ctx)
+        await NetOperations.fire(_net, wait=True)
 
     _filter = chosen_filter()
-    _matches = Query.matches(_graph, _filter) if _filter is not None else Query.matches(_graph)
-    _total = sum(len(place.tokens) for place in _graph.places)
+    _matches = Query.matches(_net, _filter) if _filter is not None else Query.matches(_net)
+    _total = sum(len(place.tokens) for place in _net.places)
     _banner = (
         f"**{_total - len(_matches)} tokens hidden by the filter** · {len(_matches)} shown"
         if _filter is not None else f"**No filter** · {_total} tokens"
@@ -183,7 +186,7 @@ async def _(
     ]
     mo.vstack([
         mo.hstack([class_tab, diet_tab, autumn, step_button, reset_button], justify="start"),
-        mo.md(f"{_banner} · season **{_graph.params['season']}** · last fired: `{_graph.last_fired}`"),
+        mo.md(f"{_banner} · season **{_net.params['season']}** · last landed: `{_net.last_landed}`"),
         draw(session, _filter),
         mo.md("**`Query.matches`**"),
         mo.ui.table(_rows, selection=None) if _rows else mo.md("_nothing matches_"),

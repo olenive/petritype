@@ -4,83 +4,87 @@ transcript shows a subnet inside a net that a token carries: its path through
 the token's step, its nested id, reading and stepping it, its path as the token
 moves, and its end when the token is consumed.
 
-Its names, places, transitions, templates and seed are fixed in PROTOCOL.md
-§11, so that the Rust runner can build the same net from the text alone and
-replay ``tests/protocol/14_subnet_in_a_token.json``. The outer net's places,
+Its names, places, transitions, templates and seed match its Rust twin's (PROTOCOL.md §11), so that both
+runners replay ``tests/protocol/14_subnet_in_a_token.json``. The outer net's places,
 ``Quay`` and ``Sea``, hold ships, and a ship is a net, so each holds one inner
 net named with the empty string. A ship stows the crate on its ``Deck`` into the
-port ``Hatch`` of its subnet place ``Hold``, whose own transition settles it into
-its ``Bay``. The outer net's ``Sail`` takes the ship from the quay and puts it
-to sea unchanged, and ``Scrap`` takes it from the sea and puts nothing back.
-Every body hands its token on unchanged, and none fails.
+port ``Hatch`` of its subnet place ``Hold``, whose own transition, ``Settle``, settles
+it into its ``Bay``. ``Settle`` waits for its launch (``waits_for_launch``): the deep
+step that chooses it reserves it, and the program, or a ``launch`` addressed to the
+hold, launches it. The outer net's ``Sail`` takes the ship from the quay and passes it
+on to sea, and ``Scrap`` takes it from the sea and puts nothing back, cancelling what is
+reserved in it (``cancels_reserved``): a ``Settle`` still reserved in its hold is
+cancelled as ``Scrap`` lands, so the transcript's second voyage, after a ``reset``,
+shows that cancel told before the ship's end. Every other body passes its token on
+(``PassOn``), and none fails.
 
 The ship's and the hold's nets are stamped with the template names ``Ship`` and
-``Hold`` by ``construct_graph(template=...)`` and not registered by those names,
-as the ``levels`` net does with ``Level``: the transcript never rebuilds a net
-from its saved form (§12.5).
+``Hold`` by ``build(template=...)`` and not registered by those names: the
+transcript never rebuilds a net from its saved form (§12.5).
 """
 
-from petritype import petri_net
+from petritype import PassOn, petri_net
 from petritype.core.events import Port
-from petritype.core.executable_graph_components import (
-    ArgumentEdgeToTransition,
-    ExecutableGraph,
-    ExecutableGraphOperations,
-    FunctionTransitionNode,
-    ListPlaceNode,
-    ReturnedEdgeFromTransition,
-    SubnetPlaceNode,
+from petritype.core.net_components import (
+    Arcs,
+    Net,
+    NetOperations,
+    Transition,
+    Place,
+    SubnetPlace,
 )
 
 
-def moves(crate: str) -> str:
-    """A crate moves on, unchanged."""
-    return crate
+def moves(crate: str) -> PassOn[str]:
+    """A crate moves on, passed on."""
+    return PassOn(crate)
 
 
-def sail(ship: ExecutableGraph) -> ExecutableGraph:
-    """A ship puts to sea, unchanged: its nets go with it."""
-    return ship
+def sail(ship: Net) -> PassOn[Net]:
+    """A ship puts to sea, passed on: its nets go with it."""
+    return PassOn(ship)
 
 
-def scrap(ship: ExecutableGraph) -> None:
-    """A ship is broken up: nothing is put back."""
+def scrap(ship: Net) -> None:
+    """A ship is broken up: nothing is put back, and what is reserved in it is cancelled."""
     return None
 
 
-def hold() -> ExecutableGraph:
-    """The ``Hold`` template: ``Hatch -Settle-> Bay``, with ``Hatch`` its port.
-    No parameters, no tokens."""
-    return ExecutableGraphOperations.construct_graph([
-        ListPlaceNode("Hatch", str, port=True),
-        ListPlaceNode("Bay", str),
-        FunctionTransitionNode("Settle", moves),
-        ArgumentEdgeToTransition("Hatch", "Settle", "crate"),
-        ReturnedEdgeFromTransition("Settle", "Bay"),
+def hold() -> Net:
+    """The ``Hold`` template: ``Hatch -Settle-> Bay``, with ``Hatch`` its port and
+    ``Settle`` waiting for its launch. No parameters, no tokens."""
+    return NetOperations.build([
+        Place("Hatch", str, port=True),
+        Place("Bay", str),
+        Transition(
+            "Settle", moves, inputs=[Arcs.take("crate", "Hatch")],
+            outputs=[Arcs.output("crate", "Bay", passes_on="crate")],
+            waits_for_launch=True,
+        ),
     ], template="Hold")
 
 
-def ship() -> ExecutableGraph:
+def ship() -> Net:
     """The ``Ship`` template: ``Deck``, holding one crate, ``"Crate"``, and the
     subnet place ``Hold``, a ``Hold``, inner first, with ``Stow`` from the deck
     into the hold's port ``Hatch``. No parameters."""
-    return ExecutableGraphOperations.construct_graph([
-        ListPlaceNode("Deck", str, ["Crate"]),
-        SubnetPlaceNode("Hold", hold()),
-        FunctionTransitionNode("Stow", moves),
-        ArgumentEdgeToTransition("Deck", "Stow", "crate"),
-        ReturnedEdgeFromTransition("Stow", Port("Hold", "Hatch")),
+    return NetOperations.build([
+        Place("Deck", str, ["Crate"]),
+        SubnetPlace("Hold", hold()),
+        Transition(
+            "Stow", moves,
+            inputs=[Arcs.take("crate", "Deck")],
+            outputs=[Arcs.output("crate", Port("Hold", "Hatch"), passes_on="crate")],
+        ),
     ], template="Ship")
 
 
 @petri_net(name="harbour", description="A ship stows its crate in its hold, sails and is scrapped")
-def harbour() -> ExecutableGraph:
-    return ExecutableGraphOperations.construct_graph([
-        ListPlaceNode("Quay", ExecutableGraph, [ship()], nested=True),
-        ListPlaceNode("Sea", ExecutableGraph, nested=True),
-        FunctionTransitionNode("Sail", sail),
-        ArgumentEdgeToTransition("Quay", "Sail", "ship"),
-        ReturnedEdgeFromTransition("Sail", "Sea"),
-        FunctionTransitionNode("Scrap", scrap),
-        ArgumentEdgeToTransition("Sea", "Scrap", "ship"),
+def harbour() -> Net:
+    return NetOperations.build([
+        Place("Quay", Net, [ship()], nested=True),
+        Place("Sea", Net, nested=True),
+        Transition("Sail", sail, inputs=[Arcs.take("ship", "Quay")],
+                   outputs=[Arcs.output("ship", "Sea", passes_on="ship")]),
+        Transition("Scrap", scrap, inputs=[Arcs.take("ship", "Sea", cancels_reserved=True)]),
     ])

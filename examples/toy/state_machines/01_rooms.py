@@ -20,22 +20,23 @@ def _(mo):
         A Petri net equivalent to a state machine: a game character moves between rooms. The
         **places are rooms**, the **token is the character**, and each room has **one
         transition, its way out**. Where the character goes is not fixed by the net's shape:
-        `Leave Hallway` has an output edge to each neighbouring room, and its **distribution
+        `Leave Hallway` has an output arc to each neighbouring room, and its **distribution
         function** decides, firing by firing, which one the character takes.
 
         - The body, `move_from_room_to_room(character, destination)`, hands back the character
-          and the room the player chose. The original Jupyter notebook asked with `input()`
-          inside the body; here the choice arrives as the net parameter `destination`, which a
-          **Go to** button sets (a `SetNetParam` command) just before it steps the net.
+          and the room the player chose. The choice arrives as the net parameter
+          `destination`, which a **Go to** button sets (a `SetParam` command) just before
+          it steps the net.
         - The distribution function, `direct_to_chosen_room`, turns that pair into
-          `{destination: character}`: the room named gets the token, and the transition's other
-          output places get nothing.
-        - Each move's **guard** is its room's doors: the transition is fireable only when the
+          `Results(**{destination: character})`: each output arc is named after its room, so the
+          room named gets the token, and the transition's other output arcs get nothing: each
+          of `Leave Hallway`'s two arcs declares `at_least=0, at_most=1`, drawn `0..1`.
+        - Each move's **guard** is its room's doors: the transition is enabled only when the
           destination is one of that room's exits. Ask for a room with no door from where the
-          character stands and no move is fireable, so nothing fires.
+          character stands and no move is enabled, so nothing fires.
 
         After each move the transition that fired is outlined in magenta, with the one output
-        edge its distribution function used. **↺ Reset** puts the character back in the
+        arc its distribution function used. **↺ Reset** puts the character back in the
         Entrance Chamber.
 
         > This may not be a sensible modelling choice if movement mechanics are identical for
@@ -53,29 +54,30 @@ def _():
     from pydantic import BaseModel
     from rustworkx.visualization import graphviz_draw
 
-    from petritype.core.executable_graph_components import (
-        ArgumentEdgeToTransition,
-        ExecutableGraphOperations,
-        FunctionTransitionNode,
-        ListPlaceNode,
-        ReturnedEdgeFromTransition,
+    from petritype import Guards, Results
+    from petritype.core.net_components import (
+        Arcs,
+        NetOperations,
+        Transition,
+        Place,
     )
     from petritype.plotting.rustworkx_graph import RustworkxGraph
     from petritype.plotting.rustworkx_to_graphviz import RustworkxToGraphviz
-    from petritype.runtime import RunContext, Runner, SetNetParam
+    from petritype.runtime import RunContext, Runner, SetParam
 
     return (
-        ArgumentEdgeToTransition,
+        Arcs,
         BaseModel,
-        ExecutableGraphOperations,
-        FunctionTransitionNode,
-        ListPlaceNode,
-        ReturnedEdgeFromTransition,
+        Guards,
+        NetOperations,
+        Transition,
+        Place,
+        Results,
         RunContext,
         Runner,
         RustworkxGraph,
         RustworkxToGraphviz,
-        SetNetParam,
+        SetParam,
         asyncio,
         graphviz_draw,
         io,
@@ -92,12 +94,13 @@ def _(BaseModel):
 
 @app.cell
 def _(
-    ArgumentEdgeToTransition,
-    ExecutableGraphOperations,
-    FunctionTransitionNode,
-    ListPlaceNode,
+    Arcs,
+    Guards,
+    NetOperations,
+    Transition,
+    Place,
     Physical,
-    ReturnedEdgeFromTransition,
+    Results,
 ):
     # Where the doors lead from each room.
     EXITS = {
@@ -110,50 +113,58 @@ def _(
         """The character and the room the player chose (the net parameter ``destination``)."""
         return character, destination
 
-    def direct_to_chosen_room(movement_info: tuple[Physical, str]) -> dict[str, Physical]:
-        """Distribution function that routes the character to the chosen destination: a dict
-        mapping the destination place name to the character token."""
+    def direct_to_chosen_room(movement_info: tuple[Physical, str]) -> Results:
+        """Distribution function that routes the character to the chosen destination, along
+        the output arc named after it. A room's name is not a Python identifier, so it is
+        given through ``**``."""
         character, destination = movement_info
-        return {destination: character}
+        return Results(**{destination: character})
 
     def doors_of(room: str):
-        """A move's guard: fireable only when the destination is one of ``room``'s exits."""
-        return lambda graph: graph.params["destination"] in EXITS[room]
+        """A move's guard, asking the parameter ``destination``: enabled only when it is one
+        of ``room``'s exits. Each room's is a function of its own, so each has a name of its
+        own."""
+        return Guards.function(
+            lambda destination: destination in EXITS[room],
+            name="a_door_of_" + room.lower().replace(" ", "_"),
+        )
 
     def build_rooms():
         """The map, with the character in the Entrance Chamber and no destination chosen."""
-        nodes_and_edges = [
-            ListPlaceNode(name="Entrance Chamber", type=Physical, tokens=[Physical(name="character")]),
-            ArgumentEdgeToTransition("Entrance Chamber", "Leave Entrance", "character"),
-            FunctionTransitionNode(
+        nodes_and_arcs = [
+            Place(name="Entrance Chamber", type=Physical, tokens=[Physical(name="character")]),
+            Transition(
                 name="Leave Entrance",
                 function=move_from_room_to_room,
                 output_distribution_function=direct_to_chosen_room,
                 guard=doors_of("Entrance Chamber"),
+                inputs=[Arcs.take("character", "Entrance Chamber")],
+                outputs=[Arcs.output("Hallway", "Hallway")],
             ),
-            ReturnedEdgeFromTransition("Leave Entrance", "Hallway"),
             # The hub: one move, two doors, and the distribution function picks the door.
-            ListPlaceNode(name="Hallway", type=Physical),
-            ArgumentEdgeToTransition("Hallway", "Leave Hallway", "character"),
-            FunctionTransitionNode(
+            Place(name="Hallway", type=Physical),
+            Transition(
                 name="Leave Hallway",
                 function=move_from_room_to_room,
                 output_distribution_function=direct_to_chosen_room,
                 guard=doors_of("Hallway"),
+                inputs=[Arcs.take("character", "Hallway")],
+                outputs=[
+                    Arcs.output("Entrance Chamber", "Entrance Chamber", at_least=0, at_most=1),
+                    Arcs.output("Treasure Room", "Treasure Room", at_least=0, at_most=1),
+                ],
             ),
-            ReturnedEdgeFromTransition("Leave Hallway", "Entrance Chamber"),
-            ReturnedEdgeFromTransition("Leave Hallway", "Treasure Room"),
-            ListPlaceNode(name="Treasure Room", type=Physical),
-            ArgumentEdgeToTransition("Treasure Room", "Leave Treasure Room", "character"),
-            FunctionTransitionNode(
+            Place(name="Treasure Room", type=Physical),
+            Transition(
                 name="Leave Treasure Room",
                 function=move_from_room_to_room,
                 output_distribution_function=direct_to_chosen_room,
                 guard=doors_of("Treasure Room"),
+                inputs=[Arcs.take("character", "Treasure Room")],
+                outputs=[Arcs.output("Hallway", "Hallway")],
             ),
-            ReturnedEdgeFromTransition("Leave Treasure Room", "Hallway"),
         ]
-        return ExecutableGraphOperations.construct_graph(nodes_and_edges, params={"destination": None})
+        return NetOperations.build(nodes_and_arcs, params={"destination": None})
 
     return EXITS, build_rooms
 
@@ -163,7 +174,7 @@ def _(RustworkxToGraphviz, graphviz_draw, io, mo):
     def draw(session):
         """The map as it stands, the last move and the door it used in magenta."""
         node_attr_fn, edge_attr_fn = RustworkxToGraphviz.activation_coloured_attr_functions(
-            session["graph"], lambda token: token.name
+            session["net"], lambda token: token.name
         )
         image = graphviz_draw(session["pydigraph"], node_attr_fn=node_attr_fn, edge_attr_fn=edge_attr_fn, method="dot")
         buffer = io.BytesIO()
@@ -183,11 +194,11 @@ def _(EXITS, mo):
 @app.cell
 def _(RunContext, RustworkxGraph, asyncio, build_rooms, reset_button):
     _ = reset_button  # back to the start whenever Reset is clicked
-    _graph = build_rooms()
+    _net = build_rooms()
     session = {
-        "graph": _graph,
-        "ctx": RunContext(graph=_graph, inbox=asyncio.Queue()),
-        "pydigraph": RustworkxGraph.from_executable_graph(_graph),
+        "net": _net,
+        "ctx": RunContext(net=_net, inbox=asyncio.Queue()),
+        "pydigraph": RustworkxGraph.from_net(_net),
         "moves": [],
         "said": "The character is in the Entrance Chamber. Choose where to go.",
     }
@@ -195,17 +206,18 @@ def _(RunContext, RustworkxGraph, asyncio, build_rooms, reset_button):
 
 
 @app.cell
-async def _(EXITS, Runner, SetNetParam, draw, go_buttons, mo, reset_button, session):
+async def _(EXITS, NetOperations, Runner, SetParam, draw, go_buttons, mo, reset_button, session):
     def _room():
-        return next(place.name for place in session["graph"].places if place.tokens)
+        return next(place.name for place in session["net"].places if place.tokens)
 
     _chosen = next((room for room, clicked in go_buttons.value.items() if clicked), None)
     if _chosen is not None:
         _from = _room()
-        # The button only produces a command; the runner applies it, then fires one move.
-        session["ctx"].inbox.put_nowait(SetNetParam("destination", _chosen))
-        if await Runner.step(session["ctx"]):
-            _fired = session["graph"].last_fired
+        # The button only produces a command; it is applied, then the net fires one move.
+        session["ctx"].inbox.put_nowait(SetParam("destination", _chosen))
+        Runner.drain_inbox(session["ctx"])
+        if await NetOperations.fire(session["net"], wait=True):
+            _fired = session["net"].last_landed
             session["moves"].append(f"{_fired}: {_from} → {_room()}")
             session["said"] = (
                 f"**{_fired}** fired, and its distribution function sent the character to the "
@@ -214,7 +226,7 @@ async def _(EXITS, Runner, SetNetParam, draw, go_buttons, mo, reset_button, sess
         elif _chosen == _from:
             session["said"] = (
                 f"The character is already in the {_from}, and no door leads from a room to itself: "
-                "no move is fireable, so nothing fired."
+                "no move is enabled, so nothing fired."
             )
         else:
             session["said"] = (

@@ -4,7 +4,7 @@ This is the "look at every net without clicking" companion to ``tests/test_noteb
 The live-firing notebooks only advance on button clicks, so a normal ``marimo export`` shows
 just the initial frame. Here we instead load each notebook, pull its own ``session`` /
 ``fire_one`` out of ``app.run()`` (exactly as the execution-tier test does), drive the real
-graph from its initial state to its terminal state, and assemble **every** recorded frame into a
+net from its initial state to its terminal state, and assemble **every** recorded frame into a
 looping animated GIF — one per net — embedded in a single HTML page. Open the page and watch
 every net run start to finish.
 
@@ -40,31 +40,22 @@ _HOLD_LAST_MS = 2200  # linger on the terminal state before the loop restarts
 REPO_ROOT = Path(__file__).resolve().parent.parent
 EXAMPLES_DIR = REPO_ROOT / "examples"
 
-# Pre-existing experiments that are not part of the Jupyter -> marimo migration.
-_EXCLUDED_NAMES = {
-    "interactive_traffic_monitor.py",
-    "interactive_traffic_monitor_notebook.py",
-}
-
 _MAX_STEPS = 1000
 
 
 def _marimo_notebooks() -> list[Path]:
     """Every marimo notebook under examples/ (auto-discovers ones added later)."""
-    notebooks = []
-    for path in sorted(EXAMPLES_DIR.rglob("*.py")):
-        if path.name in _EXCLUDED_NAMES:
-            continue
-        if "marimo.App(" in path.read_text(encoding="utf-8"):
-            notebooks.append(path)
-    return notebooks
+    return [
+        path for path in sorted(EXAMPLES_DIR.rglob("*.py"))
+        if "marimo.App(" in path.read_text(encoding="utf-8")
+    ]
 
 
 def _load_notebook(path: Path):
     """Import a notebook by file path (names start with digits, so not importable by name).
 
     The notebook's own directory is placed on ``sys.path`` first, so bare sibling imports (e.g.
-    fine_tune's ``from hypothetical_training_steps import ...``) resolve the way they do when
+    ``01_sequential``'s ``import shared_net``) resolve the way they do when
     marimo runs the notebook from its own directory.
     """
     parent = str(path.parent)
@@ -77,7 +68,7 @@ def _load_notebook(path: Path):
 
 
 def _drive_to_completion(session, fire_one) -> list[tuple[str, bytes, int]]:
-    """Fire the notebook's graph from its initial state to its terminal state.
+    """Fire the notebook's net from its initial state to its terminal state.
 
     Returns the full history of ``(caption, png_bytes, width)`` frames, including the initial
     one that the notebook records before any transition fires.

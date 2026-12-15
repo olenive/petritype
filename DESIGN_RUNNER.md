@@ -5,12 +5,11 @@ over the net protocol, newline-delimited JSON on stdin and stdout, so that any h
 or viewer can run a Python net by spawning a process. The protocol itself is
 [`PROTOCOL.md`](PROTOCOL.md)
 (<https://github.com/olenive/petritype/blob/main/PROTOCOL.md>); the runner speaks
-version 2 (since 2026-11-21) and replays the shared transcripts of §11. What changed
+version 3 and replays the shared transcripts of §11. What changed
 in each release is in `CHANGELOG.md`.
 
 This note says where the runner lives in the code and records the decisions behind
 it, and behind the library changes it needed, whose reasons the code does not hold.
-Design of 2026-10-03, built the same day and extended with each protocol change since.
 House conventions apply: namespace classes of functions, passive dataclasses and
 pydantic models for state, flat `tests/test_*.py`.
 
@@ -34,7 +33,7 @@ pydantic models for state, flat `tests/test_*.py`.
 
 ## Decisions
 
-### The net-process protocol lives in the library (2026-10-03)
+### The net-process protocol lives in the library
 
 The NDJSON protocol that petritype-server's `worker/net_runner.py` spoke became this
 optional module, which petritype-server imports instead of owning a copy. Why: any
@@ -44,9 +43,9 @@ stops being defined by one consumer's code. Translation for version 0 clients li
 petritype-server's worker, so the library never carries the old shapes; the runner
 still accepts the version 0 `load {module, function, factory_params}` form.
 
-### Token ids and events (2026-10-03)
+### Token ids and events
 
-`ExecutableGraph` gives every token a monotonic integer id when it enters a place and,
+`Net` gives every token a monotonic integer id when it enters a place and,
 with `record_events=True`, reports per firing which ids were consumed from which places
 and which were produced into which, matching the Rust crate's `TokenId` and `Event`.
 Why in the library: one source of truth. The server used to diff `id(token)` before and
@@ -54,53 +53,84 @@ after each step, but a memory address is reused once a token is freed, two equal
 integers share one address, and a diff cannot tell a token that moved from one consumed
 and one produced. The engine knows exactly what it took and what it put.
 
-- The ids sit in a private list beside `place.tokens`, so `place.tokens` keeps its type
-  and every existing reader keeps working. Code that assigns `place.tokens` directly
-  bypasses them, which `TokenIds.resync` repairs by comparing lengths (the runner says
-  `reloaded {reason: "resync"}`). Correct, if blunt: the price of keeping `place.tokens`
-  a plain list.
+- The ids sit in a private list beside the place's tokens, which a program reads as a
+  `ReadOnlyTokens` and changes only through the library, so the two stay in step.
 - `record_events` is off by default, so a program that never drains does not grow a
-  list for ever; the runner turns it on.
-- The engine reports a firing once, when it completes (`Fired` or `Failed`). The runner
-  reports it on the wire in two pieces, `launched` and then `distributed` or `failed`, as
-  the Rust runner does (since 2026-10-04): one piece hid the body, so a viewer of a slow
-  body saw nothing but heartbeats until it landed.
-- `Toggled` and `ParamChanged` come from the runtime's command application, because the
-  switch the runner drives lives on `RunContext.disabled`, not on the graph.
+  list for ever; the runner turns it on. A net that keeps no record and has no
+  observer makes no event at all, so the runner's record is what
+  keeps its nets observed, and until stage 8's `subscribe` every connection hears
+  every event.
+- The engine records both moments of a firing, `Launched` as it takes the tokens and
+  `Landed` or `Failed` as it ends, each with the firing's id, counted per net, and names
+  each landing in the net's `last_landed`. The runner tells exactly
+  that, `launched` then `landed` or `failed`, and `progress.last_landed`, and predicts
+  nothing: one piece hid the body, and a prediction could differ from what the engine
+  took.
+- `Switched` and `ParamChanged` come from the runtime's command application, which
+  changes the net's own switches, its one set, and its parameters.
 
-### Layout leaves the net process (2026-10-03)
+### Layout leaves the net process
 
 The runner sends topology and optional position hints, never coordinates it computed,
 and grandalf is a dependency of neither the library nor the runner. Why: every runner in
 every language would otherwise have to ship a layout, and the viewers have their own.
 
-### "Fireable" for can-fire-now, "enabled" for the switch (2026-10-03)
+### "Enabled" for can-fire-now, "switched on" for the switch
 
-`ExecutableGraphCheck.transition_is_enabled` became `transition_is_fireable`, matching
-the Rust port and the protocol; the old name stays as an alias that warns.
+"Enabled" is the literature's word for a transition whose conditions hold
+(`NetCheck.transition_is_enabled`), its enabling degree how many more firings it
+could start (`EnablingDegrees`), and "firable" an enabled one that nothing of higher
+priority holds back (`Firable`); a transition's on/off switch is "switched
+on" / "switched off" (`SwitchOn`, `SwitchOff`, `switched_on` on the wire). The same in
+both libraries and the protocol. The owner chooses among the firable transitions that
+can launch, and refuses a press of an outranked one `outranked`.
 
 ### The owner does no I/O
 
-`Owner` turns each request, each landed firing and each tick into the lines to write. It
-creates no tasks or threads and reads no clock but the `now` it is handed, as the Rust
-runner's owner does, so the whole protocol is tested by feeding it inputs, and the
-process layer and the transcript harness drive it the same way.
+`Owner` turns each request, each body's return and each abandoned function's return into
+the lines to write. It reads the time only from the loaded net's clock, as the Rust
+runner's owner does, so the whole protocol is tested by feeding it inputs, and the process
+layer and the transcript harness drive it the same way. A started net with nothing to fire
+waits for one of those inputs, and on a clock that moves for one timer at the next instant
+something comes due; the heartbeat only tells the state.
 
-### Reads while a body runs come from a snapshot
+### The owner launches through the library and lands on its own turn
 
-Synchronous bodies run on a thread (the owner marks every sync transition
-`execution="thread"`), and a thread is not bound by the event loop's await points:
-through a mutate edge it can change a token, or a whole live list, while a read iterates
-it. So each launch captures a shallow copy of the marking as its `launched` describes
-it, and reads during the body are served from that. The rule is PROTOCOL.md §6.3; the
-mechanism and its nested cases are in `owner.py`'s docstring, "Reads while a body runs".
-It replaced the server's capped and complete snapshots refreshed after every mutation.
+It launches with `NetOperations.fire` naming a transition and `NetOperations.step`,
+lands with `NetOperations.catch_up` and cancels at `reset` and `load` with
+`NetOperations.cancel_in_flight`, so the net changes only inside its calls, as for any
+program; for each body it hands the caller a wait that changes nothing, and the caller
+hands the landing back. It takes four things from the library privately: the net's
+choice with a turn inside a net within handed back in flight (`Launching.fire` with
+`run_inside` off), since the public `fire` runs that body within the call and would hold
+every request meanwhile; a launch judged in the loaded net's tree (`Launching.launch`
+with `within`), since the public `launch` on a net inside judges that net's own tree
+alone, by its abandoned functions and its bodies on threads; that wait without the
+recheck of a kept answer (`Flights.until_returned`), since only a started net on a clock
+that moves wakes for one, or for a due instant or its `until`, at the owner's timer; and
+the nets with a firing in flight (`Flights.tree`),
+since a net a firing took rests in no place, where no public walk reaches it.
 
-### Strict decoding at the wire (2026-10-03)
+### An abandoned function's return is an input
 
-Pydantic's lax mode coerced `"9"` to `9` at the three wire boundaries (`inject`,
-`set_param`, load parameters); Oleg ruled that out. They validate in strict JSON mode,
-for the reason given at `JsonForm.validate`.
+A firing that runs past its limit, or is cancelled, while its function still runs on a
+thread fails at once, and the function is abandoned. The owner hands the caller a
+coroutine for each (`Outgoing.returning`), as it hands a launch, and is told the return
+through `function_returned`, so it writes `function_returned` and launches again
+without a thread or a clock of its own.
+
+### Reads come from the live marking
+
+A body is handed copies of what it takes or reads and the marking changes only on the
+owner's turn, so every read is answered at once from the marking as it stands, a read
+into a net a firing holds included: its writes land with the firing, so that net is as
+it was at the launch, and its state names who holds it (PROTOCOL.md §12.3).
+
+### Strict decoding at the wire
+
+Pydantic's lax mode would coerce `"9"` to `9` at the three wire boundaries (`inject`,
+`set_param`, load parameters), so they validate in strict JSON mode, for the reason
+given at `JsonForm.validate`.
 
 ### The process layer
 
@@ -112,12 +142,11 @@ lock can make interpreter shutdown fatal.
 ### Conformance nets can be replayed
 
 A conformance net is the example itself where the example is deterministic (`transit`,
-`wildlife`, `shop`, `traffic-light`). `tests/protocol_nets/parcel_distribution.py` is the
-Rust example copied exactly, because the Python original under `examples/toy/` creates
-parcels from nothing, uses wall-clock guards and randomness, and cannot be replayed. Transcripts are
-recorded with `tests/record_transcript.py`, not written by hand.
+`wildlife`, `shop`, `traffic-light`); `tests/protocol_nets/parcel_distribution.py` is the
+Rust example, copied. Transcripts are recorded with `tests/record_transcript.py`, not
+written by hand.
 
-### Paths are structured, never text (2026-11-21)
+### Paths are structured, never text
 
 Nothing in the runner builds or parses an address as text, so a place or a net may be
 named with a `/` or a leading `#` and still be reached by path
@@ -125,18 +154,11 @@ named with a `/` or a leading `#` and still be reached by path
 and the wire's a list of steps; they stay two types because the wire keeps a token id as
 a string (PROTOCOL.md §2).
 
-### Read edges are a class family of their own (2026-11-23)
+### A topology keeps the fields it does not know
 
-`ReadEdge`, `ReadWhereEdge` and `ReadAllEdge` sit beside the snapshot and mutate edges,
-not under them, so that each path that copies a token or records a mutation keeps to the
-kinds it had.
-
-### A topology is read tolerantly (2026-11-23)
-
-The models a topology is read into keep a field they do not know (`protocol.Tolerant`),
-and every other wire model still refuses one. The topology's models trade that guard on
-the writer for reading what a newer runtime writes; the recorded transcripts guard what
-this runner writes there.
+Every wire model reads a field it does not know as absent (PROTOCOL.md §2); the models
+a topology is read into keep it and write it back with the rest (`protocol.Tolerant`).
+The recorded transcripts guard what this runner writes there.
 
 ## Open / known gaps
 
@@ -144,5 +166,3 @@ this runner writes there.
 - `not_serializable` is covered by this library's own tests
   (`tests/test_runner_owner.py`) but not by the shared transcripts: that needs a second
   token type in a conformance net, since Python decides serializability per type.
-- The snapshot taken at each launch copies every place; it could copy only the places the
-  body can touch (its mutate edges).

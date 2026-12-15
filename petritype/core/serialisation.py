@@ -2,34 +2,40 @@
 the saved form of a net that a nested token carries (nets as tokens, R5).
 
 - ``JsonForm``: which place types have a JSON form (a pydantic model, a JSON
-  scalar or a subclass of one, or ``ExecutableGraph`` itself), how a token is
+  scalar or a subclass of one, or ``Net`` itself), how a token is
   encoded and how one is decoded back, strictly, from the JSON it arrived as.
   The protocol runner's ``inject`` and ``get_token`` use these rules
   (``petritype.runner.translate`` re-exports them), so a token saved here is a
   token the runner can inject.
 - ``Templates``: a process-wide registry of named factories that build nets,
   ``Templates.register("Cabin", build_cabin)`` or ``@Templates.template("Cabin")``.
-  A net records the template that built it (``ExecutableGraph.template``), which
+  A net records the template that built it (``Net.template``), which
   is what its saved form names so the net can be rebuilt.
 - ``NetJson``: the saved form of a net, PROTOCOL.md §12.5::
 
       {"template": "Cabin",
        "marking": {"Door": [], "Seats": ["Ada", "Bram"], "Standing": ["Cato"], "Announcements": []},
        "params": {"seats": 2, "capacity": 6},
-       "enabled": {"Sit": true, "Stand": true, ...}}
+       "switched_on": {"Sit": true, "Stand": true, ...},
+       "counts": {"Sit": {"landed": 2, "failed": 0}, "Stand": {"landed": 1, "failed": 1}, ...}}
+
+  ``counts`` holds the landed and failed firings of each
+  transition that has any (``FiringCounts``), a transition left out having none; a
+  net loaded from it has launched as their sum, since a save holds no firing in
+  flight, and a form without it loads with every count zero.
 
   ``export_marking`` and ``import_marking`` are the marking part on their own,
   for any net whose places all have a JSON form: by place name, oldest token
   first; a place missing from the JSON loads empty; an unknown place is an
   error. Token ids are not preserved: a loaded marking numbers its tokens afresh
   (an id-preserving variant can follow). ``save`` and ``restore`` are the whole
-  form; ``ExecutableGraph`` dumps and validates as it (a ``Vehicle`` model with a
-  ``cabin: ExecutableGraph`` field therefore has the JSON form of §12.5 without
+  form; ``Net`` dumps and validates as it (a ``Vehicle`` model with a
+  ``cabin: Net`` field therefore has the JSON form of §12.5 without
   further work), and restoring needs the template registered.
 
   A subnet place's entry in a marking is a list of one: its subnet in this same
   saved form, ``"Level 1": [{"template": "Level", "marking": {...}, "params":
-  {...}, "enabled": {...}}]``, at any depth. A port's tokens are written once,
+  {...}, "switched_on": {...}}]``, at any depth. A port's tokens are written once,
   in its subnet's marking. A subnet built without a template has no saved form,
   so a net that holds one cannot be saved, and the error names the subnet place.
   Loading fills the subnet the outer net already holds, which its own template
@@ -40,6 +46,7 @@ the saved form of a net that a nested token carries (nets as tokens, R5).
 
 from __future__ import annotations
 
+import bisect
 import copy
 import functools
 import json
@@ -49,17 +56,28 @@ from typing import Any, Callable, Optional
 from pydantic import BaseModel, TypeAdapter
 
 from petritype.core.events import Resynced
-from petritype.core.executable_graph_components import (
-    ClosedNets,
-    ExecutableGraph,
-    GraphEvents,
-    SubnetPlaceNode,
+from petritype.core.net_components import (
+    EncapsulatedNets,
+    FiringCounts,
+    Net,
+    NetCheck,
+    NetEvents,
+    NetOperations,
+    NetParams,
+    Place,
+    PlaceFullError,
+    PlaceLimits,
+    SubnetPlace,
+    TimedTransitions,
     TokenIds,
+    KeptAnswers,
+    _KeptKeys,
+    _Writers,
 )
 
 JSON_SCALARS = (bool, int, float, str)
 
-SAVED_KEYS = ("template", "marking", "params", "enabled")
+SAVED_KEYS = ("template", "marking", "params", "switched_on", "counts")
 
 
 @functools.lru_cache(maxsize=None)
@@ -104,7 +122,7 @@ class JsonForm:
     @staticmethod
     def place_type(place_type: Any) -> bool:
         """True for a pydantic model (whose JSON schema builds, so it has a JSON
-        form; ``ExecutableGraph`` and models holding one included) or a JSON
+        form; ``Net`` and models holding one included) or a JSON
         scalar type (``bool``, ``int``, ``float``, ``str``) or a subclass of one,
         whose JSON form is its scalar's (``scalar``). Whether a nested
         token's inner nets have a JSON form is known only per net (it depends on
@@ -176,6 +194,23 @@ class JsonForm:
         return str(error)
 
     @staticmethod
+    def _as_param(kind: type, nothing: bool, value: Any) -> Any:
+        """``value``, plain JSON, decoded to a parameter's kind (``NetParams._kept_kind``),
+        ``kind`` and whether ``None`` serves: a model or a subclass of a scalar as a token
+        of that type decodes (``decode``), anything else strictly as pydantic reads JSON,
+        so a tuple from an array and an enumeration's member from its value. As given
+        where it does not decode, for the kind's check to refuse, and where the kind
+        takes any value."""
+        if kind is type(None) or (value is None and nothing):
+            return value
+        try:
+            if JsonForm.scalar(kind) is not None or issubclass(kind, BaseModel):
+                return JsonForm.decode(kind, value)
+            return JsonForm.validate(TypeAdapter(kind), value)
+        except (TypeError, ValueError):  # no JSON form, or not one of the kind
+            return value
+
+    @staticmethod
     def decode(place_type: Any, payload: Any) -> Any:
         """Build a token of ``place_type`` from plain JSON: ``validate`` for a
         pydantic model (strict all the way down), the constructor for a scalar.
@@ -192,7 +227,7 @@ class JsonForm:
         A subclass of a scalar (``class Colour(str)``) takes its scalar's JSON
         type and is built by its own constructor, ``Colour("red")``, so a
         token's JSON form can stay ``"red"`` while its type adds behaviour (a
-        ``color``); a constructor that refuses the value raises ``ValueError``
+        ``fill``); a constructor that refuses the value raises ``ValueError``
         as a mismatch does."""
         if isinstance(place_type, type) and issubclass(place_type, BaseModel):
             return JsonForm.validate(place_type, payload)
@@ -222,28 +257,30 @@ class JsonForm:
 class Templates:
     """A process-wide registry of named net factories: what rebuilds an inner
     net from its saved form. A factory is called with no arguments and must
-    return an ``ExecutableGraph``; the saved parameters, marking and switches
+    return a ``Net``; the saved parameters, marking and switches
     are then loaded into it, so a factory's own arguments, if any, need
     defaults. ``register`` or the ``template`` decorator stamp the name on the
-    graphs the factory builds (``ExecutableGraph.template``) when the factory
+    nets the factory builds (``Net.template``) when the factory
     did not set one itself."""
 
-    _factories: dict[str, Callable[..., ExecutableGraph]] = {}
+    _factories: dict[str, Callable[..., Net]] = {}
 
     @staticmethod
-    def register(name: str, factory: Callable[..., ExecutableGraph]) -> Callable[..., ExecutableGraph]:
+    def register(name: str, factory: Callable[..., Net]) -> Callable[..., Net]:
         """Register ``factory`` under ``name`` (replacing a previous one of that
         name) and return a factory that stamps the name on what it builds."""
         if not isinstance(name, str) or not name:
             raise ValueError("a template needs a non-empty name")
 
-        def stamped(*args, **kwargs) -> ExecutableGraph:
-            graph = factory(*args, **kwargs)
-            if not isinstance(graph, ExecutableGraph):
-                raise TypeError(f"template {name!r} built {type(graph).__name__}, not an ExecutableGraph")
-            if graph.template is None:
-                graph.template = name
-            return graph
+        def stamped(*args, **kwargs) -> Net:
+            net = factory(*args, **kwargs)
+            if not isinstance(net, Net):
+                raise TypeError(f"template {name!r} built {type(net).__name__}, not a Net")
+            if net.template is None:
+                _Writers.field(net, "template", name)
+            TokenIds._built(net)
+            NetParams._declare(net, factory)
+            return net
 
         stamped.__name__ = getattr(factory, "__name__", name)
         stamped.__doc__ = getattr(factory, "__doc__", None)
@@ -259,7 +296,7 @@ class Templates:
         return decorator
 
     @staticmethod
-    def get(name: str) -> Optional[Callable[..., ExecutableGraph]]:
+    def get(name: str) -> Optional[Callable[..., Net]]:
         return Templates._factories.get(name)
 
     @staticmethod
@@ -267,7 +304,7 @@ class Templates:
         return tuple(Templates._factories)
 
     @staticmethod
-    def build(name: str) -> ExecutableGraph:
+    def build(name: str) -> Net:
         """A fresh net from the template ``name``; ``LookupError`` if none is registered."""
         factory = Templates._factories.get(name)
         if factory is None:
@@ -283,65 +320,95 @@ class NetJson:
     """Functions that save a net as JSON and load one back (the module docstring)."""
 
     @staticmethod
-    def export_marking(graph: ExecutableGraph) -> dict[str, list]:
+    def export_marking(net: Net) -> dict[str, list]:
         """``{place: [tokens as JSON]}`` for every place, oldest token first, and
         for a subnet place ``[its subnet's saved form]``. Raises ``TypeError``
         naming the place if one has no JSON form or a subnet place holds a net
-        built without a template, and ``ValueError`` if a token will not encode."""
+        built without a template, and ``ValueError`` if a token will not encode.
+
+        A marking holds only landed work. A token a firing reserved or in flight took
+        stays the engine's, so it is written in its place, where it was among the
+        others by order of arrival, as if the firing had not been made: a take at a
+        port of a subnet in the subnet's marking, and a token that carries a net with
+        that net as it was, since what a body writes into it lands with the firing.
+        A token being read is in its place and is written there once. The firing is
+        not saved: after a restore its tokens are free and its transition may fire
+        again."""
+        EncapsulatedNets.ensure_body_may_read(net, "reading the marking")
+        taken: dict[int, list[tuple[int, Any]]] = {}
+        for place, _, stamp, token, _keys in NetOperations._out_with_firings(net):
+            taken.setdefault(id(place), []).append((stamp, token))
         marking: dict[str, list] = {}
-        for place in graph.places:
-            if isinstance(place, SubnetPlaceNode):
+        for place in net.places:
+            if isinstance(place, SubnetPlace):
                 NetJson._ensure_stamped(place, "the net cannot be saved")
-                marking[place.name] = [NetJson.save(place.graph)]
+                marking[place.name] = [NetJson.save(place.subnet)]
                 continue
             if not JsonForm.place_type(place.type):
                 raise TypeError(f"place {place.name!r} ({place.type}) has no JSON form, so the marking cannot be saved")
             try:
-                marking[place.name] = [JsonForm.encode(token) for token in place.tokens]
+                marking[place.name] = [
+                    JsonForm.encode(token) for token in NetJson._landed(place, taken.get(id(place), []))
+                ]
             except Exception as error:
                 raise ValueError(f"a token of {place.name!r} will not encode as JSON: {error}") from error
         return marking
 
     @staticmethod
-    def import_marking(graph: ExecutableGraph, marking: dict[str, list]) -> None:
+    def _landed(place: Place, taken: list[tuple[int, Any]]) -> list:
+        """``place``'s tokens as a save writes them: those it holds, and ``taken``,
+        each token a firing took from it with its arrival stamp, where the stamp puts
+        it among the others, as a failed firing puts it back (``put_back_taken``)."""
+        tokens, stamps = list(place.tokens), list(place._arrivals)
+        for stamp, token in taken:
+            at = bisect.bisect_left(stamps, stamp)
+            stamps.insert(at, stamp)
+            tokens.insert(at, token)
+        return tokens
+
+    @staticmethod
+    def import_marking(net: Net, marking: dict[str, list]) -> None:
         """Replace the whole marking with ``marking``: every place listed gets
         the tokens given, decoded strictly to its type; a place not listed is
         emptied; a name that is no place of the net is a ``KeyError``, and a
-        token that does not decode a ``ValueError``, both before anything is
-        changed. Tokens get fresh ids; each place records ``Resynced``, since the
+        token that does not decode a ``ValueError``, and a place given more tokens
+        than its capacity a ``PlaceFullError``, all before anything is changed; a
+        place given fewer than its minimum takes them (``PlaceLimits``). Tokens get
+        fresh ids; each place records ``Resynced``, since the
         events cannot describe a marking replaced wholesale. A subnet place's
         entry, a list of one saved form, is loaded into the subnet the place
         holds, by the subnet, and checked with the rest before anything changes;
         a subnet place not listed has its subnet's marking emptied. A whole-state
         act, the program's: a running body is refused it on a net it holds, and
-        everyone on a net inside a closed net, which is loaded with the net around
-        it (``ClosedNets.ensure_whole_state``)."""
-        ClosedNets.ensure_whole_state(graph, "loading a marking")
-        NetJson._apply_marking(graph, NetJson._marking_plan(graph, marking))
+        everyone on a net inside an encapsulated net, which is loaded with the net around
+        it (``EncapsulatedNets.ensure_whole_state``)."""
+        EncapsulatedNets.ensure_whole_state(net, "loading a marking")
+        NetJson._apply_marking(net, NetJson._marking_plan(net, marking))
 
     @staticmethod
-    def _ensure_stamped(place: SubnetPlaceNode, consequence: str) -> None:
+    def _ensure_stamped(place: SubnetPlace, consequence: str) -> None:
         """``TypeError`` naming ``place`` if its subnet was built without a template:
         it then has no saved form."""
-        if place.graph.template is None:
+        if place.subnet.template is None:
             raise TypeError(
                 f"subnet place {place.name!r} holds a net built without a template, so {consequence}"
             )
 
     @staticmethod
-    def _marking_plan(graph: ExecutableGraph, marking: dict[str, list]) -> dict[str, Any]:
-        """``marking`` checked against ``graph`` and decoded, at every depth, with
-        nothing changed: for each place its decoded tokens, and for each subnet
-        place the plan of its subnet's load (``_load_plan``)."""
+    def _marking_plan(net: Net, marking: dict[str, list]) -> dict[str, Any]:
+        """``marking`` checked against ``net`` and decoded, at every depth, with
+        nothing changed: for each place its decoded tokens with their keys, worked
+        out as they land, and for each subnet place the plan of its subnet's load
+        (``_load_plan``)."""
         if not isinstance(marking, dict):
             raise TypeError("a marking is an object of place name to list of tokens")
-        places = {place.name: place for place in graph.places}
+        places = {place.name: place for place in net.places}
         unknown = sorted(set(marking) - set(places))
         if unknown:
             raise KeyError(f"the net has no place {', '.join(map(repr, unknown))}")
         plan: dict[str, Any] = {}
         for name, place in places.items():
-            if isinstance(place, SubnetPlaceNode):
+            if isinstance(place, SubnetPlace):
                 NetJson._ensure_stamped(place, "it has no saved form to load")
                 plan[name] = NetJson._subnet_plan(place, marking)
                 continue
@@ -349,24 +416,36 @@ class NetJson:
             if not isinstance(tokens, list):
                 raise ValueError(f"the tokens of {name!r} must be a list")
             try:
-                plan[name] = [JsonForm.decode(place.type, token) for token in tokens]
+                decoded = [JsonForm.decode(place.type, token) for token in tokens]
             except ValueError as error:
                 raise ValueError(f"a token of {name!r} does not decode as {place.type}: {JsonForm.message(error)}") from error
+            plan[name] = (decoded, _KeptKeys.landed(place, decoded))
+            if place.nested:
+                # A net arriving where an arc reaches it with room it cannot reserve is refused.
+                for token in decoded:
+                    NetCheck.ensure_reaches_declare_room(token, place)
+            # Restored below a minimum or not, never over a capacity (``PlaceLimits``).
+            PlaceLimits.ensure_write(place, name, len(decoded), len(place.tokens), "a load", keeps=False)
         return plan
 
     @staticmethod
-    def _subnet_plan(place: SubnetPlaceNode, marking: dict[str, list]) -> tuple:
+    def _subnet_plan(place: SubnetPlace, marking: dict[str, list]) -> tuple:
         """The plan of a subnet place's entry: its one saved form loaded into the
         subnet, or, when the marking leaves the place out, the subnet's marking
         loaded empty with its parameters and switches left as they are. An error
         inside the subnet keeps its type and says which subnet place it was in."""
         try:
             if place.name not in marking:
-                return NetJson._marking_plan(place.graph, {}), None, None
+                return NetJson._marking_plan(place.subnet, {}), None, None, None
             entry = marking[place.name]
             if not isinstance(entry, list) or len(entry) != 1 or not isinstance(entry[0], dict):
                 raise ValueError("the entry of a subnet place is a list of one, its subnet in its saved form")
-            return NetJson._load_plan(place.graph, entry[0])
+            return NetJson._load_plan(place.subnet, entry[0])
+        except PlaceFullError as error:
+            raise PlaceFullError(
+                f"{error.act} of subnet place {place.name!r}", error.place, error.capacity, error.held, error.present,
+                error.adding,
+            ) from error
         except (KeyError, TypeError, ValueError, LookupError) as error:
             message = error.args[0] if error.args else str(error)
             within = f"in subnet place {place.name!r}: {message}"
@@ -374,103 +453,168 @@ class NetJson:
             raise kind(within) from error
 
     @staticmethod
-    def _apply_marking(graph: ExecutableGraph, plan: dict[str, Any]) -> None:
+    def _apply_marking(net: Net, plan: dict[str, Any]) -> None:
         """Carry out a checked marking: every place gets its tokens with fresh
-        ids and records ``Resynced``, every subnet loads its own, in place order."""
-        for place in graph.places:
-            if isinstance(place, SubnetPlaceNode):
-                NetJson._apply_load(place.graph, plan[place.name])
-                continue
-            place.tokens = []
-            place._token_ids = []
-            TokenIds.append(graph, place, plan[place.name])
-            GraphEvents.record(graph, Resynced(place.name))
+        ids and tells ``Resynced``, every subnet loads its own, in place order, as one
+        change (``NetEvents.one_change``)."""
+        NetEvents.changed(net)
+        with NetEvents.one_change():
+            NetJson._apply_marking_now(net, plan)
 
     @staticmethod
-    def save(graph: ExecutableGraph) -> dict:
-        """The saved form: ``{template?, marking, params, enabled}``. ``template``
+    def _apply_marking_now(net: Net, plan: dict[str, Any]) -> None:
+        KeptAnswers.everything(net)
+        for place in net.places:
+            if isinstance(place, SubnetPlace):
+                NetJson._apply_load(place.subnet, plan[place.name])
+                continue
+            tokens, keys = plan[place.name]
+            _Writers.clear(place)
+            TokenIds._append(net, place, tokens, keys=keys)
+            if NetEvents.observed(net):
+                NetEvents.tell(net, Resynced(place.name))
+
+    @staticmethod
+    def save(net: Net) -> dict:
+        """The saved form: ``{template?, marking, params, switched_on, counts}``. ``template``
         is left out when the net records none (a top-level net built by a
         factory); ``restore`` then cannot rebuild it, but ``load_into`` can load
         it into a net built the same way. Each subnet is saved inside its subnet
         place's entry of the marking, so it must have been built through a
-        template (``export_marking``)."""
+        template (``export_marking``). A save at any moment holds only landed work: a
+        firing reserved or in flight has its tokens written where they were, and its
+        counts are not yet landed or failed (``export_marking``)."""
+        EncapsulatedNets.ensure_body_may_read(net, "saving it")
         try:
-            params = json.loads(json.dumps(graph.params, allow_nan=False))
+            params = json.loads(json.dumps(dict(net.params), allow_nan=False))
         except (TypeError, ValueError) as error:
             raise ValueError(f"a net parameter will not encode as JSON: {error}") from error
         saved: dict = {}
-        if graph.template is not None:
-            saved["template"] = graph.template
-        saved["marking"] = NetJson.export_marking(graph)
+        if net.template is not None:
+            saved["template"] = net.template
+        saved["marking"] = NetJson.export_marking(net)
         saved["params"] = params
-        saved["enabled"] = {t.name: t.name not in graph.disabled for t in graph.transitions}
+        saved["switched_on"] = {t.name: t.name not in net.switched_off for t in net.transitions}
+        saved["counts"] = {
+            name: {"landed": counts.landed, "failed": counts.failed}
+            for name, counts in FiringCounts.by_transition(net).items() if counts.landed or counts.failed
+        }
         return saved
 
     @staticmethod
-    def load_into(graph: ExecutableGraph, saved: dict) -> ExecutableGraph:
-        """Load a saved form into ``graph``: its marking (``import_marking``),
-        parameters (each must be one the net declares) and switches (each must
-        name a transition), its subnets' saved forms included. Checked at every
-        depth before anything is changed. Returns the graph. A whole-state act,
+    def load_into(net: Net, saved: dict) -> Net:
+        """Load a saved form into ``net``: its marking (``import_marking``),
+        parameters (each one the net declares, decoded to its kind and refused when
+        not of it, ``JsonForm._as_param``), switches and counts (each
+        must name a transition), its subnets' saved forms included. Checked at every
+        depth before anything is changed. Returns the net. A whole-state act,
         the program's, refused to a running body on a net it holds, and to
-        everyone on a net inside a closed net (``ClosedNets.ensure_whole_state``)."""
-        ClosedNets.ensure_whole_state(graph, "loading a saved form")
-        NetJson._apply_load(graph, NetJson._load_plan(graph, saved))
-        return graph
+        everyone on a net inside an encapsulated net (``EncapsulatedNets.ensure_whole_state``)."""
+        EncapsulatedNets.ensure_whole_state(net, "loading a saved form")
+        NetJson._apply_load(net, NetJson._load_plan(net, saved))
+        return net
 
     @staticmethod
-    def _load_plan(graph: ExecutableGraph, saved: dict) -> tuple:
-        """A saved form checked against ``graph`` and decoded, with nothing
-        changed: ``(marking plan, params, enabled)``."""
+    def _load_plan(net: Net, saved: dict) -> tuple:
+        """A saved form checked against ``net`` and decoded, with nothing
+        changed: ``(marking plan, params, switched_on, counts)``, the counts as each
+        transition's landed and failed."""
         if not isinstance(saved, dict):
-            raise TypeError("a saved net is an object with marking, params and enabled")
+            raise TypeError("a saved net is an object with marking, params, switched_on and counts")
         unknown = sorted(set(saved) - set(SAVED_KEYS))
         if unknown:
             raise KeyError(f"a saved net has no key {', '.join(map(repr, unknown))}")
         template = saved.get("template")
-        if template is not None and graph.template is not None and template != graph.template:
-            raise ValueError(f"the saved net is a {template!r}, this net a {graph.template!r}")
+        if template is not None and net.template is not None and template != net.template:
+            raise ValueError(f"the saved net is a {template!r}, this net a {net.template!r}")
         params = saved.get("params", {})
         if not isinstance(params, dict):
             raise TypeError("params must be an object")
-        undeclared = sorted(set(params) - set(graph.params))
+        undeclared = sorted(set(params) - set(net.params))
         if undeclared:
             raise KeyError(f"the net declares no parameter {', '.join(map(repr, undeclared))}")
-        enabled = saved.get("enabled", {})
-        if not isinstance(enabled, dict) or not all(isinstance(on, bool) for on in enabled.values()):
-            raise TypeError("enabled must be an object of transition name to boolean")
-        names = {t.name for t in graph.transitions}
-        unknown = sorted(set(enabled) - names)
+        params = {
+            name: NetParams._kept_kind(net, name, JsonForm._as_param(*net._param_kinds[name], value))
+            for name, value in params.items()
+        }
+        switched_on = saved.get("switched_on", {})
+        if not isinstance(switched_on, dict) or not all(isinstance(on, bool) for on in switched_on.values()):
+            raise TypeError("switched_on must be an object of transition name to boolean")
+        names = {t.name for t in net.transitions}
+        unknown = sorted(set(switched_on) - names)
         if unknown:
             raise KeyError(f"the net has no transition {', '.join(map(repr, unknown))}")
-        return NetJson._marking_plan(graph, saved.get("marking", {})), params, enabled
+        counts = NetJson._counts_plan(saved.get("counts", {}), names)
+        return NetJson._marking_plan(net, saved.get("marking", {})), params, switched_on, counts
 
     @staticmethod
-    def _apply_load(graph: ExecutableGraph, plan: tuple) -> None:
+    def _counts_plan(counts: Any, names: set[str]) -> dict[str, tuple[int, int]]:
+        """A saved form's ``counts`` checked against the net's transition ``names``:
+        each transition's landed and failed, whole numbers from 0."""
+        said = 'counts must be an object of transition name to {"landed": n, "failed": n}'
+        if not isinstance(counts, dict):
+            raise TypeError(said)
+        unknown = sorted(set(counts) - names)
+        if unknown:
+            raise KeyError(f"the net has no transition {', '.join(map(repr, unknown))}")
+        plan: dict[str, tuple[int, int]] = {}
+        for name, entry in counts.items():
+            if not isinstance(entry, dict) or set(entry) != {"landed", "failed"} or not all(
+                type(value) is int and value >= 0 for value in entry.values()
+            ):
+                raise TypeError(f"{said}, not {entry!r} for {name!r}")
+            plan[name] = (entry["landed"], entry["failed"])
+        return plan
+
+    @staticmethod
+    def _apply_load(net: Net, plan: tuple) -> None:
         """Carry out a checked load. Parameters and switches given as ``None`` are
         left as they are, and so are the cursors: that is a subnet place missing
         from its outer net's marking."""
-        marking, params, enabled = plan
-        NetJson._apply_marking(graph, marking)
-        if params is None:
-            return
-        graph.params.update(copy.deepcopy(params))
-        graph.disabled = {name for name, on in enabled.items() if not on}
-        # The tie-break's and the ring's cursors are not saved: a loaded net
-        # starts its rounds afresh.
-        graph.forget_cursors()
+        with TimedTransitions.event():
+            NetJson._apply_load_now(net, plan)
 
     @staticmethod
-    def restore(saved: dict) -> ExecutableGraph:
+    def _apply_load_now(net: Net, plan: tuple) -> None:
+        """``_apply_load`` as one event (``TimedTransitions.event``)."""
+        marking, params, switched_on, counts = plan
+        NetJson._apply_marking(net, marking)
+        if params is None:
+            return
+        for name, value in copy.deepcopy(params).items():
+            _Writers.set_param(net, name, value)
+        _Writers.set_switched_off(net, (name for name, on in switched_on.items() if not on))
+        NetEvents.changed(net)
+        FiringCounts._load(net, counts)
+        # A save does not keep which transition landed last, nor the tie-break's
+        # and the ring's cursors: a loaded net starts afresh.
+        _Writers.field(net, "last_landed", None)
+        net.forget_cursors()
+
+    @staticmethod
+    def restore(saved: dict) -> Net:
         """A net rebuilt from its saved form: ``Templates.build(saved["template"])``
-        then ``load_into``. ``LookupError`` when the template is unknown or the
-        form names none."""
+        then ``load_into``, a new net with nothing to tell. ``LookupError`` when the
+        template is unknown or the form names none."""
         if not isinstance(saved, dict) or not isinstance(saved.get("template"), str):
             raise LookupError("a saved net names the template that rebuilds it")
-        return NetJson.load_into(Templates.build(saved["template"]), saved)
+        net = NetJson.load_into(Templates.build(saved["template"]), saved)
+        NetJson._forget_setup(net)
+        return net
+
+    @staticmethod
+    def _forget_setup(net: Net) -> None:
+        """A net just restored starts, as a freshly built net does, with nothing to
+        tell: its version and what the nets around were told of it start at zero, and
+        so do every subnet's (``NetEvents.tell_as_it_is``)."""
+        net._version = 0
+        net._told = 0
+        for place in net.places:
+            if isinstance(place, SubnetPlace):
+                NetJson._forget_setup(place.subnet)
 
     @staticmethod
     def looks_saved(value: Any) -> bool:
-        """Whether ``value`` is a saved form rather than a graph's own fields
-        (what ``ExecutableGraph`` validation uses to tell the two apart)."""
+        """Whether ``value`` is a saved form rather than a net's own fields
+        (what ``Net`` validation uses to tell the two apart)."""
         return isinstance(value, dict) and "marking" in value and "places" not in value

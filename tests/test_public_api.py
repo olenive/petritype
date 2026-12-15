@@ -8,36 +8,72 @@ from pathlib import Path
 
 import petritype
 from petritype import (
-    CancellationTimeoutError,
-    ClosedNetError,
+    BelowMinimumError,
+    CarrierBusyError,
+    ClockNotSimulatedError,
+    DueFirstError,
+    EncapsulatedNetError,
+    FunctionStillRunningError,
     HeldByBodyError,
-    LaunchNotificationError,
+    KeptAnswerError,
+    NetHeldError,
+    NotCarriedError,
+    NotDueError,
+    NotEnabledError,
+    NotReservedError,
+    OutrankedError,
     PetritypeError,
+    PlaceFullError,
     ReadOnlyError,
     SubnetHeldError,
+    ThreadUnavailableError,
+    TimedOutError,
+    DeadlinePassedError,
+    TokensBeingReadError,
     TooManyFiringsError,
     TransitionFailedError,
+    UndeclaredReachError,
+    UnknownTransitionError,
+    WaitingForThreadError,
 )
 from petritype import decorator, runtime
-from petritype.core import executable_graph_components
+from petritype.core import net_components
 
 
 def test_top_level_public_api_exports():
     for name in petritype.__all__:
         assert hasattr(petritype, name), f"petritype.__all__ lists missing symbol {name!r}"
-    assert petritype.ExecutableGraph is executable_graph_components.ExecutableGraph
+    assert petritype.Net is net_components.Net
     assert petritype.Runner is runtime.Runner
     assert petritype.petri_net is decorator.petri_net
 
 
 # Each of the library's errors, with the standard-library base it keeps.
 ERROR_BASES: dict[type[Exception], type[Exception]] = {
-    CancellationTimeoutError: RuntimeError,
-    ClosedNetError: ValueError,
+    ClockNotSimulatedError: RuntimeError,
+    DueFirstError: RuntimeError,
+    EncapsulatedNetError: ValueError,
+    UndeclaredReachError: ValueError,
+    FunctionStillRunningError: RuntimeError,
+    KeptAnswerError: AssertionError,
+    ThreadUnavailableError: RuntimeError,
     HeldByBodyError: ValueError,
-    LaunchNotificationError: RuntimeError,
+    OutrankedError: ValueError,
+    UnknownTransitionError: LookupError,
+    NetHeldError: RuntimeError,
+    NotCarriedError: RuntimeError,
+    NotDueError: ValueError,
+    NotEnabledError: ValueError,
+    PlaceFullError: ValueError,
+    BelowMinimumError: ValueError,
+    NotReservedError: LookupError,
+    TokensBeingReadError: ValueError,
+    CarrierBusyError: ValueError,
+    WaitingForThreadError: RuntimeError,
     ReadOnlyError: RuntimeError,
     SubnetHeldError: RuntimeError,
+    TimedOutError: TimeoutError,
+    DeadlinePassedError: TimeoutError,
     TooManyFiringsError: RuntimeError,
     TransitionFailedError: RuntimeError,
 }
@@ -66,10 +102,14 @@ def test_every_error_the_library_defines_is_in_the_table_and_exported():
 LIBRARY_MODULES = (
     "petritype.runtime",
     "petritype.decorator",
-    "petritype.core.executable_graph_components",
+    "petritype.core.net_components",
+    "petritype.core.firings",
     "petritype.core.keys",
     "petritype.core.events",
+    "petritype.core.timings",
+    "petritype.core.pass_on",
     "petritype.core.serialisation",
+    "petritype.core.shared",
     "petritype.core.type_comparisons",
 )
 README = Path(__file__).resolve().parent.parent / "README.md"
@@ -113,3 +153,10 @@ def test_the_readme_imports_library_names_from_the_top_level():
         if not line.startswith("petritype.plotting")
     ]
     assert not deep, f"README examples import from {sorted(set(deep))}; import those names from `petritype`"
+
+
+def test_the_data_structures_hold_no_unused_alias():
+    """``data_structures`` holds no ``KwArgs``, an alias nothing uses."""
+    from petritype.core import data_structures
+
+    assert not hasattr(data_structures, "KwArgs")

@@ -10,34 +10,30 @@ README documents, so an ordering regression must fail here.
 """
 
 import asyncio
-from petritype import (
-    ExecutableGraphOperations,
-    FunctionTransitionNode,
-    ListPlaceNode,
-    ArgumentEdgeToTransition,
-    ReturnedEdgeFromTransition,
-)
+from petritype import Arcs, NetOperations, Place, Transition
 
 # 1. Define your types and functions
 def double(x: int) -> int:
     return x * 2
 
-# 2. Build the graph
-graph = ExecutableGraphOperations.construct_graph([
-    ListPlaceNode('Input', int, [1, 2, 3]),
-    ArgumentEdgeToTransition('Input', 'Double', 'x'),
-    FunctionTransitionNode('Double', double),
-    ReturnedEdgeFromTransition('Double', 'Output'),
-    ListPlaceNode('Output', int),
+# 2. Build the net: a transition declares its arcs, each input named by the body's argument
+net = NetOperations.build([
+    Place('Input', int, [1, 2, 3]),
+    Transition('Double', double, inputs=[Arcs.take('x', 'Input')], outputs=[Arcs.output('doubled', 'Output')]),
+    Place('Output', int),
 ])
 
-# 3. Execute
-graph, fired = asyncio.run(
-    ExecutableGraphOperations.execute_graph(graph, stop_after_n_firings=3)
-)
+# 3. Fire: each call launches the net's choice and, with wait, lands it
+async def fire_until_rest() -> int:
+    fired = 0
+    while await NetOperations.fire(net, wait=True):
+        fired += 1
+    return fired
 
-print(graph.place('Output').tokens)  # [2, 4, 6]
+fired = asyncio.run(fire_until_rest())
 
-assert graph.place('Output').tokens == [2, 4, 6], graph.place('Output').tokens
+print(net.place('Output').tokens)  # [2, 4, 6]
+
+assert net.place('Output').tokens == [2, 4, 6], net.place('Output').tokens
 assert fired == 3, fired
 print("quickstart OK")

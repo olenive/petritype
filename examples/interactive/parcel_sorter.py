@@ -13,25 +13,34 @@ def _():
 
 @app.cell(hide_code=True)
 def _(mo):
-    mo.md(
-        r"""
-        # Interactive parcel sorter — a declarative control-map
+    mo.md(r"""
+    # Parcel sorter: a net that runs while you poke it
 
-        A tiny net — `Inbox → Sort → Sorted` — that you **poke while it runs**. The input
-        controls are declared as a **control-map** `{name: ControlSpec}`, kept *off* the net, and
-        rendered by `petritype.marimo_controls` — instead of hand-wiring each button. Every
-        control only *produces a command onto the inbox*; the `Runner` is the only thing that
-        touches the graph:
+    A tiny net, `Inbox → Sort → Sorted`, runs on marimo's `mo.ui.refresh` timer: each tick
+    applies any queued input (`Runner.drain_inbox`) and fires one transition, the net's
+    choice, if one is enabled (`NetOperations.fire`).
 
-        - **📦 New parcel** (button) → `Extend("Inbox", [Parcel(...)])`.
-        - **Sorter on** (toggle) → `Enable` / `Disable("Sort")`.
-        - **🗑 Clear sorted** (button) → `SetTokens("Sorted", [])`.
-        - **▶ Sort one** fires one transition; **↺ Reset** rebuilds.
+    The controls are a control-map `{name: ControlSpec}`, kept off the net and rendered by
+    `petritype.marimo_controls`. A control only puts a command on the `RunContext`'s inbox,
+    and the `Runner` applies it as soon as it is pressed; nothing else changes the net.
 
-        Add a few parcels, sort them one at a time, then flip the **Sorter** toggle off and
-        watch stepping do nothing until you turn it back on.
-        """
-    )
+    - **📦 New parcel** → `Extend("Inbox", [Parcel(...)])`.
+    - **Sorter on** → `SwitchOn("Sort")` or `SwitchOff("Sort")`. Switch it off and parcels
+      wait in `Inbox`; switch it on and they are sorted, one a tick.
+    - **▶ Sort one** → `Fire("Sort")`: one firing launched now, if `Sort` can launch;
+      otherwise it is refused, the reason logged. Set the timer to *off* to sort by hand.
+    - **🗑 Clear sorted** → `SetTokens("Sorted", [])`.
+    - **↺ Reset** builds a new net.
+
+    `Inbox` and `Sorted` are the net's ports, drawn with a dotted outline. The net is
+    encapsulated, as every net not declared exposed is, so a write from the program lands
+    at a port and nowhere else. The controls write only these two places.
+
+    > In a notebook marimo owns the clock, so its timer drives `NetOperations.fire`. When the
+    > program owns the loop, a server or a script, `Runner.run_indefinitely(ctx, pace=...)`
+    > runs the net by rounds until `ctx.stop` is set, waking for input when it has nothing
+    > to fire. Petritype fires as fast as it is asked; the pace here is the timer's.
+    """)
     return
 
 
@@ -39,41 +48,33 @@ def _(mo):
 def _():
     import asyncio
     import io
+    from itertools import count
 
     from pydantic import BaseModel
     from rustworkx.visualization import graphviz_draw
 
-    from petritype.core.executable_graph_components import (
-        ArgumentEdgeToTransition,
-        ExecutableGraphOperations,
-        FunctionTransitionNode,
-        ListPlaceNode,
-        ReturnedEdgeFromTransition,
-    )
-    from petritype.plotting.rustworkx_graph import RustworkxGraph
+    from petritype import Arcs, ControlSpec, NetOperations, PassOn, Place, RunContext, Runner, SetTokens, Transition
     from petritype.marimo_controls import build_controls, controls_row, drain_controls
+    from petritype.plotting.rustworkx_graph import RustworkxGraph
     from petritype.plotting.rustworkx_to_graphviz import RustworkxToGraphviz
-    from petritype.runtime import ControlSpec, Disable, Enable, Extend, RunContext, Runner, SetTokens
 
     return (
-        ArgumentEdgeToTransition,
+        Arcs,
         BaseModel,
         ControlSpec,
-        Disable,
-        Enable,
-        ExecutableGraphOperations,
-        Extend,
-        FunctionTransitionNode,
-        ListPlaceNode,
-        ReturnedEdgeFromTransition,
+        NetOperations,
+        PassOn,
+        Place,
         RunContext,
         Runner,
         RustworkxGraph,
         RustworkxToGraphviz,
         SetTokens,
+        Transition,
         asyncio,
         build_controls,
         controls_row,
+        count,
         drain_controls,
         graphviz_draw,
         io,
@@ -89,137 +90,106 @@ def _(BaseModel):
 
 
 @app.cell
-def _(
-    ArgumentEdgeToTransition,
-    ExecutableGraphOperations,
-    FunctionTransitionNode,
-    ListPlaceNode,
-    Parcel,
-    ReturnedEdgeFromTransition,
-    RustworkxGraph,
-):
-    def sort_parcel(parcel: Parcel) -> Parcel:
-        return parcel
+def _(Arcs, NetOperations, Parcel, PassOn, Place, RustworkxGraph, Transition):
+    def sort_parcel(parcel: Parcel) -> PassOn[Parcel]:
+        return PassOn(parcel)
 
-    def build_graph():
-        nodes_and_edges = [
-            ListPlaceNode(name="Inbox", type=Parcel, tokens=[]),
-            ArgumentEdgeToTransition("Inbox", "Sort", "parcel"),
-            FunctionTransitionNode(name="Sort", function=sort_parcel),
-            ReturnedEdgeFromTransition("Sort", "Sorted"),
-            ListPlaceNode(name="Sorted", type=Parcel),
-        ]
-        graph = ExecutableGraphOperations.construct_graph(nodes_and_edges)
-        return graph, RustworkxGraph.from_executable_graph(graph)
+    def build_net():
+        net = NetOperations.build([
+            Place(name="Inbox", type=Parcel, port=True),
+            Transition(
+                name="Sort", function=sort_parcel,
+                inputs=[Arcs.take("parcel", "Inbox")],
+                outputs=[Arcs.output("sorted", "Sorted", passes_on="parcel")],
+            ),
+            Place(name="Sorted", type=Parcel, port=True),
+        ])
+        return net, RustworkxGraph.from_net(net)
 
-    return (build_graph,)
+    return (build_net,)
 
 
 @app.cell
-def _(io, mo):
-    def half_image(pil_image):
-        """Render a PIL image at ~three-quarters its native width so it fits on screen."""
-        buffer = io.BytesIO()
-        pil_image.save(buffer, format="PNG")
-        return mo.image(src=buffer.getvalue(), width=pil_image.width * 3 // 4)
-
-    return (half_image,)
-
-
-@app.cell
-def _(RustworkxToGraphviz, graphviz_draw, half_image):
+def _(RustworkxToGraphviz, graphviz_draw, io, mo):
     def draw(session):
-        """Re-render the live net; activation colours read the current marking."""
-        _graph = session["ctx"].graph
-        _na, _ea = RustworkxToGraphviz.activation_coloured_attr_functions(_graph)
-        return half_image(
-            graphviz_draw(session["pydigraph"], node_attr_fn=_na, edge_attr_fn=_ea, method="dot")
-        )
+        """The live net at three quarters of its drawn width, its last firing outlined in magenta."""
+        node_attrs, arc_attrs = RustworkxToGraphviz.activation_coloured_attr_functions(session["ctx"].net)
+        image = graphviz_draw(session["pydigraph"], node_attr_fn=node_attrs, edge_attr_fn=arc_attrs, method="dot")
+        buffer = io.BytesIO()
+        image.save(buffer, format="PNG")
+        return mo.image(src=buffer.getvalue(), width=image.width * 3 // 4)
 
     return (draw,)
 
 
 @app.cell
 def _(mo):
-    # Step / Reset are not inbox commands (one fires, one rebuilds), so they stay plain buttons.
-    step_button = mo.ui.run_button(label="▶ Sort one", kind="success")
+    # Shown by the cell that makes them, which a tick or a press does not run again.
+    refresh = mo.ui.refresh(default_interval="0.25s", label="Timer")
     reset_button = mo.ui.run_button(label="↺ Reset", kind="warn")
-    return reset_button, step_button
+    mo.hstack([refresh, reset_button], justify="start")
+    return refresh, reset_button
 
 
 @app.cell
-def _(RunContext, asyncio, build_graph, reset_button):
-    _ = reset_button  # rebuild a fresh net + inbox whenever Reset is clicked
-    _graph, _pydigraph = build_graph()
+def _(RunContext, asyncio, build_net, count, reset_button):
+    _ = reset_button  # a new net and inbox whenever Reset is clicked
+    _net, _pydigraph = build_net()
     session = {
-        "ctx": RunContext(graph=_graph, inbox=asyncio.Queue()),
+        "ctx": RunContext(net=_net, inbox=asyncio.Queue()),
         "pydigraph": _pydigraph,
-        "next_id": 1,
+        "parcel_ids": count(1),
         "last_values": {},
     }
     return (session,)
 
 
 @app.cell
-def _(ControlSpec, Disable, Enable, Extend, Parcel, SetTokens, build_controls, session):
-    # The control-map: declarative {name: ControlSpec}. Each `to_command` maps a widget value
-    # to an inbox command (None = nothing to do). Rebuilt on Reset (depends on `session`).
-    def _add(clicked):
-        if not clicked:
-            return None
-        pid = session["next_id"]
-        session["next_id"] += 1
-        return Extend("Inbox", [Parcel(id=pid)])
+def _(ControlSpec, Parcel, SetTokens, build_controls, controls_row, session):
+    # The control-map: each control's value becomes a command on the inbox. Made again on Reset.
+    def _new_parcel(_clicked):
+        return Parcel(id=next(session["parcel_ids"]))
 
     control_map = {
-        "add": ControlSpec("Inbox", "button", "📦 New parcel", _add),
-        "sorter": ControlSpec(
-            "Sort", "toggle", "Sorter on",
-            lambda on: Enable("Sort") if on else Disable("Sort"), {"value": True},
-        ),
+        "add": ControlSpec.inject("Inbox", _new_parcel, "📦 New parcel"),
+        "sorter": ControlSpec.switch("Sort", "Sorter on"),
+        "sort": ControlSpec.fire("Sort", "▶ Sort one"),
         "clear": ControlSpec(
-            "Sorted", "button", "🗑 Clear sorted",
-            lambda clicked: SetTokens("Sorted", []) if clicked else None, {"kind": "warn"},
+            "Sorted", "button", "🗑 Clear sorted", lambda _clicked: SetTokens("Sorted", []), {"kind": "warn"},
         ),
     }
     controls = build_controls(control_map)
+    controls_row(controls, control_map)
     return control_map, controls
 
 
 @app.cell
-async def _(
-    Runner,
-    control_map,
-    controls,
-    controls_row,
-    draw,
-    drain_controls,
-    mo,
-    reset_button,
-    session,
-    step_button,
-):
-    _ctx = session["ctx"]
-    # Turn any control interaction into inbox commands (buttons on click, toggles on change).
-    drain_controls(control_map, controls, _ctx, session["last_values"])
-    if step_button.value:
-        await Runner.step(_ctx)       # drain the inbox, then fire one transition
-    else:
-        Runner.drain_inbox(_ctx)      # apply control commands immediately (no fire)
+def _(Runner, control_map, controls, drain_controls, session):
+    # Runs on each press: the pressed control's command goes on the inbox and is applied now.
+    drain_controls(control_map, controls, session["ctx"], session["last_values"])
+    applied = Runner.drain_inbox(session["ctx"])
+    return (applied,)
 
-    _sorter = "🟥 OFF" if "Sort" in _ctx.disabled else "🟩 ON"
-    _inbox_n = len(_ctx.graph.place("Inbox").tokens)
-    _sorted_ids = [p.id for p in _ctx.graph.place("Sorted").tokens]
-    mo.vstack(
-        [
-            mo.hstack([controls_row(controls, control_map), step_button, reset_button], justify="start"),
-            mo.md(
-                f"**Sorter:** {_sorter}  ·  **Inbox waiting:** {_inbox_n}  ·  "
-                f"**Sorted:** {_sorted_ids}"
-            ),
-            draw(session),
-        ]
-    )
+
+@app.cell
+async def _(NetOperations, Runner, refresh, session):
+    _ = refresh.value  # the clock: this cell runs again at each tick
+    Runner.drain_inbox(session["ctx"])
+    fired = await NetOperations.fire(session["ctx"].net, wait=True) is not None
+    return (fired,)
+
+
+@app.cell
+def _(applied, draw, fired, mo, session):
+    _ = applied, fired  # drawn again after every press and every tick
+    _ctx = session["ctx"]
+    _sorter = "🟥 OFF" if "Sort" in _ctx.net.switched_off else "🟩 ON"
+    _waiting = len(_ctx.net.place("Inbox").tokens)
+    _sorted = [parcel.id for parcel in _ctx.net.place("Sorted").tokens]
+    mo.vstack([
+        mo.md(f"**Sorter:** {_sorter}  ·  **Inbox waiting:** {_waiting}  ·  **Sorted:** {_sorted}"),
+        draw(session),
+    ])
     return
 
 

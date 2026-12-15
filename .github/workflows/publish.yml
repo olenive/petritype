@@ -200,7 +200,7 @@ jobs:
           cd /tmp
           python -c "
           from petritype import petri_net
-          import petritype.runtime, petritype.core.executable_graph_components
+          import petritype.runtime, petritype.core.net_components
           print('TestPyPI artifact imports cleanly')
           "
 

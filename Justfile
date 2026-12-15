@@ -15,9 +15,10 @@ lint:
 typecheck:
     uv run --extra dev pyright
 
-# The unit suite
+# The unit suite, then once more with every net checking what it keeps
 test:
     uv run --extra dev --extra examples pytest -q
+    uv run --extra dev --extra examples pytest -q --check-kept-answers
 
 # The notebook suite, the marimo example notebooks (slow)
 notebooks:

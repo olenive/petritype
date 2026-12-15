@@ -1,101 +1,142 @@
-"""Token keys, filters and queries (``TOKEN_QUERYING_AND_FILTERING.md``, R1 and R2).
+"""Token keys, the asking of filters, and queries.
 
-A place may declare *keys*: named attributes derived from each token's value by
-an extractor the net author gives, ``ListPlaceNode(..., keys={"species": lambda
-s: s.name, "class": lambda s: s.class_})`` or, for attribute names, ``keys=
-("name", "diet")``. A key value is a string, an integer or a boolean, nothing
-else (``KeyValue``); ``1`` and ``True`` are different values. Keys are derived
-from the value, so a token mutated in place has new keys the next time they are
-read; there is no index to keep in step (Python's tokens are plain objects in
-plain lists, and a query over a net of this size costs a scan).
+A place may declare *keys*: named values worked out from each token, by field,
+``keys=("name", "diet")``, or by function, ``keys={"species": species_of}``, each
+of one of four kinds, a string, a whole number, true or false, or a number with
+a fraction, which the field's or the function's annotation says or a ``Key``
+declares outright (``Key(lambda s: s.name, kind=str)``). ``1`` and ``True`` are
+different values. A key may be absent where its declaration says so: an
+``Optional`` field or return annotation, or ``Key(..., optional=True)``; the
+token then has no value for it, which ``None`` from its function says. A key
+function is handed the token itself, never a copy: changing it there is bad
+practice and at the designer's own risk, which a frozen token type rules out.
 
-A ``Filter`` is also what a *keyed edge* carries (R5): ``TakeWhereEdge(place,
-transition, argument, where=Filter.where(class_="Bird"))`` consumes the oldest
-matching token rather than the front one, and ``MutateWhereEdge`` hands the
-oldest matching token to the body live; every other token stays where it is,
-with its id. Since 2026-11-23 ``ReadWhereEdge`` hands it over live to look at,
-told by no event. All three are re-exported here from the engine module. Since
-the same day a keyed edge's filter may also hold a clause that reads a key of
-the token the same firing gets from another input, ``Clause("name",
-input="Orders", input_key="courier")``: the courier the order names.
+A token's keys are worked out once, as it lands in its place, a key function
+that raises refusing it (``Keys.ensure_landing``), and kept with it while it
+rests there or a firing holds it: every read of them, by an arc, a query, the
+wire or a drawing, asks no key function (``Keys.kept_at``). They are worked out
+again when the token is replaced, and at the first read after a net it carries
+changed, at any depth (``Keys.again``). A token changed in place keeps the keys
+it landed with; it is changed with ``NestedNets.replace``.
 
-A ``Filter`` is what a query, a viewer and a projection (PROTOCOL.md §13) share:
-clauses ANDed together, each accepting one of a set of values for a key (OR
-within the clause) or the current value of a net parameter; and a restriction to
-some places, by name or by name prefix. ``Query.matches`` returns the matching
-tokens in place order then token order, each with its place, id, keys and value;
+A filter (``petritype.core.filters``) is what an input arc, a query and a
+connection's view share. ``Filtering`` asks one of a token. ``Query.matches``
+returns the tokens a filter keeps, within some places by name or by name prefix,
+in place order then token order, each with its place, id, keys and value;
 ``Query.distinct`` the distinct values of a key in order of first appearance.
 
 A query on a net with subnet places covers their ports too, each at its subnet
-place's position, named by its ``Port`` pair; a filter's ``places`` names a port
-by that pair, and its ``prefix`` is tested against the port's own name. A port's
-keys are the ones its subnet's definition declares, and a port's token ids are
-its subnet's.
+place's position, named by its ``Port`` pair; ``places`` names a port by that pair,
+and ``prefix`` is tested against the port's own name. A port's keys are the ones
+its subnet's definition declares, and a port's token ids are its subnet's.
 """
 
 from __future__ import annotations
 
+import math
+import typing
 from dataclasses import dataclass, field
-from typing import Any, Mapping, Optional, Sequence, Union
+from typing import Any, Callable, Iterator, Mapping, Optional, Sequence
 
 from petritype.core.events import PlaceKey, Port
-from petritype.core.executable_graph_components import _ASKED, _Asked
-from petritype.core.executable_graph_components import (
-    ExecutableGraph, ListPlaceNode, MapPlaceNames, MutateWhereEdge, Questions, ReadWhereEdge, TakeWhereEdge,
-    TokenIds,
+from petritype.core.filters import COMPARISONS, EQUALITIES, ORDERS, STANDARD, Filter, KeyValue
+from petritype.core.net_components import (
+    _ASKED, _NETS_BY_ID, EncapsulatedNets, Key, KeptAnswerError, Net, Place, MapPlaceNames, Questions, _Asked,
+    _KeptKeys, _KIND_WORDS, _named, _Refusals,
 )
 
-__all__ = [
-    "KeyValue", "Keys", "Clause", "Filter", "Match", "Query", "TakeWhereEdge", "MutateWhereEdge", "ReadWhereEdge",
-    "is_key_value", "same_value",
-]
+__all__ = ["Filtering", "Key", "KeyValue", "Keys", "Match", "Query"]
 
-KeyValue = Union[str, int, bool]
-KEY_TYPES = (str, int, bool)
+# What a key function gives for a key the token has no value for.
+_MISSING: Any = object()
 
 
-def is_key_value(value: Any) -> bool:
-    """A string, an integer or a boolean (``bool`` is an ``int`` to Python; here it
-    is its own type, and no other ``int`` subclass counts)."""
-    return type(value) in KEY_TYPES
+def _checks(place: Place) -> bool:
+    """Whether the net ``place`` belongs to checks what it keeps (``NetOperations.check_kept_answers``)."""
+    owner = None if place._net is None else _NETS_BY_ID.get(place._net)
+    return owner is not None and owner._check
 
 
-def same_value(a: Any, b: Any) -> bool:
-    """Equal as key values: same type and equal, so ``1`` is not ``True`` and
-    neither is ``"1"``."""
-    return type(a) is type(b) and a == b
+def _typed(keys: Mapping[str, KeyValue]) -> dict[str, tuple[type, KeyValue]]:
+    """``keys`` with each value's type beside it, so that ``1`` and ``True`` differ."""
+    return {name: (type(value), value) for name, value in keys.items()}
 
 
 class Keys:
-    """Functions that read the keys a place derives from its tokens."""
+    """Functions that read the keys a place works out from its tokens."""
 
     @staticmethod
-    def names(place: ListPlaceNode) -> tuple[str, ...]:
-        """The key names a place declares, in declaration order; empty for none."""
-        return tuple(place.keys) if place.keys else ()
+    def checked(place: Place, name: str, key: Key, value: Any) -> Optional[KeyValue]:
+        """``value`` as key ``name`` of ``place``, of the key's kind, or ``None``
+        when the key may be absent and the token has no value for it:
+        ``TypeError`` for a value of another kind (``None`` for a key that always
+        has a value), ``ValueError`` for a number with a fraction that is not
+        finite. A whole number is taken as its ``float`` for a key with a
+        fraction; ``True`` is not."""
+        if value is None and key.optional:
+            return None
+        if key.kind is float and type(value) is int:
+            value = float(value)
+        if type(value) is not key.kind:
+            raise TypeError(
+                f"key {name!r} of a token in {place.name!r} is {type(value).__name__}; "
+                f"the key is declared {_KIND_WORDS[key.kind]} ({key.kind.__name__})"
+            )
+        if key.kind is float and not math.isfinite(value):
+            raise ValueError(
+                f"key {name!r} of a token in {place.name!r} is {value}; a key with a fraction is a finite number"
+            )
+        return value
 
     @staticmethod
-    def of(place: ListPlaceNode, token: Any) -> dict[str, KeyValue]:
-        """The token's keys as the place derives them now. ``TypeError`` if an
-        extractor gives anything but a string, an integer or a boolean. The
-        extractors are asked as one question (``Questions``): one that asks to
-        change a net is refused with ``ReadOnlyError``."""
+    def of(place: Place, token: Any, kept: Optional[Mapping[str, KeyValue]] = None) -> dict[str, KeyValue]:
+        """The token's keys: ``kept``, those its place keeps for it (``kept_at``),
+        when given, asking no key function; otherwise as the place works them out
+        now, each checked against its kind (``checked``), a key the token has no
+        value for left out, the functions asked as one question (``Questions``):
+        one that asks to change a net is refused with ``ReadOnlyError``."""
+        if kept is not None:
+            return dict(Keys._as_kept(place, token, kept))
+        return Keys._now(place, token)
+
+    @staticmethod
+    def _as_kept(place: Place, token: Any, kept: Mapping[str, KeyValue]) -> Mapping[str, KeyValue]:
+        """``kept``, the keys kept for ``token`` in ``place``. Where the place's net
+        checks what it keeps (``NetOperations.check_kept_answers``), they are worked
+        out afresh too, and ``KeptAnswerError`` is raised where that does not give them."""
+        if not _checks(place):
+            return kept
+        net = _NETS_BY_ID[typing.cast(int, place._net)]
+        said = f"net {EncapsulatedNets.label(net)!r} kept keys {dict(kept)!r} for a token in place {place.name!r}"
+        why = (
+            "A key function depends only on its token: what it reads elsewhere, or a change made to the token in "
+            "place, is not seen"
+        )
+        try:
+            fresh = Keys._now(place, token)
+        except Exception as error:
+            raise KeptAnswerError(
+                f"{said}, and working them out afresh raises {type(error).__name__}: {error}. {why}"
+            ) from error
+        if _typed(fresh) != _typed(kept):
+            raise KeptAnswerError(f"{said}, which worked out afresh are {fresh!r}. {why}")
+        return kept
+
+    @staticmethod
+    def _now(place: Place, token: Any) -> dict[str, KeyValue]:
+        """The token's keys as the place works them out now (``of``)."""
         keys: dict[str, KeyValue] = {}
         if not place.keys:
             return keys
-        # ``Questions.ask`` written out, once for all the place's extractors: this
-        # runs for every token a keyed edge or a query looks at.
+        # ``Questions.ask`` written out, once for all the place's keys: this runs
+        # for every token a keyed arc or a query looks at.
         asked = _Asked("keys", place.name, _ASKED.get())
         marker = _ASKED.set(asked)
         try:
-            for name, extract in place.keys.items():
-                value = extract(token)
-                if type(value) not in KEY_TYPES:
-                    raise TypeError(
-                        f"key {name!r} of a token in {place.name!r} is {type(value).__name__}; "
-                        f"a key is a string, an integer or a boolean"
-                    )
-                keys[name] = value
+            for name, key in place.keys.items():
+                value = Keys.checked(place, name, key, key.function(token))
+                if value is not None:
+                    keys[name] = value
         finally:
             _ASKED.reset(marker)
         if asked.refusal is not None:
@@ -103,146 +144,317 @@ class Keys:
         return keys
 
     @staticmethod
-    def one(place: ListPlaceNode, token: Any, key: str) -> KeyValue:
-        """One key of ``token`` as ``place`` derives it now, without running
-        other key extractors. ``KeyError`` if the place does not declare ``key``;
-        ``TypeError`` if the extractor gives anything but a string, an integer or
-        a boolean. Asked as a question, as for ``of``."""
-        extract = (place.keys or {})[key]
-        value = Questions.ask("keys", place.name, extract, token)
-        if not is_key_value(value):
-            raise TypeError(
-                f"key {key!r} of a token in {place.name!r} is {type(value).__name__}; "
-                f"a key is a string, an integer or a boolean"
-            )
-        return value
-
-
-# --- filters ---------------------------------------------------------------------------------
-
-
-@dataclass(frozen=True)
-class Clause:
-    """One condition on one key: the token's value for ``key`` is one of
-    ``values``; or, with ``param`` instead, equals the net parameter so named as
-    it stands when the filter is applied; or, with ``input`` and ``input_key``
-    instead (since 2026-11-23), equals the key ``input_key`` of the token this
-    firing gets from the place ``input``, named as an edge names a place (a
-    place's name, or a ``Port`` pair). Exactly one of ``values``, ``param`` and
-    ``input`` is given, and ``input_key`` goes with ``input``.
-
-    A clause with ``input`` belongs in the filter of a keyed edge
-    (``TakeWhereEdge``, ``MutateWhereEdge``, ``ReadWhereEdge``), which is then a *bound edge*: it
-    chooses its token by the token its transition gets from the input, the
-    edge's *source*. ``MutateWhereEdge("Couriers", "Load", "courier",
-    where=Filter((Clause("name", input="Orders", input_key="courier"),)))``
-    hands the body the courier the order names. Outside a firing there is no
-    such token, so the clause accepts nothing: ``accepts``, ``Filter.keeps``,
-    ``Query.matches`` and ``Query.first`` keep no token through it. Which pair a
-    firing takes, and what the net may declare, is ``KeyedEdges`` in the engine."""
-
-    key: str
-    values: tuple[KeyValue, ...] = ()
-    param: Optional[str] = None
-    input: Optional[PlaceKey] = None
-    input_key: Optional[str] = None
-    _typed_values: frozenset[tuple[type, KeyValue]] = field(init=False, repr=False, compare=False)
-
-    def __post_init__(self):
-        given = sum((bool(self.values), self.param is not None, self.input is not None))
-        if given != 1:
-            raise ValueError("a clause has exactly one of values, a param and an input")
-        if (self.input is None) != (self.input_key is None):
-            raise ValueError("a clause's input_key goes with its input, and its input with an input_key")
-        if not all(is_key_value(value) for value in self.values):
-            raise TypeError("a clause's values are strings, integers or booleans")
-        if self.input is not None:
-            if not isinstance(self.input, (str, Port)):
-                raise TypeError("a clause's input is a place's name or a Port pair")
-            if not isinstance(self.input_key, str):
-                raise TypeError("a clause's input_key is a key's name")
-        object.__setattr__(self, "_typed_values", frozenset((type(value), value) for value in self.values))
-
-    def accepts(self, keys: Mapping[str, KeyValue], params: Mapping[str, Any]) -> bool:
-        """Whether a token with these keys passes, with ``params`` the net's
-        parameters. A clause with ``input`` accepts nothing here: only a firing
-        has the token it reads."""
-        if self.input is not None:
-            return False
-        if self.key not in keys:
-            return False
-        value = keys[self.key]
-        if self.param is not None:
-            return self.param in params and same_value(value, params[self.param])
-        return is_key_value(value) and (type(value), value) in self._typed_values
-
-
-@dataclass(frozen=True)
-class Filter:
-    """What tokens to keep: every clause must accept the token (AND), within the
-    named ``places`` and the places whose name begins with ``prefix``, if given.
-    No clauses and no restriction keeps everything. ``places`` names a port by
-    its ``Port`` pair; a subnet place named alone selects nothing, since it
-    holds no tokens."""
-
-    clauses: tuple[Clause, ...] = ()
-    places: Optional[tuple[PlaceKey, ...]] = None
-    prefix: Optional[str] = None
+    def one(place: Place, token: Any, key: str, kept: Optional[Mapping[str, KeyValue]] = None) -> Optional[KeyValue]:
+        """One key of ``token``: from ``kept``, those its place keeps for it
+        (``kept_at``), when given, as for ``of``; otherwise as ``place`` works it out
+        now, without running the other keys' functions, checked against its kind
+        (``checked``), asked as a question. ``None`` when the token has no value for
+        it. ``KeyError`` if the place does not declare ``key``."""
+        declared = (place.keys or {})[key]
+        if kept is not None:
+            return Keys._as_kept(place, token, kept).get(key)
+        return Keys.checked(place, key, declared, Questions.ask("keys", place.name, declared.function, token))
 
     @staticmethod
-    def where(**accepted: Union[KeyValue, Sequence[KeyValue], set]) -> "Filter":
-        """``Filter.where(class_="Bird", diet=["Insectivore", "Omnivore"])``: a
-        clause per keyword, a trailing underscore dropped so Python keywords can
-        name keys (``class_`` is the key ``class``)."""
-        clauses = []
-        for name, values in accepted.items():
-            key = name[:-1] if name.endswith("_") and not name.endswith("__") else name
-            if is_key_value(values):
-                values = (values,)
-            clauses.append(Clause(key, tuple(values)))
-        return Filter(tuple(clauses))
+    def kept_at(place: Place, index: int, token: Any) -> Optional[dict[str, KeyValue]]:
+        """The keys ``place`` keeps for ``token``, resting at ``index`` of it, as
+        worked out when it landed, asking no key function. Where a net the token
+        carries has changed since (its count of changes, ``Net._gen``, has moved),
+        they are worked out again now (``again``) and kept with the counts as they
+        stand. ``None`` where there are none to use, and the keys are then worked
+        out as they are read (``of``): for a place that declares no key or belongs
+        to no net, and where working them out again fails. Each entry is kept
+        beside its token (``Place._keys``), so that a reader on another thread
+        never pairs a token with another's keys, and stores what it works out only
+        in place of the very entry it read, never changing the list's length."""
+        if not place.keys or place._net is None:
+            return None
+        entries = place._keys
+        try:
+            entry = entries[index]
+        except IndexError:
+            return None
+        resting, keys, carried = entry
+        if resting is not token:
+            return None
+        if keys is not None and (not carried or all(inner._gen == count for inner, count in carried)):
+            return keys
+        carried = _KeptKeys.carried(place, token)
+        keys = Keys.again(place, token)
+        if keys is None:
+            return None
+        try:
+            if entries[index] is entry:
+                entries[index] = (token, keys, carried)
+        except IndexError:
+            pass
+        return keys
 
-    def in_places(self, *places: PlaceKey) -> "Filter":
-        return Filter(self.clauses, tuple(places), self.prefix)
+    @staticmethod
+    def kept_for(place: Place, token: Any) -> Optional[dict[str, KeyValue]]:
+        """``kept_at`` for ``token`` wherever it rests in ``place``, looked for by
+        identity from the newest token back."""
+        if place._net is None or not place.keys:
+            return None
+        entries = place._keys
+        for index in range(len(entries) - 1, -1, -1):
+            try:
+                resting = entries[index][0]
+            except IndexError:
+                continue
+            if resting is token:
+                return Keys.kept_at(place, index, token)
+        return None
 
-    def with_prefix(self, prefix: str) -> "Filter":
-        return Filter(self.clauses, self.places, prefix)
+    @staticmethod
+    def again(place: Place, token: Any) -> Optional[dict[str, KeyValue]]:
+        """The keys of ``token`` in ``place`` worked out again, at a read after a
+        net it carries changed; ``None`` where that fails, a key function raising or
+        giving a value not of its kind or not finite. Which change such a failure
+        should refuse is not decided: the change stands, nothing is kept, and the
+        read works the keys out as it is made (``of``, ``one``), failing as such a
+        read did before keys were kept, as does every read until a change lets them
+        be worked out again."""
+        try:
+            return Keys._now(place, token)
+        except Exception:
+            return None
 
-    def covers(self, place_name: PlaceKey) -> bool:
-        """Whether tokens of this place are considered at all: a place by its
-        name, or a port by its pair, whose own name the prefix is tested against."""
-        if self.places is not None and place_name not in self.places:
-            return False
-        own_name = place_name.port if isinstance(place_name, Port) else place_name
-        if self.prefix is not None and not own_name.startswith(self.prefix):
-            return False
-        return True
-
-    def accepts(self, keys: Mapping[str, KeyValue], params: Mapping[str, Any]) -> bool:
-        return all(clause.accepts(keys, params) for clause in self.clauses)
-
-    def keeps(
-        self, place: ListPlaceNode, token: Any, params: Mapping[str, Any], key: Optional[PlaceKey] = None,
-    ) -> bool:
-        """Whether ``token``, resting in ``place``, passes the filter, with
-        ``params`` the net's parameters for a clause that names one. ``key`` is
-        how the net the filter belongs to names the place, when that is not the
-        place's own name: a port of one of its subnet places, by its ``Port``
-        pair, which a ``places`` restriction names it by (PROTOCOL.md §13.2)."""
-        if not self.covers(place.name if key is None else key):
-            return False
-        if not self.clauses:
-            return True
+    @staticmethod
+    def ensure_landing(place: Place, tokens: Any) -> list[dict[str, KeyValue]]:
+        """The keys of each of ``tokens`` as they land in ``place``, to be kept
+        with them (``Place._keys``), each a key the token has no value for left out;
+        ``[]`` for a place that declares no key. Raise for the first key of the
+        first token that cannot be read, before any of ``tokens`` lands: what fails
+        a firing that lands it, and refuses an inject or a place built with it, so
+        that no token lies in a place with a key nobody can read. A value not of its
+        kind raises as ``checked`` does; a key function that raises raises
+        ``ValueError`` naming the key and the place, its error the cause, and a
+        refusal it met (``Questions``) is raised as it is."""
+        landing: list[dict[str, KeyValue]] = []
         if not place.keys:
+            return landing
+        for token in tokens:
+            keys: dict[str, KeyValue] = {}
+            for name, key in place.keys.items():
+                try:
+                    value = Questions.ask("keys", place.name, key.function, token)
+                except Exception as error:
+                    if _Refusals.keeping(error):
+                        raise
+                    raise ValueError(
+                        f"key {name!r} of a token in {place.name!r} cannot be read: its function raised "
+                        f"{type(error).__name__}: {error}"
+                    ) from error
+                value = Keys.checked(place, name, key, value)
+                if value is not None:
+                    keys[name] = value
+            landing.append(keys)
+        return landing
+
+
+def _of_kind(value: Any, kind: type) -> bool:
+    """Whether ``value`` is a value of a key of ``kind``: a whole number stands for
+    a number with a fraction, and true and false are never numbers."""
+    return type(value) is kind or (kind is float and type(value) is int)
+
+
+def _one_kind(value: Any, target: Any) -> Optional[tuple[Any, Any]]:
+    """``value`` and ``target`` as two values of one kind, a whole number target
+    standing for a number with a fraction; ``None`` for two kinds, which are
+    not equal and have no order."""
+    if type(value) is type(target):
+        return value, target
+    if type(value) is float and type(target) is int:
+        return value, float(target)
+    return None
+
+
+def _key(filter: Filter) -> str:
+    """The key a standard filter names, which it always has (``unfit_members``)."""
+    if filter.key is None:
+        raise ValueError(f"filter {filter.function!r} names no key")
+    return filter.key
+
+
+def _call(filter: Filter) -> Callable[..., Any]:
+    """A designer's filter's function, which it always has (``unfit_members``)."""
+    if filter.call is None:
+        raise ValueError(f"filter {filter.function!r} is a standard filter, with no function of a designer's")
+    return filter.call
+
+
+def _compares(function: str, value: Any, target: Any) -> bool:
+    """Whether a comparison ``function`` accepts a key's ``value`` against
+    ``target``. A missing value or target, or one of another kind, is equal to
+    nothing and has no order: only ``not_equal`` accepts it."""
+    if value is _MISSING or target is _MISSING:
+        return function == "not_equal"
+    pair = _one_kind(value, target)
+    if pair is None:
+        return function == "not_equal"
+    a, b = pair
+    if function == "equal":
+        return a == b
+    if function == "not_equal":
+        return a != b
+    if function == "less_than":
+        return a < b
+    if function == "at_most":
+        return a <= b
+    if function == "greater_than":
+        return a > b
+    return a >= b  # at_least
+
+
+class Filtering:
+    """Functions that ask a filter (``petritype.core.filters``) of tokens, and
+    check what a place and a net's parameters let it ask."""
+
+    @staticmethod
+    def parts(filter: Filter) -> Iterator[Filter]:
+        """``filter`` and every filter ``all_of`` joins inside it, depth first."""
+        yield filter
+        for each in filter.filters or ():
+            yield from Filtering.parts(each)
+
+    @staticmethod
+    def accepts(filter: Filter, token: Any, keys: Mapping[str, KeyValue], params: Mapping[str, Any]) -> bool:
+        """Whether ``filter`` accepts ``token``, whose keys are ``keys`` (those it
+        has no value for left out), with ``params`` the net's parameters. A
+        designer's filter is asked as a question (``Questions``) and its answer
+        taken as true or false, as a guard's is; what it raises fails whatever
+        asked. A filter over all is not asked of one token: ``ValueError``."""
+        function = filter.function
+        if function in COMPARISONS:
+            if filter.parameter is not None:
+                target = params.get(filter.parameter, _MISSING)
+            else:
+                target = filter.value
+            return _compares(function, keys.get(_key(filter), _MISSING), target)
+        if function == "one_of":
+            value = keys.get(_key(filter), _MISSING)
+            return value is not _MISSING and any(_compares("equal", value, each) for each in filter.values or ())
+        if function == "all_of":
+            return all(Filtering.accepts(each, token, keys, params) for each in filter.filters or ())
+        if function == "absent":
+            return filter.key not in keys
+        if function == "present":
+            return filter.key in keys
+        if filter.over is not None:
+            raise ValueError(
+                f"the filter over all {function!r} is handed every token at once and returns the ones to use; it "
+                f"is not asked of one token"
+            )
+        return bool(Questions.ask("filter", function, _call(filter), token))
+
+    @staticmethod
+    def declared_by(filter: Filter, place: Place) -> bool:
+        """Whether ``place`` declares every key ``filter`` names: a place that does
+        not keeps no token through it, whichever standard filter names the key."""
+        names = filter.keys_named
+        return not names or (place.keys is not None and names <= place.keys.keys())
+
+    @staticmethod
+    def keeps(
+        filter: Filter, place: Place, token: Any, params: Mapping[str, Any],
+        kept: Optional[Mapping[str, KeyValue]] = None,
+    ) -> bool:
+        """Whether ``token``, resting in ``place``, passes ``filter``
+        (``accepts``), with ``params`` the net's parameters, its keys ``kept`` when
+        given (``Keys.of``); never when the place does not declare a key the filter
+        names (``declared_by``)."""
+        if not Filtering.declared_by(filter, place):
             return False
-        return self.accepts(Keys.of(place, token), params)
+        if not filter.keys_named:
+            keys: Mapping[str, KeyValue] = {}
+        elif kept is not None:
+            keys = Keys._as_kept(place, token, kept)
+        else:
+            keys = Keys._now(place, token)
+        return Filtering.accepts(filter, token, keys, params)
 
-    def matches(self, graph: ExecutableGraph, place: ListPlaceNode, token: Any, key: Optional[PlaceKey] = None) -> bool:
-        """``keeps`` with the graph's own parameters."""
-        return self.keeps(place, token, graph.params, key)
+    @staticmethod
+    def choose(filter: Filter, tokens: Sequence[Any], where: str) -> list[int]:
+        """The positions in ``tokens`` of those a filter over all returns, in
+        ``tokens``' order, which is oldest first: ``filter``'s function is handed
+        ``tokens`` as a list, asked as a question (``Questions``). A returned token
+        is known by identity, so two equal tokens stay two. ``TypeError`` for a
+        return that is no collection of tokens, and ``ValueError`` for one that
+        holds a token it was not handed, or one token twice; ``where`` names the
+        arc for the message. Either fails whatever asked, as a guard that raises
+        does."""
+        handed = list(tokens)
+        returned = Questions.ask("filter", filter.function, _call(filter), handed)
+        try:
+            items = list(returned)
+        except TypeError:
+            raise TypeError(
+                f"the filter over all {filter.function!r} of {where} returned {type(returned).__name__}; it returns "
+                f"the tokens to use, some of those it was handed"
+            ) from None
+        free: dict[int, list[int]] = {}
+        for position, token in enumerate(handed):
+            free.setdefault(id(token), []).append(position)
+        chosen = []
+        for item in items:
+            positions = free.get(id(item))
+            if not positions:
+                raise ValueError(
+                    f"the filter over all {filter.function!r} of {where} returned a token it was not handed, or "
+                    f"one token twice; it returns some of the tokens it was handed, each once"
+                )
+            chosen.append(positions.pop(0))
+        return sorted(chosen)
 
-
-EVERYTHING = Filter()
+    @staticmethod
+    def unfit(filter: Filter, kinds: Mapping[str, type], params: Mapping[str, Any], place: str) -> Optional[str]:
+        """Why ``filter``'s standard parts cannot be asked of ``place``, named so
+        for the message, whose keys have ``kinds``, with ``params`` the net's
+        parameters, or ``None``: a key
+        the place does not declare; ``equal``, ``not_equal`` or ``one_of`` on a
+        number with a fraction, compared by order only; an order comparison on
+        true or false, which has none; a fixed value, or a parameter's value as it
+        stands, not of its key's kind; a parameter the net does not have. A
+        designer's filter needs no key."""
+        for part in Filtering.parts(filter):
+            function = part.function
+            if function not in STANDARD or function == "all_of":
+                continue
+            key = _key(part)
+            if key not in kinds:
+                return f"filter {function!r} names key {key!r}, which {place} does not declare"
+            kind = kinds[key]
+            if function in EQUALITIES and kind is float:
+                return (
+                    f"filter {function!r} asks whether key {key!r} of {place} is equal, but it is a number with a "
+                    f"fraction, which is compared by order only"
+                )
+            if function in ORDERS and kind is bool:
+                return (
+                    f"filter {function!r} asks for an order of key {key!r} of {place}, but it is true or false, "
+                    f"which has none"
+                )
+            fixed = [part.value] if part.value is not None else list(part.values or ())
+            for value in fixed:
+                if not _of_kind(value, kind):
+                    return (
+                        f"filter {function!r} compares key {key!r} of {place}, {_KIND_WORDS[kind]}, with {value!r}, "
+                        f"{_KIND_WORDS.get(type(value), type(value).__name__)}"
+                    )
+            if part.parameter is not None:
+                if part.parameter not in params:
+                    return (
+                        f"filter {function!r} on key {key!r} of {place} names parameter {part.parameter!r}, which "
+                        f"the net does not have"
+                    )
+                value = params[part.parameter]
+                if not _of_kind(value, kind):
+                    return (
+                        f"filter {function!r} compares key {key!r} of {place}, {_KIND_WORDS[kind]}, with parameter "
+                        f"{part.parameter!r}, which is {value!r}, {_KIND_WORDS.get(type(value), type(value).__name__)}"
+                    )
+        return None
 
 
 # --- queries ---------------------------------------------------------------------------------
@@ -260,55 +472,86 @@ class Match:
 
 
 class Query:
-    """Functions that ask a net for tokens by their keys."""
+    """Functions that ask a net for tokens by their keys. A filter over all has
+    no meaning in a query and is refused (``ValueError``), and so is a filter a
+    place it covers, declaring the keys it names, cannot ask (``Filtering.unfit``):
+    such a place is not skipped, since the answer would be wrong. A place that
+    does not declare a key the filter names contributes nothing."""
 
     @staticmethod
-    def matches(graph: ExecutableGraph, filter: Filter = EVERYTHING) -> list[Match]:
-        """Every token the filter keeps, in place order then token order, the
-        ports of a subnet place at its position (``MapPlaceNames``)."""
-        TokenIds.resync(graph)
+    def covers(key: PlaceKey, places: Optional[Sequence[PlaceKey]] = None, prefix: Optional[str] = None) -> bool:
+        """Whether a query limited to ``places`` and to names that begin with
+        ``prefix`` considers the place ``key`` at all: a place by its name, or a
+        port by its pair, whose own name the prefix is tested against. A subnet
+        place named alone covers nothing, since it holds no tokens."""
+        if places is not None and key not in places:
+            return False
+        own = key.port if isinstance(key, Port) else key
+        return prefix is None or own.startswith(prefix)
+
+    @staticmethod
+    def ensure_askable(filter: Optional[Filter], place: Place, params: Mapping[str, Any], key: Optional[PlaceKey] = None) -> bool:
+        """Whether ``place`` can contribute to a query by ``filter``: ``False``
+        when it does not declare a key the filter names; ``ValueError`` when it
+        declares them and the filter cannot be asked of it (``Filtering.unfit``),
+        or the filter is one over all. ``key`` names the place for the message."""
+        if filter is None:
+            return True
+        if filter.over is not None:
+            raise ValueError(
+                f"the filter over all {filter.function!r} chooses tokens for an arc that takes or reads all; it "
+                f"has no meaning in a query"
+            )
+        if not Filtering.declared_by(filter, place):
+            return False
+        where = key if key is not None else place.name
+        why = Filtering.unfit(filter, place.key_kinds, params, _named(where))
+        if why is not None:
+            raise ValueError(why)
+        return True
+
+    @staticmethod
+    def matches(
+        net: Net, filter: Optional[Filter] = None, *, places: Optional[Sequence[PlaceKey]] = None,
+        prefix: Optional[str] = None,
+    ) -> list[Match]:
+        """Every token ``filter`` keeps (every token without one), in place order
+        then token order, the ports of a subnet place at its position
+        (``MapPlaceNames``), within ``places`` and the places whose name begins
+        with ``prefix`` when given."""
+        EncapsulatedNets.ensure_body_may_read(net, "reading the tokens a filter keeps")
         found: list[Match] = []
-        for key, place in MapPlaceNames.to_list_place_nodes(graph).items():
-            if not filter.covers(key):
-                continue
-            if filter.clauses and not place.keys:
+        for key, place in MapPlaceNames.to_places(net).items():
+            if not Query.covers(key, places, prefix) or not Query.ensure_askable(filter, place, net.params, key):
                 continue
             ids = place.token_ids
             for index, token in enumerate(place.tokens):
-                keys = Keys.of(place, token)
-                if filter.accepts(keys, graph.params):
+                keys = Keys.of(place, token, Keys.kept_at(place, index, token))
+                if filter is None or Filtering.accepts(filter, token, keys, net.params):
                     found.append(Match(key, ids[index] if index < len(ids) else -1, keys, token))
         return found
 
     @staticmethod
-    def count(graph: ExecutableGraph, place: ListPlaceNode, filter: Filter) -> int:
-        """How many tokens of ``place`` the filter keeps."""
-        return sum(1 for token in place.tokens if filter.matches(graph, place, token))
-
-    @staticmethod
-    def distinct(graph: ExecutableGraph, key: str, places: Optional[Sequence[PlaceKey]] = None) -> list[KeyValue]:
+    def distinct(net: Net, key: str, places: Optional[Sequence[PlaceKey]] = None) -> list[KeyValue]:
         """The distinct values of ``key`` over the net (or ``places``, a port by
         its pair), in order of first appearance in place order then token order,
-        ports included; ``[]`` for a key no place declares."""
+        ports included; a token without a value for it adds none, and a key no
+        place declares gives ``[]``."""
+        EncapsulatedNets.ensure_body_may_read(net, "reading the values of a key")
         seen: list[KeyValue] = []
         seen_typed: set[tuple[type, KeyValue]] = set()
-        for place_key, place in MapPlaceNames.to_list_place_nodes(graph).items():
+        for place_key, place in MapPlaceNames.to_places(net).items():
             if places is not None and place_key not in places:
                 continue
             if not place.keys or key not in place.keys:
                 continue
-            for token in place.tokens:
-                value = Keys.one(place, token, key)
+            for index, token in enumerate(place.tokens):
+                value = Keys.one(place, token, key, Keys.kept_at(place, index, token))
+                if value is None:
+                    continue
                 typed = (type(value), value)
                 if typed not in seen_typed:
                     seen_typed.add(typed)
                     seen.append(value)
         return seen
 
-    @staticmethod
-    def first(graph: ExecutableGraph, place: ListPlaceNode, filter: Filter) -> Optional[int]:
-        """The index of the oldest token of ``place`` the filter keeps, or ``None``."""
-        for index, token in enumerate(place.tokens):
-            if filter.matches(graph, place, token):
-                return index
-        return None

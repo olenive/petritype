@@ -1,93 +1,52 @@
-"""Tests for transition_selector and activation_function features."""
+"""Tests for the net's transition selector, alone and beside the transitions' guards
+and priorities, and for the tie-break that chooses without one."""
 
 import asyncio
 
 import pytest
-from petritype.core.executable_graph_components import (
-    ExecutableGraph,
-    FunctionTransitionNode,
-    ListPlaceNode,
-    ArgumentEdgeToTransition,
-    ReturnedEdgeFromTransition,
-    ExecutableGraphOperations,
+from petritype.core.filters import Guards
+from petritype.core.net_components import (
+    Arcs,
+    NetParams,
+    Transition,
+    Place,
+    NetOperations,
 )
-
-
-class TestActivationFunction:
-    """Tests for the activation_function field on transitions."""
-
-    def test_activation_function_optional(self):
-        """Test that activation_function is optional and defaults to None."""
-        transition = FunctionTransitionNode(
-            name="Test",
-            function=lambda x: x + 1,
-        )
-        assert transition.activation_function is None
-
-    def test_activation_function_can_be_set(self):
-        """Test that activation_function can be set."""
-        def my_activation():
-            return True
-
-        transition = FunctionTransitionNode(
-            name="Test",
-            function=lambda x: x + 1,
-            activation_function=my_activation,
-        )
-        assert transition.activation_function == my_activation
-        assert transition.activation_function() is True
-
-    def test_activation_function_with_graph_context(self):
-        """Test that activation_function can accept graph context."""
-        def graph_aware_activation(graph: ExecutableGraph):
-            return len(graph.places) > 0
-
-        transition = FunctionTransitionNode(
-            name="Test",
-            function=lambda x: x + 1,
-            activation_function=graph_aware_activation,
-        )
-
-        # Create a simple graph to test with
-        graph = ExecutableGraphOperations.construct_graph([
-            ListPlaceNode('Input', int, [1]),
-            ArgumentEdgeToTransition('Input', 'Test', 'x'),
-            transition,
-            ReturnedEdgeFromTransition('Test', 'Output'),
-            ListPlaceNode('Output', int),
-        ])
-
-        assert transition.activation_function(graph) is True
+from petritype.core.priorities import Selectors
+from firing_helpers import fire_and_land
 
 
 class TestTransitionSelector:
-    """Tests for the transition_selector field on ExecutableGraph."""
+    """Tests for the transition_selector field on Net."""
 
     def test_transition_selector_optional(self):
         """Test that transition_selector is optional and defaults to None."""
-        graph = ExecutableGraphOperations.construct_graph([
-            ListPlaceNode('Input', int, [1]),
-            FunctionTransitionNode('Test', lambda x: x + 1),
+        net = NetOperations.build([
+            Place('Input', int, [1]),
+            Transition('Test', lambda x: x + 1, inputs=[Arcs.take('x', 'Input')]),
         ])
-        assert graph.transition_selector is None
+        assert net.transition_selector is None
 
-    def test_transition_selector_can_be_set(self):
-        """Test that transition_selector can be set on graph."""
-        def my_selector(graph, fireable):
-            return fireable[0] if fireable else None
+    def test_transition_selector_is_given_when_the_net_is_built(self):
+        """A net's one selector is given when it is built, made by ``Selectors``; a
+        bare function is refused."""
+        def my_selector(names):
+            return names[0]
 
-        graph_nodes = [
-            ListPlaceNode('Input', int, [1]),
-            FunctionTransitionNode('Test', lambda x: x + 1),
+        net_nodes = [
+            Place('Input', int, [1]),
+            Transition('Test', lambda x: x + 1, inputs=[Arcs.take('x', 'Input')]),
         ]
-        graph = ExecutableGraphOperations.construct_graph(graph_nodes)
-        graph.transition_selector = my_selector
+        selector = Selectors.function(my_selector)
+        net = NetOperations.build(net_nodes, transition_selector=selector)
 
-        assert graph.transition_selector == my_selector
+        assert net.transition_selector == selector and net.transition_selector.function == "my_selector"
+        with pytest.raises(TypeError, match="not a bare function"):
+            NetOperations.build([Place('Input', int, [1])], transition_selector=my_selector)
 
 
-class TestExecuteGraphWithSelector:
-    """Tests for execute_graph with custom transition selectors."""
+class TestExecuteNetWithSelector:
+    """Tests for execute_net with custom transition selectors."""
 
     @pytest.mark.asyncio
     async def test_default_behavior_preserved(self):
@@ -95,323 +54,227 @@ class TestExecuteGraphWithSelector:
         def increment(x: int) -> int:
             return x + 1
 
-        graph = ExecutableGraphOperations.construct_graph([
-            ListPlaceNode('Input', int, [1, 2, 3]),
-            ArgumentEdgeToTransition('Input', 'Inc', 'x'),
-            FunctionTransitionNode('Inc', increment),
-            ReturnedEdgeFromTransition('Inc', 'Output'),
-            ListPlaceNode('Output', int),
+        net = NetOperations.build([
+            Place('Input', int, [1, 2, 3]),
+            Transition('Inc', increment, inputs=[Arcs.take('x', 'Input')], outputs=[Arcs.output("output", 'Output')]),
+            Place('Output', int),
         ])
 
         # Execute with default selector
-        updated_graph, fired = await ExecutableGraphOperations.execute_graph(
-            graph,
-            stop_after_n_firings=1,
-        )
+        fired = await fire_and_land(net, times=1)
+        updated_net = net
 
         assert fired == 1
-        assert len(updated_graph.place_named('Input').tokens) == 2
-        assert len(updated_graph.place_named('Output').tokens) == 1
+        assert len(updated_net.place_named('Input').tokens) == 2
+        assert len(updated_net.place_named('Output').tokens) == 1
         # Tokens are consumed FIFO (oldest first): 1 -> 2
-        assert updated_graph.place_named('Output').tokens[0] == 2
-        assert updated_graph.place_named('Input').tokens == [2, 3]
+        assert updated_net.place_named('Output').tokens[0] == 2
+        assert updated_net.place_named('Input').tokens == [2, 3]
 
     @pytest.mark.asyncio
-    async def test_custom_selector_via_parameter(self):
-        """Test providing custom selector as parameter."""
-        def increment(x: int) -> int:
-            return x + 1
+    async def test_the_nets_selector_chooses_among_the_names_in_declared_order(self):
+        """The selector is handed the names of the transitions it chooses among, in
+        declared order, and the one it answers fires."""
+        offered: list[list[str]] = []
 
-        # Custom selector that always picks first fireable
-        def first_fireable_selector(graph, fireable):
-            return fireable[0] if fireable else None
+        def last_offered(names):
+            offered.append(list(names))
+            return names[-1]
 
-        graph = ExecutableGraphOperations.construct_graph([
-            ListPlaceNode('Input', int, [1, 2, 3]),
-            ArgumentEdgeToTransition('Input', 'Inc', 'x'),
-            FunctionTransitionNode('Inc', increment),
-            ReturnedEdgeFromTransition('Inc', 'Output'),
-            ListPlaceNode('Output', int),
-        ])
-
-        # Execute with custom selector
-        updated_graph, fired = await ExecutableGraphOperations.execute_graph(
-            graph,
-            stop_after_n_firings=1,
-            transition_selector=first_fireable_selector,
-        )
+        net = _inc_dec_net(Selectors.function(last_offered), tokens=[5])
+        fired = await fire_and_land(net, times=1)
+        updated_net = net
 
         assert fired == 1
-        assert len(updated_graph.place_named('Output').tokens) == 1
+        assert offered == [['Inc', 'Dec']]
+        assert updated_net.place_named('Output').tokens == [4]
 
     @pytest.mark.asyncio
-    async def test_custom_selector_on_graph(self):
-        """Test using selector set on graph itself."""
-        def increment(x: int) -> int:
-            return x + 1
-
-        # Selector that returns None (no transition should fire)
-        def no_selector(graph, fireable):
+    async def test_a_selector_that_declines_is_an_error_and_nothing_fires(self):
+        """A selector answers one of the names it is handed: declining, with ``None``,
+        is an error before launch."""
+        def declines(names):
             return None
 
-        graph = ExecutableGraphOperations.construct_graph([
-            ListPlaceNode('Input', int, [1, 2, 3]),
-            ArgumentEdgeToTransition('Input', 'Inc', 'x'),
-            FunctionTransitionNode('Inc', increment),
-            ReturnedEdgeFromTransition('Inc', 'Output'),
-            ListPlaceNode('Output', int),
-        ])
-        graph.transition_selector = no_selector
+        net = _inc_dec_net(Selectors.function(declines), tokens=[1, 2, 3])
 
-        # Execute - should fire 0 transitions
-        updated_graph, fired = await ExecutableGraphOperations.execute_graph(
-            graph,
-            stop_after_n_firings=10,
-        )
+        with pytest.raises(ValueError, match="the selector 'declines' declined among \\['Inc', 'Dec'\\]"):
+            await fire_and_land(net, times=10)
 
-        assert fired == 0
-        assert len(updated_graph.place_named('Input').tokens) == 3
-        assert len(updated_graph.place_named('Output').tokens) == 0
+        assert net.place_named('Input').tokens == [1, 2, 3]
+        assert net.place_named('Output').tokens == []
 
     @pytest.mark.asyncio
-    async def test_selector_parameter_overrides_graph(self):
-        """Test that parameter selector overrides graph selector."""
-        def increment(x: int) -> int:
-            return x + 1
+    async def test_a_selector_is_handed_the_parameters_it_asks_for(self):
+        """Each argument after the first names a parameter of the net, handed as it
+        stands at each choice."""
+        def favourite(names, chosen):
+            return chosen
 
-        def graph_selector(graph, fireable):
-            return None  # Would fire nothing
+        net = _inc_dec_net(Selectors.function(favourite), tokens=[5, 5], params={'chosen': 'Dec'})
 
-        def param_selector(graph, fireable):
-            return fireable[0] if fireable else None  # Fire first
+        await fire_and_land(net, times=1)
+        NetParams.set(net, 'chosen', 'Inc')
+        await fire_and_land(net, times=1)
 
-        graph = ExecutableGraphOperations.construct_graph([
-            ListPlaceNode('Input', int, [1]),
-            ArgumentEdgeToTransition('Input', 'Inc', 'x'),
-            FunctionTransitionNode('Inc', increment),
-            ReturnedEdgeFromTransition('Inc', 'Output'),
-            ListPlaceNode('Output', int),
-        ])
-        graph.transition_selector = graph_selector
+        assert net.place_named('Output').tokens == [4, 6]
 
-        # Parameter should override graph selector
-        updated_graph, fired = await ExecutableGraphOperations.execute_graph(
-            graph,
-            stop_after_n_firings=1,
-            transition_selector=param_selector,
-        )
-
-        assert fired == 1
-        assert len(updated_graph.place_named('Output').tokens) == 1
-
-    def test_selector_returning_non_fireable_transition_raises(self):
+    def test_selector_returning_a_transition_not_offered_raises(self):
         def f(x: int) -> int:
             return x
 
-        t1 = FunctionTransitionNode("T1", f)
-        t2 = FunctionTransitionNode("T2", f)
-        graph = ExecutableGraphOperations.construct_graph(
+        t1 = Transition("T1", f, inputs=[Arcs.take("x", "A")], outputs=[Arcs.output("out", "Out")])
+        t2 = Transition("T2", f, inputs=[Arcs.take("x", "B")], outputs=[Arcs.output("out", "Out")])
+        net = NetOperations.build(
             [
-                ListPlaceNode("A", int, tokens=[1]),
-                ListPlaceNode("B", int),
-                ListPlaceNode("Out", int),
+                Place("A", int, tokens=[1]),
+                Place("B", int),
+                Place("Out", int),
                 t1,
                 t2,
-                ArgumentEdgeToTransition("A", "T1", "x"),
-                ReturnedEdgeFromTransition("T1", "Out"),
-                ArgumentEdgeToTransition("B", "T2", "x"),
-                ReturnedEdgeFromTransition("T2", "Out"),
-            ]
+            ],
+            transition_selector=Selectors.function(lambda names: "T2", name="always_t2"),
         )
-        with pytest.raises(ValueError, match="not among the fireable transitions"):
-            asyncio.run(
-                ExecutableGraphOperations.execute_graph(
-                    graph,
-                    stop_after_n_firings=1,
-                    transition_selector=lambda g, fireable: t2,
-                )
-            )
-        assert graph.place_named("A").tokens == [1]
+        with pytest.raises(ValueError, match="answered 'T2', which is not among the transitions it was handed"):
+            asyncio.run(fire_and_land(net, times=1))
+        assert net.place_named("A").tokens == [1]
 
 
-class TestSelectorWithActivationFunction:
-    """Tests combining selectors with activation functions."""
+def _inc_dec_net(selector, tokens, params=None):
+    """``Inc`` then ``Dec``, each taking from ``Input`` into ``Output``, under ``selector``."""
+    def increment(x: int) -> int:
+        return x + 1
+
+    def decrement(x: int) -> int:
+        return x - 1
+
+    return NetOperations.build([
+        Place('Input', int, list(tokens)),
+        Transition(
+            'Inc', increment,
+            inputs=[Arcs.take('x', 'Input')], outputs=[Arcs.output("output", 'Output')],
+        ),
+        Transition(
+            'Dec', decrement,
+            inputs=[Arcs.take('x', 'Input')], outputs=[Arcs.output("output", 'Output')],
+        ),
+        Place('Output', int),
+    ], transition_selector=selector, params=params)
+
+
+class TestSelectorBesideGuardsAndPriorities:
+    """A net's selector beside the transitions' guards and priorities."""
 
     @pytest.mark.asyncio
-    async def test_selector_uses_activation_function(self):
-        """Test selector that respects activation functions."""
-        def increment(x: int) -> int:
-            return x + 1
-
-        # Guard that blocks firing
-        def blocked_guard():
-            return False
-
-        # Selector that checks activation functions (guards)
-        def guard_aware_selector(graph, fireable):
-            for t in fireable:
-                if t.activation_function is None:
-                    return t
-                # Try calling activation
-                result = t.activation_function()
-                if result:
-                    return t
-            return None
-
-        graph = ExecutableGraphOperations.construct_graph([
-            ListPlaceNode('Input', int, [1]),
-            ArgumentEdgeToTransition('Input', 'Inc', 'x'),
-            FunctionTransitionNode(
-                'Inc',
-                increment,
-                activation_function=blocked_guard,
-            ),
-            ReturnedEdgeFromTransition('Inc', 'Output'),
-            ListPlaceNode('Output', int),
-        ])
-
-        # Should fire 0 transitions because guard blocks
-        updated_graph, fired = await ExecutableGraphOperations.execute_graph(
-            graph,
-            stop_after_n_firings=1,
-            transition_selector=guard_aware_selector,
-        )
-
-        assert fired == 0
-        assert len(updated_graph.place_named('Input').tokens) == 1
-        assert len(updated_graph.place_named('Output').tokens) == 0
-
-    @pytest.mark.asyncio
-    async def test_selector_with_priority_activation(self):
-        """Test selector that uses activation as priority."""
+    async def test_selector_is_offered_only_the_transitions_whose_guard_passes(self):
+        """``Inc``'s guard passes no token, so the selector is offered ``Dec`` alone."""
         def increment(x: int) -> int:
             return x + 1
 
         def decrement(x: int) -> int:
             return x - 1
 
-        # Priority-based selector
-        def priority_selector(graph, fireable):
-            if not fireable:
-                return None
+        def passes_none(x: int) -> bool:
+            return False
 
-            def get_priority(t):
-                if t.activation_function:
-                    return t.activation_function()
-                return 0.0
+        offered: list[list[str]] = []
 
-            return max(fireable, key=get_priority)
+        def recording_selector(names):
+            offered.append(list(names))
+            return names[0]
 
-        graph = ExecutableGraphOperations.construct_graph([
-            ListPlaceNode('Input', int, [5]),
-
-            # Low priority transition
-            ArgumentEdgeToTransition('Input', 'Inc', 'x'),
-            FunctionTransitionNode(
-                'Inc',
-                increment,
-                activation_function=lambda: 1.0,  # Low priority
+        net = NetOperations.build([
+            Place('Input', int, [1]),
+            Transition(
+                'Inc', increment, guard=Guards.function(passes_none),
+                inputs=[Arcs.take('x', 'Input')],
+                outputs=[Arcs.output("output", 'Output')],
             ),
-            ReturnedEdgeFromTransition('Inc', 'Output'),
-
-            # High priority transition
-            ArgumentEdgeToTransition('Input', 'Dec', 'x'),
-            FunctionTransitionNode(
-                'Dec',
-                decrement,
-                activation_function=lambda: 10.0,  # High priority
+            Transition(
+                'Dec', decrement,
+                inputs=[Arcs.take('x', 'Input')],
+                outputs=[Arcs.output("output", 'Output')],
             ),
-            ReturnedEdgeFromTransition('Dec', 'Output'),
+            Place('Output', int),
+        ], transition_selector=Selectors.function(recording_selector))
 
-            ListPlaceNode('Output', int),
-        ])
+        fired = await fire_and_land(net, times=1)
+        updated_net = net
 
-        # Should fire Dec (higher priority)
-        updated_graph, fired = await ExecutableGraphOperations.execute_graph(
-            graph,
-            stop_after_n_firings=1,
-            transition_selector=priority_selector,
-        )
-
+        assert offered[0] == ['Dec']
         assert fired == 1
-        # Decrement fired: 5 - 1 = 4
-        assert updated_graph.place_named('Output').tokens[0] == 4
+        assert updated_net.place_named('Output').tokens == [0]
 
     @pytest.mark.asyncio
-    async def test_activation_with_graph_context(self):
-        """Test activation function that uses graph context."""
-        def process(x: int) -> int:
-            return x * 2
+    async def test_the_selector_is_offered_only_the_highest_priority(self):
+        """``Dec`` and ``Same``, of priority 10, hold ``Inc``, of priority 1, back: the
+        selector is offered the two of them, which share one priority, and no
+        priority value."""
+        offered: list[list[str]] = []
 
-        # Activation checks pool size
-        def pool_size_activation(graph):
-            pool = graph.place_named('Pool')
-            return len(pool.tokens) >= 2  # Only fire if 2+ items in pool
+        def last_offered(names):
+            offered.append(list(names))
+            return names[-1]
 
-        # Guard-aware selector
-        def guard_selector(graph, fireable):
-            for t in fireable:
-                if t.activation_function is None:
-                    return t
-                try:
-                    result = t.activation_function(graph)
-                except TypeError:
-                    result = t.activation_function()
-                if result:
-                    return t
-            return None
-
-        graph = ExecutableGraphOperations.construct_graph([
-            ListPlaceNode('Pool', int, [1]),  # Start with 1 item
-            ArgumentEdgeToTransition('Pool', 'Process', 'x'),
-            FunctionTransitionNode(
-                'Process',
-                process,
-                activation_function=pool_size_activation,
+        net = NetOperations.build([
+            Place('Input', int, [5]),
+            Transition(
+                'Inc', lambda x: x + 1, priority=1,
+                inputs=[Arcs.take('x', 'Input')], outputs=[Arcs.output("output", 'Output')],
             ),
-            ReturnedEdgeFromTransition('Process', 'Output'),
-            ListPlaceNode('Output', int),
-        ])
+            Transition(
+                'Dec', lambda x: x - 1, priority=10,
+                inputs=[Arcs.take('x', 'Input')], outputs=[Arcs.output("output", 'Output')],
+            ),
+            Transition(
+                'Same', lambda x: x, priority=10,
+                inputs=[Arcs.take('x', 'Input')], outputs=[Arcs.output("output", 'Output')],
+            ),
+            Place('Output', int),
+        ], transition_selector=Selectors.function(last_offered))
 
-        # Should not fire (only 1 item in pool, needs 2)
-        updated_graph, fired = await ExecutableGraphOperations.execute_graph(
-            graph,
-            stop_after_n_firings=1,
-            transition_selector=guard_selector,
-        )
+        fired = await fire_and_land(net, times=1)
+        updated_net = net
 
-        assert fired == 0
-        assert len(updated_graph.place_named('Pool').tokens) == 1
+        assert fired == 1
+        assert offered == [['Dec', 'Same']]
+        assert updated_net.place_named('Output').tokens == [5]
 
-        # Add another item to pool
-        pool_place = updated_graph.place_named('Pool')
-        pool_place.tokens.append(2)
+    def test_a_selector_asking_for_the_net_is_refused_at_build(self):
+        """A selector is handed names and the parameters it asks for, never the net, so
+        it cannot read the marking: an argument naming no parameter is refused."""
+        def two_in_the_pool(names, net):
+            return names[0] if len(net.place_named('Pool').tokens) >= 2 else None
 
-        # Now should fire (2 items in pool)
-        updated_graph2, fired2 = await ExecutableGraphOperations.execute_graph(
-            updated_graph,
-            stop_after_n_firings=1,
-            transition_selector=guard_selector,
-        )
-
-        assert fired2 == 1
-        assert len(updated_graph2.place_named('Pool').tokens) == 1
-        assert len(updated_graph2.place_named('Output').tokens) == 1
+        with pytest.raises(ValueError, match="the net's selector 'two_in_the_pool' asks for 'net', which is no parameter"):
+            NetOperations.build([
+                Place('Pool', int, [1]),
+                Transition(
+                    'Process', lambda x: x * 2,
+                    inputs=[Arcs.take('x', 'Pool')], outputs=[Arcs.output("output", 'Output')],
+                ),
+                Place('Output', int),
+            ], transition_selector=Selectors.function(two_in_the_pool))
 
 
-def _two_way_tie_graph(tie_break=None, first_priority=None, last_priority=None):
+def _two_way_tie_net(tie_break=None, first_priority=0, last_priority=0, selector=None):
     """'First' and 'Last' both consume from the same place; 'First' is defined first."""
     kwargs = {} if tie_break is None else {'tie_break': tie_break}
-    return ExecutableGraphOperations.construct_graph([
-        ListPlaceNode('Input', int, [1]),
-        ArgumentEdgeToTransition('Input', 'First', 'x'),
-        FunctionTransitionNode('First', lambda x: x + 1, priority=first_priority),
-        ReturnedEdgeFromTransition('First', 'First Out'),
-        ListPlaceNode('First Out', int),
-        ArgumentEdgeToTransition('Input', 'Last', 'x'),
-        FunctionTransitionNode('Last', lambda x: x + 1, priority=last_priority),
-        ReturnedEdgeFromTransition('Last', 'Last Out'),
-        ListPlaceNode('Last Out', int),
+    kwargs['transition_selector'] = selector
+    return NetOperations.build([
+        Place('Input', int, [1]),
+        Transition(
+            'First', lambda x: x + 1, priority=first_priority,
+            inputs=[Arcs.take('x', 'Input')],
+            outputs=[Arcs.output("first_out", 'First Out')],
+        ),
+        Place('First Out', int),
+        Transition(
+            'Last', lambda x: x + 1, priority=last_priority,
+            inputs=[Arcs.take('x', 'Input')],
+            outputs=[Arcs.output("last_out", 'Last Out')],
+        ),
+        Place('Last Out', int),
     ], **kwargs)
 
 
@@ -424,81 +287,69 @@ def _three_stage_pipeline(log, tie_break=None):
         return body
 
     kwargs = {} if tie_break is None else {'tie_break': tie_break}
-    return ExecutableGraphOperations.construct_graph([
-        ListPlaceNode('Source', int, [1, 2, 3]),
-        ArgumentEdgeToTransition('Source', 'Stage1', 'x'),
-        FunctionTransitionNode('Stage1', stage('Stage1')),
-        ReturnedEdgeFromTransition('Stage1', 'A'),
-        ListPlaceNode('A', int),
-        ArgumentEdgeToTransition('A', 'Stage2', 'x'),
-        FunctionTransitionNode('Stage2', stage('Stage2')),
-        ReturnedEdgeFromTransition('Stage2', 'B'),
-        ListPlaceNode('B', int),
-        ArgumentEdgeToTransition('B', 'Stage3', 'x'),
-        FunctionTransitionNode('Stage3', stage('Stage3')),
-        ReturnedEdgeFromTransition('Stage3', 'Sink'),
-        ListPlaceNode('Sink', int),
+    return NetOperations.build([
+        Place('Source', int, [1, 2, 3]),
+        Transition('Stage1', stage('Stage1'), inputs=[Arcs.take('x', 'Source')], outputs=[Arcs.output("a", 'A')]),
+        Place('A', int),
+        Transition('Stage2', stage('Stage2'), inputs=[Arcs.take('x', 'A')], outputs=[Arcs.output("b", 'B')]),
+        Place('B', int),
+        Transition('Stage3', stage('Stage3'), inputs=[Arcs.take('x', 'B')], outputs=[Arcs.output("sink", 'Sink')]),
+        Place('Sink', int),
     ], **kwargs)
 
 
 class TestTieBreak:
-    """Tests for ExecutableGraph.tie_break, read only by the default selector."""
+    """Tests for Net.tie_break, which chooses when the net has no selector."""
 
     def test_default_is_first_declared(self):
-        assert _two_way_tie_graph().tie_break == "first_declared"
+        assert _two_way_tie_net().tie_break == "first_declared"
 
     def test_invalid_value_rejected(self):
         with pytest.raises(ValueError):
-            _two_way_tie_graph(tie_break="random")
+            _two_way_tie_net(tie_break="random")
 
     @pytest.mark.asyncio
     async def test_default_picks_first_defined_on_tie(self):
-        graph, fired = await ExecutableGraphOperations.execute_graph(
-            _two_way_tie_graph(), stop_after_n_firings=1,
-        )
+        net = _two_way_tie_net()
+        fired = await fire_and_land(net, times=1)
         assert fired == 1
-        assert graph.last_fired == 'First'
+        assert net.last_landed == 'First'
 
     @pytest.mark.asyncio
     async def test_last_declared_picks_last_defined_on_tie(self):
-        graph, fired = await ExecutableGraphOperations.execute_graph(
-            _two_way_tie_graph(tie_break="last_declared"), stop_after_n_firings=1,
-        )
+        net = _two_way_tie_net(tie_break="last_declared")
+        fired = await fire_and_land(net, times=1)
         assert fired == 1
-        assert graph.last_fired == 'Last'
+        assert net.last_landed == 'Last'
 
     @pytest.mark.asyncio
     async def test_last_declared_still_honours_priority(self):
-        graph, fired = await ExecutableGraphOperations.execute_graph(
-            _two_way_tie_graph(tie_break="last_declared", first_priority=lambda g: 5.0),
-            stop_after_n_firings=1,
-        )
+        net = _two_way_tie_net(tie_break="last_declared", first_priority=5)
+        fired = await fire_and_land(net, times=1)
         assert fired == 1
-        assert graph.last_fired == 'First'
+        assert net.last_landed == 'First'
 
     @pytest.mark.asyncio
     async def test_custom_selector_ignores_tie_break(self):
-        graph = _two_way_tie_graph(tie_break="last_declared")
-        graph.transition_selector = lambda g, fireable: fireable[0] if fireable else None
-        graph, fired = await ExecutableGraphOperations.execute_graph(graph, stop_after_n_firings=1)
+        net = _two_way_tie_net(
+            tie_break="last_declared", selector=Selectors.function(lambda names: names[0], name="first"),
+        )
+        fired = await fire_and_land(net, times=1)
         assert fired == 1
-        assert graph.last_fired == 'First'
+        assert net.last_landed == 'First'
 
     @pytest.mark.asyncio
     async def test_first_declared_runs_pipeline_in_batches(self):
         log = []
-        _, fired = await ExecutableGraphOperations.execute_graph(
-            _three_stage_pipeline(log), stop_after_n_firings=100,
-        )
+        fired = await fire_and_land(_three_stage_pipeline(log), times=100)
         assert fired == 9
         assert log == ['Stage1'] * 3 + ['Stage2'] * 3 + ['Stage3'] * 3
 
     @pytest.mark.asyncio
     async def test_last_declared_runs_pipeline_in_flow_order(self):
         log = []
-        graph, fired = await ExecutableGraphOperations.execute_graph(
-            _three_stage_pipeline(log, tie_break="last_declared"), stop_after_n_firings=100,
-        )
+        net = _three_stage_pipeline(log, tie_break="last_declared")
+        fired = await fire_and_land(net, times=100)
         assert fired == 9
         assert log == ['Stage1', 'Stage2', 'Stage3'] * 3
-        assert graph.place_named('Sink').tokens == [1, 2, 3]
+        assert net.place_named('Sink').tokens == [1, 2, 3]

@@ -1,0 +1,514 @@
+"""A concurrent run has a capacity in threads, its cap: ``threads``,
+the system's number unless the program states another, one number for the net and
+every net inside it. Each body in flight on a thread uses ``1 / per_thread`` of it,
+counted exactly; an inline body and an async body use none. A run launches a firing
+only when its body can start now: one that would not fit waits for a thread, firable,
+with its tokens in their places, holding lower transitions back and not offered to the
+selector. A thread the system refuses while a body of the run is in flight is a wait
+too, until a body returns; with none in flight the run stops
+(``test_a_launch_with_no_thread_is_refused.py``). A firing the program asks for itself
+is outside the cap. Until then a run started a thread for every body it launched.
+
+Every test here states ``threads``, so that none depends on the machine.
+"""
+
+import asyncio
+import os
+import threading
+import time
+from fractions import Fraction
+
+import pytest
+
+from petritype import (
+    Arcs,
+    BodyThreads,
+    Counts,
+    ExecutionMode,
+    Fire,
+    Firable,
+    FiringCounts,
+    Landed,
+    Net,
+    NetOperations,
+    Place,
+    RunContext,
+    Runner,
+    Selectors,
+    ThreadCapacity,
+    Transition,
+    WaitingForThreadError,
+)
+from petritype.core.cpu_quota import CpuQuota
+from petritype.plotting.rustworkx_to_graphviz import NodeLabel
+from petritype.runner.translate import Topologies
+from tests.test_a_run_goes_by_rounds import RoundMarks
+
+construct = NetOperations.build
+
+
+class Held:
+    """Synchronous bodies that wait until ``release`` is set, counting how many run at
+    once and the most that ever did."""
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.running = 0
+        self.most = 0
+        self.release = threading.Event()
+
+    def body(self):
+        def work(x: int) -> int:
+            with self.lock:
+                self.running += 1
+                self.most = max(self.most, self.running)
+            try:
+                if not self.release.wait(5):
+                    raise TimeoutError("never released")
+            finally:
+                with self.lock:
+                    self.running -= 1
+            return x
+        return work
+
+
+async def until(condition, within: float = 5.0) -> None:
+    deadline = time.monotonic() + within
+    while not condition():
+        if time.monotonic() > deadline:
+            raise AssertionError("the condition never held")
+        await asyncio.sleep(0.002)
+
+
+async def settled() -> None:
+    """Long enough for a run that would launch more to have done so: the launches of
+    a step are made before any body starts."""
+    await asyncio.sleep(0.05)
+
+
+def keep(x: int) -> int:
+    return x
+
+
+async def keep_async(x: int) -> int:
+    return x
+
+
+def work_net(body, tokens: int, *, per_thread: int = 1, **settings) -> Net:
+    """``In -(Work)-> Out``, ``Work`` with as much auto-concurrency as there are tokens."""
+    return construct([
+        Place("In", int, list(range(tokens))), Place("Out", int),
+        Transition("Work", body, inputs=[Arcs.take("x", "In")], outputs=[Arcs.output("y", "Out")],
+                   auto_concurrency=tokens, per_thread=per_thread),
+    ], exposed=True, **settings)
+
+
+# --- the cap --------------------------------------------------------------------------------------
+
+
+class TestTheCap:
+
+    def test_a_run_has_the_systems_number_unless_the_program_states_another(self):
+        net = work_net(keep, 1)
+        assert RunContext(net=net).threads == BodyThreads.available() >= 1
+        assert RunContext(net=net, threads=3).threads == 3
+
+    def test_the_systems_number_is_the_process_cpu_count_where_python_has_it(self, monkeypatch):
+        monkeypatch.setattr(CpuQuota, "of_this_process", staticmethod(lambda: None))
+        monkeypatch.setattr(os, "process_cpu_count", lambda: 6, raising=False)
+        monkeypatch.setattr(os, "sched_getaffinity", lambda pid: {0, 1}, raising=False)
+        monkeypatch.setattr(os, "cpu_count", lambda: 8)
+        assert BodyThreads.available() == 6
+        monkeypatch.setattr(os, "process_cpu_count", lambda: None, raising=False)
+        assert BodyThreads.available() == 1, "unknown is 1"
+
+    def test_else_the_processors_the_process_may_run_on_else_the_cpu_count(self, monkeypatch):
+        monkeypatch.setattr(CpuQuota, "of_this_process", staticmethod(lambda: None))
+        monkeypatch.delattr(os, "process_cpu_count", raising=False)
+        monkeypatch.setattr(os, "sched_getaffinity", lambda pid: {0, 1, 2}, raising=False)
+        monkeypatch.setattr(os, "cpu_count", lambda: 8)
+        assert BodyThreads.available() == 3
+
+        def refused(pid):
+            raise OSError("no affinity here")
+        monkeypatch.setattr(os, "sched_getaffinity", refused)
+        assert BodyThreads.available() == 8
+        monkeypatch.delattr(os, "sched_getaffinity")
+        assert BodyThreads.available() == 8
+        monkeypatch.setattr(os, "cpu_count", lambda: None)
+        assert BodyThreads.available() == 1, "unknown is 1"
+
+    @pytest.mark.parametrize("threads", [0, -1, 2.5, 2.0, True, "2", None])
+    def test_a_cap_that_is_no_whole_number_of_1_or_more_is_refused(self, threads):
+        with pytest.raises(ValueError, match=rf"a run's threads is {threads!r}; it is a whole number, at least 1"):
+            RunContext(net=work_net(keep, 1), threads=threads)  # type: ignore[arg-type]
+
+    def test_a_cap_assigned_later_is_refused_when_the_run_starts(self):
+        net = work_net(keep, 1)
+        ctx = RunContext(net=net, mode=ExecutionMode.CONCURRENT, threads=1)
+        ctx.threads = 0
+        with pytest.raises(ValueError, match="a run's threads is 0"):
+            asyncio.run(Runner.run(ctx))
+        assert net.place("In").tokens == [0] and FiringCounts.of_net(net) == Counts()
+
+
+# --- per thread -----------------------------------------------------------------------------------
+
+
+class TestPerThread:
+
+    def test_it_is_1_unless_declared_and_given_by_keyword_alone(self):
+        assert Transition("T", keep).per_thread == 1
+        assert Transition("T", keep, per_thread=10).per_thread == 10
+        with pytest.raises(TypeError, match="at most 7 positional"):
+            Transition("T", keep, None, None, None, 0.0, None, 10)  # type: ignore[misc]
+
+    @pytest.mark.parametrize("value", [0, -1, 1.5, 2.0, True, "2", None])
+    def test_it_is_checked_as_auto_concurrency_is(self, value):
+        with pytest.raises(ValueError, match=rf"the per_thread of transition 'T' is {value!r}; it is a whole number"):
+            Transition("T", keep, per_thread=value)  # type: ignore[arg-type]
+        with pytest.raises(ValueError) as refused:
+            Transition("T", keep, per_thread=value)  # type: ignore[arg-type]
+        assert (
+            "at least 1: how many of its bodies are counted for each thread of the run's capacity, each running on a "
+            "thread of its own"
+        ) in str(refused.value)
+        with pytest.raises(ValueError, match=rf"the auto_concurrency of transition 'T' is {value!r}"):
+            Transition("T", keep, auto_concurrency=value)  # type: ignore[arg-type]
+
+    def test_a_body_on_no_thread_declares_none_but_1(self):
+        with pytest.raises(ValueError, match=(
+            "transition 'T' declares per_thread=2, but its body runs inline, on the engine's own thread, using no "
+            "thread of a run and none of its capacity; per_thread says how many of its bodies are counted for each "
+            "thread of the run's capacity, so leave it out"
+        )):
+            Transition("T", keep, inline=True, per_thread=2)
+        with pytest.raises(ValueError, match="declares per_thread=2, but its body runs async, on the event loop"):
+            Transition("T", keep_async, per_thread=2)
+        assert Transition("T", keep, inline=True, per_thread=1).per_thread == 1
+
+    def test_it_is_sent_on_every_transition_of_the_topology(self):
+        net = construct([
+            Place("In", int), Transition("Wait", keep, inputs=[Arcs.take("x", "In")], per_thread=10),
+            Transition("Quick", keep, inputs=[Arcs.take("x", "In")], inline=True),
+        ])
+        sent = Topologies.of(net).model_dump(mode="json", exclude_none=True)["transitions"]
+        assert [(each["name"], each["per_thread"]) for each in sent] == [("Wait", 10), ("Quick", 1)]
+
+    def test_it_is_drawn_after_the_auto_concurrency_and_before_the_priority_when_not_1(self):
+        transition = Transition("Fetch", keep, priority=5, auto_concurrency=20, per_thread=10)
+        assert [row for row, _what in NodeLabel.transition_rows(transition)] == [
+            "Fetch", "×20", "10 per thread", "priority 5", "(keep)",
+        ]
+        assert (
+            "10 per thread: 10 of its bodies are counted for each thread of the run's capacity, each running on a "
+            "thread of its own"
+        ) in NodeLabel.transition_tooltip(transition).split("\\n")
+        assert [row for row, _what in NodeLabel.transition_rows(Transition("T", keep))] == ["T", "(keep)"]
+
+
+# --- the arithmetic -------------------------------------------------------------------------------
+
+
+class TestTheArithmetic:
+    """The capacity in use is a sum of fractions, compared with the cap exactly: nine
+    bodies at nine to a thread fill one thread, where adding ninths as floating point
+    numbers would refuse the ninth."""
+
+    def test_bodies_of_one_share_fill_the_cap_exactly(self):
+        ninth = Transition("T", keep, per_thread=9)
+        assert BodyThreads.fits(ThreadCapacity(cap=1, bodies={9: 8}), ninth)
+        assert not BodyThreads.fits(ThreadCapacity(cap=1, bodies={9: 9}), ninth)
+        assert BodyThreads.in_use(ThreadCapacity(cap=1, bodies={9: 9})) == 1
+
+    def test_bodies_of_several_shares_add_up_exactly(self):
+        sixth = Transition("T", keep, per_thread=6)
+        capacity = ThreadCapacity(cap=1, bodies={3: 2, 6: 1})
+        assert BodyThreads.in_use(capacity) == Fraction(5, 6)
+        assert BodyThreads.fits(capacity, sixth)
+        BodyThreads.took(capacity, sixth)
+        assert capacity.bodies == {3: 2, 6: 2} and BodyThreads.in_use(capacity) == 1
+        assert not BodyThreads.fits(capacity, sixth)
+        BodyThreads.returned(capacity, sixth)
+        assert capacity.bodies == {3: 2, 6: 1}
+
+    def test_a_body_on_no_thread_always_fits_and_counts_nothing(self):
+        full = ThreadCapacity(cap=1, bodies={1: 1}, refused=True)
+        for quick in (Transition("T", keep, inline=True), Transition("T", keep_async)):
+            assert BodyThreads.fits(full, quick) and BodyThreads.share(quick) == 0
+            BodyThreads.took(full, quick)
+            assert full.bodies == {1: 1}
+        assert not BodyThreads.fits(full, Transition("T", keep, per_thread=100)), "a refused thread holds all back"
+        assert BodyThreads.fits(None, Transition("T", keep)), "outside a run there is no cap"
+
+
+# --- what a run launches --------------------------------------------------------------------------
+
+
+class TestARunLaunchesOnlyWhatCanStartNow:
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("threads, per_thread", [(1, 1), (2, 1), (1, 3), (2, 3), (1, 9)])
+    async def test_as_many_bodies_as_the_capacity_allows_and_the_rest_wait_with_their_tokens(
+        self, threads, per_thread,
+    ):
+        held = Held()
+        fits = threads * per_thread
+        net = work_net(held.body(), fits + 2, per_thread=per_thread)
+        ctx = RunContext(net=net, mode=ExecutionMode.CONCURRENT, threads=threads)
+        run = asyncio.ensure_future(Runner.run(ctx))
+        try:
+            await until(lambda: held.running == fits)
+            await settled()
+            assert held.running == fits and FiringCounts.of_net(net) == Counts(reserved=fits, launched=fits)
+            assert net.place("In").tokens == [fits, fits + 1], "the tokens of the firings not launched stay"
+            capacity = ctx.capacity
+            assert capacity is not None and (capacity.cap, capacity.bodies) == (threads, {per_thread: fits})
+            assert BodyThreads.in_use(capacity) == threads
+            assert BodyThreads.waiting(net, capacity) == ["Work"] and Firable.of_net(net)["Work"].firable
+        finally:
+            held.release.set()
+        summary = await asyncio.wait_for(run, 5)
+        assert summary.quiesced and held.most == fits
+        assert sorted(net.place("Out").tokens) == list(range(fits + 2))
+        assert ctx.capacity is None, "the capacity is the run's, while it goes"
+
+    @pytest.mark.asyncio
+    async def test_an_inline_or_async_body_launches_whatever_is_in_use(self):
+        held = Held()
+        net = construct([
+            Place("Slow", int, [1]), Place("Quick", int, [1, 2]), Place("Out", int),
+            Transition("Wait", held.body(), inputs=[Arcs.take("x", "Slow")], outputs=[Arcs.output("y", "Out")]),
+            Transition("Inline", keep, inputs=[Arcs.take("x", "Quick")], outputs=[Arcs.output("y", "Out")],
+                       inline=True),
+            Transition("Async", keep_async, inputs=[Arcs.take("x", "Quick")], outputs=[Arcs.output("y", "Out")]),
+        ], exposed=True)
+        ctx = RunContext(net=net, mode=ExecutionMode.CONCURRENT, threads=1)
+        run = asyncio.ensure_future(Runner.run(ctx))
+        try:
+            await until(lambda: held.running == 1)
+            # Both land, a round or two apart, while the one thread is taken.
+            await until(lambda: (
+                FiringCounts.of_transition(net, "Inline").landed + FiringCounts.of_transition(net, "Async").landed == 2
+            ))
+            assert net.place("Quick").tokens == [] and held.running == 1
+        finally:
+            held.release.set()
+        await asyncio.wait_for(run, 5)
+
+    @pytest.mark.asyncio
+    async def test_one_waiting_for_a_thread_holds_lower_ones_back_and_is_not_offered(self):
+        """``High`` takes the one thread, and its second firing waits for it: firable,
+        holding ``Low`` back, and not offered, so the selector is handed ``Same``
+        alone. Nothing more launches until ``High``'s first body returns."""
+        held = Held()
+        handed: list[list[str]] = []
+
+        def prefer_high(names: list[str]) -> str:
+            handed.append(list(names))
+            return "High" if "High" in names else names[0]
+
+        net = construct([
+            Place("H", int, [1, 2]), Place("S", int, [3]), Place("L", int, [4]), Place("Out", int),
+            Transition("High", held.body(), priority=1, auto_concurrency=2,
+                       inputs=[Arcs.take("x", "H")], outputs=[Arcs.output("y", "Out")]),
+            Transition("Same", keep, priority=1, inline=True, inputs=[Arcs.take("x", "S")],
+                       outputs=[Arcs.output("y", "Out")]),
+            Transition("Low", keep, inline=True, inputs=[Arcs.take("x", "L")], outputs=[Arcs.output("y", "Out")]),
+        ], exposed=True, transition_selector=Selectors.function(prefer_high))
+        ctx = RunContext(net=net, mode=ExecutionMode.CONCURRENT, threads=1)
+        run = asyncio.ensure_future(Runner.run(ctx))
+        try:
+            await until(lambda: held.running == 1 and net.place("S").tokens == [])
+            await settled()
+            assert handed == [["High", "Same"], ["Same"]]
+            assert net.place("H").tokens == [2] and net.place("L").tokens == [4], "Low is held back"
+            standing = Firable.of_net(net)
+            assert standing["High"].firable and not standing["Low"].firable
+            assert ctx.capacity is not None and BodyThreads.waiting(net, ctx.capacity) == ["High"]
+        finally:
+            held.release.set()
+        await asyncio.wait_for(run, 5)
+        assert net.place("L").tokens == [] and handed[2:] == [["High"], ["Low"]]
+
+    @pytest.mark.asyncio
+    async def test_a_body_that_returns_frees_its_share_for_the_next_step(self):
+        """One thread, three firings in turn, never two bodies at once: a body's share
+        is free once it returns, so the next round launches the next body, landing the
+        one that returned in its land phase if it has not landed already. A body on a
+        thread hands its result to the net, so whether it lands in the round it launched
+        in depends on when it returns; the order of the launches, and
+        of the landings, does not."""
+        running = [0]
+        most: list = []
+
+        def work(x: int) -> int:
+            running[0] += 1
+            most.append(running[0])
+            running[0] -= 1
+            return x
+
+        net = work_net(work, 3, record_events=True)
+        ctx = RunContext(net=net, mode=ExecutionMode.CONCURRENT, threads=1)
+        await asyncio.wait_for(Runner.run(ctx), 5)
+        assert most == [1, 1, 1], "never beside another body"
+        said = [(type(event).__name__, event.firing) for event in net.drain_events()]
+        assert [firing for kind, firing in said if kind == "Launched"] == [1, 2, 3]
+        assert [firing for kind, firing in said if kind == "Landed"] == [1, 2, 3]
+
+
+# --- a thread the system refuses ------------------------------------------------------------------
+
+
+def refusing_the_second_start(monkeypatch, log: list) -> None:
+    """The second body thread started from here on cannot start; every other can.
+    Each start is logged, as ``("start", n)``."""
+    start = threading.Thread.start
+    starts: list = []
+
+    def counted(self):
+        if self.name.startswith("petritype body of"):
+            starts.append(self)
+            log.append(("start", len(starts)))
+            if len(starts) == 2:
+                raise RuntimeError("can't start new thread")
+        start(self)
+
+    monkeypatch.setattr(threading.Thread, "start", counted)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("indefinitely, pace", [(False, None), (True, None), (True, 0.01)])
+async def test_a_thread_refused_while_a_body_is_in_flight_is_a_wait(indefinitely, pace, monkeypatch):
+    """The first body has its thread; the system refuses the second's, while the first
+    is in flight, so the second waits for a thread with its token in place, and is
+    tried again once the first body has returned. The run does not stop. The wait is
+    looked at as the next round takes its input, the first body held until then
+    (rewritten from the observers' call once a round)."""
+    log: list = []
+    refusing_the_second_start(monkeypatch, log)
+    seen: list = []
+    release = threading.Event()
+
+    def work(x: int) -> int:
+        if x == 0:
+            release.wait(5)
+        log.append(("returned", x))
+        return x + 10
+
+    net = work_net(work, 2, record_events=True)
+    ctx = RunContext(net=net, mode=ExecutionMode.CONCURRENT, threads=4, stop=asyncio.Event())
+
+    def each_round() -> None:
+        capacity = ctx.capacity
+        if capacity is not None and capacity.refused:
+            seen.append((BodyThreads.waiting(net, capacity), list(net.place("In").tokens)))
+            release.set()
+
+    def stop_once_both_landed(event, _path, observed: Net) -> None:
+        if indefinitely and isinstance(event, Landed) and len(observed.place("Out").tokens) == 2:
+            assert ctx.stop is not None
+            ctx.stop.set()
+
+    ctx.inbox = RoundMarks(each_round)
+    NetOperations.observe(net, stop_once_both_landed)
+    try:
+        if not indefinitely:
+            summary = await asyncio.wait_for(Runner.run(ctx), 5)
+            assert summary.quiesced
+        else:
+            await asyncio.wait_for(Runner.run_indefinitely(ctx, pace=pace), 5)
+    finally:
+        release.set()
+    assert log == [("start", 1), ("start", 2), ("returned", 0), ("start", 3), ("returned", 1)]
+    assert seen and seen[0] == (["Work"], [1]), "it waited for a thread, its token in place"
+    assert sorted(net.place("Out").tokens) == [10, 11]
+    assert FiringCounts.of_net(net) == Counts(reserved=2, launched=2, landed=2)
+
+
+# --- nets inside ----------------------------------------------------------------------------------
+
+
+def nested(held: Held, inner_inline: bool) -> tuple[Net, Net]:
+    """An outer net whose ``Slow`` waits on ``held`` and whose async ``Quick`` lands at
+    once, so that the run takes the turn of the net inside, which takes turns with it,
+    while ``Slow`` is in flight; that net's ``Inner`` moves a token."""
+    inner = construct([
+        Place("In", int, [5]), Place("Out", int),
+        Transition("Inner", keep, inputs=[Arcs.take("x", "In")], outputs=[Arcs.output("y", "Out")],
+                   inline=inner_inline),
+    ], exposed=True)
+    outer = construct([
+        Place("Jobs", int, [1]), Place("Quicks", int, [2]), Place("Done", int),
+        Place("Desks", Net, [inner], nested=True, stepping="take_turns"),
+        Transition("Slow", held.body(), inputs=[Arcs.take("x", "Jobs")], outputs=[Arcs.output("y", "Done")]),
+        Transition("Quick", keep_async, inputs=[Arcs.take("x", "Quicks")], outputs=[Arcs.output("y", "Done")]),
+    ], exposed=True)
+    return outer, inner
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("threads, inner_inline, inner_waits", [(1, False, True), (2, False, False), (1, True, False)])
+async def test_the_cap_counts_the_bodies_of_the_nets_inside(threads, inner_inline, inner_waits):
+    """With one thread, taken by the outer ``Slow``, the inner ``Inner`` waits for a
+    thread, its token where it is, until ``Slow`` lands; with two, or inline, it fires
+    beside it."""
+    held = Held()
+    outer, inner = nested(held, inner_inline)
+    ctx = RunContext(net=outer, mode=ExecutionMode.CONCURRENT, threads=threads)
+    run = asyncio.ensure_future(Runner.run(ctx))
+    try:
+        await until(lambda: held.running == 1 and outer.place("Done").tokens == [2])
+        if not inner_waits:
+            await until(lambda: inner.place("Out").tokens == [5])
+        await settled()
+        assert ctx.capacity is not None
+        if inner_waits:
+            assert inner.place("In").tokens == [5] and inner.place("Out").tokens == []
+            assert BodyThreads.waiting(inner, ctx.capacity) == ["Inner"]
+        else:
+            assert inner.place("Out").tokens == [5]
+    finally:
+        held.release.set()
+    await asyncio.wait_for(run, 5)
+    assert inner.place("Out").tokens == [5] and outer.place("Done").tokens == [2, 1]
+
+
+# --- every way of launching ----------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_a_firing_the_program_asks_for_counts_in_the_cap():
+    """While ``Slow`` takes the run's one thread, the program's firing by name of
+    ``Other`` is refused, waiting for a thread, whether by ``fire`` or by a ``Fire``
+    command: the cap holds for every way of launching, and what is in use is the net's,
+    whoever launched it. Once ``Slow``'s body has returned, the run launches ``Other``."""
+    held = Held()
+    net = construct([
+        Place("Jobs", int, [1]), Place("Others", int, [2]), Place("Done", int),
+        Transition("Slow", held.body(), inputs=[Arcs.take("x", "Jobs")], outputs=[Arcs.output("y", "Done")]),
+        Transition("Other", keep, inputs=[Arcs.take("x", "Others")], outputs=[Arcs.output("y", "Done")]),
+    ], exposed=True, transition_selector=Selectors.function(lambda names: "Slow" if "Slow" in names else names[0],
+                                                             name="slow_first"))
+    ctx = RunContext(net=net, mode=ExecutionMode.CONCURRENT, threads=1, inbox=asyncio.Queue(),
+                     stop=asyncio.Event())
+    run = asyncio.ensure_future(Runner.run_indefinitely(ctx))
+    try:
+        await until(lambda: held.running == 1)
+        await settled()
+        assert net.place("Others").tokens == [2], "the run itself waits for a thread"
+        with pytest.raises(WaitingForThreadError) as refused:
+            await NetOperations.fire(net, "Other", threads=1)
+        assert (refused.value.transition, refused.value.cap, refused.value.in_use) == ("Other", 1, 1)
+        assert "1 of the cap of 1 threads is in use" in str(refused.value)
+        pressed = RunContext(net=net, inbox=asyncio.Queue(), strict=True, threads=1)
+        pressed.inbox.put_nowait(Fire("Other"))
+        with pytest.raises(WaitingForThreadError):
+            Runner.drain_inbox(pressed)
+        assert net.place("Others").tokens == [2] and held.running == 1, "nothing launched beside it"
+    finally:
+        held.release.set()
+    await until(lambda: sorted(net.place("Done").tokens) == [1, 2])
+    assert ctx.stop is not None
+    ctx.stop.set()
+    await asyncio.wait_for(run, 5)

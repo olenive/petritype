@@ -9,44 +9,7 @@ from petritype.core.data_structures import (
 from petritype.helpers.structures import SafeMerge
 
 
-class ASTAnnAssign:
-
-    @staticmethod
-    def extract_types(node: ast.AnnAssign, excluded_types: set[TypeName] | None = None) -> set[TypeName]:
-        if excluded_types is None:
-            excluded_types = set()
-        if not isinstance(excluded_types, set):
-            raise ValueError("Expected a set of excluded types but got: " + str(type(excluded_types)))
-        if not isinstance(node, ast.AnnAssign):
-            raise ValueError("Expected an annotation assignment node but got: " + str(node))
-        subnodes = list(ast.walk(node))[
-            2:  # The first returned node is the whole node and the next is the variable name.
-        ]
-        out = set()
-        for subnode in subnodes:
-            if isinstance(subnode, ast.Name):
-                out.add(subnode.id)
-        return out - excluded_types
-
-
 class TypeAnnotation:
-
-    @staticmethod
-    def outermost_type(type_annotation: str) -> str:
-        tree = ast.parse(type_annotation, mode='eval')
-        expression = tree.body  # The root of the tree in 'eval' mode will be an Expression.
-        if isinstance(expression, ast.Name):
-            return expression.id
-        elif isinstance(expression, ast.Subscript) and isinstance(expression.value, ast.Name):
-            return expression.value.id
-        elif isinstance(expression, ast.BinOp) and isinstance(expression.op, ast.BitOr):
-            # Check if one of the subtypes is None.
-            for node in ast.walk(expression):
-                if isinstance(node, ast.Constant) and node.value is None:
-                    return "Optional"
-            return "Union"
-        else:
-            raise ValueError("Expected a subscripted type annotation but got: " + type_annotation)
 
     @staticmethod
     def subtypes(

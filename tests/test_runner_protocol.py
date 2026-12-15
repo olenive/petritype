@@ -11,7 +11,7 @@ from petritype.core.serialisation import JsonForm
 from petritype.runner import protocol as wire
 from petritype.runner.protocol import ErrorCode, Lines, Malformed, ProtocolError, Request, Requests
 from petritype.runner.registry import NetEntries, ParamSpec, Registry
-from petritype.runner.translate import Colors, Labels, Serializable
+from petritype.runner.translate import Fills, Labels, Serializable
 
 
 # --- wire shapes ---------------------------------------------------------------------------
@@ -19,19 +19,25 @@ from petritype.runner.translate import Colors, Labels, Serializable
 
 def test_optional_fields_are_omitted_never_null():
     assert wire.Token(id="1", label="x").wire() == {"id": "1", "label": "x"}
-    assert wire.Token(id="1", label="x", color=None).wire() == {"id": "1", "label": "x"}
-    assert wire.Edge(place="P", transition="T", direction="out", slot=0).wire() == {
-        "place": "P", "transition": "T", "direction": "out", "slot": 0,
+    assert wire.Token(id="1", label="x", fill=None).wire() == {"id": "1", "label": "x"}
+    assert wire.Arc(name="p", place="P", transition="T", direction="out", port=None, count=1).wire() == {
+        "name": "p", "place": "P", "transition": "T", "direction": "out", "count": 1,
     }
 
 
+def test_an_output_arc_declares_no_slot_and_one_read_from_an_older_writer_is_kept_as_it_came():
+    assert "slot" not in wire.Arc.model_fields
+    read = wire.Arc.model_validate(
+        {"name": "p", "place": "P", "transition": "T", "direction": "out", "count": 1, "slot": 1},
+    )
+    assert read.wire()["slot"] == 1
+
+
 def test_fields_the_protocol_sends_as_null_are_kept_when_given():
-    progress = wire.Progress(step_count=0, last_fired=None, fired_counts={}, last_progress_at=None)
-    assert progress.wire() == {"step_count": 0, "last_fired": None, "fired_counts": {}, "last_progress_at": None}
-    heartbeat = wire.Heartbeat(step_started_at=None, executing_transition=None, marking_version=3, running=False)
-    assert heartbeat.line() == {"method": "heartbeat", "params": {
-        "step_started_at": None, "executing_transition": None, "marking_version": 3, "running": False,
-    }}
+    progress = wire.Progress(counts=wire.Counts(reserved=0, launched=0, landed=0, failed=0), last_landed=None, last_progress_at=None)
+    assert progress.wire() == {
+        "counts": {"reserved": 0, "launched": 0, "landed": 0, "failed": 0}, "last_landed": None, "last_progress_at": None,
+    }
 
 
 def test_a_param_default_of_none_is_json_null_and_no_default_is_absent():
@@ -42,12 +48,12 @@ def test_a_param_default_of_none_is_json_null_and_no_default_is_absent():
 
 
 def test_notification_lines_carry_the_stamp_last():
-    line = wire.Toggled(transition="T", enabled=False, marking_version=4, running=True).line()
-    assert line == {"method": "toggled", "params": {
-        "transition": "T", "enabled": False, "marking_version": 4, "running": True,
+    line = wire.Switched(transition="T", switched_on=False, marking_version=4, running=True).line()
+    assert line == {"method": "switched", "params": {
+        "transition": "T", "switched_on": False, "marking_version": 4, "running": True,
     }}
     assert list(line["params"])[-2:] == ["marking_version", "running"]
-    assert wire.Toggled.moves_version and not wire.Fireable.moves_version
+    assert wire.Switched.moves_version and not wire.Enabled.moves_version
 
 
 def test_envelopes():
@@ -61,7 +67,9 @@ def test_the_error_codes_are_the_closed_set():
     assert {str(code) for code in ErrorCode} == {
         "unknown_method", "invalid_params", "not_loaded", "unknown_net", "load_failed",
         "unknown_place", "unknown_transition", "unknown_token", "unknown_control", "not_serializable",
-        "invalid_token", "closed_net", "unsupported", "internal",
+        "invalid_token", "encapsulated_net", "held_by_firing", "place_full", "below_minimum", "function_still_running", "net_held", "not_enabled", "outranked",
+        "tokens_being_read", "carrier_busy", "waiting_for_thread", "thread_unavailable", "not_reserved",
+        "clock_not_simulated", "due_first", "not_due", "net_function_failed", "unsupported", "internal",
     }
 
 
@@ -98,7 +106,7 @@ def test_from_modules_collects_decorated_factories_once():
     registry = Registry.from_modules([first, second])
     assert list(registry.entries) == ["alpha", "beta"]
     described = registry.describe().wire()
-    assert described["protocol_version"] == 2 and described["runtime"] == "python"
+    assert described["protocol_version"] == 3 and described["runtime"] == "python"
     assert described["nets"] == [
         {"name": "alpha", "description": "First line.", "mode": "cron", "schedule": "0 9 * * *",
          # A default with no JSON form is not sent.
@@ -159,16 +167,16 @@ def test_label_cut_boundaries():
     assert len(cut) == 1000 and cut == "a" * 997 + "..."
 
 
-def test_colors():
+def test_fills():
     class Tok:
-        def __init__(self, color):
-            self.color = color
+        def __init__(self, fill):
+            self.fill = fill
 
-    assert Colors.of(Tok("RED")) == "#ef4444"
-    assert Colors.of(Tok("#abcdef")) == "#abcdef"
-    assert Colors.of(Tok("mauve")) is None
-    assert Colors.of(Tok(None)) is None
-    assert Colors.of(3) is None
+    assert Fills.of(Tok("RED")) == "#ef4444"
+    assert Fills.of(Tok("#abcdef")) == "#abcdef"
+    assert Fills.of(Tok("mauve")) is None
+    assert Fills.of(Tok(None)) is None
+    assert Fills.of(3) is None
 
 
 def test_serializable_and_decode():

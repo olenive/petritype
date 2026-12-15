@@ -22,7 +22,9 @@ EXTRA_DEPENDENCIES = {
     "plotting": {"rustworkx", "PIL"},
     "marimo_controls.py": {"marimo"},
 }
-BASE_DEPENDENCIES = {"pydantic"}
+# pydantic_core is pydantic's own core, which pydantic installs and pins; a type of the
+# library's own that pydantic validates (``Shared``) writes its schema in it.
+BASE_DEPENDENCIES = {"pydantic", "pydantic_core"}
 
 
 def _third_party_roots(path: Path) -> set[str]:

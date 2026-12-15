@@ -18,13 +18,12 @@ import subprocess
 import sys
 import threading
 import tracemalloc
-from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
 
 from petritype.runner import protocol as wire
-from petritype.runner.owner import Executing, Owner
+from petritype.runner.owner import Beat, Owner
 from petritype.runner.process import (
     Arguments,
     CommandLine,
@@ -172,22 +171,35 @@ def test_a_session_answers_in_order_with_notifications_first(spawn):
     assert kinds(describe) == ["result"]
     assert [net["name"] for net in describe[0]["result"]["nets"]] == ["greeter", "watcher"]
 
-    load = runner.request("load", {"net": "greeter", "params": {"n": 2}})
+    load = runner.request("load", {"net": "greeter", "params": {"n": 2}, "threads": 4})
     assert kinds(load) == ["load_progress", "reloaded", "result"]
     assert load[-1]["result"]["status"] == "loaded"
 
-    step = runner.request("step")
-    assert kinds(step)[-1] == "result"
-    # The firing in two pieces, nothing between them but heartbeats.
-    pieces = [line for line in step[:-1] if line.get("method") != "heartbeat"]
-    assert kinds(pieces)[:2] == ["launched", "distributed"]
-    launched, distributed = pieces[0]["params"], pieces[1]["params"]
-    assert launched["transition"] == distributed["transition"] == "Greet"
-    assert launched["consumed"] == [["In", "1"]]
-    assert distributed["marking_version"] == launched["marking_version"] + 1
-    assert step[-1]["result"]["fired"] is True
-    assert step[-1]["result"]["transition"] == "Greet"
-    assert step[-1]["result"]["marking_version"] == distributed["marking_version"]
+    fire = runner.request("fire", {"wait": True})
+    assert kinds(fire)[-1] == "result"
+    # The firing at both its moments, each followed by the enabled it changed:
+    # Greet with degree 0 while it is in flight, 1 once it lands, and the capacity
+    # in use. Nothing else comes between them but heartbeats.
+    pieces = [line for line in fire[:-1] if line.get("method") != "heartbeat"]
+    assert kinds(pieces) == ["launched", "enabled", "landed", "enabled"]
+    launched, landed = pieces[0]["params"], pieces[2]["params"]
+    assert (pieces[1]["params"]["transitions"], pieces[3]["params"]["transitions"]) == (
+        {"Greet": {"enabling_degree": 0, "waiting_for_free_token": False, "firable": False,
+                   "waiting_for_thread": False}},
+        {"Greet": {"enabling_degree": 1, "waiting_for_free_token": False, "firable": True,
+                   "waiting_for_thread": False}},
+    )
+    assert (pieces[1]["params"]["capacity"], pieces[3]["params"]["capacity"]) == (
+        {"threads": 4, "in_use": [[1, 1]]}, {"threads": 4, "in_use": []},
+    )
+    assert launched["transition"] == landed["transition"] == "Greet"
+    assert launched["firing"] == landed["firing"] == 1
+    assert launched["tokens"] == [{"arc": "x", "place": "In", "id": "1", "does": "take"}]
+    assert landed["marking_version"] == launched["marking_version"] + 1
+    [firing] = fire[-1]["result"]["firings"]
+    assert (firing["transition"], firing["firing"], firing["status"]) == ("Greet", 1, "landed")
+    assert firing["produced"] == landed["produced"]
+    assert fire[-1]["result"]["marking_version"] == landed["marking_version"]
 
     state = runner.request("get_state")
     assert kinds(state) == ["result"]
@@ -197,8 +209,7 @@ def test_a_session_answers_in_order_with_notifications_first(spawn):
     # A net is loaded, so heartbeats come; nothing is running between requests.
     beat = runner.until(lambda line: line.get("method") == "heartbeat")[-1]
     assert beat["params"] == {
-        "step_started_at": None, "executing_transition": None,
-        "marking_version": state[0]["result"]["marking_version"], "running": False,
+        "reserved": 0, "between_tries": 0, "in_flight": 0, "abandoned": 0, "marking_version": state[0]["result"]["marking_version"], "running": False,
     }
 
     shutdown = runner.request("shutdown")
@@ -216,12 +227,13 @@ def test_a_net_with_subnet_places_is_served_by_the_process(spawn):
     levels are subnet places, a hero entering level 1 by its lobby port."""
     runner = spawn("--module", "tests.protocol_nets.levels")
     assert kinds(runner.request("load", {"net": "levels"})) == ["load_progress", "reloaded", "result"]
-    enter = runner.request("step")
-    distributed = next(line for line in enter if line.get("method") == "distributed")["params"]
-    assert distributed["produced"][0][0] == {"place": "Level 1", "port": "Lobby"}
-    assert set(distributed["subnet_marking_versions"]) == {"Level 1"}
-    walk_in = runner.request("step")
-    assert walk_in[-1]["result"]["path"] == [{"place": "Level 1"}]
+    enter = runner.request("fire", {"wait": True})
+    landed = next(line for line in enter if line.get("method") == "landed")["params"]
+    assert (landed["produced"][0]["place"], landed["produced"][0]["port"]) == ("Level 1", "Lobby")
+    assert set(landed["subnet_marking_versions"]) == {"Level 1"}
+    walk_in = runner.request("fire")  # the turn falls inside: answered once that firing has landed
+    assert walk_in[-1]["result"]["firings"][0]["path"] == [{"place": "Level 1"}]
+    assert walk_in[-1]["result"]["firings"][0]["status"] == "landed"
     launched = next(line for line in walk_in if line.get("method") == "nested")["params"]
     assert launched["event"]["method"] == "launched" and "outer_marking_version" in launched["event"]["params"]
     state = runner.request("get_state")[-1]["result"]
@@ -257,11 +269,34 @@ def test_a_continuous_net_runs_idles_and_keeps_beating(spawn):
     start = runner.request("start")
     assert start[-1]["result"]["status"] == "started"
     runner.until(lambda line: line.get("method") == "idle")
-    # Ticks keep coming while idle; heartbeats report a running net.
+    # Heartbeats keep coming while idle, and report a running net.
     beat = runner.until(lambda line: line.get("method") == "heartbeat")[-1]
     assert beat["params"]["running"] is True
-    assert beat["params"]["executing_transition"] is None
+    assert beat["params"]["in_flight"] == 0 and "longest" not in beat["params"]
     runner.request("stop")
+    runner.request("shutdown")
+    assert runner.finish() == 0
+
+
+def test_a_started_net_with_nothing_to_fire_waits_for_a_request(spawn, tmp_path):
+    """No clock drives a started net: with nothing to fire it waits
+    until a request, a landing or an abandoned function's return. Nothing asks its
+    guard between requests, however many heartbeats go by, and a request that changes
+    nothing asks nothing either: the net keeps its answer."""
+    asked = tmp_path / "asked"
+    asked.touch()
+    runner = spawn("--module", "runner_unpolled_nets", heartbeat_ms=20, PETRITYPE_TEST_ASKED=str(asked))
+    runner.request("load", {"net": "unpolled"})
+    runner.request("start")
+    runner.until(lambda line: line.get("method") == "idle")
+    before = asked.read_text().count("asked")
+    assert before > 0, "the start looked for a firing"
+    for _ in range(10):  # ten heartbeats: 200 ms at the least
+        runner.until(lambda line: line.get("method") == "heartbeat")
+    assert asked.read_text().count("asked") == before, "nothing asked the guard between requests"
+    state = runner.request("get_state")
+    assert state[-1]["result"]["running"] is True
+    assert asked.read_text().count("asked") == before, "a request that changes nothing asks nothing"
     runner.request("shutdown")
     assert runner.finish() == 0
 
@@ -275,8 +310,8 @@ def test_end_of_file_without_shutdown_exits_cleanly(spawn):
 
 def test_no_heartbeat_before_a_net_is_loaded(spawn):
     runner = spawn("--module", "runner_process_nets", heartbeat_ms=20)
-    # Ticks run (period 20 ms) while nothing is loaded; then a response must be
-    # the first line written.
+    # The heartbeat thread wakes (period 20 ms) while nothing is loaded; then a
+    # response must be the first line written.
     threading.Event().wait(0.3)
     assert kinds(runner.request("describe")) == ["result"]
     assert runner.raw[0].startswith(b'{"id"')
@@ -284,19 +319,22 @@ def test_no_heartbeat_before_a_net_is_loaded(spawn):
     assert runner.finish() == 0
 
 
-def test_heartbeats_name_the_body_and_shutdown_abandons_it(spawn):
+def test_heartbeats_name_the_firing_and_shutdown_abandons_it(spawn):
     runner = spawn("--module", "runner_slow_nets")
     runner.request("load", {"net": "sleeper"})
-    step_id = runner.send("step")  # the body sleeps for a minute
+    step_id = runner.send("fire", {"wait": True})  # the body sleeps for a minute
     beat = runner.until(
-        lambda line: line.get("method") == "heartbeat" and line["params"]["executing_transition"]
+        lambda line: line.get("method") == "heartbeat" and line["params"].get("longest")
     )[-1]
-    assert beat["params"]["executing_transition"] == "Linger"
-    assert beat["params"]["step_started_at"].endswith("Z")
+    assert (beat["params"]["in_flight"], beat["params"]["abandoned"]) == (1, 0)
+    assert (beat["params"]["longest"]["firing"], beat["params"]["longest"]["transition"]) == (1, "Linger")
+    assert beat["params"]["longest"]["launched_at"].endswith("Z")
     shutdown = runner.answer(runner.send("shutdown"))
     assert shutdown[-1]["result"] == {"status": "ok"}
     assert all(line.get("id") != step_id for line in shutdown)
-    assert "path" not in beat["params"] and "nested_id" not in beat["params"], "a body of the loaded net"
+    assert "path" not in beat["params"]["longest"] and "nested_id" not in beat["params"]["longest"], (
+        "a firing of the loaded net"
+    )
     assert runner.finish() == 0  # well inside the body's minute
 
 
@@ -306,12 +344,13 @@ def test_a_heartbeat_names_the_inner_net_a_body_runs_in(spawn):
     [ship] = runner.request("get_state")[-1]["result"]["marking"]["places"]["Quay"]["tokens"]
     hold_path = [{"place": "Quay", "token": ship["id"], "net": ""}, {"place": "Hold"}]
     hold_id = runner.request("get_state", {"path": hold_path})[-1]["result"]["nested_id"]
-    runner.send("step")  # the hold's body sleeps for a minute
+    runner.send("fire")  # the turn falls to the hold, whose body sleeps for a minute
     beat = runner.until(
-        lambda line: line.get("method") == "heartbeat" and line["params"]["executing_transition"]
+        lambda line: line.get("method") == "heartbeat" and line["params"].get("longest")
     )[-1]
-    assert beat["params"]["executing_transition"] == "Linger"
-    assert (beat["params"]["path"], beat["params"]["nested_id"]) == (hold_path, hold_id)
+    longest = beat["params"]["longest"]
+    assert longest["transition"] == "Linger" and beat["params"]["in_flight"] == 1
+    assert (longest["path"], longest["nested_id"]) == (hold_path, hold_id)
     assert runner.request("shutdown")[-1]["result"] == {"status": "ok"}
     assert runner.finish() == 0
 
@@ -343,7 +382,6 @@ def test_a_malformed_line_gets_invalid_params_with_an_empty_id(spawn):
 
 @pytest.mark.parametrize("limit", [None, "1000"], ids=["4 MiB by default", "set by the environment"])
 def test_a_line_over_the_cap_gets_invalid_params_and_the_runner_keeps_serving(spawn, limit):
-    """Since 2026-11-28; until then a line of any length was read whole."""
     runner = spawn(**({"PETRITYPE_RUNNER_MAX_LINE_BYTES": limit} if limit else {}))
     cap = int(limit) if limit else 4 << 20
     request = b'{"id": "1", "method": "describe", "params": {"pad": "'
@@ -398,7 +436,7 @@ def test_describe_flag_prints_one_line_and_exits(spawn):
     lines = done.stdout.splitlines()
     assert len(lines) == 1
     describe = json.loads(lines[0])
-    assert describe["protocol_version"] == 2
+    assert describe["protocol_version"] == 3
     assert describe["runtime"] == "python"
     assert [net["name"] for net in describe["nets"]] == ["greeter", "noisy"]
     assert b"print at import" in done.stderr
@@ -462,7 +500,7 @@ def test_reading_a_long_line():
 
 @pytest.mark.parametrize("size", [1, 3, 7, 4096, 1 << 16])
 def test_a_line_over_the_cap_is_too_long_and_the_lines_around_it_are_read(size):
-    """Since 2026-11-28. At the cap a line is read; one byte over, or a last line
+    """At the cap a line is read; one byte over, or a last line
     over it with no newline, it is a ``TooLong``."""
     data = b"a" * 10 + b"\n" + b"b" * 11 + b"\n" + b"c" * 25 + b"\n" + b"d" * 3 + b"\n" + b"e" * 12
     assert list(Reading.lines(chunks(data, size), max_line_bytes=10)) == [
@@ -515,7 +553,7 @@ def test_a_line_parses_as_a_request_a_malformed_or_nothing():
 
 @pytest.mark.asyncio
 async def test_the_owner_answers_a_malformed_line_with_invalid_params():
-    out = await Owner(Registry()).handle(Reading.parse(b"{oops"), datetime.now(timezone.utc))
+    out = await Owner(Registry()).handle(Reading.parse(b"{oops"))
     assert len(out.lines) == 1
     assert out.lines[0]["id"] == ""
     assert out.lines[0]["error"]["code"] == "invalid_params"
@@ -538,7 +576,7 @@ class Recording(io.BytesIO):
 def test_a_batch_is_one_write_and_one_flush():
     sink = Recording()
     stream = ProtocolStream(sink)
-    lines = [{"method": "distributed", "params": {"text": "a\nb", "name": "café"}}, {"id": "1", "result": {}}]
+    lines = [{"method": "landed", "params": {"text": "a\nb", "name": "café"}}, {"id": "1", "result": {}}]
     assert stream.write(lines)
     assert (sink.writes, sink.flushes) == (1, 1)
     written = sink.getvalue()
@@ -552,27 +590,31 @@ def test_heartbeats_follow_the_gauges_written_with_the_last_batch():
     stream = ProtocolStream(sink)
     stream.heartbeat()
     assert sink.getvalue() == b""  # nothing loaded: no heartbeat
-    started = datetime(2026, 10, 3, 9, 15, 2, 413000, tzinfo=timezone.utc)
-    stream.write([], Gauges(loaded=True, marking_version=4, running=True, executing=Executing("Greet", started)))
+    started = "2026-10-03T09:15:02.413Z"
+    greet = wire.Longest(firing=1, transition="Greet", launched_at=started)
+    stream.write([], Gauges(loaded=True, marking_version=4, running=True, beat=Beat(2, 1, greet, reserved=3)))
     stream.heartbeat()
     stream.write([], Gauges(loaded=True, marking_version=5, running=False))
     stream.heartbeat()
-    path = (wire.PathStep(place="Quay", token="1", net=""), wire.PathStep(place="Hold"))
-    stream.write([], Gauges(loaded=True, marking_version=5, running=True,
-                            executing=Executing("Settle", started, path, 3)))
+    path = [wire.PathStep(place="Quay", token="1", net=""), wire.PathStep(place="Hold")]
+    settle = wire.Longest(firing=4, transition="Settle", launched_at=started, path=path, nested_id="3")
+    stream.write([], Gauges(loaded=True, marking_version=5, running=True, beat=Beat(1, 0, settle)))
     stream.heartbeat()
     first, second, third = (json.loads(raw) for raw in sink.getvalue().splitlines())
     assert first == {"method": "heartbeat", "params": {
-        "step_started_at": "2026-10-03T09:15:02.413Z", "executing_transition": "Greet",
+        "reserved": 3, "between_tries": 0, "in_flight": 2, "abandoned": 1, "longest": {"firing": 1, "transition": "Greet", "launched_at": started},
         "marking_version": 4, "running": True,
     }}
+    assert list(first["params"])[:2] == ["reserved", "in_flight"], "reserved directly before in_flight"
     assert second == {"method": "heartbeat", "params": {
-        "step_started_at": None, "executing_transition": None, "marking_version": 5, "running": False,
-    }}
-    # A body in an inner net: its path and nested id, as a ``step`` result names them.
+        "reserved": 0, "between_tries": 0, "in_flight": 0, "abandoned": 0, "marking_version": 5, "running": False,
+    }}, "nothing in flight: no longest"
+    # A firing in an inner net: its path and nested id, as a ``fire`` result names them.
     assert third == {"method": "heartbeat", "params": {
-        "step_started_at": "2026-10-03T09:15:02.413Z", "executing_transition": "Settle",
-        "path": [{"place": "Quay", "token": "1", "net": ""}, {"place": "Hold"}], "nested_id": "3",
+        "reserved": 0, "between_tries": 0, "in_flight": 1, "abandoned": 0, "longest": {
+            "firing": 4, "transition": "Settle", "launched_at": started,
+            "path": [{"place": "Quay", "token": "1", "net": ""}, {"place": "Hold"}], "nested_id": "3",
+        },
         "marking_version": 5, "running": True,
     }}
 
@@ -604,7 +646,7 @@ def test_an_answer_that_is_not_json_becomes_an_internal_error_and_the_rest_is_wr
 def test_a_notification_that_is_not_json_is_left_out_and_the_rest_is_written(capsys):
     sink = Recording()
     stream = ProtocolStream(sink)
-    answer = {"id": "3", "result": {"fired": True}}
+    answer = {"id": "3", "result": {"firings": []}}
     assert stream.write([{"method": "param_changed", "params": {"value": float("nan")}}, answer])
     assert [json.loads(raw) for raw in sink.getvalue().splitlines()] == [answer]
     assert "param_changed" in capsys.readouterr().err

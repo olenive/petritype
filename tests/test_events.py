@@ -1,58 +1,64 @@
-"""Event records on ``ExecutableGraph`` (DESIGN_RUNNER.md, "Token ids and events").
+"""Event records on ``Net`` (DESIGN_RUNNER.md, "Token ids and events").
 
 With ``record_events`` on, the engine and the runtime append passive event
-records that ``drain_events()`` returns and clears. A firing is reported once,
-when it completes: its ``Mutated`` records first, then one ``Fired`` or
-``Failed``. Both execution modes report every firing exactly once.
+records that ``drain_events()`` returns and clears. A firing is reported at both
+its moments: ``Launched`` when it takes its tokens, then ``Landed`` when its
+outputs are placed, or ``Failed``, all three carrying the firing's id. Both
+execution modes report every firing exactly once at each moment.
 """
 
+from unittest.mock import ANY
 import asyncio
-from dataclasses import dataclass
+import dataclasses
 
 import pytest
 
+from petritype import Counts, FiringCounts, Results
 from petritype.core.events import (
-    Added, Failed, Fired, Mutated, ParamChanged, Removed, Toggled,
+    Added, ArcToken, Failed, Landed, Launched, LaunchedToken, ParamChanged, Removed, Switched,
 )
-from petritype.core.executable_graph_components import (
-    ArgumentEdgeToTransition,
-    ExecutableGraphOperations,
-    FunctionTransitionNode,
-    ListPlaceNode,
-    MutateEdge,
-    ReturnedEdgeFromTransition,
+from petritype.core.net_components import (
+    Arcs,
+    NetOperations,
+    Transition,
+    Place,
     TransitionFailedError,
 )
 from petritype.runtime import (
-    Disable, Enable, ExecutionMode, Extend, RunContext, Runner, SetParam, SetTokens,
+    ExecutionMode, Extend, RunContext, Runner, SetParam, SetTokens, SwitchOff, SwitchOn,
 )
+from firing_helpers import fire_and_land
 
 
 def increment(x: int) -> int:
     return x + 1
 
 
-def scale(x: int, factor: int = 1) -> int:
-    return x * factor
+def scale(x: int, factor: int = 1, offset: int = 0) -> int:
+    return x * factor + offset
 
 
-def _chain(tokens=(1, 2, 3), record_events=True, **graph_options):
+def _chain(tokens=(1, 2, 3), record_events=True, **net_options):
     """``In`` -(Inc)-> ``Out``, both ports, which the program's commands write."""
-    return ExecutableGraphOperations.construct_graph([
-        ListPlaceNode("In", int, list(tokens), port=True),
-        ArgumentEdgeToTransition("In", "Inc", "x"),
-        FunctionTransitionNode("Inc", increment),
-        ReturnedEdgeFromTransition("Inc", "Out"),
-        ListPlaceNode("Out", int, port=True),
-    ], record_events=record_events, **graph_options)
+    return NetOperations.build([
+        Place("In", int, list(tokens), port=True),
+        Transition("Inc", increment, inputs=[Arcs.take("x", "In")], outputs=[Arcs.output("out", "Out")]),
+        Place("Out", int, port=True),
+    ], record_events=record_events, **net_options)
 
 
-def _fire(graph, n=1):
-    return asyncio.run(ExecutableGraphOperations.execute_graph(graph, stop_after_n_firings=n))
+def _fire(net, n=1):
+    return asyncio.run(fire_and_land(net, times=n))
 
 
-def _drain_commands(graph, *commands):
-    ctx = RunContext(graph=graph, inbox=asyncio.Queue())
+def _without_durations(events):
+    """``events`` with every ``Landed``'s ``duration_ms``, the one value that is not
+    the same from run to run, set to 0, so that a list of them compares whole."""
+    return [dataclasses.replace(event, duration_ms=0.0) if isinstance(event, Landed) else event for event in events]
+
+
+def _drain_commands(net, *commands):
+    ctx = RunContext(net=net, inbox=asyncio.Queue())
     for command in commands:
         ctx.inbox.put_nowait(command)
     Runner.drain_inbox(ctx)
@@ -62,269 +68,255 @@ def _drain_commands(graph, *commands):
 class TestRecording:
 
     def test_nothing_is_recorded_when_off(self):
-        graph = _chain(record_events=False)
-        _fire(graph, n=None)
-        _drain_commands(graph, Extend("In", [4]), SetTokens("Out", []), Disable("Inc"),
-                        SetParam("Inc", {}))
-        assert graph.drain_events() == []
-        assert graph._events == []
+        net = _chain(record_events=False, params={"step": 1})
+        _fire(net, n=None)
+        _drain_commands(net, Extend("In", [4]), SetTokens("Out", []), SwitchOff("Inc"),
+                        SetParam("step", 2))
+        assert net.params["step"] == 2, "the commands were applied"
+        assert net.drain_events() == []
+        assert net._events == []
 
     def test_ids_are_kept_even_when_off(self):
-        graph = _chain(record_events=False)
-        _fire(graph, n=None)
-        assert graph.place_named("Out").token_ids == (4, 5, 6)
+        net = _chain(record_events=False)
+        _fire(net, n=None)
+        assert net.place_named("Out").token_ids == (4, 5, 6)
 
     def test_drain_returns_in_order_and_empties(self):
-        graph = _chain()
-        _fire(graph, n=None)
-        events = graph.drain_events()
-        assert [event.consumed for event in events] == [
-            (("In", 1),), (("In", 2),), (("In", 3),),
+        net = _chain()
+        _fire(net, n=None)
+        events = net.drain_events()
+        assert _without_durations(events) == [
+            Launched(1, "Inc", ANY, (LaunchedToken("x", "In", 1, "take"),)),
+            Landed(1, "Inc", (ArcToken("out", "Out", 4),), 0.0),
+            Launched(2, "Inc", ANY, (LaunchedToken("x", "In", 2, "take"),)),
+            Landed(2, "Inc", (ArcToken("out", "Out", 5),), 0.0),
+            Launched(3, "Inc", ANY, (LaunchedToken("x", "In", 3, "take"),)),
+            Landed(3, "Inc", (ArcToken("out", "Out", 6),), 0.0),
         ]
-        assert [event.produced for event in events] == [
-            (("Out", 4),), (("Out", 5),), (("Out", 6),),
-        ]
-        assert graph.drain_events() == []
+        assert net.drain_events() == []
 
-    # Dumping a graph warns about its callables (bodies, selectors); not what this checks.
+    # Dumping a net warns about its callables (bodies, selectors); not what this checks.
     @pytest.mark.filterwarnings("ignore::UserWarning")
     def test_events_are_not_dumped_with_the_model(self):
-        graph = _chain()
-        _fire(graph)
-        dumped = graph.model_dump()
+        net = _chain()
+        _fire(net)
+        dumped = net.model_dump()
         assert "_events" not in dumped
         assert dumped["record_events"] is True
         assert dumped["next_token_id"] == 5
 
     def test_duration_is_a_non_negative_float(self):
-        graph = _chain()
-        _fire(graph)
-        (fired,) = graph.drain_events()
-        assert isinstance(fired.duration_ms, float)
-        assert fired.duration_ms >= 0.0
+        net = _chain()
+        _fire(net)
+        (launched, landed) = net.drain_events()
+        assert isinstance(launched, Launched) and isinstance(landed, Landed)
+        assert isinstance(landed.duration_ms, float)
+        assert landed.duration_ms >= 0.0
 
 
-@dataclass
-class Box:
-    items: list
-
-
-class TestMutated:
-
-    @staticmethod
-    def _graph(body):
-        return ExecutableGraphOperations.construct_graph([
-            ListPlaceNode("Shared", Box, [Box([])]),
-            ListPlaceNode("In", int, [7]),
-            MutateEdge("Shared", "Touch", "box"),
-            ArgumentEdgeToTransition("In", "Touch", "x"),
-            FunctionTransitionNode("Touch", body),
-            ReturnedEdgeFromTransition("Touch", "Out"),
-            ListPlaceNode("Out", int),
-        ], record_events=True, restore_tokens_on_failure=True)
-
-    def test_mutated_comes_before_fired(self):
-        def touch(box: Box, x: int) -> int:
-            box.items.append(x)
-            return x
-
-        graph = self._graph(touch)
-        _fire(graph)
-        events = graph.drain_events()
-        assert events[0] == Mutated("Shared", 1)
-        assert isinstance(events[1], Fired)
-        assert events[1].consumed == (("In", 2),)
-
-    def test_mutated_comes_before_failed(self):
-        def touch_then_fail(box: Box, x: int) -> int:
-            box.items.append(x)
-            raise RuntimeError("after mutating")
-
-        graph = self._graph(touch_then_fail)
-        with pytest.raises(TransitionFailedError):
-            _fire(graph)
-        events = graph.drain_events()
-        assert events[0] == Mutated("Shared", 1)
-        assert isinstance(events[1], Failed)
-
-
-def _exploding_graph(restore):
+def _exploding_net():
     def explode(x: int) -> int:
         raise ValueError("boom")
 
-    return ExecutableGraphOperations.construct_graph([
-        ListPlaceNode("In", int, [1, 2]),
-        ArgumentEdgeToTransition("In", "Explode", "x"),
-        FunctionTransitionNode("Explode", explode),
-        ReturnedEdgeFromTransition("Explode", "Out"),
-        ListPlaceNode("Out", int),
-    ], record_events=True, restore_tokens_on_failure=restore)
+    return NetOperations.build([
+        Place("In", int, [1, 2]),
+        Transition("Explode", explode, inputs=[Arcs.take("x", "In")], outputs=[Arcs.output("out", "Out")]),
+        Place("Out", int),
+    ], record_events=True)
 
 
 class TestFailed:
 
-    @pytest.mark.parametrize("restore", [True, False])
-    def test_failed_carries_restored(self, restore):
-        graph = _exploding_graph(restore)
+    def test_failed_names_what_it_took_and_put_back(self):
+        net = _exploding_net()
         with pytest.raises(TransitionFailedError):
-            _fire(graph)
-        (failed,) = graph.drain_events()
-        assert failed == Failed(
-            transition="Explode", consumed=(("In", 1),), restored=restore,
-            error="ValueError: boom",
-        )
-        expected_ids = (1, 2) if restore else (2,)
-        assert graph.place_named("In").token_ids == expected_ids
+            _fire(net)
+        assert net.drain_events() == [
+            Launched(firing=1, transition="Explode", launched_at=ANY, tokens=(LaunchedToken("x", "In", 1, "take"),)),
+            Failed(firing=1, transition="Explode", kind="body", error="ValueError: boom",
+                   put_back=(ArcToken("x", "In", 1),)),
+        ]
+        assert net.place_named("In").token_ids == (1, 2)
 
     def test_routing_failure_is_a_failed_firing(self):
         def wrong(x: int) -> int:
             return "not an int"  # type: ignore[return-value]
 
-        graph = ExecutableGraphOperations.construct_graph([
-            ListPlaceNode("In", int, [1]),
-            ArgumentEdgeToTransition("In", "Wrong", "x"),
-            FunctionTransitionNode("Wrong", wrong, output_distribution_function=lambda r: {"Out": r}),
-            ReturnedEdgeFromTransition("Wrong", "Out"),
-            ListPlaceNode("Out", int),
+        net = NetOperations.build([
+            Place("In", int, [1]),
+            Transition(
+                "Wrong", wrong, output_distribution_function=lambda r: Results(out=r),
+                inputs=[Arcs.take("x", "In")],
+                outputs=[Arcs.output("out", "Out")],
+            ),
+            Place("Out", int),
         ], record_events=True)
         with pytest.raises(TransitionFailedError):
-            _fire(graph)
-        (failed,) = graph.drain_events()
+            _fire(net)
+        (launched, failed) = net.drain_events()
+        assert launched == Launched(1, "Wrong", ANY, (LaunchedToken("x", "In", 1, "take"),))
         assert isinstance(failed, Failed)
-        assert failed.consumed == (("In", 1),)
+        assert (failed.firing, failed.transition, failed.kind) == (1, "Wrong", "result")
+        assert failed.put_back == (ArcToken("x", "In", 1),)
 
-    def test_deposit_failure_reports_failed_and_what_was_already_placed(self):
-        """Indexed outputs are type-checked only at deposit (stage 3); the error
-        still propagates unchanged, but the firing is reported, and the token the
-        first edge already placed is reported as Added."""
-        def pair(x: int) -> tuple[int, int]:
-            return x, "not an int"  # type: ignore[return-value]
+    def test_deposit_failure_reports_failed_and_deposits_nothing(self):
+        """Outputs given by arc name are type-checked only as the firing lands, and the
+        firing is reported. Landing is all or nothing: the first
+        arc's token, which fits, is not placed either, the taken token is back, and the
+        failure is a ``TransitionFailedError``, the deposit's error its cause."""
+        def pair(x: int) -> Results:
+            return Results(first=x, second="not an int")
 
-        graph = ExecutableGraphOperations.construct_graph([
-            ListPlaceNode("In", int, [1]),
-            ArgumentEdgeToTransition("In", "Pair", "x"),
-            FunctionTransitionNode("Pair", pair),
-            ReturnedEdgeFromTransition("Pair", "First", 0),
-            ReturnedEdgeFromTransition("Pair", "Second", 1),
-            ListPlaceNode("First", int),
-            ListPlaceNode("Second", int),
+        net = NetOperations.build([
+            Place("In", int, [1]),
+            Transition(
+                "Pair", pair,
+                inputs=[Arcs.take("x", "In")],
+                outputs=[
+                    Arcs.output("first", "First"),
+                    Arcs.output("second", "Second"),
+                ],
+            ),
+            Place("First", int),
+            Place("Second", int),
         ], record_events=True)
-        with pytest.raises(TypeError):
-            _fire(graph)
-        added, failed = graph.drain_events()
-        assert added == Added("First", 2)
-        assert failed.transition == "Pair" and failed.restored is False
-        assert failed.consumed == (("In", 1),)
+        with pytest.raises(TransitionFailedError) as raised:
+            _fire(net)
+        assert isinstance(raised.value.__cause__, TypeError) and raised.value.consumed == {"x": 1}
+        (launched, failed) = net.drain_events()
+        assert launched == Launched(1, "Pair", ANY, (LaunchedToken("x", "In", 1, "take"),))
+        assert isinstance(failed, Failed) and failed.transition == "Pair"
+        assert failed.firing == 1 and failed.kind == "result"
+        assert failed.error.startswith("TypeError: Expected token to be of type"), "the event names the error met"
+        assert failed.put_back == (ArcToken("x", "In", 1),)
+        assert net.place_named("First").tokens == [] and net.place_named("Second").tokens == []
+        assert net.place_named("In").tokens == [1] and net.place_named("In").token_ids == (1,)
 
 
 class TestCommandEvents:
 
-    def test_toggled_only_on_change(self):
-        graph = _chain()
-        ctx = _drain_commands(graph, Enable("Inc"), Disable("Inc"), Disable("Inc"),
-                              Enable("Inc"), Enable("Inc"))
-        assert graph.drain_events() == [Toggled("Inc", False), Toggled("Inc", True)]
-        assert ctx.disabled == set()
+    def test_switched_only_on_change(self):
+        net = _chain()
+        ctx = _drain_commands(net, SwitchOn("Inc"), SwitchOff("Inc"), SwitchOff("Inc"),
+                              SwitchOn("Inc"), SwitchOn("Inc"))
+        assert net.drain_events() == [Switched("Inc", False), Switched("Inc", True)]
+        assert net.switched_off == set() and not hasattr(ctx, "switched_off"), "the net's switches are its one set"
 
-    def test_param_changed_once_per_keyword(self):
-        graph = ExecutableGraphOperations.construct_graph([
-            ListPlaceNode("In", int, [2]),
-            ArgumentEdgeToTransition("In", "Scale", "x"),
-            FunctionTransitionNode("Scale", scale),
-            ReturnedEdgeFromTransition("Scale", "Out"),
-            ListPlaceNode("Out", int),
-        ], record_events=True)
-        _drain_commands(graph, SetParam("Scale", {"factor": 3}))
-        assert graph.drain_events() == [ParamChanged("Scale", "factor")]
+    def test_param_changed_names_the_net_parameter_and_a_constant_stays_as_built(self):
+        """A transition's constants are fixed when the net is built: no command sets
+        one, and a body reads the built value beside a
+        net parameter the program set."""
+        net = NetOperations.build([
+            Place("In", int, [2], port=True),
+            Transition("Scale", scale, kwargs={"factor": 3}, inputs=[Arcs.take("x", "In")],
+                       outputs=[Arcs.output("out", "Out")]),
+            Place("Out", int),
+        ], params={"offset": 0}, record_events=True)
+        _drain_commands(net, SetParam("offset", 10))
+        assert net.drain_events() == [ParamChanged("offset")]
+        _fire(net)
+        assert net.place_named("Out").tokens == [16], "2 times the built constant 3, plus the offset 10"
+        assert net.transitions[0].kwargs == {"factor": 3}
 
     def test_rejected_commands_record_nothing(self):
-        graph = _chain()
-        _drain_commands(graph, Disable("Nope"), SetParam("Nope", {"a": 1}), Extend("Nope", [1]))
-        assert graph.drain_events() == []
+        net = _chain()
+        _drain_commands(net, SwitchOff("Nope"), SetParam("Nope", 1), Extend("Nope", [1]))
+        assert net.drain_events() == []
 
     def test_extend_and_set_tokens(self):
-        graph = _chain(tokens=(1,))
-        _drain_commands(graph, Extend("Out", [5]), SetTokens("Out", [6]))
-        assert graph.drain_events() == [Added("Out", 2), Removed("Out", 2), Added("Out", 3)]
+        net = _chain(tokens=(1,))
+        _drain_commands(net, Extend("Out", [5]), SetTokens("Out", [6]))
+        assert net.drain_events() == [Added("Out", 2), Removed("Out", 2), Added("Out", 3)]
 
 
-def _two_lane_graph():
-    return ExecutableGraphOperations.construct_graph([
-        ListPlaceNode("A", int, [1, 2]),
-        ArgumentEdgeToTransition("A", "Left", "x"),
-        FunctionTransitionNode("Left", increment),
-        ReturnedEdgeFromTransition("Left", "A Out"),
-        ListPlaceNode("A Out", int),
-        ListPlaceNode("B", int, [3]),
-        ArgumentEdgeToTransition("B", "Right", "x"),
-        FunctionTransitionNode("Right", increment),
-        ReturnedEdgeFromTransition("Right", "B Out"),
-        ListPlaceNode("B Out", int),
+def _two_lane_net():
+    return NetOperations.build([
+        Place("A", int, [1, 2]),
+        Transition("Left", increment, inputs=[Arcs.take("x", "A")], outputs=[Arcs.output("a_out", "A Out")]),
+        Place("A Out", int),
+        Place("B", int, [3]),
+        Transition("Right", increment, inputs=[Arcs.take("x", "B")], outputs=[Arcs.output("b_out", "B Out")]),
+        Place("B Out", int),
     ], record_events=True)
 
 
-def _check_fired_events_match_the_marking(graph, events):
-    fired = [event for event in events if isinstance(event, Fired)]
-    assert len(fired) == graph.step_count == sum(graph.fired_counts.values())
-    consumed = [pair for event in fired for pair in event.consumed]
-    produced = [pair for event in fired for pair in event.produced]
+def _check_firing_events_match_the_marking(net, events):
+    """One ``Launched`` and, after it, one ``Landed`` per firing, paired by the
+    firing's id, numbered from 1; what they took and placed is the marking's."""
+    launched = [event for event in events if isinstance(event, Launched)]
+    landed = [event for event in events if isinstance(event, Landed)]
+    assert len(launched) == len(landed)
+    assert FiringCounts.of_net(net) == Counts(reserved=len(launched), launched=len(launched), landed=len(landed))
+    assert not any(isinstance(event, Failed) for event in events)
+    assert [event.firing for event in launched] == list(range(1, len(launched) + 1)), "ids in the order launched"
+    assert sorted(event.firing for event in landed) == [event.firing for event in launched]
+    launched_at = {event.firing: index for index, event in enumerate(events) if isinstance(event, Launched)}
+    landed_at = {event.firing: index for index, event in enumerate(events) if isinstance(event, Landed)}
+    by_firing = {event.firing: event for event in launched}
+    for event in landed:
+        assert by_firing[event.firing].transition == event.transition
+        assert launched_at[event.firing] < landed_at[event.firing], "a firing lands after it launched"
+    assert all(token.does == "take" and token.arc == "x" for event in launched for token in event.tokens)
+    consumed = [(token.place, token.id) for event in launched for token in event.tokens]
+    produced = [(token.place, token.id) for event in landed for token in event.produced]
     assert sorted(consumed) == [("A", 1), ("A", 2), ("B", 3)]
     assert sorted(produced) == sorted(
-        (place.name, token_id) for place in graph.places for token_id in place.token_ids
+        (place.name, token_id) for place in net.places for token_id in place.token_ids
     )
-    for event in fired:
+    for event in landed:
         assert isinstance(event.duration_ms, float) and event.duration_ms >= 0.0
-    return fired
+    return landed
 
 
 class TestConcurrent:
 
-    def test_one_fired_per_completion(self):
-        graph = _two_lane_graph()
-        asyncio.run(Runner.run_to_completion(RunContext(graph=graph, mode=ExecutionMode.CONCURRENT)))
-        fired = _check_fired_events_match_the_marking(graph, graph.drain_events())
-        assert sorted(event.transition for event in fired) == ["Left", "Left", "Right"]
+    def test_one_launched_and_one_landed_per_firing(self):
+        net = _two_lane_net()
+        asyncio.run(Runner.run_to_completion(RunContext(net=net, mode=ExecutionMode.CONCURRENT)))
+        landed = _check_firing_events_match_the_marking(net, net.drain_events())
+        assert sorted(event.transition for event in landed) == ["Left", "Left", "Right"]
 
-    def test_tick_mode_reports_every_firing(self):
-        graph = _two_lane_graph()
+    @pytest.mark.parametrize("pace", [None, 0.001], ids=["flat out", "paced"])
+    def test_a_run_that_never_ends_reports_every_firing(self, pace):
+        net = _two_lane_net()
 
         async def drive():
-            ctx = RunContext(graph=graph, mode=ExecutionMode.CONCURRENT, stop=asyncio.Event())
-            task = asyncio.create_task(Runner.run_indefinitely(ctx, tick=0.001))
-            while graph.step_count < 3:
+            ctx = RunContext(net=net, mode=ExecutionMode.CONCURRENT, stop=asyncio.Event())
+            task = asyncio.create_task(Runner.run_indefinitely(ctx, pace=pace))
+            while FiringCounts.of_net(net).landed < 3:
                 await asyncio.sleep(0.001)
             ctx.stop.set()
             await task
 
         asyncio.run(drive())
-        _check_fired_events_match_the_marking(graph, graph.drain_events())
+        _check_firing_events_match_the_marking(net, net.drain_events())
 
     def test_duration_measures_the_body(self):
         async def slow(x: int) -> int:
             await asyncio.sleep(0.02)
             return x
 
-        graph = ExecutableGraphOperations.construct_graph([
-            ListPlaceNode("In", int, [1]),
-            ArgumentEdgeToTransition("In", "Slow", "x"),
-            FunctionTransitionNode("Slow", slow),
-            ReturnedEdgeFromTransition("Slow", "Out"),
-            ListPlaceNode("Out", int),
+        net = NetOperations.build([
+            Place("In", int, [1]),
+            Transition("Slow", slow, inputs=[Arcs.take("x", "In")], outputs=[Arcs.output("out", "Out")]),
+            Place("Out", int),
         ], record_events=True)
-        asyncio.run(Runner.run_to_completion(RunContext(graph=graph, mode=ExecutionMode.CONCURRENT)))
-        (fired,) = graph.drain_events()
-        assert fired.duration_ms >= 15.0
+        asyncio.run(Runner.run_to_completion(RunContext(net=net, mode=ExecutionMode.CONCURRENT)))
+        (launched, landed) = net.drain_events()
+        assert isinstance(launched, Launched) and isinstance(landed, Landed) and landed.firing == launched.firing
+        assert landed.duration_ms >= 15.0
 
-    @pytest.mark.parametrize("restore", [True, False])
-    def test_failed_in_concurrent_mode(self, restore):
-        graph = _exploding_graph(restore)
+    def test_failed_in_concurrent_mode(self):
+        net = _exploding_net()
         with pytest.raises(TransitionFailedError):
-            asyncio.run(Runner.run_to_completion(RunContext(graph=graph, mode=ExecutionMode.CONCURRENT)))
-        failed = [event for event in graph.drain_events() if isinstance(event, Failed)]
-        assert failed == [Failed("Explode", (("In", 1),), restore, "ValueError: boom")]
-        assert graph.place_named("In").token_ids == ((1, 2) if restore else (2,))
+            asyncio.run(Runner.run_to_completion(RunContext(net=net, mode=ExecutionMode.CONCURRENT)))
+        assert net.drain_events() == [
+            Launched(1, "Explode", ANY, (LaunchedToken("x", "In", 1, "take"),)),
+            Failed(1, "Explode", "body", "ValueError: boom", (ArcToken("x", "In", 1),)),
+        ]
+        assert net.place_named("In").token_ids == (1, 2)
 
     def test_sequential_runner_matches(self):
-        graph = _two_lane_graph()
-        asyncio.run(Runner.run_to_completion(RunContext(graph=graph)))
-        _check_fired_events_match_the_marking(graph, graph.drain_events())
+        net = _two_lane_net()
+        asyncio.run(Runner.run_to_completion(RunContext(net=net)))
+        _check_firing_events_match_the_marking(net, net.drain_events())

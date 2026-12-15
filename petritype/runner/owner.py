@@ -1,50 +1,69 @@
 """The runner's state machine: one net and the nets inside its tokens, the
 protocol's bookkeeping, no I/O.
 
-``Owner`` turns each request, each landed firing and each clock tick into the
-lines the protocol says to write, in order, as plain dicts. It creates no tasks
-or threads, reads no clock but the ``now`` it is handed, and writes nothing, so
-every behaviour can be tested by feeding it inputs and reading what comes out.
-It mirrors the Rust runner's ``Owner`` (petritype-rs DESIGN §19.3) and its
-firing shape: every firing is reported in two pieces, ``launched`` (inputs
-taken, body started) when it is launched and ``distributed`` (outputs placed)
-or ``failed`` when it lands, a fast body's two lines in the same batch. Before
-2026-10-04 this runner reported a firing once, as ``fired``, when it landed.
+``Owner`` turns each request, each body's return and each abandoned function's
+return into the lines the protocol says to write, in order, as plain dicts. It
+writes nothing, and reads time only from the clock of the loaded net, made from
+``load``'s ``clock`` on the source of real time the net's factory gave it, or the
+one the owner is given (``real_time``), so every behaviour can be tested by feeding
+it inputs, moving that source by hand (``ManualTime``), and reading what comes out. It mirrors the Rust
+runner's ``Owner`` (petritype-rs DESIGN §19.3). It predicts and folds nothing: the
+library records both moments of every firing, ``Launched`` and ``Landed`` or
+``Failed``, each with the firing's id, a reserved firing's ``Reserved`` before its
+``Launched``, and the owner tells what it recorded.
 
-A firing is handed to the caller, not run here. ``handle`` for ``step``,
-``start`` or a ``press`` of a ``fire`` control (and ``completed`` or ``tick``
-while running) may return an ``Outgoing.launch``: a ``Launch`` whose coroutine
-the caller awaits (as a task, so it can keep handling requests meanwhile) and
-whose ``Landing`` it passes back through ``completed``. One firing is airborne
-at a time. While it is, the reads (``get_state``, ``get_place_tokens``,
-``get_token``, ``get_log``, ``query``, ``distinct``), ``stop``, ``describe`` and
-``shutdown`` are answered at once and every other request waits, in arrival
-order, for the landing; a second ``step`` therefore waits for the first.
+The owner launches with the library's calls: ``fire`` naming a transition, ``step``
+and ``launch``, which launches a firing reserved (``NetOperations``), and, for ``fire`` naming none and each turn of a run, the
+net's choice with a turn inside a net within handed back in flight (``Launching.fire``
+with ``run_inside`` off), so that no request waits while a body inside runs. Each holds
+the net's capacity in threads, ``load``'s ``threads``. It holds any number of firings
+in flight. While any is in flight it hands the caller one wake, a ``Launch`` in
+``Outgoing.launches``: a coroutine that waits, changing nothing, until a call on the
+loaded net has something to land (``NetOperations.until_returned``), and resolves to a
+``Landing`` the caller passes back through ``completed``, which lands what has returned
+in each net with a firing in flight (``NetOperations.catch_up``). A function abandoned
+at a time-out or a cancellation is handed out likewise (``Outgoing.returning``), its
+return passed back through ``function_returned``, where a call on the net tells it.
+Every request is handled when it arrives, a read included. A ``reset`` or ``load``
+lands what has returned and cancels the rest first (``NetOperations.cancel_in_flight``).
+
+A started net fires one transition at a time, each turn the net's choice, the next
+launched once the run's own last firing has ended: at its landing, or through the
+caller's queue (a ``Landing`` with no firing) when it ended within the turn, so that
+requests are served between turns. It stops for its own firing's failure, a failing
+choice or a refusal of the whole net, and at rest with nothing in flight, as the
+library's run does (``_at_rest``): given ``until`` on a clock that stands still it
+advances the clock to each instant something is due by then and goes on, and stops at
+``until``; without, it stops waiting for the clock, or a ``"24/7"`` net idles. With
+nothing to fire and something in flight it waits for a landing. On a clock that moves a
+running net is woken by one timer at the earliest instant something comes due in its
+tree, a recheck or ``until`` (``_hand_out``), and the next turn launches what came due.
+``advance`` and ``set_clock_rate`` move the clock (``NetOperations.advance``,
+``set_clock_rate``) and tell ``clock``, then ``enabled``.
 
 Nested nets (PROTOCOL.md §12)
 -----------------------------
-Since 2026-10-09 the owner serves a tree of nets: the outer net the host loaded
+The owner serves a tree of nets: the outer net the host loaded
 and, inside the tokens of its ``nested`` places, inner nets at any depth, each
 addressed by a ``path`` or a ``nested_id`` and each with its own
-``marking_version``, ``fireable`` set, topology and log view. One ``_Net``
-record per net holds what the protocol keeps about it, built when the owner first
+``marking_version``, ``enabled`` record, topology and log view. One ``_NetRecord``
+per net holds what the protocol keeps about it, built when the owner first
 knows of the net: at the load for the nets the factory seeded, at the ``inject``
-that carried its token, at the landing of the firing that produced it (since
-2026-10-12; until then when first addressed or fired), which is when its
-``fireable`` baseline is taken. The outer one is ``_Loaded.outer`` and every
-method below takes the net it acts on. A firing may be in any net: the driver
-chooses it by one deep step of the loaded net (§12.3), in the order the stepping
-rules of its places give (``_choose``: the inner-first places, the ring of the net
-and its take-turns places from after the ring's cursor, then the outer-first
-places, each member's turn a deep step of its own), the library's own order and
-cursors, and launches what it chose. An inner net's notifications go out wrapped in
-``nested`` with the inner version inside and the outer version, unmoved, on the
+that carried its token, at the landing of the firing that produced it, which
+is when its ``enabled`` baseline is taken. The outer one is ``_Loaded.outer`` and every
+method below takes the net it acts on. A firing may be in any net: ``fire``
+naming none and a run's turn make one deep step of the loaded net (§12.3), by the
+stepping rules of its places, as the library takes it. An inner net's notifications go out wrapped in
+``nested`` with the inner version inside and the loaded net's on the
 wrapper; the engine delivers inner events to the outer log already wrapped as
-``Nested`` records with the path as it stood.
+``Nested`` records with the path as it stood. A net that a token a firing took or read carries
+directly is told who holds it on its own stream, ``held``, at each moment of that firing: an observer
+of the loaded net works the line out as the moment happens (``_observe``), since a batch's lines are
+written after the moments they tell, and ``_flush`` writes it after that moment's line. ``enabled``
+is compared for each net a batch may have changed, found by what changed it (``_reached``).
 
-A path is a list of steps on the wire (§12.1, since 2026-11-21, when the
-protocol became version 2), one per level from the loaded net down, and inside
-the owner a tuple of ``wire.PathStep``s: a request's path is checked by
+A path is a list of steps on the wire (§12.1), one per level from the loaded net
+down, and inside the owner a tuple of ``wire.PathStep``s: a request's path is checked by
 ``Paths.parse`` and resolved one step at a time (``_descend``), and the
 library's own path, a tuple of its ``PathStep``s with the token id an integer,
 becomes the wire's through ``Paths.of_steps``. Progress is per net (§5.4): each
@@ -53,113 +72,115 @@ outer net's progress says nothing of the firings inside it.
 
 Subnet places (PROTOCOL.md §12.7)
 ---------------------------------
-Since 2026-11-21 a place may hold a net of its own, a subnet, reached through
+A place may hold a net of its own, a subnet, reached through
 its port places. A subnet is one more inner net in the owner's records, with a
-``_Net`` built at the load or reset that builds it and kept until the next,
+``_NetRecord`` built at the load or reset that builds it and kept until the next,
 whose path ends in the step ``{place}``; that record knows the net around it
-(``_Net.parent``) and the subnet place it stands in (``_Net.subnet_place``). A
+(``_NetRecord.parent``) and the subnet place it stands in (``_NetRecord.subnet_place``). A
 net names its own places by name and the ports of its subnet places by the
-library's ``Port`` pair, which every per-place table of a ``_Net`` is keyed by
+library's ``Port`` pair, which every per-place table of a ``_NetRecord`` is keyed by
 (``place_nodes``, ``type_names``, ``serializable``, ``nested_places``, a
-snapshot's views); a port's node is its subnet's own place, the one list of
+capture's views); a port's node is its subnet's own place, the one list of
 tokens both nets read, and its filter, ids and visible set are the subnet's
 (``_owner_of``). A change of a port place is in the markings of two nets, so
 the state notification that tells it raises the version of the net across the
 port as well and carries that version (``_cross``), and the net across it has
-its ``fireable`` compared too, a net's before the nets inside it. While a
-firing touches a port, the net across the port is read consistently: a firing
-of the outer net leaves the subnet's reads waiting for its landing
-(``_InFlight.held_nets``), and a firing of the subnet that takes from or hands
-over a token of its own port leaves the outer net a snapshot with that port as
-the firing left it (``_lifted``).
+its ``enabled`` compared too, a net's before the nets inside it.
 
-Reads while a body runs
------------------------
-The live graph is **not** safe to read while a body runs, for the reason the
-server gave: synchronous bodies run on a thread (the owner marks every sync
-transition ``execution="thread"`` when it first sees its net, as the server's
-engine did, so user code never blocks the event loop), and a thread is not
-bound by the event loop's await points. A body handed a token through a mutate
-edge, or a whole place's live list through a ``list[...]`` mutate edge, can
-change it while a read is iterating it. The marking mid-firing is also
-inconsistent by definition (inputs taken, outputs not yet placed). A token handed
-to a body through a read edge (since 2026-11-23) is the body's to look at and not
-to change, so it is read live like any other token the body does not hold.
-
-So every launch writes ``launched`` and then captures a ``_Snapshot`` of the
-firing net's marking as of that ``launched``'s ``marking_version``: per place,
-a shallow copy of the token and id lists (pointer copies, cheap) without the
-tokens the firing takes (predicted from the edges exactly as stage 1 will take
-them, and the same ones ``launched`` names), with the labels of the tokens it
-hands to its body through mutate edges rendered at once, before the body can
-touch them; the transition states as of that marking, with the airborne one
-``in_flight``; and the progress. While the body runs, reads of that net are
-served from the snapshot: counts are the true counts at that version, any page
-can be served (labels of untouched tokens are rendered on demand from objects
-no one else is changing), and the response says which version it reflects. A
-taken token is in no place, so ``get_token`` for it answers ``unknown_token``,
-as the Rust runner does. A ``get_token`` for a token handed to the body through
-a mutate edge is the one read that waits for the landing: its full value is
-exactly what the body may be changing.
-
-With nested nets the same rule has two more cases. An outer body may reach into
-the inner nets of the tokens it took or holds through a mutate edge, so a read
-addressed to one of those nets waits for the landing (``_InFlight.held_nets``);
-every other inner net is unchanged by that body and is read live. An inner
-body changes only its own net, but the tokens that hold it, up to the outer
-net, render it in their labels, so at an inner launch each net on the path
-down to the firing net is snapshotted with its holding token rendered eagerly,
-and a ``get_token`` on such a token waits for the landing.
-
-The prediction is checked on landing against the engine's own ``Fired`` or
-``Failed``; a difference would be a bug, and is reported on stderr (the one
-place the owner writes anything itself).
+Reads
+-----
+A body is handed copies of the tokens it takes or reads, unless they are frozen,
+and the marking changes only on the owner's turn, at a launch or a landing, so
+every read is answered at once, from the live marking at the version it stands at.
+A taken token is in no place, so ``get_token`` for it answers ``unknown_token``, and a
+path through it names no net; the nets it carries, held by its firing, are reached
+by ``nested_id`` (``_held_nets``), as they stood at the launch, since a body's writes
+land with its firing. What a state tells of firings, the firings in flight, the
+tokens they hold, the nets they hold, what outranks and why a function was
+abandoned, is the library's reading (``NetOperations``), passed on as it is.
 """
 
 from __future__ import annotations
 
 import asyncio
+import functools
 import inspect
+import logging
 import math
-import sys
 from collections import deque
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
-from typing import Any, Coroutine, Optional, Union
+from datetime import datetime, timedelta
+from typing import Any, Awaitable, Callable, Coroutine, Optional, Union, get_args
 
 from pydantic import TypeAdapter
 
 from petritype.core import events as core_events
-from petritype.core.events import PlaceKey, Port
-from petritype.core.executable_graph_components import (
-    ClosedNetError,
-    ExecutableGraph,
-    ExecutableGraphCheck,
-    ExecutableGraphOperations,
-    FunctionTransitionNode,
-    ListPlaceNode,
+from petritype.core.clock import LAST_WORDS, Clock, ClockStates, RealTime
+from petritype.core.events import CarriedPlace, LaunchedToken, LeftBehind, PlaceKey, Port
+from petritype.core.firings import Firing, Flights, Launching
+from petritype.core.net_components import (
+    KeptAnswers,
+    AbandonedFunction,
+    AbandonedFunctions,
+    BelowMinimumError,
+    BodyThreads,
+    CarrierBusyError,
+    ClockNotSimulatedError,
+    Counts,
+    DueFirstError,
+    EncapsulatedNetError,
+    Firable,
+    FiringCounts,
+    FiringIds,
+    HeldByBodyError,
+    HeldTokens,
+    Net,
+    NetCheck,
+    NetHeldError,
+    NetOperations,
+    NetParams,
+    NotDueError,
+    NotEnabledError,
+    NotReservedError,
+    FiringInFlight,
+    FiringReserved,
+    PlaceFullError,
+    PlaceLimits,
+    Holder,
+    Transition,
+    Place,
     MapPlaceNames,
     MapTransitionNames,
-    MutateEdge,
     NestedNets,
-    Questions,
-    ReadEdge,
-    ReadOnlyError,
-    SubnetPlaceNode,
+    OutrankedError,
+    Standing,
+    SubnetPlace,
+    TimedTransitions,
+    ThreadCapacity,
+    Retries,
     TokenIds,
+    TokensBeingReadError,
+    FunctionStillRunningError,
+    ThreadUnavailableError,
     TransitionFailedError,
+    UnknownTransitionError,
+    WaitingForThreadError,
     _Refusals,
-    default_transition_selector,
+    _RunWatch,
+    _place_words,
 )
-from petritype.core.keys import Filter, KeyValue, Keys, Query
+from petritype.core.keys import Filtering, Keys, Query
+from petritype.core.serialisation import JsonForm
 from petritype.runner import protocol as wire
 from petritype.runner.protocol import ErrorCode, Lines, Malformed, ProtocolError, Request, Requests
 from petritype.runner.registry import NetEntries, NetEntry, Registry
 from petritype.runner.translate import (
-    JSON_SCALARS, Controls, Filters, NetNames, Paths, Places, Serializable, StrictJson, Tokens, Topologies, TypeNames,
+    JSON_SCALARS, ConnectionFilter, Controls, Fills, Labels, LaunchValues, NetNames, Paths, Places, Serializable,
+    StrictJson, Tokens, Topologies, TypeNames, WireFilters, WireTimes,
 )
 from petritype.runtime import (
-    ControlSpec, Disable, Enable, Extend, Fire, RunContext, Runner, SetNetParam, SetParam, by_control,
+    Cancel, Command, Extend, Fire, Launch as LaunchCommand, Remove, Replace, RunContext, Runner, SetParam, SetTokens,
+    SwitchOff, SwitchOn, _asked, by_control, waiting_for_clock,
 )
 
 
@@ -169,21 +190,36 @@ LOG_CAPACITY = 1000
 DEFAULT_TOKEN_LIMIT = 200
 MAX_TOKEN_LIMIT = 1000
 
-# Answered at once while a body is airborne; every other request waits for the
-# landing. ``shutdown`` abandons the body, ``describe`` reads nothing of the net.
-ANSWERED_WHILE_AIRBORNE = frozenset({
-    "get_state", "get_place_tokens", "get_token", "get_log", "query", "distinct", "stop", "shutdown", "describe",
-})
-READS = frozenset({"get_state", "get_place_tokens", "get_token", "get_log", "query", "distinct"})
-
 METHODS = frozenset({
-    "describe", "load", "get_state", "get_place_tokens", "get_token", "step", "start", "stop",
-    "reset", "inject", "enable", "disable", "set_param", "get_log", "shutdown",
-    "query", "distinct", "set_filter", "press",
+    "describe", "load", "get_state", "get_place_tokens", "get_token", "fire", "step", "launch", "cancel", "start",
+    "stop",
+    "reset", "inject", "switch_on", "switch_off", "set_param", "get_log", "shutdown",
+    "query", "distinct", "set_filter", "press", "advance", "set_clock_rate",
 })
 
 # Methods that act on the outer net alone (§12.3); a ``path`` or ``nested_id`` on them is refused.
-OUTER_ONLY = frozenset({"enable", "disable", "set_param", "start", "stop", "reset", "step", "press"})
+OUTER_ONLY = frozenset({
+    "switch_on", "switch_off", "set_param", "start", "stop", "reset", "fire", "step", "press", "advance",
+    "set_clock_rate",
+})
+
+# A launch's refusal, by the library's error, as the wire codes it (§3), in the library's order.
+REFUSALS: tuple[tuple[type, ErrorCode], ...] = (
+    (HeldByBodyError, ErrorCode.HELD_BY_FIRING),
+    (UnknownTransitionError, ErrorCode.UNKNOWN_TRANSITION),
+    (FunctionStillRunningError, ErrorCode.FUNCTION_STILL_RUNNING),
+    (NetHeldError, ErrorCode.NET_HELD),
+    (NotReservedError, ErrorCode.NOT_RESERVED),
+    (NotEnabledError, ErrorCode.NOT_ENABLED),
+    (NotDueError, ErrorCode.NOT_DUE),
+    (OutrankedError, ErrorCode.OUTRANKED),
+    (TokensBeingReadError, ErrorCode.TOKENS_BEING_READ),
+    (CarrierBusyError, ErrorCode.CARRIER_BUSY),
+    (WaitingForThreadError, ErrorCode.WAITING_FOR_THREAD),
+    (ThreadUnavailableError, ErrorCode.THREAD_UNAVAILABLE),
+)
+
+_log = logging.getLogger(__name__)
 
 CONTINUOUS_MODE = "24/7"
 
@@ -193,33 +229,44 @@ CONTINUOUS_MODE = "24/7"
 
 @dataclass(frozen=True)
 class Landing:
-    """What a ``Launch`` coroutine resolves to: the transition, the net it was in
-    (``None`` for the outer net), the generation it was launched in, and the
-    exception it ended with, if any. Whether the firing fired or failed is read
-    off the graph's events by ``Owner.completed``."""
+    """What a ``Launch`` coroutine resolves to, for ``Owner.completed``: the generation
+    it belongs to and the wake that ended, when a call on the net has something to
+    land; no wake for a run's next turn."""
 
-    transition: str
     generation: int
-    net_id: Optional[int] = None
-    error: Optional[BaseException] = None
+    wake: Optional[asyncio.Future] = None
 
 
 @dataclass
 class Launch:
-    """A firing for the caller to run: await ``coroutine`` and hand the
-    ``Landing`` it returns to ``Owner.completed``."""
+    """A wait for the caller to run as a task: await ``coroutine`` and hand the
+    ``Landing`` it returns to ``Owner.completed``. The wake at a body's return, or a
+    run's next turn."""
 
-    transition: str
     coroutine: Coroutine[Any, Any, Landing]
+
+
+@dataclass(frozen=True)
+class Returned:
+    """What a ``Returning`` coroutine resolves to: a function the engine abandoned
+    returned. Handed back through ``Owner.function_returned``."""
+
+    firing: int
+    transition: str
 
 
 @dataclass
 class Outgoing:
-    """What one call to the owner produced: ``lines`` to write in order, at most
-    one ``launch`` to run, and ``exit`` once ``shutdown`` was answered."""
+    """What one call to the owner produced: ``lines`` to write in order,
+    ``launches`` to run, the wake at a body's return when a firing is in flight and
+    none is out, and one for a run's next turn, ``returning``, a coroutine for
+    each function abandoned in this call, which the caller awaits (as a task) and
+    whose ``Returned`` it passes back through ``Owner.function_returned``, and
+    ``exit`` once ``shutdown`` was answered."""
 
     lines: list[dict] = field(default_factory=list)
-    launch: Optional[Launch] = None
+    launches: list[Launch] = field(default_factory=list)
+    returning: list[Coroutine[Any, Any, Returned]] = field(default_factory=list)
     exit: bool = False
 
 
@@ -228,25 +275,30 @@ class Outgoing:
 
 @dataclass
 class _PlaceView:
-    """One place as of a snapshot. ``eager`` holds the entries rendered at capture
-    (the tokens handed to an airborne body), ``at_risk`` their indices. ``nested``
-    places render each token's ``nets`` under ``prefix``, the path of the net the
+    """One place as of a capture. ``nested`` places render each token's ``nets`` under ``prefix``, the path of the net the
     place belongs to (empty for the loaded net); ``place`` is the node itself, for the keys it derives;
     ``filter`` and ``params`` the connection's projection (§13.4), under which
     only the kept tokens are listed and ``matching`` counts them. A port seen
     from the net around its subnet is viewed as its subnet's place: ``name`` is
-    its own name, and ``prefix``, ``filter`` and ``params`` are the subnet's."""
+    its own name, and ``prefix``, ``filter`` and ``params`` are the subnet's.
+    ``net`` and ``key`` are the net the place is listed in and its name for the place,
+    a port by its pair, of which a token's ``held_by`` is asked (§5.3), ``loaded``
+    the loaded net, whose firings it names without a nested id, and ``keys`` the keys
+    the place keeps for each token, index for index (``Keys.kept_at``)."""
 
     name: str
     type_name: str
     ids: list[int]
     tokens: list[Any]
-    eager: dict[int, wire.Token] = field(default_factory=dict)
     nested: bool = False
     prefix: tuple[wire.PathStep, ...] = ()
-    place: Optional[ListPlaceNode] = None
-    filter: Optional[Filter] = None
+    place: Optional[Place] = None
+    filter: Optional[ConnectionFilter] = None
     params: dict = field(default_factory=dict)
+    net: Optional[Net] = None
+    key: Optional[PlaceKey] = None
+    loaded: Optional[Net] = None
+    keys: list[Optional[dict]] = field(default_factory=list)
     _kept: Optional[list[int]] = None
 
     @property
@@ -261,7 +313,7 @@ class _PlaceView:
             else:
                 self._kept = [
                     index for index in range(min(len(self.ids), len(self.tokens)))
-                    if self.filter.keeps(self.place, self.tokens[index], self.params)
+                    if self.filter.keeps(self.place, self.tokens[index], self.params, kept=self.kept_keys(index))
                 ]
         return self._kept
 
@@ -272,14 +324,24 @@ class _PlaceView:
     def keeps(self, index: int) -> bool:
         return self.filter is None or index in self.kept()
 
+    def kept_keys(self, index: int) -> Optional[dict]:
+        """The keys the place keeps for its token at ``index`` (``Keys.kept_at``)."""
+        return self.keys[index] if index < len(self.keys) else None
+
     def entry(self, index: int) -> wire.Token:
-        cached = self.eager.get(index)
-        if cached is not None:
-            return cached
-        token_id, token = self.ids[index], self.tokens[index]
+        return self.render(self.ids[index], self.tokens[index], self.kept_keys(index))
+
+    def render(self, token_id: int, token: Any, kept: Optional[dict] = None) -> wire.Token:
+        """A token of the place as the state lists it, with the firings that hold it,
+        of either net at a port, named as seen from ``loaded``, the loaded net; its
+        keys ``kept``, those it rests with or was taken with, when given."""
         nets = Tokens.nets(token, self.prefix, self.name, token_id) if self.nested else None
-        keys = Tokens.keys(self.place, token) if self.place is not None else None
-        return Tokens.entry(token_id, token, self.type_name, nets=nets, keys=keys)
+        keys = Tokens.keys(self.place, token, kept) if self.place is not None else None
+        held = (
+            _holders(NetOperations.token_held_by(self.net, self.key, token_id), self.loaded)
+            if self.net is not None and self.key is not None else None
+        )
+        return Tokens.entry(token_id, token, self.type_name, nets=nets, keys=keys, held_by=held)
 
     def entries(self, offset: int, limit: int) -> list[wire.Token]:
         """A page of the kept tokens (all of them without a filter)."""
@@ -304,13 +366,13 @@ class _Snapshot:
 
 
 @dataclass
-class _Net:
+class _NetRecord:
     """One net, outer or inner, and what the protocol keeps about it. The outer
     net's ``nested_id`` is ``None``. Per-place tables are keyed as the net names
     its places: its own by name, the ports of its subnet places by ``Port``. A
     subnet knows the net around it, ``parent``, and its ``subnet_place`` there."""
 
-    graph: ExecutableGraph
+    net: Net
     ctx: RunContext
     topology: wire.Topology
     type_names: dict[PlaceKey, str]
@@ -318,23 +380,26 @@ class _Net:
     nested_places: set[PlaceKey]
     place_nodes: dict
     incoming: dict
-    outgoing: dict
     read: dict
     marking_version: int
-    last_fireable: list[str]
+    # Where each transition stood when ``enabled`` last told it, or at the baseline.
+    last_enabled: dict[str, Standing]
     nested_id: Optional[int] = None
-    parent: Optional["_Net"] = None
+    parent: Optional["_NetRecord"] = None
     subnet_place: Optional[str] = None
-    # The last path this inner net was found at, for a line written while its token is airborne.
+    # The transitions that waited for a thread when ``enabled`` last told them.
+    last_waiting: set[str] = field(default_factory=set)
+    # Why a place's limit held each transition back when ``enabled`` last told it, by name.
+    last_held_back: dict[str, wire.HeldBack] = field(default_factory=dict)
+    # The last path this inner net was found at, for a line written while its token is in flight.
     last_path: tuple[wire.PathStep, ...] = ()
-    last_fired: Optional[str] = None
     last_progress_at: Optional[datetime] = None
     # The connection's projection of this net (§13.4), and the ids it has been shown.
-    filter: Optional[Filter] = None
+    filter: Optional[ConnectionFilter] = None
     visible: set[int] = field(default_factory=set)
-    # What the last ``launched`` in this net listed under the filter, which its
-    # ``failed`` lists too (§13.4).
-    launched_shown: set[tuple[PlaceKey, int]] = field(default_factory=set)
+    # What each firing in flight in this net listed under the filter in its
+    # ``launched``, by firing, which its ``failed`` lists too (§13.4).
+    launched_shown: dict[int, set[tuple[PlaceKey, int]]] = field(default_factory=dict)
 
     @property
     def is_outer(self) -> bool:
@@ -342,62 +407,121 @@ class _Net:
 
 
 @dataclass
-class _InFlight:
-    # The net the firing is in: ``None`` for the outer net.
+class _Flying:
+    """A firing in flight, from the flush that told its ``launched`` to the one that
+    tells its ``landed`` or ``failed``, or a firing reserved, from its ``reserved`` to
+    its ``launched`` or ``failed``: the nested id of the net it is in (``None`` for
+    the outer), its id, transition and the time of its launch (``Launched.launched_at``),
+    or of its reservation, and the real time passed then on the source of its net's
+    clock (``RealTime.elapsed``), for how long a firing that fails took,
+    and what it took, for its log entry, with its ``due_at``, ``deadline_at`` and ``times``; the net it is in, for its
+    landing (``None`` when the owner does not know the net); and whether its body is on a thread and that transition's
+    ``per_thread``, for the capacity in use as the lines told it."""
+
     net_id: Optional[int]
-    name: str
-    started_at: datetime
-    # The ``step`` request waiting for this firing, if a step launched it.
-    step_id: Optional[str]
-    # Per net (``None`` for the outer), the marking it is read from while the body runs.
-    snapshots: dict[Optional[int], _Snapshot]
-    # What ``launched`` said the firing takes, in the order taken.
-    consumed: list[tuple[PlaceKey, int]] = field(default_factory=list)
-    # Inner nets, at any depth, inside the tokens the firing took or holds, and the
-    # subnets whose ports it touches: read after the landing.
-    held_nets: set[int] = field(default_factory=set)
-    # The tokens the firing took or holds, as ``(nested id of the net whose place
-    # holds it, that net's name for the place, id)``, for a path that names one.
-    held_tokens: set[tuple[Optional[int], str, int]] = field(default_factory=set)
-    # The ``press`` request waiting for this firing, if a ``fire`` control launched it.
-    press_id: Optional[str] = None
-    # The path of the net the firing is in, taken at the launch (empty for the
-    # outer net), for ``heartbeat``. Nothing else fires while this firing is in
-    # flight, so the path stays true until the landing.
-    path: tuple[wire.PathStep, ...] = ()
+    firing: int
+    transition: str
+    launched_at: datetime
+    elapsed: float
+    consumed: list[core_events.ArcToken] = field(default_factory=list)
+    net: Optional[Net] = None
+    on_thread: bool = False
+    per_thread: int = 1
+    # When a firing of a timed transition was due, its net-time deadline, and how many
+    # times a batch firing does its transition, as its ``reserved`` and ``launched``
+    # told them, for its log entry.
+    due_at: Optional[datetime] = None
+    deadline_at: Optional[datetime] = None
+    times: Optional[int] = None
+    # The places of its own net where it reserved room, as its ``reserved`` or
+    # ``launched`` told them: freed as it ends, a change of each that is a port (§12.7).
+    room: tuple[PlaceKey, ...] = ()
+    # The places of its own net where it read a token, as its ``reserved`` or ``launched``
+    # told them: who holds each changes with the firing, a change of each that is a port.
+    read: tuple[PlaceKey, ...] = ()
 
 
 @dataclass(frozen=True)
-class Executing:
-    """The body in flight, as ``heartbeat`` names it (PROTOCOL.md §7.2): its
-    transition and when it started, and, for a body inside an inner net, that
-    net's ``path`` and ``nested_id``, as a ``step`` result names them. A value,
-    so the heartbeat thread can keep it."""
+class _Holding:
+    """A net that a token a firing took or read carries directly (PROTOCOL.md §12.3):
+    the net, the token's place as the firing's net names it, the token's id, the net's
+    name in the token, whether the firing took the token, the net's path while the
+    firing holds it, and the places of the net where the firing reserved room."""
 
-    transition: str
-    started_at: datetime
-    path: tuple[wire.PathStep, ...] = ()
-    nested_id: Optional[int] = None
+    net: Net
+    place: PlaceKey
+    token: int
+    name: str
+    took: bool
+    path: tuple[wire.PathStep, ...]
+    room: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class _HeldNote:
+    """A ``held`` line (§7.1), worked out at the moment it tells (``Owner._observe``)
+    and written as its moment's line is (``Owner._flush``): the net, its path then, who
+    holds it then, and the places whose ``coming`` changed, with their values then."""
+
+    net: Net
+    path: tuple[wire.PathStep, ...]
+    held_by: list[wire.HeldBy]
+    places: Optional[list[wire.HeldPlace]]
+
+
+@dataclass(frozen=True)
+class _AsPlaced:
+    """A token as a ``landed``, ``added`` or ``mutated`` tells it (§7.1): its label, its
+    fill and its keys, ``None`` where it has none."""
+
+    label: str
+    fill: Optional[str]
+    keys: Optional[dict]
+
+
+@dataclass(frozen=True)
+class _AtEvent:
+    """What an event's line tells, read at the moment of the event (``Owner._observe``)
+    and told as the line is written (``Owner._flush``), by which time the call that made
+    the event may have taken a token it placed again, replaced it or moved it: each token
+    a ``landed``, ``added`` or ``mutated`` names, as it stood (``_AsPlaced``), and
+    whether the connection's filter keeps it as it stood, where a filter covers its net
+    (``Owner._judged``); and the tokens a ``reserved`` or ``launched`` took or read, where
+    it holds room in, or was held back by, a place of a net one of them carries, which
+    names that net (``Owner._named``). Each by place and id."""
+
+    placed: dict[tuple[PlaceKey, int], _AsPlaced] = field(default_factory=dict)
+    kept: dict[tuple[PlaceKey, int], bool] = field(default_factory=dict)
+    values: dict[tuple[PlaceKey, int], Any] = field(default_factory=dict)
 
 
 @dataclass
-class _Handover:
-    """What stage 1 will do to the marking as it stands: ``consumed``, the
-    ``(place, id)`` pairs its argument edges take, in the order taken; ``taken``,
-    per place, how many tokens leave from the front; ``mutated``, per place, the
-    indices (in the place as it stands) of the tokens handed to the body through
-    mutate edges. Snapshot edges hand over deep copies, and read edges the live
-    tokens to look at, which the body leaves as they are: both appear in none.
-    Places are keyed as the firing net names them, a port by its ``Port`` pair."""
+class _Pending:
+    """An answer to ``fire``, ``step`` or ``launch`` that waits until each of its
+    firings in flight has ended: ``wait``, or a firing in a net inside; with the
+    firings it reserved, which no answer waits for, and the net inside a ``launch``
+    addressed, which the answer names."""
 
-    consumed: list[tuple[PlaceKey, int]] = field(default_factory=list)
-    taken: dict[PlaceKey, int] = field(default_factory=dict)
-    mutated: dict[PlaceKey, set[int]] = field(default_factory=dict)
-    # Per place, the indices (in the place as it stands) a keyed take removes, which
-    # need not be at the front.
-    keyed_taken: dict[PlaceKey, list[int]] = field(default_factory=dict)
-    # Per place, the indices (in the place as it stands) handed over through read edges.
-    read: dict[PlaceKey, set[int]] = field(default_factory=dict)
+    request_id: str
+    entries: list[tuple[tuple[Optional[int], int], wire.FiringEntry]]
+    reserved: list[wire.FiringEntry] = field(default_factory=list)
+    record: Optional[_NetRecord] = None
+
+
+@dataclass(frozen=True)
+class Beat:
+    """What a ``heartbeat`` tells (PROTOCOL.md §7.2), the library's reading of the
+    loaded net's tree (``NetOperations.in_flight_summary``), the one a state reads: the
+    firings in flight, the abandoned functions that make it refuse launches, the
+    firing in flight launched earliest, with the ``path`` and ``nested_id`` of its net
+    when that is a net inside, and the firings reserved. A value, so the heartbeat
+    thread can keep it."""
+
+    in_flight: int = 0
+    abandoned: int = 0
+    longest: Optional[wire.Longest] = None
+    reserved: int = 0
+    between_tries: int = 0
 
 
 @dataclass
@@ -416,37 +540,88 @@ class _Loaded:
 
     entry: NetEntry
     params: dict
-    outer: _Net
-    inner: dict[int, _Net] = field(default_factory=dict)
+    outer: _NetRecord
+    inner: dict[int, _NetRecord] = field(default_factory=dict)
     # The controls of this generation, ``{name: ControlSpec}`` (the entry's, resolved at the build).
     controls: dict = field(default_factory=dict)
+    # The capacity in threads every launch is judged by (``load``'s ``threads``).
+    threads: int = 1
+    # The clock ``load`` chose, which a ``reset`` makes again as it was loaded.
+    clock: Clock = field(default_factory=Clock.real)
     running: bool = False
-    in_flight: Optional[_InFlight] = None
-    deferred: deque = field(default_factory=deque)
+    # The firings in flight, by ``(nested id or None, firing)``, in the order told.
+    flying: dict[tuple[Optional[int], int], _Flying] = field(default_factory=dict)
+    # The firings reserved, likewise, each with what it took and when it was reserved.
+    reserved: dict[tuple[Optional[int], int], _Flying] = field(default_factory=dict)
+    # The firings between tries, likewise, from a ``try_failed`` to the next ``try_launched``.
+    between: dict[tuple[Optional[int], int], _Flying] = field(default_factory=dict)
+    # The answers that wait for their firings, and how each firing ended as its line told it.
+    pending: list[_Pending] = field(default_factory=list)
+    ends: dict[tuple[Optional[int], int], dict] = field(default_factory=dict)
+    # The future that ends the wake handed out early, while one is out (``Launch``).
+    wake: Optional[asyncio.Future] = None
+    # The instant, on the net's clock in milliseconds, that the last wake of a running
+    # net was handed out for (``_hand_out``): a due instant, a recheck or ``until``. A
+    # wake comes once for each.
+    timed_at: Optional[int] = None
+    # The instant a run goes until (``start``'s ``until``), in milliseconds on the net's
+    # clock, while one is running.
+    until: Optional[int] = None
+    # The run's own last firing, and whether its next turn has been handed out.
+    run_firing: Optional[Firing] = None
+    turn_due: bool = False
+    # The firings that failed in the tree while the net ran, a cancelled one left out, in
+    # the order told, until the call that saw them settles (``_settle``); and what tells
+    # them, watching the net for this generation (``Flights.watch``).
+    failures: list[Firing] = field(default_factory=list)
+    told: Optional[_RunWatch] = None
+    # The capacity in use as ``enabled`` last told it (§7.2).
+    last_in_use: list[tuple[int, int]] = field(default_factory=list)
+    # The firings ended abandoned, by ``(nested id or None, firing)``, until their
+    # functions are told returned: what they hold changes then (§12.7).
+    keeping: dict[tuple[Optional[int], int], _Flying] = field(default_factory=dict)
+    # The nets each firing holds through a token it took or read, by the ``net_id`` of the
+    # firing's net and the firing's id, from its take until it lets them go (``_Holding``).
+    holding: dict[tuple[int, int], list[_Holding]] = field(default_factory=dict)
+    # The ``held`` lines of each event, by the event's ``id``, kept with the event until
+    # the batch that holds it is written (``_observe``, ``_flush``).
+    held_notes: dict[int, tuple[Any, list[_HeldNote]]] = field(default_factory=dict)
+    # What the line of each event of a batch tells, read at the event (``_AtEvent``), by
+    # the event's ``id``, kept with the event until the batch that holds it is written
+    # (``_observe``, ``_flush``).
+    at_events: dict[int, tuple[Any, _AtEvent]] = field(default_factory=dict)
+    # The observer that works the ``held`` lines out, and what each line tells, as their
+    # moments happen.
+    observation: Any = None
     log: deque = field(default_factory=lambda: deque(maxlen=LOG_CAPACITY))
     log_seq: int = 0
     idle: bool = False
-
-
-_HELD = object()  # a read's target is inside a token the airborne firing holds
 
 
 # --- the owner -----------------------------------------------------------------------------
 
 
 class Owner:
-    """The runner's state machine (see the module docstring). Feed it requests
-    with ``handle``, landings with ``completed`` and clock ticks with ``tick``;
-    write the ``lines`` each returns, run its ``launch``, stop on ``exit``."""
+    """The runner's state machine (see the module docstring). Feed it requests with
+    ``handle``, the ``Landing`` of each ``Launch`` with ``completed`` and the returns
+    of abandoned functions with ``function_returned``; write the ``lines`` each
+    returns, run its ``launches`` and ``returning`` as tasks, stop on ``exit``.
+    ``real_time``, when given, is the source of real time of every clock it gives a
+    net it loads; otherwise a loaded net's clock reads the source its factory gave
+    it (``NetOperations.set_clock``), the machine's unless it gave one."""
 
-    def __init__(self, registry: Registry):
+    def __init__(self, registry: Registry, real_time: Optional[RealTime] = None):
         self.registry = registry
+        self.real_time = real_time
         # Loads and resets so far: 0 until the first load.
         self.generation = 0
         # The outer net's version carries across load and reset (PROTOCOL.md §4).
         self._carried_version = 0
         self._loaded: Optional[_Loaded] = None
-        self._refusals_said: set[tuple[int, str]] = set()
+        # The abandoned functions whose return the caller has been handed to await
+        # (``Outgoing.returning``), each with the generation it was abandoned in,
+        # until each is told returned.
+        self._watching: list[tuple[AbandonedFunction, int]] = []
 
     # --- read-only views for the io layer ---
 
@@ -464,80 +639,188 @@ class Owner:
 
     @property
     def airborne(self) -> bool:
-        return self._loaded is not None and self._loaded.in_flight is not None
+        """Whether a firing is in flight anywhere in the loaded net, as its lines told it."""
+        return self._loaded is not None and bool(self._loaded.flying)
 
     @property
-    def status(self) -> Optional[Executing]:
-        """The body that runs, for ``heartbeat``: its transition, when it
-        started, and the path and nested id of the inner net it is in, if it is
-        in one; ``None`` when no body runs."""
-        if self._loaded is None or self._loaded.in_flight is None:
+    def beat(self) -> Optional[Beat]:
+        """What a ``heartbeat`` tells now (``Beat``), ``None`` with no net loaded."""
+        loaded = self._loaded
+        if loaded is None:
             return None
-        flight = self._loaded.in_flight
-        return Executing(flight.name, flight.started_at, flight.path, flight.net_id)
+        summary = NetOperations.in_flight_summary(loaded.outer.net)
+        found = summary.longest
+        if found is None:
+            return Beat(
+                summary.in_flight, summary.abandoned, reserved=summary.reserved, between_tries=summary.between_tries,
+            )
+        inner = found.net is not loaded.outer.net
+        return Beat(summary.in_flight, summary.abandoned, wire.Longest(
+            firing=found.firing, transition=found.transition, launched_at=_iso(found.launched_at),
+            path=list(Paths.of_steps(found.path)) if inner else None,
+            nested_id=str(found.net.net_id) if inner else None,
+        ), reserved=summary.reserved, between_tries=summary.between_tries)
 
     def describe(self) -> dict:
         return self.registry.describe().wire()
 
     # --- inputs ---
 
-    async def handle(self, request: Union[dict, Request, Malformed], now: datetime) -> Outgoing:
+    async def handle(self, request: Union[dict, Request, Malformed]) -> Outgoing:
         """One request (a decoded JSON object, or one already parsed)."""
         out = Outgoing()
         parsed = Requests.parse(request) if isinstance(request, dict) else request
         if isinstance(parsed, Malformed):
             out.lines.append(Lines.error(parsed.id, ErrorCode.INVALID_PARAMS, parsed.message))
             return out
-        loaded = self._loaded
-        if loaded is not None and loaded.in_flight is not None and not self._answers_now(parsed):
-            loaded.deferred.append(parsed)
+        if await self._serve(parsed, out):
             return out
-        if self._serve(parsed, now, out):
-            return out
-        self._drive(now, out)
+        await self._after(out)
         return out
 
-    async def completed(self, landing: Landing, now: datetime) -> Outgoing:
-        """A launched firing came back: report it, answer what waited for it, and
-        keep a running net going."""
+    async def completed(self, landing: Landing) -> Outgoing:
+        """The wake ended, a call on the net having something to land: land what has
+        returned in each net with a firing in flight, in the order their firings were
+        told launched (``NetOperations.catch_up``), and tell each, answer what waited,
+        and keep a running net going. A ``Landing`` with no wake is a run's next turn;
+        one of a wake no longer out changes nothing."""
         out = Outgoing()
         loaded = self._loaded
-        if (
-            loaded is None
-            or loaded.in_flight is None
-            or landing.generation != self.generation
-            or landing.transition != loaded.in_flight.name
-            or landing.net_id != loaded.in_flight.net_id
-        ):
-            return out  # nothing of ours is airborne: a stale landing
-        self._land(landing, now, out)
-        if self._serve_deferred(now, out):
-            return out
-        self._drive(now, out)
+        if loaded is None or landing.generation != self.generation:
+            return out  # of a generation a load or a reset has replaced
+        if landing.wake is None:
+            loaded.turn_due = False
+        else:
+            if landing.wake is not loaded.wake:
+                return out  # handed back already
+            loaded.wake = None
+            nets: list[Net] = []
+            for flying in (*loaded.flying.values(), *loaded.between.values()):
+                if flying.net is not None and all(flying.net is not net for net in nets):
+                    nets.append(flying.net)
+            for net in nets:
+                try:
+                    await NetOperations.catch_up(net)
+                except Exception:  # an observer of the program's; the landing is whole
+                    _log.exception("landing a firing raised")
+                self._flush(out)
+            if not nets:
+                self._flush(out)
+        await self._after(out)
         return out
 
-    async def tick(self, now: datetime) -> Outgoing:
-        """The clock: a running net that is free looks for its next firing, and an
-        idle ``"24/7"`` net checks again."""
+    async def function_returned(self, returned: Returned) -> Outgoing:
+        """A function the engine abandoned returned: a call on the loaded net tells it
+        (``NetOperations.catch_up``, which lands what has returned too), its
+        ``function_returned`` is written by the net its firing was in, and the net,
+        free to launch once none still runs, keeps going."""
         out = Outgoing()
-        self._drive(now, out)
+        if self._loaded is None:
+            return out
+        try:
+            await NetOperations.catch_up(self._loaded.outer.net)
+        except Exception:  # an observer of the program's; the call is whole
+            _log.exception("telling an abandoned function's return raised")
+        self._flush(out)
+        await self._after(out)
         return out
+
+    async def _after(self, out: Outgoing) -> None:
+        """What every call ends with: the answers that waited for what ended
+        (``_settle``), a running net kept going (``_drive``), whose turn lands
+        what has returned first, so the answers are looked at again, and the waits
+        handed out: the wake, and one for each function abandoned (``_hand_out``)."""
+        await self._settle(out)
+        await self._drive(out)
+        await self._settle(out)
+        self._hand_out(out)
+
+    def _hand_out(self, out: Outgoing) -> None:
+        """The wake at a body's return, a ``Launch``, while a firing is in flight and
+        none is out, and a ``returning`` for each function abandoned in the loaded
+        net's tree that the caller does not await yet. One wake does for every firing:
+        a body started while it is out has it look again, and it ends too at the
+        earliest real-time limit or net-time deadline of a firing in flight. A net
+        running on a clock that moves wakes too at the earliest instant in its tree
+        that something comes due (``_timer``), once for each, so that its next turn
+        launches it; a net not running, and a net on a clock that stands still, sets
+        no such timer."""
+        loaded = self._loaded
+        if loaded is None:
+            return
+        if loaded.wake is None:
+            at = self._timer()
+            tries = self._tries_timer()
+            if tries is not None and (at is None or tries < at):
+                at = tries
+            if loaded.flying or at is not None:
+                if at is not None:
+                    loaded.timed_at = at
+                loaded.wake = asyncio.get_running_loop().create_future()
+                out.launches.append(Launch(_until_returned(loaded.outer.net, loaded.wake, self.generation, at)))
+        self._watch(out)
+
+    def _timer(self) -> Optional[int]:
+        """The instant a running net on a clock that moves is next woken at, in
+        milliseconds on its clock, later than the last one (``_Loaded.timed_at``), or
+        ``None``: the earliest of the due instants of the timed transitions waiting in
+        its tree (``TimedTransitions.earliest``), the instants a transition that reads
+        external state is asked again (``KeptAnswers.earliest``), and the run's
+        ``until``. One timer for the earliest in the tree; none for a net not running
+        or on a clock that stands still, which only ``advance`` moves."""
+        loaded = self._loaded
+        net = loaded.outer.net
+        if not loaded.running or ClockStates.stands_still(net._clock):
+            return None
+        after = loaded.timed_at
+        found = TimedTransitions.earliest(net, after=-1 if after is None else after)
+        wakes = [
+            *(() if found is None else (found[0],)),
+            *(at for at in (KeptAnswers.earliest(net, after=after), loaded.until) if at is not None
+              and (after is None or at > after)),
+        ]
+        return min(wakes, default=None)
+
+    def _tries_timer(self) -> Optional[int]:
+        """The instant a net on a clock that moves is next woken at for a firing
+        between tries, running or not, in milliseconds on its clock: the earliest next
+        try or deadline of one, so that a call lands and launches it (``Retries``);
+        ``None`` for none, and on a clock that stands still, which only ``advance``
+        moves. One that is due already, held up, wakes nothing."""
+        loaded = self._loaded
+        net = loaded.outer.net
+        if not loaded.between or ClockStates.stands_still(net._clock):
+            return None
+        reading = ClockStates.reading(net._clock)
+        wakes = [
+            at for flying in loaded.between.values() if flying.net is not None
+            for flight in Flights.between_tries(flying.net) if flight.handle.id == flying.firing
+            for at in (Retries.due_at(flying.net, flight), flight.firing_ids.deadline_ms)
+            if at is not None and at > reading
+        ]
+        return min(wakes, default=None)
+
+    def _watch(self, out: Outgoing) -> None:
+        """Hand the caller a ``returning`` for each function abandoned in the loaded
+        net's tree that it does not await yet (``AbandonedFunctions``), kept with the
+        generation it was abandoned in."""
+        self._watching = [(record, generation) for record, generation in self._watching if not record.told]
+        for record in AbandonedFunctions.in_tree(self._loaded.outer.net, sweep=False):
+            if not any(record is watched for watched, _generation in self._watching):
+                self._watching.append((record, self.generation))
+                out.returning.append(_returning(record))
+
+    def _generation_of(self, record: AbandonedFunction) -> Optional[int]:
+        """The generation an abandoned function's firing was of, when it is an earlier
+        one than the loaded net's (§6.3); ``None`` for the loaded net's own."""
+        for watched, generation in self._watching:
+            if watched is record:
+                return generation if generation != self.generation else None
+        return None
 
     # --- dispatch ---
 
-    def _answers_now(self, request: Request) -> bool:
-        if request.method not in ANSWERED_WHILE_AIRBORNE:
-            return False
-        if request.method not in READS or not isinstance(request.params, dict):
-            return True
-        target = self._target_quietly(request.params)
-        if target is _HELD:
-            return False
-        if request.method == "get_token":
-            return not self._token_at_risk(target, request.params)
-        return True
-
-    def _serve(self, request: Request, now: datetime, out: Outgoing) -> bool:
+    async def _serve(self, request: Request, out: Outgoing) -> bool:
         """Answer one request. True when it was ``shutdown``."""
         request_id, method, params = request.id, request.method, request.params
         if method not in METHODS:
@@ -554,13 +837,15 @@ class Owner:
                 out.exit = True
                 return True
             elif method == "load":
-                self._load(request_id, params, out)
+                await self._load(request_id, params, out)
             elif self._loaded is None:
                 raise ProtocolError(ErrorCode.NOT_LOADED, f"{method} needs a loaded net")
             else:
                 if method in OUTER_ONLY and ("path" in params or "nested_id" in params):
                     raise ProtocolError(ErrorCode.INVALID_PARAMS, f"{method} acts on the outer net: no path or nested_id")
-                getattr(self, f"_{method}")(request_id, params, now, out)
+                done = getattr(self, f"_{method}")(request_id, params, out)
+                if inspect.isawaitable(done):
+                    await done
         except ProtocolError as error:
             out.lines.append(Lines.error(request_id, error.code, error.message))
         except Exception as error:  # the owner must survive anything a handler meets
@@ -569,24 +854,13 @@ class Owner:
             ))
         return False
 
-    def _serve_deferred(self, now: datetime, out: Outgoing) -> bool:
-        """Serve the requests that waited for a landing, in order, until one of
-        them launches again (the rest wait for that one). True on ``shutdown``."""
-        queue = self._loaded.deferred
-        self._loaded.deferred = deque()
-        while queue:
-            if self._serve(queue.popleft(), now, out):
-                return True
-            loaded = self._loaded
-            if loaded is not None and loaded.in_flight is not None:
-                queue.extend(loaded.deferred)
-                loaded.deferred = queue
-                return False
-        return False
-
     # --- load and reset ---
 
-    def _load(self, request_id: str, params: dict, out: Outgoing) -> None:
+    async def _load(self, request_id: str, params: dict, out: Outgoing) -> None:
+        """``load {net, params?, threads?, clock?}``: ``threads``, the capacity in threads every
+        launch on the net is judged by, a whole number of 1 or more, the system's
+        number when left out; ``clock``, the clock the net and every net inside it
+        go by, real when left out (§6.2, ``_clock``)."""
         if "net" not in params and any(key in params for key in ("module", "function", "factory_params")):
             module = _string(params, "module")
             function = _string(params, "function")
@@ -598,54 +872,96 @@ class Owner:
             if entry is None:
                 raise ProtocolError(ErrorCode.UNKNOWN_NET, f"no net named {name!r}")
             raw = _object(params, "params")
+        threads = _threads(params)
+        clock = _clock(params, self.real_time)
         kwargs = NetEntries.bind(entry, raw)
         out.lines.append(wire.LoadProgress(
             step="build", message=f"building {entry.name}",
             marking_version=self.marking_version, running=self.running,
         ).line())
-        self._build(entry, raw, kwargs, "load", out)
+        await self._build(entry, raw, kwargs, "load", threads, clock, out)
         out.lines.append(Lines.result(request_id, {
             "status": "loaded", "generation": self.generation, "marking_version": self.marking_version,
         }))
 
-    def _reset(self, request_id: str, params: dict, now: datetime, out: Outgoing) -> None:
+    async def _reset(self, request_id: str, params: dict, out: Outgoing) -> None:
         loaded = self._loaded
         kwargs = NetEntries.bind(loaded.entry, loaded.params)
-        self._build(loaded.entry, loaded.params, kwargs, "reset", out)
+        await self._build(loaded.entry, loaded.params, kwargs, "reset", loaded.threads, loaded.clock, out)
         out.lines.append(Lines.result(request_id, {
             "status": "reset", "generation": self.generation, "marking_version": self.marking_version,
         }))
 
-    def _build(self, entry: NetEntry, raw: dict, kwargs: dict, reason: str, out: Outgoing) -> None:
-        """Run the factory and install its net as the next generation, writing
-        ``reloaded``. On failure raise ``load_failed`` and keep the previous net."""
+    async def _build(
+        self, entry: NetEntry, raw: dict, kwargs: dict, reason: str, threads: int, clock: Clock, out: Outgoing,
+    ) -> None:
+        """Run the factory and install its net as the next generation, going by a
+        clock made afresh from ``clock`` (``NetOperations.set_clock``), writing
+        ``reloaded``, every firing in flight in the net it replaces cancelled first
+        (``_cancel_in_flight``). On failure raise ``load_failed``, or
+        ``invalid_params`` where the factory's net has a firing reserved or in flight,
+        which no clock is given to, and keep the previous net, its firings untouched."""
         try:
-            graph = entry.factory(**kwargs)
+            net = entry.factory(**kwargs)
         except Exception as error:
             raise ProtocolError(ErrorCode.LOAD_FAILED, f"{type(error).__name__}: {self._said(error)}") from error
-        if not isinstance(graph, ExecutableGraph):
+        if not isinstance(net, Net):
             raise ProtocolError(
                 ErrorCode.LOAD_FAILED,
-                f"factory {entry.name!r} returned {type(graph).__name__}, not an ExecutableGraph",
+                f"factory {entry.name!r} returned {type(net).__name__}, not a Net",
             )
+        NetParams._declare(net, entry.factory)
         try:
-            ExecutableGraphCheck.ensure_all_token_types_match_place_types(graph)
-            outer = self._new_net(graph, self.marking_version)
-            # What the entry declares beside the net: its controls and place styles (§5.1).
-            controls = NetEntries.controls(entry)
-            Topologies.declare(outer.topology, Controls.wire(controls, graph), entry.place_styles)
+            NetOperations.set_clock(net, clock)
+        except HeldByBodyError as error:
+            raise ProtocolError(
+                ErrorCode.INVALID_PARAMS,
+                f"the clock cannot be given to the net factory {entry.name!r} built: a firing of the net is reserved "
+                f"or in flight, and a clock is given to a net at rest",
+            ) from error
         except Exception as error:
             raise ProtocolError(ErrorCode.LOAD_FAILED, f"{type(error).__name__}: {self._said(error)}") from error
+        try:
+            outer = self._new_net(net, self.marking_version)
+            # What the entry declares beside the net: its controls and place styles (§5.1).
+            controls = NetEntries.controls(entry)
+            Topologies.declare(outer.topology, Controls.wire(controls, net), entry.place_styles)
+        except Exception as error:
+            raise ProtocolError(ErrorCode.LOAD_FAILED, f"{type(error).__name__}: {self._said(error)}") from error
+        if self._loaded is not None:
+            await self._cancel_in_flight(out)
+            outer.marking_version = self.marking_version
+        if reason == "reset" and self._loaded is not None:
+            # The net built afresh at a reset goes on numbering its firings where the
+            # old one stopped: a firing's id is never used twice in one net.
+            FiringIds.carry_over(self._loaded.outer.net, net)
+        if self._loaded is not None:
+            # Neither a reset nor a load lifts the refusal to launch while a function
+            # abandoned in the old net still runs: the new net is held by it.
+            AbandonedFunctions._carry_over(self._loaded.outer.net, net)
         # A new generation starts from its built marking: whatever the factory did
         # on the way is part of it, so nothing recorded so far is reported.
-        graph.record_events = True
-        TokenIds.resync(graph)
-        graph.drain_events()
+        net.record_events = True
+        net.drain_events()
         self._carried_version = outer.marking_version
-        self._loaded = _Loaded(entry=entry, params=raw, outer=outer, controls=controls)
+        if self._loaded is not None:
+            NetOperations.unobserve(self._loaded.outer.net, self._loaded.observation)
+            if self._loaded.told is not None:
+                Flights.unwatch(self._loaded.outer.net, self._loaded.told)
+        self._loaded = _Loaded(
+            entry=entry, params=raw, outer=outer, controls=controls, threads=threads, clock=clock,
+        )
+        # A failure anywhere in the tree while the net runs stops it (``_settle``).
+        self._loaded.told = _RunWatch(failed=functools.partial(_failed_while_running, self._loaded))
+        Flights.watch(net, self._loaded.told)
+        # Who holds a net is worked out, and what a line tells is read, as each moment
+        # happens: a batch's lines are written after the moments they tell (``_observe``).
+        self._loaded.observation = NetOperations.observe(net, self._observe)
         self.generation += 1
         # Recorded silently: ``reloaded`` already means "refetch".
-        outer.last_fireable = self._fireable_names(outer)
+        outer.last_enabled = self._enablings(outer)
+        outer.last_waiting = self._waiting_for_thread(outer, outer.last_enabled)
+        outer.last_held_back = self._held_back(outer, outer.last_enabled)
         # The inner nets the factory seeded, and every subnet, are known from the
         # load: their baselines too.
         self._know_new()
@@ -654,164 +970,233 @@ class Owner:
             marking_version=outer.marking_version, running=False,
         ).line())
 
-    def _new_net(self, graph: ExecutableGraph, marking_version: int, nested_id: Optional[int] = None) -> _Net:
+    async def _cancel_in_flight(self, out: Outgoing) -> None:
+        """Before a ``reset`` or ``load`` replaces the net: what has returned in it
+        lands, and every firing still in flight is cancelled and told ``failed``, kind
+        ``"cancelled"``, with its ``put_back`` (``NetOperations.cancel_in_flight``); a
+        function of one that still runs is abandoned, and the net built next launches
+        nothing until it returns. The wake ends with the net. The run ends with it too,
+        so its own firing stops nothing; the answers that waited are given as the
+        cancellation leaves the net."""
+        loaded = self._loaded
+        loaded.running = False
+        try:
+            await NetOperations.cancel_in_flight(loaded.outer.net)
+        except Exception:  # an observer of the program's; each firing has ended
+            _log.exception("cancelling the firings in flight raised")
+        if loaded.wake is not None and not loaded.wake.done():
+            loaded.wake.set_result(None)
+        loaded.wake = None
+        self._flush(out)
+        loaded.run_firing = None
+        await self._settle(out)
+        self._watch(out)
+
+    def _new_net(self, net: Net, marking_version: int, nested_id: Optional[int] = None) -> _NetRecord:
         """What the protocol keeps about a net, outer or inner, whose topology
-        shows its ports whichever net it is (since 2026-11-23). Every synchronous
-        body is moved to a thread here, so user code never blocks the loop the
-        owner is driven from."""
-        topology = Topologies.of(graph)
-        for transition in graph.transitions:
-            if not inspect.iscoroutinefunction(transition.function):
-                transition.execution = "thread"
+        shows its ports whichever net it is. A synchronous body runs on a thread
+        unless its transition declares it inline, so user code blocks the loop the
+        owner is driven from only where the net says so."""
+        topology = Topologies.of(net)
         # Every place the net's transitions reach, its subnets' ports by their pairs.
-        place_nodes = MapPlaceNames.to_list_place_nodes(graph)
-        return _Net(
-            graph=graph,
-            ctx=RunContext(graph=graph, inbox=asyncio.Queue(), strict=True),
+        place_nodes = MapPlaceNames.to_places(net)
+        return _NetRecord(
+            net=net,
+            ctx=RunContext(net=net, inbox=asyncio.Queue(), strict=True),
             topology=topology,
             type_names={key: TypeNames.of(node.type) for key, node in place_nodes.items()},
             serializable={key: Serializable.place_type(node.type) for key, node in place_nodes.items()},
             nested_places={key for key, node in place_nodes.items() if node.nested},
             place_nodes=place_nodes,
-            incoming=MapTransitionNames.to_incoming_edges(graph),
-            outgoing=MapTransitionNames.to_outgoing_edges(graph),
-            read=MapTransitionNames.to_read_edges(graph),
+            incoming=MapTransitionNames.to_incoming_arcs(net),
+            read=MapTransitionNames.to_read_arcs(net),
             marking_version=marking_version,
-            last_fireable=[],
+            last_enabled={},
             nested_id=nested_id,
         )
 
     # --- addressing nets (§12.1) ---
 
-    def _net_for(self, graph: ExecutableGraph, path: tuple[wire.PathStep, ...] = ()) -> _Net:
-        """The ``_Net`` of a graph found inside the outer net, built on first sight;
+    def _net_for(self, net: Net, path: tuple[wire.PathStep, ...] = ()) -> _NetRecord:
+        """The ``_NetRecord`` of a net found inside the outer net, built on first sight;
         ``path`` is where it was found, kept as its last known path. A net whose
         path ends in a subnet step is a subnet: its record is linked to the net
         around it, which holds its subnet place for as long as both live."""
         loaded = self._loaded
-        if graph is loaded.outer.graph:
+        if net is loaded.outer.net:
             return loaded.outer
-        net = loaded.inner.get(graph.net_id)
-        if net is None:
+        record = loaded.inner.get(net.net_id)
+        if record is None:
             if not path:
-                found = NestedNets.find(loaded.outer.graph, graph.net_id)
+                found = NestedNets.find(loaded.outer.net, net.net_id)
                 path = Paths.of_steps(found[0]) if found is not None else ()
             subnet = bool(path) and path[-1].token is None
-            net = self._new_net(graph, 0, nested_id=graph.net_id)
-            loaded.inner[graph.net_id] = net
+            record = self._new_net(net, 0, nested_id=net.net_id)
+            loaded.inner[net.net_id] = record
             if subnet:
-                net.parent = self._net_for(self._graph_at(path[:-1]), path[:-1])
-                net.subnet_place = path[-1].place
-            net.last_fireable = self._fireable_names(net)
+                record.parent = self._net_for(self._net_at(path[:-1]), path[:-1])
+                record.subnet_place = path[-1].place
+            record.last_enabled = self._enablings(record)
+            record.last_waiting = self._waiting_for_thread(record, record.last_enabled)
+            record.last_held_back = self._held_back(record, record.last_enabled)
         if path:
-            net.last_path = path
-        return net
+            record.last_path = path
+        return record
 
-    def _graph_at(self, steps: tuple[wire.PathStep, ...]) -> ExecutableGraph:
+    def _net_at(self, steps: tuple[wire.PathStep, ...]) -> Net:
         """The net a path names, from the loaded net down; ``LookupError`` if a
         step names none."""
-        graph = self._loaded.outer.graph
+        net = self._loaded.outer.net
         for step in steps:
-            graph = _descend(graph, step)
-        return graph
+            net = _descend(net, step)
+        return net
 
-    def _subnet_of(self, net: _Net, place: str) -> _Net:
-        """The record of the subnet that ``net``'s subnet place ``place`` holds."""
-        graph = net.graph.subnet(place)
-        if graph is None:
+    def _subnet_of(self, record: _NetRecord, place: str) -> _NetRecord:
+        """The record of the subnet that ``record``'s subnet place ``place`` holds."""
+        net = record.net.subnet(place)
+        if net is None:
             raise KeyError(f"no subnet place {place!r}")
-        known = self._loaded.inner.get(graph.net_id)
+        known = self._loaded.inner.get(net.net_id)
         if known is not None:
             return known
-        return self._net_for(graph, (*self._path_of(net), Paths.subnet_step(place)))
+        return self._net_for(net, (*self._path_of(record), Paths.subnet_step(place)))
 
-    def _owner_of(self, net: _Net, key: PlaceKey) -> tuple[_Net, str]:
-        """The net whose own place ``key`` names, and its name there: ``net`` and
+    def _owner_of(self, record: _NetRecord, key: PlaceKey) -> tuple[_NetRecord, str]:
+        """The net whose own place ``key`` names, and its name there: ``record`` and
         the name for a place of its own; for a port, the subnet that holds it,
         whose ids, filter and keys the port has, and the port's own name."""
         if isinstance(key, Port):
-            return self._subnet_of(net, key.place), key.port
-        return net, key
+            return self._subnet_of(record, key.place), key.port
+        return record, key
 
-    def _keeps(self, net: _Net, key: PlaceKey, token: Any) -> bool:
-        """Whether the connection's filter lets a live token of the place ``net``
-        names ``key`` through: a port is filtered in its subnet (§12.7)."""
-        owner, own = self._owner_of(net, key)
+    def _keeps(self, record: _NetRecord, key: PlaceKey, token: Any, kept: Optional[dict]) -> bool:
+        """Whether the connection's filter lets a token of the place ``record``
+        names ``key`` through, ``kept`` its keys (``_kept_for``, or those a firing
+        took it with): a port is filtered in its subnet (§12.7)."""
+        owner, own = self._owner_of(record, key)
         if owner.filter is None:
             return True
-        return owner.filter.keeps(owner.place_nodes[own], token, owner.graph.params)
+        return owner.filter.keeps(owner.place_nodes[own], token, owner.net.params, kept=kept)
 
-    def _place_key(self, net: _Net, place: str, port: Optional[str]) -> PlaceKey:
+    def _kept_for(self, record: Optional[_NetRecord], key: PlaceKey, token: Any) -> Optional[dict]:
+        """The keys a live token of the place ``record`` names ``key`` rests with
+        (``Keys.kept_for``)."""
+        node = record.place_nodes.get(key) if record is not None else None
+        return Keys.kept_for(node, token) if node is not None else None
+
+    def _place_key(self, record: _NetRecord, place: str, port: Optional[str]) -> PlaceKey:
         """The place a request names by ``place`` and ``port`` (§12.7): a place of
-        ``net`` by its name, or a port of one of its subnet places by the pair. A
+        ``record`` by its name, or a port of one of its subnet places by the pair. A
         subnet place named without a ``port`` is ``invalid_params``, since it holds
         no tokens of its own; a place the net does not have, a ``port`` its subnet
         place does not have, and a ``port`` beside a place that is not a subnet
         place are ``unknown_place``."""
-        node = net.graph.place_named(place)
+        node = record.net.place_named(place)
         if port is None:
-            if isinstance(node, SubnetPlaceNode):
+            if isinstance(node, SubnetPlace):
                 raise ProtocolError(
                     ErrorCode.INVALID_PARAMS,
                     f"{place!r} is a subnet place, which holds no tokens of its own: name one of its ports as "
                     f'"port"',
                 )
-            if place not in net.place_nodes:
+            if place not in record.place_nodes:
                 raise ProtocolError(ErrorCode.UNKNOWN_PLACE, f"no place named {place!r}")
             return place
         if node is None:
             raise ProtocolError(ErrorCode.UNKNOWN_PLACE, f"no place named {place!r}")
-        if not isinstance(node, SubnetPlaceNode):
+        if not isinstance(node, SubnetPlace):
             raise ProtocolError(ErrorCode.UNKNOWN_PLACE, f"{place!r} is not a subnet place, so it has no port {port!r}")
         key = Port(place, port)
-        if key not in net.place_nodes:
+        if key not in record.place_nodes:
             raise ProtocolError(ErrorCode.UNKNOWN_PLACE, f"subnet place {place!r} has no port {port!r}")
         return key
 
-    def _place_names(self, net: _Net) -> set[PlaceKey]:
-        """What a filter's or ``distinct``'s ``places`` may name in ``net``: its
+    def _place_names(self, record: _NetRecord) -> set[PlaceKey]:
+        """What a filter's or ``distinct``'s ``places`` may name in ``record``: its
         places, subnet places among them, and the ports of its subnet places."""
-        return set(net.place_nodes) | {place.name for place in net.graph.places}
+        return set(record.place_nodes) | {place.name for place in record.net.places}
 
     def _know_new(self) -> None:
-        """Take the ``fireable`` baseline of every inner net, at any depth, that the
+        """Take the ``enabled`` baseline of every inner net, at any depth, that the
         owner does not know yet (§7.2, §12.3): a net is known from when the runtime
         first knows of it, at the load for the nets the factory seeded, at the
         ``inject`` that carried its token, or at the landing of the outer firing that
-        produced its token; no ``fireable`` is sent for the baseline itself, and the
-        first ``nested`` ``fireable`` reports the first change from it. Every net,
+        produced its token; no ``enabled`` is sent for the baseline itself, and the
+        first ``nested`` ``enabled`` reports the first change from it. Every net,
         passive places' included."""
         loaded = self._loaded
-        if not NestedNets.any_nested(loaded.outer.graph):
+        if not NestedNets.any_nested(loaded.outer.net):
             return
 
-        def visit(graph: ExecutableGraph, prefix: tuple[wire.PathStep, ...]) -> None:
-            for step, inner in NestedNets.walk(graph):
+        def visit(net: Net, prefix: tuple[wire.PathStep, ...]) -> None:
+            for step, inner in NestedNets.walk(net):
                 path = (*prefix, Paths.of_step(step))
                 if inner.net_id not in loaded.inner:
                     self._net_for(inner, path)
                 visit(inner, path)
 
-        visit(loaded.outer.graph, ())
+        visit(loaded.outer.net, ())
 
-    def _prune_inner(self) -> None:
+    def _prune_inner(self, live: Optional[set[int]] = None) -> None:
         """Evict records of inner nets that are no longer live in the loaded net
-        tree, preserving any net held by an airborne firing."""
+        tree (``_live_inner``, or ``live`` where the caller worked it out already)."""
         loaded = self._loaded
         if loaded is None or not loaded.inner:
             return
-        live = _nets_of(loaded.outer.graph)
-        flight = loaded.in_flight
-        if flight is not None:
-            if flight.net_id is not None:
-                live.add(flight.net_id)
-            live.update(flight.held_nets)
-            live.update(net_id for net_id in flight.snapshots if net_id is not None)
+        live = self._live_inner() if live is None else live
         for net_id in list(loaded.inner):
             if net_id not in live:
                 del loaded.inner[net_id]
 
-    def _net_by_id(self, net_id: Optional[int]) -> Optional[_Net]:
+    def _live_inner(self) -> set[int]:
+        """The ids of the nets live in the loaded net's tree, each net a firing
+        reserved or in flight is in or holds through a token it took among them
+        (``_held_nets``); a net gone with its token is not."""
+        loaded = self._loaded
+        if loaded is None or not loaded.inner:
+            return set()
+        live = _nets_of(loaded.outer.net)
+        for flying in (*loaded.flying.values(), *loaded.reserved.values()):
+            if flying.net_id is not None:
+                live.add(flying.net_id)
+        live.update(self._held_nets())
+        return live
+
+    def _held_nets(self) -> dict[int, Net]:
+        """The nets that rest in no place because a firing reserved or in flight took
+        a token carrying them, at any depth, by ``net_id``: reached by ``nested_id``
+        alone (§12.1), from the library's firings (``NetOperations.firings_reserved``,
+        ``firings_in_flight``)."""
+        found: dict[int, Net] = {}
+        stack: list[Net] = []
+        for net in Flights.tree(self._loaded.outer.net):
+            for firing in (*NetOperations.firings_reserved(net), *NetOperations.firings_in_flight(net)):
+                for token, value in zip(firing.tokens, firing.values):
+                    if token.does == "take" and NestedNets.holds_nets(value):
+                        try:
+                            stack.extend(NestedNets.of(value).values())
+                        except TypeError:
+                            continue
+        while stack:
+            net = stack.pop()
+            if net.net_id in found:
+                continue
+            found[net.net_id] = net
+            stack.extend(inner for _step, inner in NestedNets.walk(net))
+        return found
+
+    def _find(self, net_id: int) -> Optional[_NetRecord]:
+        """The record of the live inner net with this id: one a place holds, at any
+        depth, or one a firing reserved or in flight holds through a token it took (``_held_nets``);
+        ``None`` for an id that names no live net."""
+        loaded = self._loaded
+        found = NestedNets.find(loaded.outer.net, net_id)
+        if found is not None:
+            return self._net_for(found[1], Paths.of_steps(found[0]))
+        held = self._held_nets().get(net_id)
+        return self._net_for(held) if held is not None else None
+
+    def _net_by_id(self, net_id: Optional[int]) -> Optional[_NetRecord]:
         """The net with this id if it is the outer one, already known, or live
         somewhere inside; ``None`` for an id that names no net any more."""
         loaded = self._loaded
@@ -820,17 +1205,16 @@ class Owner:
         known = loaded.inner.get(net_id)
         if known is not None:
             return known
-        found = NestedNets.find(loaded.outer.graph, net_id)
-        if found is None:
-            return None
-        return self._net_for(found[1], Paths.of_steps(found[0]))
+        return self._find(net_id)
 
-    def _target(self, params: dict) -> _Net:
+    def _target(self, params: dict) -> _NetRecord:
         """The net a request addresses: the outer net, or the inner net its
         ``path`` or ``nested_id`` names. A path of the wrong shape is
         ``invalid_params`` (``Paths.parse``), the empty path the loaded net, and a
         path or id that names no live net ``unknown_net``, a path's error naming
-        the step that failed by its index from 0."""
+        the step that failed by its index from 0. A path names a net as the marking
+        stands, so one through a token a firing took names none; the nets it carries
+        are reached by ``nested_id`` (``_find``)."""
         loaded = self._loaded
         has_path, has_id = "path" in params, "nested_id" in params
         if has_path and has_id:
@@ -838,75 +1222,42 @@ class Owner:
         if has_id:
             spelt = _string(params, "nested_id")
             net_id = _token_id(spelt)
-            found = NestedNets.find(loaded.outer.graph, net_id) if net_id is not None else None
-            if found is None:
+            record = self._find(net_id) if net_id is not None else None
+            if record is None:
                 raise ProtocolError(ErrorCode.UNKNOWN_NET, f"no live inner net {spelt!r}")
-            return self._net_for(found[1], Paths.of_steps(found[0]))
+            return record
         if has_path:
             steps = Paths.parse(params["path"])
-            graph = loaded.outer.graph
+            net = loaded.outer.net
             for index, step in enumerate(steps):
                 try:
-                    graph = _descend(graph, step)
+                    net = _descend(net, step)
                 except LookupError as error:
                     raise ProtocolError(ErrorCode.UNKNOWN_NET, f"step {index} of the path: {error}") from error
-            return self._net_for(graph, steps)
+            return self._net_for(net, steps)
         return loaded.outer
 
-    def _target_quietly(self, params: dict):
-        """For ``_answers_now``: the target's nested id (``None`` for the outer
-        net), ``_HELD`` when it lies inside a token the airborne outer firing
-        holds (so the read waits), or ``None`` when it cannot be resolved (so the
-        read is answered now, with its error)."""
-        flight = self._loaded.in_flight
-        try:
-            net = self._target(params)
-        except ProtocolError:
-            net = None
-        if net is not None:
-            return _HELD if net.nested_id in flight.held_nets else net.nested_id
-        spelt = params.get("nested_id")
-        if isinstance(spelt, str) and (net_id := _token_id(spelt)) in flight.held_nets:
-            return _HELD
-        try:
-            steps = Paths.parse(params["path"]) if "path" in params else ()
-        except ProtocolError:
-            steps = ()
-        # A path that no longer resolves may pass through a token the firing took:
-        # it waits, to be answered as the landing leaves the marking.
-        graph, net_id = self._loaded.outer.graph, None
-        for step in steps:
-            if step.token is not None and (token_id := _token_id(step.token)) is not None:
-                if (net_id, step.place, token_id) in flight.held_tokens:
-                    return _HELD
-            try:
-                graph = _descend(graph, step)
-            except LookupError:
-                break
-            net_id = graph.net_id
-        return None
-
-    def _path_of(self, net: _Net) -> tuple[wire.PathStep, ...]:
+    def _path_of(self, record: _NetRecord) -> tuple[wire.PathStep, ...]:
         """The path of a net as the marking stands (its last known path while the
-        token holding it is airborne); the empty path for the loaded net."""
-        if net.is_outer:
+        token holding it is in flight); the empty path for the loaded net."""
+        if record.is_outer:
             return ()
-        found = NestedNets.find(self._loaded.outer.graph, net.nested_id)
+        found = NestedNets.find(self._loaded.outer.net, record.nested_id)
         if found is not None:
-            net.last_path = Paths.of_steps(found[0])
-        return net.last_path
+            record.last_path = Paths.of_steps(found[0])
+        return record.last_path
 
-    def _net_name(self, net: _Net) -> str:
+    def _net_name(self, record: _NetRecord) -> str:
         """The name a state names: the loaded net's for the outer net, the net's
         name within its token for an inner one, and its subnet place's for a
         subnet (§12.3)."""
-        if net.is_outer:
+        if record.is_outer:
             return self._loaded.entry.name
-        if net.subnet_place is not None:
-            return net.subnet_place
-        return (net.last_path[-1].net or "") if net.last_path else ""
+        if record.subnet_place is not None:
+            return record.subnet_place
+        return (record.last_path[-1].net or "") if record.last_path else ""
 
-    def _wire_name(self, graph: ExecutableGraph, around: bool) -> tuple[str, str]:
+    def _wire_name(self, net: Net, around: bool) -> tuple[str, str]:
         """A net as the runner's text names it (PROTOCOL.md §3, ``NetNames``): the
         loaded net by the name ``load`` gave it, a net inside it that the owner
         knows or finds by its nested id (``NetNames.inner``), and any other net as
@@ -914,15 +1265,15 @@ class Owner:
         it no longer holds, so a net the firing held is still named by its id."""
         loaded = self._loaded
         if loaded is None:
-            return NetNames.not_loaded(graph, around)
-        if graph is loaded.outer.graph:
+            return NetNames.not_loaded(net, around)
+        if net is loaded.outer.net:
             return NetNames.loaded(loaded.entry.name)
-        known = loaded.inner.get(graph.net_id)
-        if known is None or known.graph is not graph:
-            found = NestedNets.find(loaded.outer.graph, graph.net_id)
-            if found is None or found[1] is not graph:
-                return NetNames.not_loaded(graph, around)
-        return NetNames.inner(graph)
+        known = loaded.inner.get(net.net_id)
+        if known is None or known.net is not net:
+            found = NestedNets.find(loaded.outer.net, net.net_id)
+            if found is None or found[1] is not net:
+                return NetNames.not_loaded(net, around)
+        return NetNames.inner(net)
 
     def _said(self, error: BaseException, act: Optional[str] = None) -> str:
         """An error's message as the runner's text gives it: a refusal of the
@@ -938,26 +1289,33 @@ class Owner:
         refusal = _Refusals.kept_on(failed)
         return failed.error if refusal is None else f"{type(refusal).__name__}: {self._said(refusal)}"
 
-    def _stamp(self, net: _Net, model: wire.Wire) -> wire.Wire:
+    def _stamp(self, record: _NetRecord, model: wire.Wire) -> wire.Wire:
         """``path`` and ``nested_id`` on a result about an inner net."""
-        if not net.is_outer:
-            model.path = list(self._path_of(net))
-            model.nested_id = str(net.nested_id)
+        if not record.is_outer:
+            model.path = list(self._path_of(record))
+            model.nested_id = str(record.nested_id)
         return model
 
     # --- reads ---
 
-    def _get_state(self, request_id: str, params: dict, now: datetime, out: Outgoing) -> None:
+    def _get_state(self, request_id: str, params: dict, out: Outgoing) -> None:
         limit = _page_limit(params, "token_limit")
-        net = self._target(params)
-        snapshot = self._snapshot_of(net) or self._capture(net)
+        record = self._target(params)
+        snapshot = self._capture(record)
 
         def marking_of(view: _PlaceView) -> wire.PlaceMarking:
-            return wire.PlaceMarking(count=view.count, matching=view.matching, tokens=view.entries(0, limit))
+            # What a place with a capacity holds (§5.3); no other place's is worked out.
+            holding = PlaceLimits.holding(view.net, view.key) if view.place.capacity is not None else None
+            return wire.PlaceMarking(
+                count=view.count, matching=view.matching,
+                out=holding.out if holding is not None else None,
+                coming=holding.coming if holding is not None else None,
+                tokens=view.entries(0, limit),
+            )
 
         places: dict[str, Union[wire.PlaceMarking, wire.SubnetMarking]] = {}
-        for place in net.graph.places:
-            if isinstance(place, SubnetPlaceNode):
+        for place in record.net.places:
+            if isinstance(place, SubnetPlace):
                 # The place holds no tokens of its own: its subnet, and its ports (§12.7).
                 places[place.name] = wire.SubnetMarking(
                     subnet=snapshot.subnets[place.name],
@@ -966,103 +1324,118 @@ class Owner:
             else:
                 places[place.name] = marking_of(snapshot.places[place.name])
         state = wire.State(
-            net=self._net_name(net),
-            generation=self.generation if net.is_outer else 1,
+            protocol_version=wire.PROTOCOL_VERSION,
+            runtime=wire.RUNTIME,
+            net=self._net_name(record),
+            generation=self.generation if record.is_outer else 1,
             marking_version=snapshot.marking_version,
             running=self._loaded.running,
-            topology=net.topology,
+            clock=_clock_reading(record.net, self._next_due()),
+            topology=record.topology,
             transitions=snapshot.transitions,
             marking=wire.Marking(places=places),
             progress=snapshot.progress,
-            template=net.graph.template if not net.is_outer else None,
+            abandoned=[
+                wire.AbandonedFiring(
+                    firing=found.firing, transition=found.transition, kind=found.kind,
+                    launched_at=_iso(
+                        found.launched_at if found.launched_at is not None else ClockStates.now(record.net._clock)
+                    ),
+                    generation=self._generation_of(found),
+                )
+                for found in AbandonedFunctions.of(record.net)
+            ],
+            capacity=wire.Capacity(threads=self._loaded.threads, in_use=self._in_use()),
+            template=record.net.template if not record.is_outer else None,
+            held_by=self._held_by(record),
         )
-        out.lines.append(Lines.result(request_id, self._stamp(net, state)))
+        out.lines.append(Lines.result(request_id, self._stamp(record, state)))
 
-    def _get_place_tokens(self, request_id: str, params: dict, now: datetime, out: Outgoing) -> None:
+    def _held_by(self, record: _NetRecord) -> Optional[list[wire.HeldBy]]:
+        """The firings that hold an inner net through a token that carries it directly
+        (``_direct_holders``), in the order of holders, each with the nested id of the
+        net it is a firing of unless that is the loaded net; ``None`` for a net no firing
+        holds so, a net deeper inside a held net among them (§12.3)."""
+        if record.is_outer:
+            return None
+        return _holders(_direct_holders(record.net), self._loaded.outer.net)
+
+    def _get_place_tokens(self, request_id: str, params: dict, out: Outgoing) -> None:
         place = _string(params, "place")
         port = _optional_string(params, "port")
         offset = _count(params, "offset") or 0
         limit = _page_limit(params, "limit")
-        net = self._target(params)
-        key = self._place_key(net, place, port)
-        snapshot = self._snapshot_of(net)
-        if snapshot is not None:
-            view, version = snapshot.places[key], snapshot.marking_version
-        else:
-            view, version = self._view(net, key), net.marking_version
+        record = self._target(params)
+        key = self._place_key(record, place, port)
+        view, version = self._view(record, key), record.marking_version
         tokens = view.entries(offset, limit)
-        out.lines.append(Lines.result(request_id, self._stamp(net, wire.PlaceTokens(
+        out.lines.append(Lines.result(request_id, self._stamp(record, wire.PlaceTokens(
             place=place, port=port, marking_version=version, count=view.count, matching=view.matching,
             offset=offset, limit=limit, tokens=tokens, has_more=offset + len(tokens) < view.total(),
         ))))
 
-    def _get_token(self, request_id: str, params: dict, now: datetime, out: Outgoing) -> None:
+    def _get_token(self, request_id: str, params: dict, out: Outgoing) -> None:
         wanted = _string(params, "id")
         token_id = _token_id(wanted)
-        net = self._target(params)
+        record = self._target(params)
         found = None
         if token_id is not None:
-            snapshot = self._snapshot_of(net)
-            if snapshot is not None:
-                found = _find(snapshot, token_id)
-            else:
-                found = TokenIds.locate(net.graph, token_id)
-                # locate resyncs: report any repair first. Not while a firing is in
-                # flight: the flush would write what its body has done so far inside
-                # the nets it holds, and read those nets to compare ``fireable``, so
-                # like every other read this one leaves the events for the landing.
-                if self._loaded.in_flight is None:
-                    self._flush(now, out)
+            found = TokenIds.locate(record.net, token_id)
         # A port's tokens carry their subnet's ids, so only the net's own places
         # are searched (``_find``, ``TokenIds.locate``): one is read through its subnet.
-        if found is None or not self._keeps(net, found[0], found[1]):
+        if found is None or not self._keeps(record, found[0], found[1], self._kept_for(record, found[0], found[1])):
             raise ProtocolError(ErrorCode.UNKNOWN_TOKEN, f"no live token {wanted!r}")
         place, token = found
         common = {"id": wanted, "place": place, "type_name": type(token).__name__}
-        if place in net.nested_places:
-            common["nets"] = Tokens.nets(token, self._path_of(net), place, token_id)
+        if place in record.nested_places:
+            common["nets"] = Tokens.nets(token, self._path_of(record), place, token_id)
+        held = (
+            _holders(NetOperations.token_held_by(record.net, place, token_id), self._loaded.outer.net)
+            if token_id is not None else None
+        )
+        if held:
+            common["held_by"] = held
         value = None
-        if net.serializable[place]:
+        if record.serializable[place]:
             try:
                 value = wire.TokenValue(kind="json", value=Tokens.json_value(token), **common)
             except Exception:
                 value = None  # a token of a serializable type that will not dump: show its text
         if value is None:
             value = wire.TokenValue(kind="text", text=_repr(token), **common)
-        out.lines.append(Lines.result(request_id, self._stamp(net, value)))
+        out.lines.append(Lines.result(request_id, self._stamp(record, value)))
 
-    def _get_log(self, request_id: str, params: dict, now: datetime, out: Outgoing) -> None:
+    def _get_log(self, request_id: str, params: dict, out: Outgoing) -> None:
         after = _count(params, "after") or 0
         limit = _count(params, "limit")
         limit = LOG_CAPACITY if limit is None else max(1, min(limit, LOG_CAPACITY))
-        net = self._target(params)
+        record = self._target(params)
         entries = [
             entry.line for entry in self._loaded.log
-            if entry.line.seq > after and (net.is_outer or net.nested_id in entry.chain)
+            if entry.line.seq > after and (record.is_outer or record.nested_id in entry.chain)
         ][:limit]
         out.lines.append(Lines.result(request_id, {"entries": [entry.wire() for entry in entries]}))
 
-    def _query(self, request_id: str, params: dict, now: datetime, out: Outgoing) -> None:
+    def _query(self, request_id: str, params: dict, out: Outgoing) -> None:
         """``query`` (§13.3): the tokens a filter keeps, from the same marking
         ``get_state`` reads, in place order then token order, a subnet place's
-        ports at its position. Without a ``filter`` each place is projected by its
-        connection filter, a port by its subnet's (§12.7); a ``filter`` of the
-        request's own applies to every place, ports included."""
+        ports at its position. Without a ``filter``, ``places`` or ``prefix`` each
+        place is projected by its connection filter, a port by its subnet's
+        (§12.7); with any of them the request's own apply alone, to every place
+        they cover, ports included."""
         limit = _page_limit(params, "token_limit")
-        net = self._target(params)
-        chosen: Optional[Filter] = None
-        if "filter" in params:
-            chosen = Filters.from_wire(params["filter"], self._place_names(net))
-        snapshot = self._snapshot_of(net) or self._capture(net)
+        record = self._target(params)
+        chosen = self._filter_of(record, params)
+        snapshot = self._capture(record)
         matches: list[dict] = []
         for key, view in snapshot.places.items():
             if chosen is not None and not chosen.covers(key):
                 continue
-            place = net.place_nodes[key]
+            place = record.place_nodes[key]
             for index in range(min(len(view.ids), len(view.tokens))):
                 token = view.tokens[index]
                 if chosen is not None:
-                    if not chosen.keeps(place, token, net.graph.params, key):
+                    if not chosen.keeps(place, token, record.net.params, key, view.kept_keys(index)):
                         continue
                 elif not view.keeps(index):
                     continue
@@ -1072,7 +1445,7 @@ class Owner:
                     if port is not None:
                         match["port"] = port
                     match["token"] = view.entry(index).wire()
-                    if net.serializable[key]:
+                    if record.serializable[key]:
                         try:
                             match["json"] = Tokens.json_value(token)
                         except Exception:
@@ -1085,773 +1458,887 @@ class Owner:
             matches=[match for match in matches if match is not None],
         )))
 
-    def _distinct(self, request_id: str, params: dict, now: datetime, out: Outgoing) -> None:
+    def _distinct(self, request_id: str, params: dict, out: Outgoing) -> None:
         """``distinct`` (§13.3): the values of a key in order of first appearance."""
         key = _string(params, "key")
-        net = self._target(params)
+        record = self._target(params)
         places = params.get("places")
         if places is not None:
             # A place by name or a port by {"place", "port"}; a subnet place named
             # alone selects nothing, since it holds no tokens (§12.7).
-            places = Filters.places(places, self._place_names(net), '"places"')
-        snapshot = self._snapshot_of(net)
-        if snapshot is None:
-            values = Query.distinct(net.graph, key, places)
-            version = net.marking_version
-        else:
-            values: list[KeyValue] = []
-            seen_typed: set[tuple[type, KeyValue]] = set()
-            for name, view in snapshot.places.items():
-                place = net.place_nodes[name]
-                if (places is not None and name not in places) or not place.keys or key not in place.keys:
-                    continue
-                for token in view.tokens:
-                    value = Keys.one(place, token, key)
-                    typed = (type(value), value)
-                    if typed not in seen_typed:
-                        seen_typed.add(typed)
-                        values.append(value)
-            version = snapshot.marking_version
+            places = WireFilters.places(places, self._place_names(record), '"places"')
+        values = Query.distinct(record.net, key, places)
+        version = record.marking_version
         out.lines.append(Lines.result(request_id, wire.DistinctResult(
             marking_version=version, key=key, values=values,
         )))
 
-    def _set_filter(self, request_id: str, params: dict, now: datetime, out: Outgoing) -> None:
-        """``set_filter`` (§13.4): the connection's projection of one net; without
-        ``filter`` it is cleared."""
-        net = self._target(params)
-        if "filter" in params and params["filter"] is not None:
-            net.filter = Filters.from_wire(params["filter"], self._place_names(net))
-        else:
-            net.filter = None
-        self._sync_visible(net)
-        out.lines.append(Lines.result(request_id, {"marking_version": net.marking_version}))
+    def _set_filter(self, request_id: str, params: dict, out: Outgoing) -> None:
+        """``set_filter`` (§13.4): the connection's projection of one net, by
+        ``filter``, ``places`` and ``prefix``; without any of them it is cleared."""
+        record = self._target(params)
+        record.filter = self._filter_of(record, params)
+        self._sync_visible(record)
+        out.lines.append(Lines.result(request_id, {"marking_version": record.marking_version}))
 
-    def _sync_visible(self, net: _Net, out: Optional[Outgoing] = None) -> None:
+    def _filter_of(self, record: _NetRecord, params: dict) -> Optional[ConnectionFilter]:
+        """A request's ``filter``, ``places`` and ``prefix`` for ``record``
+        (``WireFilters.connection_filter``), or ``None`` for none of them; refused
+        with ``invalid_params`` when the filter cannot be asked of a place it
+        covers that declares the keys it names (``Filtering.unfit``): ``equal``,
+        ``not_equal`` or ``one_of`` on a number with a fraction, an order
+        comparison on true or false, a value of another kind, a parameter the net
+        does not have."""
+        chosen = WireFilters.connection_filter(params, self._place_names(record))
+        if chosen is None or chosen.filter is None:
+            return chosen
+        for key, place in record.place_nodes.items():
+            if chosen.covers(key) and Filtering.declared_by(chosen.filter, place):
+                why = Filtering.unfit(chosen.filter, place.key_kinds, record.net.params, Places.words(key))
+                if why is not None:
+                    raise ProtocolError(ErrorCode.INVALID_PARAMS, why)
+        return chosen
+
+    def _sync_visible(self, record: _NetRecord, out: Optional[Outgoing] = None) -> None:
         """Recompute the ids of the live tokens the connection's filter keeps.
         With ``out``, announce the difference from what the connection was shown:
         ``added`` for a token now kept that it did not have, ``removed`` for one
         it had that is kept no more. The token events of a batch keep ``visible``
         in step as they go, so what is left here is what no token event told of:
-        a net parameter a clause names has changed (§13.4). Only the net's own
+        a net parameter a filter names has changed (§13.4). Only the net's own
         places, its ports among them: a subnet's ports are its subnet's to project."""
-        if net.filter is None:
-            net.visible = set()
+        if record.filter is None:
+            record.visible = set()
             return
         visible: dict[int, tuple[str, Any]] = {}
-        for place in net.graph.places:
-            if isinstance(place, SubnetPlaceNode) or not net.filter.covers(place.name):
+        for place in record.net.places:
+            if isinstance(place, SubnetPlace) or not record.filter.covers(place.name):
                 continue
             ids = place.token_ids
             for index, token in enumerate(place.tokens):
-                if index < len(ids) and net.filter.keeps(place, token, net.graph.params):
+                if index < len(ids) and record.filter.keeps(
+                    place, token, record.net.params, kept=Keys.kept_at(place, index, token),
+                ):
                     visible[ids[index]] = (place.name, token)
         if out is not None:
-            stamp = {"marking_version": net.marking_version, "running": self._loaded.running}
-            for token_id in sorted(net.visible - set(visible)):
-                found = TokenIds.locate(net.graph, token_id)
+            stamp = {"marking_version": record.marking_version, "running": self._loaded.running}
+            for token_id in sorted(record.visible - set(visible)):
+                found = TokenIds.locate(record.net, token_id)
                 if found is not None:  # still live, just no longer kept
-                    self._emit(net, wire.Removed(place=found[0], id=str(token_id), **stamp), out, (found[0],))
-            for token_id in sorted(set(visible) - net.visible):
+                    self._emit(record, wire.Removed(place=found[0], id=str(token_id), **stamp), out, (found[0],))
+            for token_id in sorted(set(visible) - record.visible):
                 place_name, token = visible[token_id]
-                self._emit(net, self._added(net, place_name, token_id, token, stamp), out, (place_name,))
-        net.visible = set(visible)
+                self._emit(record, self._added(record, place_name, token_id, token, stamp), out, (place_name,))
+        record.visible = set(visible)
 
-    def _snapshot_of(self, net: _Net) -> Optional[_Snapshot]:
-        flight = self._loaded.in_flight
-        if flight is None:
-            return None
-        return flight.snapshots.get(net.nested_id)
-
-    def _token_at_risk(self, net_id: Optional[int], params: Any) -> bool:
-        """Whether a ``get_token`` names a token the airborne body was handed, or
-        one that renders a net the airborne body is changing."""
-        if not isinstance(params, dict) or not isinstance(params.get("id"), str):
-            return False
-        token_id = _token_id(params["id"])
-        snapshot = self._loaded.in_flight.snapshots.get(net_id)
-        if token_id is None or snapshot is None:
-            return False
-        for key, view in snapshot.places.items():
-            if isinstance(key, Port):
-                continue  # its subnet's ids: read through the subnet
-            for index, candidate in enumerate(view.ids):
-                if candidate == token_id:
-                    return index in view.eager
-        return False
-
-    def _view(self, net: _Net, key: PlaceKey) -> _PlaceView:
-        """The place ``net`` names ``key`` as it stands, seen as its owner sees it:
+    def _view(self, record: _NetRecord, key: PlaceKey) -> _PlaceView:
+        """The place ``record`` names ``key`` as it stands, seen as its owner sees it:
         a port as a place of its subnet (``_owner_of``)."""
-        place = net.place_nodes[key]
-        owner, own = self._owner_of(net, key)
+        place = record.place_nodes[key]
+        owner, own = self._owner_of(record, key)
         nested = own in owner.nested_places
+        tokens = list(place.tokens)
         return _PlaceView(
             name=own,
             type_name=owner.type_names[own],
             ids=list(place.token_ids),
-            tokens=list(place.tokens),
+            tokens=tokens,
+            keys=[Keys.kept_at(place, index, token) for index, token in enumerate(tokens)] if place.keys else [],
             nested=nested,
             prefix=self._path_of(owner) if nested else (),
             place=place,
             filter=owner.filter,
-            params=dict(owner.graph.params),
+            params=dict(owner.net.params),
+            net=record.net,
+            key=key,
+            loaded=self._loaded.outer.net,
         )
 
-    def _subnet_entry(self, net: _Net, place: SubnetPlaceNode, views: dict[PlaceKey, _PlaceView]) -> wire.SubnetEntry:
+    def _subnet_entry(self, record: _NetRecord, place: SubnetPlace, views: dict[PlaceKey, _PlaceView]) -> wire.SubnetEntry:
         """A subnet place's ``subnet`` entry (§12.7). ``count`` is the tokens in the
         subnet's own places, its ports counted as ``views`` show them, so that a
         snapshot's count agrees with its ports."""
-        subnet = self._subnet_of(net, place.name)
-        inside = sum(len(node.tokens) for node in subnet.graph.places if isinstance(node, ListPlaceNode) and not node.port)
+        subnet = self._subnet_of(record, place.name)
+        inside = sum(len(node.tokens) for node in subnet.net.places if isinstance(node, Place) and not node.port)
         at_ports = sum(views[Port(place.name, port.name)].count for port in place.ports)
         return wire.SubnetEntry(
-            nested_id=str(subnet.nested_id), path=list(self._path_of(subnet)), template=subnet.graph.template,
+            nested_id=str(subnet.nested_id), path=list(self._path_of(subnet)), template=subnet.net.template,
             count=inside + at_ports,
         )
 
-    def _capture(
-        self, net: _Net, airborne: Optional[FunctionTransitionNode] = None, handover: _Handover | None = None,
-        eager: Optional[dict[str, set[int]]] = None,
-    ) -> _Snapshot:
-        """The marking, transition states and progress of ``net`` as of now. With
-        ``handover``, what a firing about to start will take and hand over: the
-        tokens it takes are left out (and the transition states are those of the
-        marking without them) and the tokens its mutate edges hand over are
-        rendered at once; with ``airborne`` too, the firing is ``net``'s and its
-        transition is shown ``in_flight``, and without, the firing is in a subnet
-        of ``net`` and ``handover`` names that subnet's ports by their pairs.
-        ``eager`` names further tokens (per place, by index) to render at once:
-        those holding a net an airborne body is changing. Progress counts the
-        firings of the net's own transitions (§5.4), under their names: a body
-        that steps an inner net of its own through the library's deep step leaves
-        counts under an ``InnerFiring`` on that net's graph, which are not the
-        net's own."""
-        graph = net.graph
-        own = {name: count for name, count in graph.fired_counts.items() if isinstance(name, str)}
-        places = {key: self._view(net, key) for key in net.place_nodes}
-        for place_name, indices in (eager or {}).items():
-            view = places[place_name]
-            for index in indices:
-                if index < view.count:
-                    view.eager[index] = view.entry(index)
-        if handover is None:
-            transitions = self._transition_states(net)
-        else:
-            for place_name, indices in handover.mutated.items():
-                view = places[place_name]
-                for index in indices:
-                    if index < view.count:
-                        view.eager[index] = view.entry(index)
-            for place_name, indices in handover.read.items():
-                if place_name not in net.nested_places:
-                    continue
-                view = places[place_name]
-                for index in indices:
-                    if index < view.count:
-                        view.eager[index] = view.entry(index)
-            for place_name, count in handover.taken.items():
-                view = places[place_name]
-                view.ids, view.tokens = view.ids[count:], view.tokens[count:]
-                view.eager = {index - count: entry for index, entry in view.eager.items() if index >= count}
-            for place_name, indices in handover.keyed_taken.items():
-                view = places[place_name]
-                gone = set(indices)
-                view.ids = [token_id for index, token_id in enumerate(view.ids) if index not in gone]
-                view.tokens = [token for index, token in enumerate(view.tokens) if index not in gone]
-                view.eager = {
-                    index - sum(1 for removed in gone if removed < index): entry
-                    for index, entry in view.eager.items()
-                    if index not in gone
-                }
-                view._kept = None
-            transitions = self._states_without(net, handover)
-            if airborne is not None:
-                transitions[airborne.name] = transitions[airborne.name].model_copy(
-                    update={"in_flight": True, "fireable": False}
-                )
+    def _capture(self, record: _NetRecord) -> _Snapshot:
+        """The marking, transition states and progress of ``record`` as of now.
+        Progress counts the firings of the net's own transitions (§5.4,
+        ``FiringCounts``)."""
+        net = record.net
+        places = {key: self._view(record, key) for key in record.place_nodes}
         return _Snapshot(
-            marking_version=net.marking_version,
-            transitions=transitions,
+            marking_version=record.marking_version,
+            transitions=self._transition_states(record),
             places=places,
             progress=wire.Progress(
-                step_count=sum(own.values()),
-                last_fired=net.last_fired,
-                fired_counts=own,
-                last_progress_at=_iso(net.last_progress_at) if net.last_progress_at else None,
+                counts=_wire_counts(FiringCounts.of_net(net)),
+                last_landed=net.last_landed,
+                last_progress_at=_iso(record.last_progress_at) if record.last_progress_at else None,
             ),
             subnets={
-                place.name: self._subnet_entry(net, place, places)
-                for place in graph.places if isinstance(place, SubnetPlaceNode)
+                place.name: self._subnet_entry(record, place, places)
+                for place in net.places if isinstance(place, SubnetPlace)
             },
         )
 
-    def _handed_over(self, net: _Net, transition: FunctionTransitionNode) -> _Handover:
-        """What firing ``transition`` now will take and hand over, computed via
-        stage 1's own planner (``ExecutableGraphOperations.plan_stage_1``).
-        Returns an empty ``_Handover`` if the transition cannot currently fire.
-        Places are keyed as the edges name them, so a port by its ``Port`` pair."""
-        plan = ExecutableGraphOperations.plan_stage_1(
-            transition=transition,
-            transition_names_to_incoming_edges=net.incoming,
-            place_names_to_nodes=net.place_nodes,
-            transition_names_to_read_edges=net.read,
-            net_params=net.graph.params,
-            check_filters=True,
-        )
-        if plan is None:
-            return _Handover()
-
-        consumed: list[tuple[PlaceKey, int]] = []
-        taken_indices: dict[PlaceKey, list[int]] = {}
-        for item in plan.incoming:
-            key = item.edge.place_node_name
-            ids = item.place.token_ids
-            for index in item.indices:
-                if index < len(ids):
-                    consumed.append((key, ids[index]))
-            if item.indices:
-                taken_indices.setdefault(key, []).extend(item.indices)
-
-        taken: dict[PlaceKey, int] = {}
-        keyed_taken: dict[PlaceKey, list[int]] = {}
-        for key, indices in taken_indices.items():
-            ordered = sorted(indices)
-            if ordered == list(range(len(ordered))):
-                taken[key] = len(ordered)
-            else:
-                keyed_taken[key] = ordered
-
-        mutated: dict[PlaceKey, set[int]] = {}
-        read: dict[PlaceKey, set[int]] = {}
-        for item in plan.reads:
-            if not item.indices:
-                continue
-            key = item.edge.place_node_name
-            if isinstance(item.edge, MutateEdge):
-                mutated.setdefault(key, set()).update(item.indices)
-            elif isinstance(item.edge, ReadEdge):
-                read.setdefault(key, set()).update(item.indices)
-
-        return _Handover(consumed=consumed, taken=taken, mutated=mutated, keyed_taken=keyed_taken, read=read)
-
-    def _held(
-        self, net: _Net, transition: FunctionTransitionNode, handover: _Handover,
-    ) -> tuple[set[int], set[tuple[Optional[int], str, int]]]:
-        """What a firing of ``transition`` in ``net`` holds until it lands, for the
-        reads that wait (§12.3): the tokens it takes or holds through mutate edges,
-        and the nested tokens it receives through read edges (whose inner nets the
-        body may step), each named by the net whose place holds it, and the inner
-        nets inside them, at any depth; and the subnet of every subnet place one of
-        whose ports the transition has an edge on, any edge (§12.7)."""
-        nets: set[int] = set()
-        tokens: set[tuple[Optional[int], str, int]] = set()
-        pairs: list[tuple[PlaceKey, int]] = list(handover.consumed)
-        for key, indices in handover.mutated.items():
-            ids = net.place_nodes[key].token_ids
-            pairs.extend((key, ids[index]) for index in indices if index < len(ids))
-        for key, indices in handover.read.items():
-            if key not in net.nested_places:
-                continue
-            ids = net.place_nodes[key].token_ids
-            pairs.extend((key, ids[index]) for index in indices if index < len(ids))
-        for key, token_id in pairs:
-            owner, own = self._owner_of(net, key)
-            tokens.add((owner.nested_id, own, token_id))
-            if key not in net.nested_places:
-                continue
-            place = net.place_nodes[key]
-            ids = place.token_ids
-            if token_id in ids:
-                nets.update(_nets_within(place.tokens[ids.index(token_id)]))
-        for place in _subnets_reached(net, transition.name):
-            nets.add(self._subnet_of(net, place).nested_id)
-        return nets, tokens
-
-    def _states_without(self, net: _Net, handover: _Handover) -> dict[str, wire.TransitionState]:
-        """The transition states of the marking with the tokens the firing takes
-        gone from their places (from the front, or wherever a keyed take finds
-        them): the marking the body runs against. The live lists are cut and put
-        back in place (nothing else runs on them meanwhile, as the body has not
-        started), so guards and priorities see exactly what they will see once
-        stage 1 has run."""
-        saved = []
-        try:
-            for place_name in set(handover.taken) | set(handover.keyed_taken):
-                place = net.place_nodes[place_name]
-                saved.append((place, list(place.tokens), list(place._token_ids)))
-                count = handover.taken.get(place_name, 0)
-                gone = set(range(count)) | set(handover.keyed_taken.get(place_name, ()))
-                place.tokens = [token for index, token in enumerate(place.tokens) if index not in gone]
-                place._token_ids = [token_id for index, token_id in enumerate(place._token_ids) if index not in gone]
-            return self._transition_states(net)
-        finally:
-            for place, tokens, ids in saved:
-                place.tokens = tokens
-                place._token_ids = ids
-
     # --- transition states and selection ---
 
-    def _is_fireable(self, net: _Net, transition: FunctionTransitionNode) -> bool:
-        if transition.name in net.ctx.disabled or transition.name in net.graph.in_flight:
-            return False
-        try:
-            return ExecutableGraphCheck.transition_is_fireable(
-                transition=transition,
-                executable_graph=net.graph,
-                transition_names_to_incoming_edges=net.incoming,
-                place_names_to_nodes=net.place_nodes,
-                transition_names_to_read_edges=net.read,
+    def _is_enabled(self, record: _NetRecord, transition: Transition) -> bool:
+        """Whether ``transition`` of ``record`` is enabled now (§5.2). A guard or a
+        filter that raises, one that asked to change a net (``ReadOnlyError``) among
+        them, raises here: it is an error, never a no, so whatever asks the net to
+        choose meets it."""
+        return NetCheck.transition_is_enabled(
+            transition=transition,
+            net=record.net,
+            transition_names_to_incoming_arcs=record.incoming,
+            place_names_to_nodes=record.place_nodes,
+            transition_names_to_read_arcs=record.read,
+        )
+
+    def _enablings(self, record: _NetRecord) -> dict[str, Standing]:
+        """Where each transition of ``record`` is shown to stand, in a state and in
+        ``enabled`` (``Firable.of_net``), by name in declaration order: a guard or a
+        filter that raises shows it not enabled, as the Rust runner shows one that
+        panics, and a priority function that raises leaves its priority out and shows
+        it not firable; the ``step`` that meets either is answered ``internal`` (§5.2)."""
+        return Firable.of_net(record.net, (record.place_nodes, record.incoming, record.read), tolerant=True)
+
+    def _transition_states(self, record: _NetRecord) -> dict[str, wire.TransitionState]:
+        net = record.net
+        standings = self._enablings(record)
+        waiting = self._waiting_for_thread(record, standings)
+        flying: dict[str, list[wire.FiringInFlight]] = {}
+        reserved: dict[str, list[wire.FiringReserved]] = {}
+        views: dict[PlaceKey, _PlaceView] = {}
+        for reservation in NetOperations.firings_reserved(net):
+            room, left = self._holds(record, reservation)
+            reserved.setdefault(reservation.transition, []).append(wire.FiringReserved(
+                firing=reservation.firing, reserved_at=_iso(reservation.reserved_at),
+                due_at=_maybe_iso(reservation.due_at), times=reservation.times,
+                tokens=self._firing_tokens(record, reservation.tokens, reservation.values, reservation.keys, views),
+                room_reserved=room, left_behind=left,
+            ))
+        for firing in NetOperations.firings_in_flight(net):
+            flying.setdefault(firing.transition, []).append(self._in_flight(record, firing, views))
+        between: dict[str, list[wire.FiringBetweenTries]] = {}
+        for firing in NetOperations.firings_between_tries(net):
+            entry = self._in_flight(record, firing, views)
+            between.setdefault(firing.transition, []).append(wire.FiringBetweenTries(
+                **entry.model_dump(exclude={"try_number"}), try_number=firing.try_number,
+                next_try_at=_iso(firing.next_try_at),
+            ))
+        held_back = self._held_back(record, standings)
+        return {
+            transition.name: wire.TransitionState(
+                switched_on=transition.name not in net.switched_off,
+                enabled=standing.enabling.enabled,
+                enabling_degree=standing.enabling.enabling_degree,
+                waiting_for_free_token=standing.enabling.waiting_for_free_token,
+                firable=standing.firable,
+                waiting_for_thread=transition.name in waiting,
+                reserved=reserved.get(transition.name, []),
+                in_flight=flying.get(transition.name, []),
+                between_tries=between.get(transition.name, []),
+                counts=_wire_counts(FiringCounts.of_transition(net, transition.name)),
+                priority=standing.priority,
+                outranked_by=_outranked_by(standing),
+                held_back=held_back.get(transition.name),
+                priority_failed=True if standing.priority_failed else None,
+                enabled_since=_maybe_iso(standing.enabled_since),
+                due=_maybe_iso(standing.due),
+                timing_failed=True if standing.timing_failed else None,
             )
-        except ReadOnlyError as refusal:
-            # A guard that asked to change a net: refused, and said on stderr once,
-            # since a transition that only reads as not fireable would hide it.
-            if (net.graph.net_id, transition.name) not in self._refusals_said:
-                self._refusals_said.add((net.graph.net_id, transition.name))
-                print(f"petritype runner: {refusal}", file=sys.stderr, flush=True)
-            return False
-        except Exception:
-            return False  # a guard that raises cannot let its transition fire
+            for transition, standing in zip(net.transitions, standings.values())
+        }
 
-    def _fireable_names(self, net: _Net) -> list[str]:
-        return [t.name for t in net.graph.transitions if self._is_fireable(net, t)]
+    def _in_flight(
+        self, record: _NetRecord, firing: FiringInFlight, views: dict[PlaceKey, _PlaceView],
+    ) -> wire.FiringInFlight:
+        """A firing in flight as a transition's state lists it (§5.2): each token it
+        took or reads with the arc, the place and what the arc does, and the token's
+        entry as its place would list it (``views``, by place, filled as needed),
+        projected by the connection's filter (§13.4), and the room it holds and what
+        it left behind (``_holds``)."""
+        room, left = self._holds(record, firing)
+        return wire.FiringInFlight(
+            firing=firing.firing, launched_at=_iso(firing.launched_at),
+            due_at=_maybe_iso(firing.due_at), deadline_at=_maybe_iso(firing.deadline_at), times=firing.times,
+            tokens=self._firing_tokens(record, firing.tokens, firing.values, firing.keys, views),
+            room_reserved=room, left_behind=left, try_number=firing.try_number if firing.try_number > 1 else None,
+        )
 
-    def _transition_states(self, net: _Net) -> dict[str, wire.TransitionState]:
-        graph = net.graph
-        states = {}
-        for transition in graph.transitions:
-            priority = None
+    # --- what places' limits hold ---
+
+    def _holds(
+        self, record: _NetRecord, firing: Union[FiringInFlight, FiringReserved],
+    ) -> tuple[Optional[list[wire.RoomReserved]], Optional[list[wire.LeftBehind]]]:
+        """A firing's ``room_reserved`` and ``left_behind`` as its state entry tells
+        them (§5.2), each ``None`` when empty, a place of a net its tokens carry named
+        by that net's nested id, read from the tokens the firing holds."""
+        if not firing.room_reserved and not firing.left_behind:
+            return None, None
+        values = {(token.place, token.id): value for token, value in zip(firing.tokens, firing.values)}
+        return (
+            self._room_reserved(record, firing.room_reserved, values),
+            self._left_behind(record, firing.left_behind, values),
+        )
+
+    def _room_reserved(
+        self, record: _NetRecord, room: tuple[tuple[Union[PlaceKey, CarriedPlace], int], ...], values: dict,
+    ) -> Optional[list[wire.RoomReserved]]:
+        """``room_reserved`` (§5.2, §7.1): each place, named as ``_named`` names it, and
+        the room; ``None`` for none."""
+        found = []
+        for place, amount in room:
+            named = self._named(record, place, values)
+            if named is not None:
+                found.append(wire.RoomReserved(**named, room=amount))
+        return found or None
+
+    def _left_behind(
+        self, record: _NetRecord, left: tuple[LeftBehind, ...], values: dict,
+    ) -> Optional[list[wire.LeftBehind]]:
+        """``left_behind`` (§5.2, §7.1): each arc, how many it left, the place, named
+        as ``_named`` names it, and the limit; ``None`` for none."""
+        found = []
+        for entry in left:
+            named = self._named(record, entry.place, values)
+            if named is not None:
+                found.append(wire.LeftBehind(arc=entry.arc, left=entry.left, **named, limit=entry.limit))
+        return found or None
+
+    def _named(self, record: _NetRecord, place: Union[PlaceKey, CarriedPlace], values: dict) -> Optional[dict]:
+        """A place a firing of ``record`` holds room in, or was held back by, as the
+        wire names it (§5.2): a place of its own net as an arc names its place, and a
+        place of a net a token carries by that net's ``nested_id`` and the place's
+        name there. The net is found in the token ``values`` holds, by place and id,
+        a token the firing took; or, for a token in its place, in the marking. ``None``,
+        logged, for a net found in neither, which the wire cannot name."""
+        if not isinstance(place, CarriedPlace):
+            return _where(place)
+        path = place.path
+        last = path[-1]
+        key: PlaceKey = last.place if len(path) == 1 else Port(path[0].place, last.place)
+        token = values.get((key, last.token), _MISSING)
+        net: Optional[Net] = None
+        if token is not _MISSING and NestedNets.holds_nets(token):
+            net = NestedNets.of(token).get(last.net or "")
+        if net is None:
+            net = record.net
             try:
-                value = 0.0
-                if transition.priority is not None:
-                    value = float(Questions.ask("priority", transition.name, transition.priority, graph))
-                if math.isfinite(value):
-                    priority = value
-            except Exception:
-                priority = None
-            states[transition.name] = wire.TransitionState(
-                enabled=transition.name not in net.ctx.disabled and transition.name not in graph.disabled,
-                fireable=self._is_fireable(net, transition),
-                in_flight=transition.name in graph.in_flight,
-                priority=priority,
-            )
-        return states
+                for step in path:
+                    net = _descend(net, Paths.of_step(step))
+            except LookupError:
+                _log.warning("no net to name for %r of a firing of %r", place, self._net_name(record))
+                return None
+        return {"place": place.place, "nested_id": str(net.net_id)}
 
-    def _select_in(self, net: _Net) -> Optional[FunctionTransitionNode]:
-        """The transition ``net``'s own selector would fire now, among its
-        fireable and enabled ones; ``None`` if there is none. A selector or
-        priority that raises propagates."""
-        graph = net.graph
-        fireable = [t for t in graph.transitions if self._is_fireable(net, t)]
-        if not fireable:
-            return None
-        selector = graph.transition_selector or default_transition_selector
-        return Questions.ask("selector", None, selector, graph, fireable)
+    def _values_of(self, record: _NetRecord, firing: int) -> dict:
+        """The tokens firing ``firing`` of ``record`` holds, by place and id, while it is
+        reserved or in flight; none once it has ended."""
+        for found in (*NetOperations.firings_reserved(record.net), *NetOperations.firings_in_flight(record.net)):
+            if found.firing == firing:
+                return {(token.place, token.id): value for token, value in zip(found.tokens, found.values)}
+        return {}
 
-    def _select(self) -> Optional[tuple[_Net, FunctionTransitionNode]]:
-        """The next firing anywhere: one deep step of the loaded net (§12.3),
-        chosen rather than fired (``_choose``)."""
-        return self._choose(self._loaded.outer)
+    def _held_back(self, record: _NetRecord, standings: dict[str, Standing]) -> dict[str, wire.HeldBack]:
+        """Why a place's limit alone holds each transition of ``record`` that is not
+        enabled back (``PlaceLimits.held_back``), by name, those it holds back alone:
+        a transition none of whose arcs touches a limit costs a look at its net's
+        plan. A guard or a filter that raises shows nothing, as it shows the
+        transition not enabled (``_enablings``)."""
+        found: dict[str, wire.HeldBack] = {}
+        for name, standing in standings.items():
+            if standing.enabling.enabled:
+                continue
+            try:
+                why = PlaceLimits.held_back(record.net, name)
+            except Exception:  # a guard or a filter that raises; the step that meets it answers it
+                continue
+            if why is None:
+                continue
+            named = self._named(record, why.place, {})
+            if named is not None:
+                found[name] = wire.HeldBack(limit=why.limit, arc=why.arc, **named)
+        return found
 
-    def _choose(self, net: _Net) -> Optional[tuple[_Net, FunctionTransitionNode]]:
-        """One deep step of ``net`` in the order the stepping rules of its places
-        give, as the library's ``fire_one_transition`` with ``descend`` takes it,
-        except that what it comes to is chosen and not fired: the turns ahead of
-        ``net``'s own (its inner-first places, then the ring's members after its
-        cursor), its own selector's choice, then the turns behind it (the rest of
-        the ring, then its outer-first places; nothing is in flight while the
-        owner chooses, one firing being airborne at a time). A member's turn is
-        that net's deep step, chosen the same way, so every level follows the
-        rules of its own places. Each net chooses by its own selector, so a
-        round-robin tie-break moves only the cursor of the net that fires. The
-        choice is launched at once, so it is the turn: each ring's cursor moves
-        as the library moves it (``NestedNets.took_own_turn``, ``took_turn``)."""
-        graph = net.graph
-        nested = NestedNets.any_nested(graph)
-        if nested:
-            found = self._choose_among(net, "ahead")
-            if found is not None:
-                return found
-        chosen = self._select_in(net)
-        if chosen is not None:
-            NestedNets.took_own_turn(graph)
-            return net, chosen
-        return self._choose_among(net, "behind") if nested else None
+    def _firing_tokens(
+        self, record: _NetRecord, launched: tuple[LaunchedToken, ...], values: tuple[Any, ...],
+        keys: tuple[Optional[dict], ...], views: dict[PlaceKey, _PlaceView],
+    ) -> list[wire.FiringToken]:
+        """The tokens a firing reserved or in flight took or reads, as its state entry
+        lists them (``_in_flight``), each with the keys it was taken with or rests with."""
+        tokens: list[wire.FiringToken] = []
+        for position, (token, value) in enumerate(zip(launched, values)):
+            kept = keys[position] if position < len(keys) else None
+            if not self._keeps(record, token.place, value, kept):
+                continue
+            view = views.get(token.place)
+            if view is None:
+                view = views[token.place] = self._view(record, token.place)
+            entry = view.render(token.id, value, kept)
+            tokens.append(wire.FiringToken(
+                arc=token.arc, **_where(token.place), does=token.does, **entry.model_dump(exclude_none=True),
+            ))
+        return tokens
 
-    def _choose_among(self, net: _Net, part: str) -> Optional[tuple[_Net, FunctionTransitionNode]]:
-        """The first member of one part of ``net``'s round (``NestedNets.turns``)
-        whose deep step chooses something, and what it chose."""
-        for member in NestedNets.turns(net.graph, part):
-            inner = self._net_for(member.net, (*net.last_path, Paths.of_step(member.step)))
-            found = self._choose(inner)
-            if found is not None:
-                NestedNets.took_turn(net.graph, member)
-                return found
-        return None
+    # --- the capacity in threads ---
 
-    # --- the firing cycle ---
+    def _capacity_now(self) -> ThreadCapacity:
+        """The loaded net's capacity in threads as the wire tells it: the cap, and the
+        bodies on threads of the firings told launched and not yet told landed or
+        failed, in it and in every net inside it, so that what a line says follows
+        from the lines before it; and whether the system refused a thread."""
+        loaded = self._loaded
+        bodies: dict[int, int] = {}
+        for flying in loaded.flying.values():
+            if flying.on_thread:
+                bodies[flying.per_thread] = bodies.get(flying.per_thread, 0) + 1
+        return ThreadCapacity(cap=loaded.threads, bodies=bodies, refused=loaded.outer.net._thread_refused)
 
-    def _step(self, request_id: str, params: dict, now: datetime, out: Outgoing) -> None:
+    def _in_use(self) -> list[tuple[int, int]]:
+        """What is in use, ``(per_thread, bodies)`` pairs in ascending ``per_thread``,
+        each with bodies above 0 (§5)."""
+        return sorted(self._capacity_now().bodies.items())
+
+    def _waiting_for_thread(self, record: _NetRecord, standings: dict[str, Standing]) -> set[str]:
+        """The transitions of ``record`` that wait for a thread (§5.2): firable, their
+        tokens free, and their body does not fit the capacity (``BodyThreads.fits``)."""
+        capacity = self._capacity_now()
+        return {
+            transition.name for transition, standing in zip(record.net.transitions, standings.values())
+            if standing.firable and standing.enabling.enabling_degree > 0
+            and not BodyThreads.fits(capacity, transition)
+        }
+
+    # --- launching ---
+
+    def _ensure_launchable(self, act: str) -> None:
+        """Refuse ``act``, a launch, with ``function_still_running`` while a function
+        abandoned in the loaded net's tree has not been told returned
+        (``AbandonedFunctions``): from its ``failed`` to its ``function_returned``."""
+        found = AbandonedFunctions.in_tree(self._loaded.outer.net, sweep=False)
+        if found:
+            error = FunctionStillRunningError(act, tuple((record.transition, record.firing) for record in found))
+            raise ProtocolError(ErrorCode.FUNCTION_STILL_RUNNING, str(error))
+
+    async def _launching(self, act: str, call: Callable[[], Awaitable[Any]], out: Outgoing) -> Any:
+        """Await ``call``, a launch or a cancel through the library, and answer what
+        refused it with its code (``REFUSALS``) and the library's words, ``act`` named as
+        what was refused (a press, which the library refuses as a ``fire``), or with
+        ``net_function_failed`` for any other error before launch: a guard, a filter, a
+        priority or a selector that failed, or a copy of a token. Nothing launched then;
+        what the call landed first is told before the error."""
         try:
-            choice = self._select()
+            return await call()
         except Exception as error:
+            self._flush(out)
+            for kind, code in REFUSALS:
+                if isinstance(error, kind):
+                    said = self._said(error)
+                    own = getattr(error, "act", None)
+                    if isinstance(own, str) and own != act and said.startswith(f"{own} is refused"):
+                        said = act + said[len(own):]
+                    raise ProtocolError(code, said) from error
             raise ProtocolError(
-                ErrorCode.INTERNAL, f"selecting a transition raised {type(error).__name__}: {self._said(error)}"
+                ErrorCode.NET_FUNCTION_FAILED,
+                f"{act} met an error before any launch: {type(error).__name__}: {self._said(error)}",
             ) from error
-        if choice is None:
-            out.lines.append(Lines.result(request_id, wire.StepResult(
-                fired=False, marking_version=self.marking_version, running=self._loaded.running,
-            )))
-            return
-        net, transition = choice
-        self._launch(net, transition, request_id, now, out)
 
-    def _start(self, request_id: str, params: dict, now: datetime, out: Outgoing) -> None:
-        self._loaded.running = True
-        self._loaded.idle = False
+    async def _fire(self, request_id: str, params: dict, out: Outgoing) -> None:
+        """``fire {transition?, wait?}`` (§6.3): the transition named, or the net's
+        choice, one deep step, whose turn inside a net within is not waited for here
+        (``Launching.fire`` with ``run_inside`` off), answered at launch
+        (``_answer``)."""
+        name = _optional_string(params, "transition")
+        wait = _flag(params, "wait")
+        loaded = self._loaded
+        net, threads = loaded.outer.net, loaded.threads
+        if name is not None:
+            handle = await self._launching(
+                f"firing {name!r} by name", lambda: NetOperations.fire(net, name, threads=threads), out,
+            )
+        else:
+            handle = await self._launching(
+                "a firing", lambda: Launching.fire(net, None, threads=threads, run_inside=False), out,
+            )
+        self._flush(out)
+        self._answer(request_id, [handle] if handle is not None else [], wait, out)
+
+    async def _step(self, request_id: str, params: dict, out: Outgoing) -> None:
+        """``step {wait?}`` (§6.3): a maximal step of the loaded net's own transitions
+        (``NetOperations.step``), answered at launch (``_answer``)."""
+        wait = _flag(params, "wait")
+        loaded = self._loaded
+        net, threads = loaded.outer.net, loaded.threads
+        handles = await self._launching("a step", lambda: NetOperations.step(net, threads=threads), out)
+        self._flush(out)
+        self._answer(request_id, handles, wait, out)
+
+    async def _launch(self, request_id: str, params: dict, out: Outgoing) -> None:
+        """``launch {transition | firing, value?, wait?, path?, nested_id?}`` (§6.3): the
+        oldest firing reserved of the transition named, or the reserved firing whose id
+        is given, one of the two, launched with ``value``, ``null``, a boolean, a number
+        or a string (``Launching.launch``), in the loaded net or the net inside it
+        that ``path`` or ``nested_id`` names (``_target``), encapsulated or exposed. In
+        the loaded net it is answered as a named ``fire`` is (``_answer``); in a net
+        inside, as a firing there is, once it has ended, the answer naming that net as
+        ``inject``'s does, with its version. Judged in the loaded net's tree: its
+        abandoned functions refuse it, and its capacity in threads bounds it.
+        ``invalid_params`` for both or neither, or a value of another kind;
+        ``unknown_net`` for an address that names no live net; ``held_by_firing`` for a
+        net a firing holds; ``not_reserved`` when nothing named is reserved; the other
+        refusals as ``fire``'s."""
+        name = _optional_string(params, "transition")
+        firing = params.get("firing")
+        if firing is not None and (isinstance(firing, bool) or not isinstance(firing, int)):
+            raise ProtocolError(ErrorCode.INVALID_PARAMS, f'"firing" is a firing\'s id, a whole number, not {firing!r}')
+        if (name is None) == (firing is None):
+            raise ProtocolError(
+                ErrorCode.INVALID_PARAMS, 'launch names a "transition" or a "firing": one of the two, not both',
+            )
+        try:
+            value = Launching.checked_value(params.get("value"))
+        except ValueError as error:
+            raise ProtocolError(ErrorCode.INVALID_PARAMS, str(error)) from error
+        wait = _flag(params, "wait")
+        record = self._target(params)
+        loaded = self._loaded
+        outer, threads = loaded.outer.net, loaded.threads
+        within = None if record.is_outer else outer
+        handle = await self._launching(
+            Launching.act(name, firing),
+            lambda: Launching.launch(record.net, name, firing=firing, value=value, threads=threads, within=within), out,
+        )
+        self._flush(out)
+        self._answer(request_id, [handle], wait, out, record)
+
+    async def _cancel(self, request_id: str, params: dict, out: Outgoing) -> None:
+        """``cancel {transition | firing, path?, nested_id?}`` (§6.3): the oldest firing
+        reserved of the transition named, or the reserved firing whose id is given, one
+        of the two, fails as cancelled (``NetOperations.cancel``), in the loaded net or
+        the net inside it that ``path`` or ``nested_id`` names (``_target``), answered as
+        a ``launch`` is, the firing with its end. ``invalid_params`` for both or neither;
+        ``unknown_net``, ``held_by_firing``, ``unknown_transition`` and ``not_reserved``
+        as for ``launch``; nothing that keeps a body from starting refuses it."""
+        name = _optional_string(params, "transition")
+        firing = params.get("firing")
+        if firing is not None and (isinstance(firing, bool) or not isinstance(firing, int)):
+            raise ProtocolError(ErrorCode.INVALID_PARAMS, f'"firing" is a firing\'s id, a whole number, not {firing!r}')
+        if (name is None) == (firing is None):
+            raise ProtocolError(
+                ErrorCode.INVALID_PARAMS, 'cancel names a "transition" or a "firing": one of the two, not both',
+            )
+        record = self._target(params)
+        handle = await self._launching(
+            Launching.cancel_act(name, firing), lambda: NetOperations.cancel(record.net, name, firing=firing), out,
+        )
+        self._flush(out)
+        self._answer(request_id, [handle], False, out, record)
+
+    def _answer(
+        self, request_id: str, handles: list[Firing], wait: bool, out: Outgoing, record: Optional[_NetRecord] = None,
+    ) -> None:
+        """The answer to ``fire``, ``step`` or ``launch``, written now with each firing
+        that has ended carrying its end; or, with ``wait``, or for a firing in a net
+        inside that is still in flight, written once each of its firings has ended
+        (``_settle``). A firing reserved is listed under ``reserved`` and waited for by
+        no answer. ``record``, a net inside that a ``launch`` addressed, is the net its
+        firing is in, which the answer names (``_launch_result``)."""
+        inner = record if record is not None and not record.is_outer else None
+        launched = [handle for handle in handles if not handle.reserved]
+        reserved = [self._firing_entry(handle)[1] for handle in handles if handle.reserved]
+        entries = [self._firing_entry(handle, inner) for handle in launched]
+        if any(handle.outcome is None and (wait or handle.path or inner) for handle in launched):
+            self._loaded.pending.append(_Pending(request_id, entries, reserved, inner))
+            return
+        out.lines.append(Lines.result(request_id, self._launch_result(entries, reserved, inner)))
+
+    def _firing_entry(
+        self, handle: Firing, record: Optional[_NetRecord] = None,
+    ) -> tuple[tuple[Optional[int], int], wire.FiringEntry]:
+        """A firing as an answer names it, keyed by its net's nested id and its id:
+        ``path`` and ``nested_id`` for one in a net inside, that of ``record`` when
+        given, the net a ``launch`` addressed, wherever the firing was reserved from."""
+        if record is not None:
+            return (record.nested_id, handle.id), wire.FiringEntry(
+                firing=handle.id, transition=handle.transition, path=list(self._path_of(record)),
+                nested_id=str(record.nested_id),
+            )
+        if not handle.path:
+            return (None, handle.id), wire.FiringEntry(firing=handle.id, transition=handle.transition)
+        net = NestedNets.resolve(self._loaded.outer.net, handle.path)
+        return (net.net_id, handle.id), wire.FiringEntry(
+            firing=handle.id, transition=handle.transition, path=list(Paths.of_steps(handle.path)),
+            nested_id=str(net.net_id),
+        )
+
+    def _ended_entry(self, key: tuple[Optional[int], int], entry: wire.FiringEntry) -> wire.FiringEntry:
+        """``entry`` with its firing's end, as its ``landed`` or ``failed`` told it,
+        once one has."""
+        ended = self._loaded.ends.get(key)
+        return entry if ended is None else entry.model_copy(update=ended)
+
+    def _launch_result(
+        self, entries: list[tuple[tuple[Optional[int], int], wire.FiringEntry]],
+        reserved: Optional[list[wire.FiringEntry]] = None, record: Optional[_NetRecord] = None,
+    ) -> wire.LaunchResult:
+        """The answer's result: about the loaded net, or about ``record``, the net inside
+        a ``launch`` addressed, as ``inject``'s is, its version that net's own, with
+        its ``path`` and ``nested_id`` (§12.3)."""
+        result = wire.LaunchResult(
+            firings=[self._ended_entry(key, entry) for key, entry in entries], reserved=reserved or None,
+            marking_version=self.marking_version if record is None else record.marking_version,
+            running=self._loaded.running,
+        )
+        return result if record is None else self._stamp(record, result)
+
+    async def _settle(self, out: Outgoing) -> None:
+        """What the firings that ended let go on: the answers whose firings have all
+        ended, in the order asked, while the net still runs; then a running net
+        stopped by the first failure told in its tree while it ran, whoever launched
+        and landed the firing, one cancelled as asked for or declared ending nothing
+        (``_failed_while_running``). So the answer of a request whose firing failed
+        comes before the ``execution_stopped`` that failure gives."""
+        loaded = self._loaded
+        if loaded is None:
+            return
+        own = loaded.run_firing
+        if own is not None and own.outcome is not None and not loaded.turn_due:
+            loaded.run_firing = None
+        if loaded.pending:
+            waiting: list[_Pending] = []
+            for pending in loaded.pending:
+                if all(key in loaded.ends for key, _entry in pending.entries):
+                    out.lines.append(Lines.result(
+                        pending.request_id, self._launch_result(pending.entries, pending.reserved, pending.record),
+                    ))
+                else:
+                    waiting.append(pending)
+            loaded.pending = waiting
+        wanted = {key for pending in loaded.pending for key, _entry in pending.entries}
+        loaded.ends = {key: ended for key, ended in loaded.ends.items() if key in wanted}
+        failures, loaded.failures = loaded.failures, []
+        if failures and loaded.running:
+            first = failures[0].outcome
+            self._stop_failed(first.error if first is not None else None, out)
+
+    def _stop_failed(self, error: Optional[BaseException], out: Outgoing) -> None:
+        """A running net stops: ``execution_stopped``, ``transition_failed``, with the
+        failure's type and words, the user's error behind a ``TransitionFailedError``."""
+        self._loaded.running = False
+        cause = _cause(error) if error is not None else None
+        out.lines.append(wire.ExecutionStopped(
+            reason="transition_failed",
+            error_type=type(cause).__name__ if cause is not None else "Error",
+            message=self._said(cause) if cause is not None else None,
+            marking_version=self.marking_version, running=False,
+        ).line())
+
+    def _start(self, request_id: str, params: dict, out: Outgoing) -> None:
+        """``start {until?}`` (§6.3): run the net, until ``stop`` or, given ``until``, an
+        instant, until its clock reads ``until``. ``invalid_params`` for an ``until``
+        that is no instant, one before the clock's reading, and one after the last
+        instant a net's clock keeps; then ``function_still_running`` while an abandoned
+        function runs whose transition is not switched off when it fails: the run waits
+        for the others (``_drive``)."""
+        loaded = self._loaded
+        until: Optional[int] = None
+        if params.get("until") is not None:
+            instant = _instant(params["until"], "until")
+            clock = loaded.outer.net._clock
+            if ClockStates.after_the_last(instant):
+                raise ProtocolError(ErrorCode.INVALID_PARAMS, f"'until' is past {LAST_WORDS}, the last instant a net's clock keeps")
+            until = ClockStates.exact_ms(instant)
+            if until < ClockStates.reading(clock):
+                raise ProtocolError(
+                    ErrorCode.INVALID_PARAMS,
+                    f"'until' is {_iso(instant)}, before the clock's reading, {_iso(ClockStates.now(clock))}; a clock "
+                    f"never goes back",
+                )
+        found = AbandonedFunctions.in_tree(loaded.outer.net, sweep=False)
+        blocking = [record for record in found if not Retries.waited_for(record)]
+        if blocking:  # a run waits only for functions of transitions switched off when they fail
+            error = FunctionStillRunningError("a start", tuple((record.transition, record.firing) for record in blocking))
+            raise ProtocolError(ErrorCode.FUNCTION_STILL_RUNNING, str(error))
+        loaded.running = True
+        loaded.idle = False
+        loaded.until = int(until) if until is not None else None
         out.lines.append(Lines.result(request_id, {
             "status": "started", "marking_version": self.marking_version, "running": True,
         }))
 
-    def _stop(self, request_id: str, params: dict, now: datetime, out: Outgoing) -> None:
+    def _stop(self, request_id: str, params: dict, out: Outgoing) -> None:
         self._loaded.running = False
+        self._loaded.until = None
         out.lines.append(Lines.result(request_id, {
             "status": "stopped", "marking_version": self.marking_version, "running": False,
         }))
 
-    def _launch(self, net: _Net, transition: FunctionTransitionNode, step_id: Optional[str], now: datetime,
-                out: Outgoing, press_id: Optional[str] = None) -> None:
-        """Write ``launched`` for ``transition`` in ``net`` and hand its firing
-        out; the ``step`` (``step_id``) or ``press`` (``press_id``) that launched it
-        is answered when it lands. The fireable set is compared when the firing lands, not now: the
-        launch's own change is transient, and a ``fireable`` between ``launched``
-        and ``distributed`` would split the pair a viewer folds into ``fired``."""
+    def _stopped(self, reason: str, out: Outgoing, next_due: Optional[str] = None) -> None:
+        """A running net stops on its own, at rest or at its ``until``:
+        ``execution_stopped`` with ``reason``, and ``next_due`` for one that waits for
+        the clock."""
         loaded = self._loaded
-        # The engine resyncs ids before it takes anything; do it first, so the
-        # ids ``launched`` names are the ones it will take.
-        TokenIds.resync(net.graph)
-        self._flush(now, out)
-        handover = self._handed_over(net, transition)
-        net.marking_version += 1
-        shown = self._shown(net, handover.consumed)
-        net.launched_shown = set(shown)
-        launched = wire.Launched(
-            transition=transition.name, consumed=_pairs(shown),
-            marking_version=net.marking_version, running=loaded.running,
-        )
-        # What it takes from a port moves the version of the net across the port too.
-        self._cross(net, launched, [key for key, _token_id in handover.consumed])
-        for key, token_id in handover.consumed:
-            owner, _own = self._owner_of(net, key)
-            owner.visible.discard(token_id)
-        out.lines.append(self._wrap(net, launched.line()))
-        snapshots = {net.nested_id: self._capture(net, airborne=transition, handover=handover)}
-        held_nets, held_tokens = self._held(net, transition, handover)
-        if net.parent is not None:
-            # A subnet's firing that takes from or hands over a token of its own
-            # port changes what the net around it reads there: that net is read
-            # from a snapshot of the port as the firing leaves it.
-            lifted = _lifted(net, handover)
-            if lifted is not None:
-                snapshots[net.parent.nested_id] = self._capture(net.parent, handover=lifted)
-        if not net.is_outer:
-            # The tokens holding this net, up to the outer net, render it in their labels.
-            for ancestor, place_name, index in self._chain(net):
-                if ancestor.nested_id not in snapshots:
-                    snapshots[ancestor.nested_id] = self._capture(ancestor, eager={place_name: {index}})
-        loaded.in_flight = _InFlight(
-            net.nested_id, transition.name, now, step_id, snapshots, handover.consumed, held_nets, held_tokens,
-            press_id=press_id, path=self._path_of(net),
-        )
-        loaded.idle = False
-        out.launch = Launch(transition.name, _fire(net, transition, self.generation))
+        loaded.running = False
+        loaded.until = None
+        out.lines.append(wire.ExecutionStopped(
+            reason=reason, next_due=next_due, marking_version=self.marking_version, running=False,
+        ).line())
 
-    def _shown(self, net: _Net, pairs: list[tuple[PlaceKey, int]]) -> list[tuple[PlaceKey, int]]:
-        """The ``(place, id)`` pairs of live tokens the connection's filter keeps
-        (all of them without a filter), a port's by its subnet's filter."""
+    def _next_due(self) -> Optional[str]:
+        """The earliest instant anything is due in the loaded net's tree, as the wire
+        writes it, or ``None`` (``NetOperations.next_due``)."""
+        return _maybe_iso(NetOperations.next_due(self._loaded.outer.net))
+
+    def _shown(
+        self, record: _NetRecord, pairs: list[tuple[PlaceKey, int]], judged: Optional[dict] = None,
+    ) -> list[tuple[PlaceKey, int]]:
+        """The ``(place, id)`` pairs of tokens the connection's filter keeps (all of
+        them without a filter), a port's by its subnet's filter: as ``judged`` has it,
+        the filter's judgement at the token's event (``_judged``), and otherwise live
+        tokens as they stand."""
         kept = []
         for key, token_id in pairs:
-            owner, _own = self._owner_of(net, key)
+            owner, _own = self._owner_of(record, key)
             if owner.filter is None:
                 kept.append((key, token_id))
                 continue
-            token = self._live(net, key, token_id)
-            if token is not _MISSING and self._keeps(net, key, token):
+            if judged is not None and (key, token_id) in judged:
+                if judged[(key, token_id)]:
+                    kept.append((key, token_id))
+                continue
+            token = self._live(record, key, token_id)
+            if token is not _MISSING and self._keeps(record, key, token, self._kept_for(record, key, token)):
                 kept.append((key, token_id))
         return kept
-
-    def _chain(self, net: _Net) -> list[tuple[_Net, str, int]]:
-        """From the outer net down to the parent of ``net``: each ancestor with
-        the place and index of the token that holds the next level. A step into
-        a subnet has no token, so it adds nothing and the chain goes on below it."""
-        loaded = self._loaded
-        found = NestedNets.find(loaded.outer.graph, net.nested_id)
-        steps = Paths.of_steps(found[0]) if found is not None else net.last_path
-        chain = []
-        graph = loaded.outer.graph
-        for level, step in enumerate(steps):
-            ancestor = self._net_for(graph, steps[:level])
-            if step.token is None:
-                graph = graph.subnet(step.place)
-                if graph is None:
-                    break
-                continue
-            place = ancestor.place_nodes.get(step.place)
-            token_id = _token_id(step.token) if step.token is not None else None
-            if place is None or token_id is None:
-                break
-            ids = place.token_ids
-            if token_id not in ids:
-                break
-            index = ids.index(token_id)
-            chain.append((ancestor, step.place, index))
-            graph = NestedNets.of(place.tokens[index]).get(step.net)
-            if graph is None:
-                break
-        return chain
-
-    def _land(self, landing: Landing, now: datetime, out: Outgoing) -> None:
-        """Report a landed firing: its events, the log entry, progress, a stop on
-        failure, and the ``step`` that waited for it."""
-        loaded = self._loaded
-        flight = loaded.in_flight
-        loaded.in_flight = None
-        net = self._net_by_id(flight.net_id) or loaded.outer
-        # A body that resized a place through a whole-list mutate edge is repaired
-        # here, so the landing's lines already say so.
-        TokenIds.resync(net.graph)
-        events = self._flush(now, out, prune=False)
-        # The nets inside the tokens this firing produced are known from its landing.
-        self._know_new()
-        fired, failed, path = self._firing_of(events, flight)
-        # Worded before the owner forgets the nets the firing held, as its ``failed`` was.
-        failure = self._failure(failed) if failed is not None else None
-        cause = _cause(landing.error) if landing.error is not None else None
-        stopped = self._said(cause) if cause is not None else failure
-        self._prune_inner()
-        if fired is not None or failed is not None:
-            announced, landed = list(flight.consumed), list((fired or failed).consumed)
-            if announced != landed:
-                print(
-                    f"petritype runner: {flight.name} was launched as consuming {announced} "
-                    f"but the engine took {landed}",
-                    file=sys.stderr, flush=True,
-                )
-        else:
-            self._never_took(net, flight, landing, out)
-
-        if fired is not None or failed is not None:
-            loaded.log_seq += 1
-            consumed = (fired or failed).consumed
-            chain = () if net.is_outer else self._id_chain(path)
-            loaded.log.append(_Entry(wire.LogEntry(
-                seq=loaded.log_seq,
-                transition=flight.name,
-                started_at=_iso(flight.started_at),
-                duration_ms=fired.duration_ms if fired is not None else _ms(flight.started_at, now),
-                outcome="fired" if fired is not None else "failed",
-                consumed=_pairs(consumed),
-                produced=_pairs(fired.produced) if fired is not None else [],
-                error=failure,
-                restored=failed.restored if failed is not None else None,
-                path=list(path) if not net.is_outer else None,
-                nested_id=str(net.nested_id) if not net.is_outer else None,
-            ), chain))
-        if fired is not None:
-            # Progress is per net (§5.4): the net that fired counts it, under the
-            # transition's own name (the engine's ``step_count`` and
-            # ``fired_counts`` of that graph), and no net around it does.
-            net.last_fired = flight.name
-            net.last_progress_at = now
-
-        if failed is not None or (fired is None and landing.error is not None):
-            if loaded.running:
-                loaded.running = False
-                out.lines.append(wire.ExecutionStopped(
-                    reason="transition_failed",
-                    error_type=type(cause).__name__ if cause is not None else "Error",
-                    message=stopped,
-                    marking_version=self.marking_version, running=False,
-                ).line())
-
-        if flight.press_id is not None:
-            self._pressed(flight, fired is not None or failed is not None, landing, out)
-            return
-        if flight.step_id is None:
-            return
-        if fired is None and failed is None and landing.error is not None:
-            # It raised before taking anything (a guard or selector inside the
-            # engine): no firing landed, so there is nothing to call fired.
-            out.lines.append(Lines.error(
-                flight.step_id, ErrorCode.INTERNAL,
-                f"firing {flight.name} raised {type(landing.error).__name__}: {self._said(landing.error)}",
-            ))
-            return
-        landed = fired is not None or failed is not None
-        out.lines.append(Lines.result(flight.step_id, wire.StepResult(
-            fired=landed,
-            transition=flight.name if landed else None,
-            failed=True if failed is not None else None,
-            path=list(path) if landed and not net.is_outer else None,
-            nested_id=str(net.nested_id) if landed and not net.is_outer else None,
-            marking_version=self.marking_version,
-            running=loaded.running,
-        )))
-
-    def _firing_of(self, events: list, flight: _InFlight):
-        """The ``Fired`` or ``Failed`` of this flight among the events just
-        drained, and, for an inner firing, the path it was recorded under."""
-        fired = failed = None
-        path: tuple[wire.PathStep, ...] = ()
-        for event in events:
-            inner = None
-            if flight.net_id is None:
-                inner = event if isinstance(event, (core_events.Fired, core_events.Failed)) else None
-            elif isinstance(event, core_events.Nested) and event.nested_id == flight.net_id:
-                inner = event.event
-            if inner is None or inner.transition != flight.name:
-                continue
-            if isinstance(inner, core_events.Fired) and fired is None:
-                fired = inner
-            elif isinstance(inner, core_events.Failed) and failed is None:
-                failed = inner
-            else:
-                continue
-            if isinstance(event, core_events.Nested):
-                path = Paths.of_steps(event.path)
-        if flight.net_id is not None and not path:
-            net = self._loaded.inner.get(flight.net_id)
-            path = net.last_path if net is not None else ()
-        return fired, failed, path
 
     def _id_chain(self, steps: tuple[wire.PathStep, ...]) -> tuple[int, ...]:
         """The nested ids down a path, outermost first, for the log's filter."""
         chain = []
-        graph = self._loaded.outer.graph
+        net = self._loaded.outer.net
         for step in steps:
             try:
-                graph = _descend(graph, step)
+                net = _descend(net, step)
             except LookupError:
                 break
-            chain.append(graph.net_id)
+            chain.append(net.net_id)
         return tuple(chain)
 
-    def _never_took(self, net: _Net, flight: _InFlight, landing: Landing, out: Outgoing) -> None:
-        """Close a ``launched`` whose firing landed without the engine reporting
-        one: it raised before taking anything (a guard or selector inside the
-        engine), or found the transition no longer fireable. The viewer is told
-        ``failed``, ``restored`` when every announced token is where it was; the
-        rest of the landing (no log entry, the ``step`` answer) goes on as for
-        a firing that never happened."""
-        restored = all(
-            token_id in net.place_nodes[place].token_ids for place, token_id in flight.consumed
-        )
-        error = (
-            f"{type(landing.error).__name__}: {self._said(landing.error)}" if landing.error is not None
-            else f"{flight.name} was no longer fireable when its firing ran"
-        )
-        failed = core_events.Failed(
-            transition=flight.name, consumed=tuple(flight.consumed), restored=restored, error=error,
-        )
-        self._emit(net, self._notification(net, failed), out, _changed_by(failed))
-        if not restored:
-            self._emit(net, wire.Reloaded(
-                generation=self.generation if net.is_outer else 1, reason="resync",
-                marking_version=net.marking_version, running=self._loaded.running,
-            ), out)
-
-    def _drive(self, now: datetime, out: Outgoing) -> None:
-        """Keep a running net going: launch the next firing if nothing is
-        airborne, or handle quiescence (``idle`` once per spell for a ``"24/7"``
-        net, ``execution_stopped`` for any other)."""
+    async def _drive(self, out: Outgoing) -> None:
+        """Keep a running net going, one transition at a time: once the run's own last
+        firing has ended, its next turn, an unnamed ``fire``, after what has returned
+        lands: a failure told in the tree then launches nothing, and the run stops as
+        the call settles (``_settle``), as it does for a failure of its own inline
+        firing. While a function abandoned in the tree runs, the run stops with
+        ``function_still_running`` unless each such function's transition is switched
+        off when it fails, when it waits for their return. One that lands within the
+        turn (an inline body) has the next turn
+        handed out through the caller's queue (``Launch`` of a ``Landing`` with no
+        firing), so that requests are served between turns. A
+        turn that reserves a firing hands out the next turn likewise: no turn waits on
+        a reservation. With nothing to fire it waits for a landing while anything is
+        in flight; and otherwise it is at rest (``_at_rest``). A run given ``until`` on
+        a clock that moves stops once the clock reads it, launching nothing more:
+        ``execution_stopped``, ``"until_reached"``. A choice that fails, or a refusal
+        of the whole net, stops it."""
         loaded = self._loaded
-        if loaded is None or not loaded.running or loaded.in_flight is not None:
+        if loaded is None or not loaded.running or loaded.turn_due:
+            return
+        own = loaded.run_firing
+        if own is not None:
+            if own.outcome is None and not own.between_tries:
+                return
+            loaded.run_firing = None  # ended, or between tries, which holds the run no more than a reservation
+        net = loaded.outer.net
+        clock = net._clock
+        if loaded.until is not None and not ClockStates.stands_still(clock) and ClockStates.reading(clock) >= loaded.until:
+            self._stopped("until_reached", out)
             return
         try:
-            choice = self._select()
+            await NetOperations.catch_up(net)
+            if loaded.failures:
+                self._flush(out)
+                return
+            if Retries.ensure_run_may_launch(net, "a firing"):
+                # Each function abandoned is of a transition switched off when it fails: the run
+                # waits for its return (``function_returned``), which keeps it going.
+                self._flush(out)
+                return
+            handle = await Launching.fire(net, None, threads=loaded.threads, run_inside=False)
         except Exception as error:
+            self._flush(out)
             loaded.running = False
+            loaded.until = None
             out.lines.append(wire.ExecutionStopped(
                 reason="transition_failed", error_type=type(error).__name__, message=self._said(error),
                 marking_version=self.marking_version, running=False,
             ).line())
             return
-        if choice is not None:
-            net, transition = choice
-            self._launch(net, transition, None, now, out)
-        elif loaded.entry.mode == CONTINUOUS_MODE:
+        self._flush(out)
+        if handle is None:
+            if not loaded.flying:  # a landing may let something fire
+                self._at_rest(out)
+            return
+        loaded.idle = False
+        if handle.reserved or handle.between_tries:
+            loaded.turn_due = True
+            out.launches.append(Launch(_turn(self.generation)))
+            return
+        loaded.run_firing = handle
+        outcome = handle.outcome
+        if outcome is None:
+            return
+        if not outcome.landed:
+            loaded.run_firing = None  # told as it failed: the run stops as the call settles
+            return
+        loaded.turn_due = True
+        out.launches.append(Launch(_turn(self.generation)))
+
+    def _at_rest(self, out: Outgoing) -> None:
+        """A running net with nothing to fire and nothing in flight (§6.3), as the
+        library's run at rest. Given ``until``, on a clock that stands still it
+        advances the clock to the next instant anything is due at or before ``until``
+        and takes its next turn, each advance told by ``clock`` first, and with
+        nothing more due by then advances it to ``until`` and stops,
+        ``"until_reached"``; on a clock that moves it waits for the timer
+        (``_hand_out``), at ``until`` at the latest. Without ``until``, a net that
+        waits for the clock (``waiting_for_clock``) waits for the timer on a clock that
+        moves; on one that stands still, and with nothing timed waiting, a ``"24/7"``
+        net idles, ``idle`` once per spell, carrying ``next_due``, and any other stops,
+        its reason, in this order, ``"waiting_for_launch"`` while a firing reserved in
+        the tree waits for its launch, ``"waiting_for_clock"``, carrying ``next_due``,
+        and ``"no_enabled_transitions"``."""
+        loaded = self._loaded
+        net = loaded.outer.net
+        clock = net._clock
+        still = ClockStates.stands_still(clock)
+        if loaded.until is not None:
+            if not still:
+                return
+            reading = ClockStates.reading(clock)
+            found = KeptAnswers.due(net)
+            if found is not None and reading < found.at <= loaded.until \
+                    and (found.kind != "deadline" or Retries.waits_between(found)):
+                self._run_advances(found.at, out)
+                return
+            if found is None or found.at > loaded.until:
+                if reading < loaded.until:
+                    self._run_advances(loaded.until, out, turn=False)
+                self._stopped("until_reached", out)
+                return
+            # Due by ``until`` and not brought about by the run: it ends where the clock got to.
+        waits = waiting_for_clock(net) is not None
+        if waits and not still:
+            return
+        if loaded.entry.mode == CONTINUOUS_MODE:
             if not loaded.idle:
                 loaded.idle = True
                 out.lines.append(wire.Idle(
-                    idle_since=_iso(now), marking_version=self.marking_version, running=True,
+                    idle_since=_iso(ClockStates.now(clock)), next_due=self._next_due(),
+                    marking_version=self.marking_version, running=True,
                 ).line())
+        elif loaded.reserved:
+            self._stopped("waiting_for_launch", out)
+        elif waits:
+            self._stopped("waiting_for_clock", out, self._next_due())
         else:
-            loaded.running = False
-            out.lines.append(wire.ExecutionStopped(
-                reason="no_fireable_transitions", marking_version=self.marking_version, running=False,
-            ).line())
+            self._stopped("no_enabled_transitions", out)
+
+    def _run_advances(self, at: int, out: Outgoing, turn: bool = True) -> None:
+        """A run moves the clock that stands still to ``at``, in milliseconds on it, as
+        an ``advance`` would, and tells it (``_tell_clock``); with ``turn``, its next
+        turn is handed out."""
+        loaded = self._loaded
+        reading = NetOperations.advance(loaded.outer.net, to=ClockStates.instant(at))
+        self._tell_clock(reading, out)
+        if turn:
+            loaded.turn_due = True
+            out.launches.append(Launch(_turn(self.generation)))
 
     # --- input ---
 
-    def _inject(self, request_id: str, params: dict, now: datetime, out: Outgoing) -> None:
+    def _inject(self, request_id: str, params: dict, out: Outgoing) -> None:
         """``inject {place, port?, token}``: a port by its pair on the net around
         its subnet, which tells the change, or by its own name on the subnet,
         which does (§12.7); the port's subnet mints the id either way. The runner
-        is outside every net, so a closed net takes the token only at one of its
+        is outside every net, so an encapsulated net takes the token only at one of its
         ports and refuses any other place, a port pair of one of its subnet places
-        included, with ``closed_net`` (since 2026-11-23, §12.7); nothing is added.
-        Since 2026-11-27 a net inside a closed net takes no token from the runner
-        at all, by ``path`` or by ``nested_id``, a closed net shielding the nets
-        inside it: every net around the one addressed must be declared open."""
+        included, with ``encapsulated_net`` (§12.7); nothing is added. A net inside an
+        encapsulated net takes no token from the runner at all, by ``path`` or by
+        ``nested_id``, an encapsulated net shielding the nets inside it: every net
+        around the one addressed must be declared exposed. A net a firing holds
+        (``NetOperations.net_held_by``) refuses it with ``held_by_firing``, after
+        ``encapsulated_net`` (§12.3). A place that has no room for the token refuses it
+        with ``place_full``, after every other refusal (§6.4)."""
         place = _string(params, "place")
         port = _optional_string(params, "port")
         if "token" not in params:
             raise ProtocolError(ErrorCode.INVALID_PARAMS, 'inject needs a "token"')
-        net = self._target(params)
-        key = self._place_key(net, place, port)
-        node = net.place_nodes[key]
-        if not net.serializable[key]:
+        record = self._target(params)
+        key = self._place_key(record, place, port)
+        node = record.place_nodes[key]
+        if not record.serializable[key]:
             raise ProtocolError(
                 ErrorCode.NOT_SERIALIZABLE,
-                f"{'' if isinstance(key, Port) else 'place '}{Places.words(key)} ({net.type_names[key]}) has no JSON form",
+                f"{'' if isinstance(key, Port) else 'place '}{Places.words(key)} ({record.type_names[key]}) has no JSON form",
             )
         try:
             token = Serializable.decode(node.type, params["token"])
         except ValueError as error:
-            raise ProtocolError(ErrorCode.INVALID_TOKEN, f"not a {net.type_names[key]}: {error}") from error
+            raise ProtocolError(ErrorCode.INVALID_TOKEN, f"not a {record.type_names[key]}: {error}") from error
         try:
-            self._apply(net, Extend(place=key, tokens=[token]))
-        except ClosedNetError as error:  # the rule on closed nets (``ClosedNets``)
+            self._apply(record, Extend(place=key, tokens=[token]))
+        except EncapsulatedNetError as error:  # the rule on encapsulated nets (``EncapsulatedNets``)
             # The command the inject is applied as names itself; the answer names the request.
-            raise ProtocolError(ErrorCode.CLOSED_NET, self._said(error, "an inject")) from error
+            raise ProtocolError(ErrorCode.ENCAPSULATED_NET, self._said(error, "an inject")) from error
+        except HeldByBodyError as error:  # a net a firing holds (``NetOperations.net_held_by``)
+            # The library's act names the place; the answer names the request.
+            said = self._said(error, f"an inject at {_place_words(key)}")
+            raise ProtocolError(ErrorCode.HELD_BY_FIRING, said) from error
+        except PlaceFullError as error:  # the place's capacity, judged after every other refusal
+            raise ProtocolError(ErrorCode.PLACE_FULL, _limit_said(error, f"an inject at {_place_words(key)}")) from error
         except ValueError as error:  # the strict context's own type check
             raise ProtocolError(ErrorCode.INVALID_TOKEN, str(error)) from error
-        events = self._flush(now, out)
+        events = self._flush(out)
         added = next((
-            e for e in _events_in(events, net) if isinstance(e, core_events.Added) and e.place == key
+            e for e in _events_in(events, record) if isinstance(e, core_events.Added) and e.place == key
         ), None)
         if added is None:
             raise ProtocolError(ErrorCode.INTERNAL, "the token was added without an event")
-        # The nets the token carried are known from here: their fireable baselines (§12.3).
-        self._know_new()
-        injected = {"status": "injected", "id": str(added.token_id), "marking_version": net.marking_version}
-        if not net.is_outer:
+        injected = {"status": "injected", "id": str(added.token_id), "marking_version": record.marking_version}
+        if not record.is_outer:
             # A result about an inner net names it (§12.3), the version its own.
-            injected["path"] = Paths.to_wire(self._path_of(net))
-            injected["nested_id"] = str(net.nested_id)
+            injected["path"] = Paths.to_wire(self._path_of(record))
+            injected["nested_id"] = str(record.nested_id)
         out.lines.append(Lines.result(request_id, injected))
 
-    def _press(self, request_id: str, params: dict, now: datetime, out: Outgoing) -> None:
-        """``press {control, value?}`` (§6): run one of the net's declared controls.
+    async def _press(self, request_id: str, params: dict, out: Outgoing) -> None:
+        """``press {control, value?}`` (§6.6): run one of the net's declared controls.
         The control is looked up (``unknown_control``) and the value checked by its
-        kind (``Controls.value``, ``invalid_params``); its ``to_command`` gives the
-        command, handed the net when it takes it. ``None`` answers ``nothing``. A
-        ``Fire`` is a pinned ``step``: launched as a step launches, so ``fired``,
-        progress and ``fireable`` follow as for a step, and answered when it lands
-        (``_pressed``), or ``nothing`` at once when the transition is not fireable;
-        being no deep step, it leaves every ring's cursor where it is. Any other command goes through the engine's command path (``_apply``) and
-        its events out as an ``inject``'s do. A ``to_command`` that raises, or a
-        command the net refuses, is ``internal``."""
+        kind (``Controls.value``, ``invalid_params``); its function gives the command,
+        handed the net when it takes it, asked as a guard is (``_asked``), so that it
+        changes no net. ``None`` answers ``nothing``. A function that raises, a refused
+        change it asked of a net included, and one that returns no command are
+        ``internal``. A
+        ``Fire`` is a ``fire`` of the transition it names (``NetOperations.fire``),
+        answered at launch with the firing, under ``reserved`` for a transition that
+        waits for its launch, or refused with the reason it cannot
+        launch, as ``fire`` is; being no deep step, it leaves every ring's cursor where
+        it is. A ``Launch`` is a ``launch`` (``NetOperations.launch``), and a ``Cancel``
+        a ``cancel`` (``NetOperations.cancel``), answered and refused likewise, the
+        firing a cancel failed under ``firings`` with its end. Any other command goes
+        through the engine's command path (``_apply``) as from inside the net, applied
+        whole with its events out as an ``inject``'s are, or refused whole with the code
+        the same refusal has elsewhere (``_ensure_command``, ``_refused_command``). A
+        refusal names the press."""
         loaded = self._loaded
         name = _string(params, "control")
         spec = loaded.controls.get(name)
@@ -1860,7 +2347,7 @@ class Owner:
         value = Controls.value(spec, params)
         outer = loaded.outer
         try:
-            command = ControlSpec.command(spec, value, outer.graph)
+            command = _asked(spec, value, outer.net)
         except Exception as error:
             raise ProtocolError(
                 ErrorCode.INTERNAL, f"control {name!r} raised {type(error).__name__}: {self._said(error)}",
@@ -1868,186 +2355,322 @@ class Owner:
         if command is None:
             self._nothing(request_id, f"{name} has nothing to do", out)
             return
-        if isinstance(command, Fire):
-            transition = next((t for t in outer.graph.transitions if t.name == command.transition), None)
-            if transition is None:
-                raise ProtocolError(
-                    ErrorCode.INTERNAL, f"control {name!r} fires {command.transition!r}, no transition of the net",
+        if not isinstance(command, get_args(Command)):
+            raise ProtocolError(ErrorCode.INTERNAL, f"control {name!r} gave {command!r}, which is no command")
+        if isinstance(command, (Fire, LaunchCommand, Cancel)):
+            threads = loaded.threads
+            if isinstance(command, Fire):
+                transition = command.transition
+
+                def call() -> Awaitable[Optional[Firing]]:
+                    return NetOperations.fire(outer.net, transition, threads=threads)
+            elif isinstance(command, Cancel):
+                cancel = command
+
+                def call() -> Awaitable[Optional[Firing]]:
+                    return NetOperations.cancel(outer.net, cancel.transition, firing=cancel.firing)
+            else:
+                launch = command
+
+                def call() -> Awaitable[Optional[Firing]]:
+                    return NetOperations.launch(
+                        outer.net, launch.transition, firing=launch.firing, value=launch.value, threads=threads,
+                    )
+            handle = await self._launching(f"a press of {name!r}", call, out)
+            self._flush(out)
+            key, entry = self._firing_entry(handle)
+            if handle.reserved:
+                result = wire.PressResult(
+                    status="pressed", firings=[], reserved=[entry], marking_version=self.marking_version,
                 )
-            if not self._is_fireable(outer, transition):
-                self._nothing(request_id, f"{transition.name} is not fireable", out)
-                return
-            # A plain firing of the outer net, not a deep step: no ring's cursor moves.
-            self._launch(outer, transition, None, now, out, press_id=request_id)
+            else:
+                result = wire.PressResult(
+                    status="pressed", firings=[self._ended_entry(key, entry)], marking_version=self.marking_version,
+                )
+            out.lines.append(Lines.result(request_id, result))
             return
-        # A control is the net's own, so what it gives is applied as from inside the net.
-        self._apply(outer, by_control(command))
-        self._flush(now, out)
-        # The nets a token it added carried are known from here, as for an ``inject``.
-        self._know_new()
+        act = f"a press of {name!r}"
+        self._ensure_command(outer, command, act)
+        try:
+            # A control is the net's own, so what it gives is applied as from inside the net.
+            self._apply(outer, by_control(command))
+        except Exception as error:
+            refused = self._refused_command(command, act, error)
+            if refused is None:
+                raise
+            raise refused from error
+        self._flush(out)
         out.lines.append(Lines.result(request_id, wire.PressResult(
             status="pressed", marking_version=self.marking_version,
         )))
+
+    @staticmethod
+    def _ensure_command(record: _NetRecord, command: Command, act: str) -> None:
+        """The first checks the engine makes of a control's command, answered as the
+        requests that name the same things answer them (§6.6): a place the net does not
+        have, a port no subnet place of it has included, ``unknown_place``, and a subnet
+        place named alone ``invalid_params``, as for an ``inject``; a transition it does
+        not have ``unknown_transition``; a parameter it does not declare
+        ``invalid_params``, as for ``set_param``. A command of a shape the engine takes
+        in no case, tokens that are no list or a token named by what is no id, is the
+        control's own error: ``internal``."""
+        if isinstance(command, (Extend, SetTokens, Remove, Replace)):
+            key = command.place
+            if key not in record.place_nodes:
+                if isinstance(key, str) and isinstance(record.net.place_named(key), SubnetPlace):
+                    raise ProtocolError(
+                        ErrorCode.INVALID_PARAMS,
+                        f"{act} is refused: {key!r} is a subnet place, which holds no tokens of its own: name one "
+                        f"of its ports",
+                    )
+                where = _place_words(key) if isinstance(key, (str, Port)) else f"place {key!r}"
+                raise ProtocolError(ErrorCode.UNKNOWN_PLACE, f"{act} is refused: the net has no {where}")
+            if isinstance(command, (Extend, SetTokens)):
+                if not isinstance(command.tokens, list):
+                    raise ProtocolError(
+                        ErrorCode.INTERNAL, f"{act} is refused: {type(command).__name__}.tokens is a list, not "
+                        f"{command.tokens!r}",
+                    )
+            elif isinstance(command.token, bool) or not isinstance(command.token, int):
+                raise ProtocolError(
+                    ErrorCode.INTERNAL, f"{act} is refused: a {type(command).__name__} names its token by its id, a "
+                    f"whole number, not {command.token!r}",
+                )
+        elif isinstance(command, (SwitchOn, SwitchOff)):
+            if record.net.transition_named(command.transition) is None:
+                raise ProtocolError(ErrorCode.UNKNOWN_TRANSITION, str(UnknownTransitionError(command.transition, act)))
+        elif isinstance(command, SetParam) and command.param not in record.net.params:
+            raise ProtocolError(
+                ErrorCode.INVALID_PARAMS, f"{act} is refused: the net declares no parameter {command.param!r}",
+            )
+
+    def _refused_command(self, command: Command, act: str, error: Exception) -> Optional[ProtocolError]:
+        """What a press answers for a control's command the engine refused, nothing
+        changed, by the code the same refusal has elsewhere (§3, §6.6): a place's
+        capacity ``place_full`` and its minimum ``below_minimum``; a token a firing reads
+        ``tokens_being_read``, one whose net has a firing reserved or in flight
+        ``carrier_busy``, and a net a firing holds ``held_by_firing``; a token the
+        place does not hold ``unknown_token``; a token not of the place's type
+        ``invalid_token``, and a value not of a parameter's kind ``invalid_params``.
+        ``None`` for any other error, which is ``internal``."""
+        if isinstance(error, (PlaceFullError, BelowMinimumError)):
+            code = ErrorCode.PLACE_FULL if isinstance(error, PlaceFullError) else ErrorCode.BELOW_MINIMUM
+            return ProtocolError(code, _limit_said(error, act))
+        tokens = isinstance(command, (Extend, SetTokens, Remove, Replace))
+        if isinstance(error, HeldByBodyError):
+            code = (
+                ErrorCode.CARRIER_BUSY if error._carrier_busy
+                else ErrorCode.TOKENS_BEING_READ if error._token_in_use else ErrorCode.HELD_BY_FIRING
+            )
+            return ProtocolError(code, self._said(error, f"{act} at {_place_words(command.place)}" if tokens else act))
+        if isinstance(error, KeyError) and isinstance(command, (Remove, Replace)):
+            return ProtocolError(ErrorCode.UNKNOWN_TOKEN, f"{act} is refused: {error.args[0]}")
+        if isinstance(error, ValueError) and isinstance(command, SetParam):
+            return ProtocolError(ErrorCode.INVALID_PARAMS, f"{act} is refused: {error}")
+        if isinstance(error, ValueError) and tokens:
+            return ProtocolError(ErrorCode.INVALID_TOKEN, f"{act} is refused: {error}")
+        return None
 
     def _nothing(self, request_id: str, reason: str, out: Outgoing) -> None:
         out.lines.append(Lines.result(request_id, wire.PressResult(
             status="nothing", reason=reason, marking_version=self.marking_version,
         )))
 
-    def _pressed(self, flight: _InFlight, landed: bool, landing: Landing, out: Outgoing) -> None:
-        """Answer the ``press`` whose ``Fire`` just landed: ``pressed`` when it fired
-        or failed (the ``failed`` already says which), ``internal`` when it raised
-        before taking anything, ``nothing`` when it found the transition no longer
-        fireable."""
-        if landed:
-            out.lines.append(Lines.result(flight.press_id, wire.PressResult(
-                status="pressed", marking_version=self.marking_version,
-            )))
-        elif landing.error is not None:
-            out.lines.append(Lines.error(
-                flight.press_id, ErrorCode.INTERNAL,
-                f"firing {flight.name} raised {type(landing.error).__name__}: {self._said(landing.error)}",
-            ))
-        else:
-            self._nothing(flight.press_id, f"{flight.name} is not fireable", out)
+    def _switch_on(self, request_id: str, params: dict, out: Outgoing) -> None:
+        self._switch(SwitchOn, request_id, params, out)
 
-    def _enable(self, request_id: str, params: dict, now: datetime, out: Outgoing) -> None:
-        self._toggle(Enable, request_id, params, now, out)
+    def _switch_off(self, request_id: str, params: dict, out: Outgoing) -> None:
+        self._switch(SwitchOff, request_id, params, out)
 
-    def _disable(self, request_id: str, params: dict, now: datetime, out: Outgoing) -> None:
-        self._toggle(Disable, request_id, params, now, out)
-
-    def _toggle(self, command, request_id: str, params: dict, now: datetime, out: Outgoing) -> None:
+    def _switch(self, command, request_id: str, params: dict, out: Outgoing) -> None:
         transition = _string(params, "transition")
         self._transition(transition)
         self._apply(self._loaded.outer, command(transition=transition))
-        self._flush(now, out)
+        self._flush(out)
         out.lines.append(Lines.result(request_id, {"marking_version": self.marking_version}))
 
-    def _set_param(self, request_id: str, params: dict, now: datetime, out: Outgoing) -> None:
-        """``set_param``: with ``transition``, one keyword argument of one
-        transition, through ``SetParam`` (the parameter must be one the function
-        takes and no edge supplies; an annotated one is validated); without,
-        one of the net's own parameters (``graph.params``), through
-        ``SetNetParam``, which must be declared (``invalid_params`` otherwise,
-        §6.4) and decodes by its declared type (``_net_param_value``)."""
+    def _set_param(self, request_id: str, params: dict, out: Outgoing) -> None:
+        """``set_param``: one of the net's own parameters (``net.params``), through
+        ``SetParam``, which must be declared and keeps its kind (``invalid_params``
+        otherwise, §6.4, ``NetParams._kept_kind``) and decodes by its declared type
+        (``_net_param_value``). A request
+        that names a ``transition`` is refused ``invalid_params``: a transition's
+        constants are fixed when the net is built."""
+        if "transition" in params:
+            raise ProtocolError(
+                ErrorCode.INVALID_PARAMS,
+                'set_param takes no "transition": a transition\'s constant is fixed when the net is built; a value '
+                "that changes on a running net is a net parameter",
+            )
         param = _string(params, "param")
         if "value" not in params:
             raise ProtocolError(ErrorCode.INVALID_PARAMS, 'set_param needs a "value"')
         outer = self._loaded.outer
-        if "transition" not in params:
-            if param not in outer.graph.params:
-                raise ProtocolError(ErrorCode.INVALID_PARAMS, f"the net declares no parameter {param!r}")
-            value = self._net_param_value(outer.graph.params[param], param, params["value"])
-            self._apply(outer, SetNetParam(param=param, value=value))
-        else:
-            if not isinstance(params.get("transition"), str):
-                raise ProtocolError(ErrorCode.INVALID_PARAMS, 'set_param needs a string "transition" or none')
-            transition = self._transition(params["transition"])
-            value = self._param_value(transition, param, params["value"])
-            self._apply(outer, SetParam(transition=transition.name, kwargs={param: value}))
-        self._flush(now, out)
+        if param not in outer.net.params:
+            raise ProtocolError(ErrorCode.INVALID_PARAMS, f"the net declares no parameter {param!r}")
+        value = self._net_param_value(*outer.net._param_kinds[param], param, params["value"])
+        try:
+            value = NetParams._kept_kind(outer.net, param, value)
+        except TypeError as error:
+            raise ProtocolError(ErrorCode.INVALID_PARAMS, str(error)) from error
+        self._apply(outer, SetParam(param=param, value=value))
+        self._flush(out)
         out.lines.append(Lines.result(request_id, {"marking_version": self.marking_version}))
 
-    def _net_param_value(self, current: Any, param: str, value: Any) -> Any:
-        """A net parameter decodes by its declared type (§6.4, since 2026-10-12):
+    def _advance(self, request_id: str, params: dict, out: Outgoing) -> None:
+        """``advance {to?, by?}``: move the loaded net's simulated clock forward, to the
+        instant ``to``, by ``by`` seconds, or, given neither, to the next time anything
+        is due in its tree (``NetOperations.advance``); answer ``{now}``, its new
+        reading, after telling ``clock``. It fires nothing. ``invalid_params`` for both,
+        a ``to`` that is no instant (one before 1970 among them) and a ``by`` that is
+        no finite number of seconds; then, in the library's order:
+        ``clock_not_simulated`` on a real clock; ``invalid_params`` for an instant
+        before the reading or a negative ``by``; ``due_first`` on a clock that stands
+        still, while something due has not happened or past the next time something
+        is due, its message naming what is due, its net and when (§6.3); and
+        ``invalid_params`` for nothing due when given neither."""
+        if "to" in params and "by" in params:
+            raise ProtocolError(ErrorCode.INVALID_PARAMS, "advance takes an instant 'to' or a length 'by', not both")
+        to = _instant(params["to"], "to") if "to" in params else None
+        by: Optional[timedelta] = None
+        if "by" in params:
+            seconds = params["by"]
+            # A negative length is the library's to refuse, after a real clock (``NetOperations.advance``).
+            if isinstance(seconds, bool) or not isinstance(seconds, (int, float)) or not math.isfinite(seconds):
+                raise ProtocolError(ErrorCode.INVALID_PARAMS, f"'by' is a number of seconds, 0 or more, not {seconds!r}")
+            try:
+                by = timedelta(seconds=seconds)
+            except OverflowError as error:
+                raise ProtocolError(ErrorCode.INVALID_PARAMS, f"'by' is too long: {seconds!r} seconds") from error
+        try:
+            reading = NetOperations.advance(self._loaded.outer.net, to=to, by=by)
+        except ClockNotSimulatedError as error:
+            raise ProtocolError(ErrorCode.CLOCK_NOT_SIMULATED, str(error)) from error
+        except DueFirstError as error:
+            raise ProtocolError(ErrorCode.DUE_FIRST, self._said(error)) from error
+        except ValueError as error:
+            raise ProtocolError(ErrorCode.INVALID_PARAMS, str(error)) from error
+        self._tell_clock(reading, out)
+        out.lines.append(Lines.result(request_id, {"now": _iso(reading)}))
+
+    def _set_clock_rate(self, request_id: str, params: dict, out: Outgoing) -> None:
+        """``set_clock_rate {rate}``: set the rate of the loaded net's simulated clock, a
+        finite number, 0 or more (``NetOperations.set_clock_rate``); answer ``{now,
+        rate}`` after telling ``clock``. ``invalid_params`` for a rate that is no
+        number; then, as the library refuses in order, ``clock_not_simulated`` on a
+        real clock and ``invalid_params`` for a number that is no rate (§6.3)."""
+        rate = params.get("rate")
+        if isinstance(rate, bool) or not isinstance(rate, (int, float)):
+            raise ProtocolError(ErrorCode.INVALID_PARAMS, "set_clock_rate needs a 'rate', a number")
+        net = self._loaded.outer.net
+        try:
+            NetOperations.set_clock_rate(net, rate)
+        except ClockNotSimulatedError as error:
+            raise ProtocolError(ErrorCode.CLOCK_NOT_SIMULATED, str(error)) from error
+        except ValueError as error:
+            raise ProtocolError(ErrorCode.INVALID_PARAMS, str(error)) from error
+        reading = ClockStates.now(net._clock)
+        self._tell_clock(reading, out)
+        out.lines.append(Lines.result(request_id, {"now": _iso(reading), "rate": _number(rate)}))
+
+    def _tell_clock(self, reading: datetime, out: Outgoing) -> None:
+        """After the loaded net's clock was moved or its rate set, look at every net
+        of the tree once, as a reading does, which asks each transition that reads
+        external state again; then tell ``clock`` with ``next_due`` as it stands after
+        that look (§7.2), then ``enabled`` for each net whose transitions now stand
+        otherwise, the loaded net's first, a net's before those inside it (§6.3)."""
+        loaded = self._loaded
+        looked = Outgoing()
+        self._report_enabled(loaded.outer, looked)
+        for inner in sorted(loaded.inner.values(), key=lambda record: len(self._path_of(record))):
+            self._report_enabled(inner, looked)
+        out.lines.append(wire.ClockChanged(
+            now=_iso(reading), rate=_number(loaded.outer.net._clock.rate), next_due=self._next_due(),
+            marking_version=self.marking_version, running=self.running,
+        ).line())
+        out.lines.extend(looked.lines)
+
+    def _net_param_value(self, kind: type, nothing: bool, param: str, value: Any) -> Any:
+        """A net parameter decodes by its declared type (§6.4):
         the annotation of the factory parameter of the same name, validated
         strictly (``NetEntries.decode``), so ``destination: str | None = None``
         takes a string or ``null`` in either order and refuses a number. A
-        parameter the factory does not annotate keeps the JSON type of its current
-        value: a scalar is validated strictly against that type; anything else is
-        taken as given."""
+        parameter the factory does not annotate decodes by its kind, ``kind`` and
+        whether ``None`` serves, the type of the value it was built with: one of the
+        four scalars is validated strictly against it, and anything else as a load
+        decodes it (``JsonForm._as_param``). A length is a number of seconds and an
+        instant an instant's text as the wire writes it, by the annotation or by
+        ``kind`` (``WireTimes``)."""
         spec = next((spec for spec in self._loaded.entry.params if spec.name == param), None)
         if spec is not None and NetEntries.adapter(spec) is not None:
             return NetEntries.decode(spec, value)
-        if isinstance(current, JSON_SCALARS):
+        if issubclass(kind, timedelta):
+            return WireTimes.length(value, repr(param))
+        if issubclass(kind, datetime):
+            return WireTimes.instant(value, repr(param))
+        if kind in JSON_SCALARS:
             try:
-                return StrictJson.validate(TypeAdapter(type(current)), value)
+                return StrictJson.validate(TypeAdapter(kind), value)
             except ValueError as error:
                 raise ProtocolError(
                     ErrorCode.INVALID_PARAMS,
-                    f"{param!r} must be {type(current).__name__}: {StrictJson.message(error)}",
+                    f"{param!r} must be {kind.__name__}: {StrictJson.message(error)}",
                 ) from error
-        return value
+        return JsonForm._as_param(kind, nothing, value)
 
-    def _param_value(self, transition: FunctionTransitionNode, param: str, value: Any) -> Any:
-        outer = self._loaded.outer
-        supplied = {
-            edge.argument
-            for edges in (outer.incoming.get(transition.name, ()), outer.read.get(transition.name, ()))
-            for edge in edges
-        }
-        if param in supplied:
-            raise ProtocolError(
-                ErrorCode.INVALID_PARAMS, f"{param!r} of {transition.name!r} is supplied by an edge, not a parameter",
-            )
-        try:
-            parameters = inspect.signature(transition.function).parameters
-        except (TypeError, ValueError):
-            return value
-        parameter = parameters.get(param)
-        if parameter is None:
-            if any(p.kind is inspect.Parameter.VAR_KEYWORD for p in parameters.values()):
-                return value
-            raise ProtocolError(ErrorCode.INVALID_PARAMS, f"{transition.name!r} takes no parameter {param!r}")
-        annotation = parameter.annotation
-        if annotation is inspect.Parameter.empty or isinstance(annotation, str):
-            return value
-        try:
-            adapter = TypeAdapter(annotation)
-        except Exception:
-            return value
-        try:
-            return StrictJson.validate(adapter, value)
-        except ValueError as error:
-            raise ProtocolError(
-                ErrorCode.INVALID_PARAMS, f"{param!r} must be {TypeNames.of(annotation)}: {StrictJson.message(error)}",
-            ) from error
-
-    def _transition(self, name: str) -> FunctionTransitionNode:
-        for transition in self._loaded.outer.graph.transitions:
+    def _transition(self, name: str) -> Transition:
+        for transition in self._loaded.outer.net.transitions:
             if transition.name == name:
                 return transition
         raise ProtocolError(ErrorCode.UNKNOWN_TRANSITION, f"no transition named {name!r}")
 
-    def _apply(self, net: _Net, command) -> None:
+    def _apply(self, record: _NetRecord, command) -> None:
         """Through the engine's command path: the net's inbox, drained at once."""
-        net.ctx.inbox.put_nowait(command)
-        Runner.drain_inbox(net.ctx)
+        record.ctx.inbox.put_nowait(command)
+        Runner.drain_inbox(record.ctx)
 
     # --- events ---
 
-    def _flush(self, now: datetime, out: Outgoing, *, prune: bool = True) -> list:
-        """Drain the outer graph's events (inner nets' included, wrapped as
+    def _flush(self, out: Outgoing) -> list:
+        """Drain the outer net's events (inner nets' included, wrapped as
         ``Nested``) and write one notification per event, each state
-        notification raising its net's ``marking_version`` by one; then
-        ``fireable`` for the outer net and for each inner net touched, if
-        anything happened and the set changed. A change of a port place raises
-        the version of the net across the port too (``_cross``), and touches it,
-        so that its ``fireable`` is compared as well; a net's ``fireable`` comes
-        before those of the nets inside it (§12.4, §12.7). Returns the events."""
+        notification raising its net's ``marking_version`` by one, keeping the
+        firings in flight as their lines tell them (``_note``), what each line tells as
+        it stood at its event (``_observe``), each followed by the
+        ``held`` lines its moment has (``_observe``, ``_tell_held``); then ``enabled``
+        for each net whose transitions' entries or, for the loaded net, the capacity in
+        use moved (``_report_enabled``, ``_reached``), but a net gone with its token
+        (``_live_inner``), and the baselines of the nets that came into the tree
+        (``_know_new``). A change of a port place raises the version
+        of the net across the port too (``_cross``); a net's ``enabled`` comes before
+        those of the nets inside it (§12.4, §12.7). Returns the events."""
         loaded = self._loaded
         outer = loaded.outer
-        events = outer.graph.drain_events()
-        touched: list[_Net] = []
+        events = outer.net.drain_events()
+        notes, loaded.held_notes = loaded.held_notes, {}
+        at_events, loaded.at_events = loaded.at_events, {}
+        touched: list[_NetRecord] = []
 
-        def touch(net: _Net) -> None:
-            if net is not outer and net not in touched:
-                touched.append(net)
+        def touch(record: _NetRecord) -> None:
+            if record is not outer and record not in touched:
+                touched.append(record)
 
         for event in events:
             if isinstance(event, core_events.Nested):
+                said = event.event
                 inner = self._net_by_id(event.nested_id)
-                notification = self._notification(inner, event.event)
                 path = Paths.of_steps(event.path)
                 if inner is not None:
                     inner.last_path = path
+                notification = self._notification(inner, said, _at_event(at_events, said))
+                if inner is not None:
                     if notification.moves_version:
                         inner.marking_version += 1
-                        for across in self._cross(inner, notification, _changed_by(event.event)):
+                        for across in self._cross(inner, notification, self._changes(event.nested_id, said)):
                             touch(across)
                     notification.marking_version = inner.marking_version
                     touch(inner)
+                self._note(inner, event.nested_id, path, said, notification)
                 # The wrapper carries the loaded net's version, moved when the event
                 # changed one of its port places.
                 out.lines.append(wire.NestedEvent(
@@ -2055,232 +2678,822 @@ class Owner:
                     marking_version=outer.marking_version, running=loaded.running,
                 ).line())
             else:
-                notification = self._notification(outer, event)
+                said = event
+                notification = self._notification(outer, event, _at_event(at_events, event))
                 if notification.moves_version:
                     outer.marking_version += 1
                     notification.marking_version = outer.marking_version
-                    for across in self._cross(outer, notification, _changed_by(event)):
+                    for across in self._cross(outer, notification, self._changes(None, event)):
                         touch(across)
+                self._note(outer, None, (), event, notification)
                 out.lines.append(notification.line())
+            moment = notes.pop(id(said), None)
+            if moment is not None and moment[0] is said:
+                for held in moment[1]:
+                    touch(self._tell_held(held, out))
         if events:
-            # Shallower nets first, so a net's ``fireable`` precedes those inside it.
-            touched.sort(key=lambda net: len(self._path_of(net)))
-            for net in (outer, *touched):
-                if net.filter is not None:
-                    self._sync_visible(net, out)
-            self._report_fireable(outer, out)
-            for inner in touched:
-                self._report_fireable(inner, out)
-            if prune:
-                self._prune_inner()
+            # Nothing is told of a net gone with its token (§12.6): a firing that consumed
+            # it may have cancelled what was reserved there earlier in the batch.
+            live = self._live_inner()
+            touched = [record for record in touched if record.nested_id in live]
+            # Shallower nets first, so a net's lines precede those of the nets inside it.
+            placed = sorted(((record, self._path_of(record)) for record in touched), key=lambda entry: len(entry[1]))
+            for record in (outer, *(record for record, _path in placed)):
+                if record.filter is not None:
+                    self._sync_visible(record, out)
+            reached = self._reached(placed)
+            self._report_enabled(outer, out)
+            for inner in reached:
+                self._report_enabled(inner, out)
+            # The nets inside the tokens that arrived are known from here (§12.3).
+            self._know_new()
+            self._prune_inner(live)
         return events
 
-    def _cross(self, net: _Net, notification: wire.Notification, changed) -> list[_Net]:
-        """A state notification of ``net`` that changed the places ``changed``
-        (keyed as ``net`` names them), whose own version the caller has raised: a
+    def _tell_held(self, note: _HeldNote, out: Outgoing) -> _NetRecord:
+        """The ``held`` line of ``note`` on the stream of the net it names, wrapped in
+        ``nested`` at the path the net had at its moment, raising that net's version by
+        one (§7.1, §12.3). Returns the net's record."""
+        loaded = self._loaded
+        record = self._net_for(note.net, note.path)
+        record.marking_version += 1
+        line = wire.Held(
+            held_by=note.held_by, places=note.places, marking_version=record.marking_version, running=loaded.running,
+        ).line()
+        out.lines.append(wire.NestedEvent(
+            path=list(note.path), nested_id=str(record.nested_id), event=line,
+            marking_version=loaded.outer.marking_version, running=loaded.running,
+        ).line())
+        return record
+
+    def _reached(self, touched: list[tuple[_NetRecord, tuple[wire.PathStep, ...]]]) -> list[_NetRecord]:
+        """The inner nets whose ``enabled`` a batch may change, found by what changed
+        them (§7.2): each net it touched, with its events, a port's change across or a
+        ``held`` line, given with its path, shallower first; and each net around one of
+        those, whose transitions may read what is inside. A change of the capacity in
+        use alone reaches no net inside: the loaded net's ``capacity`` tells it, and a
+        net's ``waiting_for_thread`` is right as of its last ``enabled`` (§4). Shallower
+        nets first, so a net's ``enabled`` precedes those of the nets inside it; among
+        nets of one depth, the touched ones first."""
+        found: dict[int, tuple[_NetRecord, int]] = {}
+        for record, path in touched:
+            found.setdefault(id(record), (record, len(path)))
+        for _record, path in touched:
+            for depth, around in enumerate(self._around(path), start=1):
+                found.setdefault(id(around), (around, depth))
+        found.pop(id(self._loaded.outer), None)
+        return [record for record, _depth in sorted(found.values(), key=lambda entry: entry[1])]
+
+    def _around(self, steps: tuple[wire.PathStep, ...]) -> list[_NetRecord]:
+        """The inner nets around the net at ``steps``, from the one inside the loaded
+        net down to the one that net is in; as far as the path resolves."""
+        found: list[_NetRecord] = []
+        net = self._loaded.outer.net
+        for index, step in enumerate(steps[:-1]):
+            try:
+                net = _descend(net, step)
+            except LookupError:
+                break
+            found.append(self._net_for(net, steps[:index + 1]))
+        return found
+
+    def _changes(self, net_id: Optional[int], event) -> tuple[PlaceKey, ...]:
+        """The places of its own net that a state notification of ``event`` changes,
+        keyed as the net names them, for the ports among them (``_cross``): the tokens
+        it moved (``_changed_by``), the room it reserved or freed (``_room_changed``)
+        and the tokens whose holders it changed (``_holders_changed``)."""
+        return (*_changed_by(event), *self._room_changed(net_id, event), *self._holders_changed(net_id, event))
+
+    def _holders_changed(self, net_id: Optional[int], event) -> tuple[PlaceKey, ...]:
+        """The places of its own net where a firing changes who holds a token it does
+        not move (§12.7): where it reads, at its ``reserved`` or ``launched``, at the
+        launch of its reservation, and at its ``landed`` or ``failed``, unless its
+        function runs on, abandoned; and, at that function's ``function_returned``,
+        every place where it read or took a token, which it kept until then."""
+        loaded = self._loaded
+        if isinstance(event, (core_events.Reserved, core_events.Launched)) and event.tokens is not None:
+            return tuple(token.place for token in event.tokens if token.does == "read")
+        if isinstance(event, core_events.Launched):
+            reserved = loaded.reserved.get((net_id, event.firing))
+            return reserved.read if reserved is not None else ()
+        if isinstance(event, (core_events.Landed, core_events.Failed)):
+            if isinstance(event, core_events.Failed) and event.abandoned:
+                return ()
+            key = (net_id, event.firing)
+            flying = loaded.flying.get(key) or loaded.reserved.get(key)
+            return flying.read if flying is not None else ()
+        if isinstance(event, core_events.FunctionReturned):
+            kept = loaded.keeping.get((net_id, event.firing))
+            return (*kept.read, *(token.place for token in kept.consumed)) if kept is not None else ()
+        return ()
+
+    # --- the nets a firing holds (§12.3) ---
+
+    def _observe(self, event, path: tuple, net: Net) -> None:
+        """The library's call at each event of the loaded net's tree, as it happens
+        (``NetOperations.observe``): at each moment of a firing that holds nets through
+        the tokens it took or read, the ``held`` line of each net such a token carries
+        directly, as that net stands then (``_HeldNote``), for ``_flush`` to write after
+        the moment's own line. A firing's ``reserved``, or its ``launched`` with tokens,
+        holds them (``_holdings``); the launch of its reservation drops ``reserved``
+        from its holders; its ``landed`` or ``failed`` lets them go, with the room it
+        held, unless its function runs on, abandoned, when only the room comes back and
+        the function's ``function_returned`` lets them go. Nothing is told of a net gone
+        with its token. And at each event, what its line tells as it stands then
+        (``_note_at_event``)."""
+        self._note_at_event(event, net)
+        if not isinstance(event, _MOMENTS):
+            return
+        loaded = self._loaded
+        key = (net.net_id, event.firing)
+        if isinstance(event, (core_events.Reserved, core_events.Launched)) and event.tokens is not None:
+            holdings = self._holdings(net, path, event)
+            if not holdings:
+                return
+            loaded.holding[key] = holdings
+            notes = [self._held_note(holding.net, holding.path, holding.room) for holding in holdings]
+        else:
+            holdings = loaded.holding.get(key, [])
+            if isinstance(event, (core_events.Launched, core_events.TryFailed, core_events.TryLaunched)):
+                # Who holds the net changes, how is told apart (§12.3); the room it holds does not.
+                notes = [self._held_note(holding.net, holding.path, ()) for holding in holdings]
+            elif isinstance(event, core_events.Failed) and event.abandoned:
+                notes = [self._held_note(holding.net, holding.path, holding.room) for holding in holdings if holding.room]
+            else:
+                loaded.holding.pop(key, None)
+                returned = isinstance(event, core_events.FunctionReturned)
+                notes = []
+                for holding in holdings:
+                    where = self._let_go_at(net, path, event, holding)
+                    if where is not None:
+                        notes.append(self._held_note(holding.net, where, () if returned else holding.room))
+        if notes:
+            loaded.held_notes[id(event)] = (event, notes)
+
+    def _note_at_event(self, event, net: Net) -> None:
+        """What the line of ``event``, an event of ``net``, tells, read as ``net`` stands
+        at it (``_AtEvent``), for ``_flush`` to tell it by: each token a ``Landed``,
+        ``Added`` or ``Mutated`` names, and the tokens a ``Reserved`` or ``Launched`` took
+        or read where it names a place of a net one of them carries. Nothing for any
+        other event."""
+        at: Optional[_AtEvent] = None
+        if isinstance(event, (core_events.Landed, core_events.Added, core_events.Mutated)):
+            if isinstance(event, core_events.Landed):
+                pairs = [(token.place, token.id) for token in event.produced]
+            else:
+                pairs = [(event.place, event.token_id)]
+            placed: dict[tuple[PlaceKey, int], _AsPlaced] = {}
+            kept: dict[tuple[PlaceKey, int], bool] = {}
+            for key, token_id in pairs:
+                node = net.place_named(key)
+                if not isinstance(node, Place):
+                    continue
+                token = _resting(node, token_id)
+                if token is _MISSING:
+                    continue
+                keys = Keys.kept_for(node, token)
+                placed[(key, token_id)] = _AsPlaced(Labels.of(token), Fills.of(token), Tokens.keys(node, token, keys))
+                verdict = self._judged(net, key, token, keys)
+                if verdict is not None:
+                    kept[(key, token_id)] = verdict
+            at = _AtEvent(placed=placed, kept=kept) if placed else None
+        elif isinstance(event, (core_events.Reserved, core_events.Launched)) and any(
+            isinstance(place, CarriedPlace)
+            for place in (*(place for place, _room in event.room_reserved), *(left.place for left in event.left_behind))
+        ):
+            at = _AtEvent(values=_firing_values(net, event.firing))
+        if at is not None:
+            self._loaded.at_events[id(event)] = (event, at)
+
+    def _judged(self, net: Net, key: PlaceKey, token: Any, kept: Optional[dict]) -> Optional[bool]:
+        """Whether the connection's filter keeps ``token``, resting in the place ``key``
+        of ``net`` with its keys ``kept``, as ``_keeps`` judges it: a port by its
+        subnet's filter (§12.7, §13.4). ``None`` where no filter covers the place, or
+        where the judgement raises, which is then made as the line is written. Asked at
+        the token's event (``_note_at_event``), it makes no record of a net."""
+        loaded = self._loaded
+        if isinstance(key, Port):
+            subnet = net.subnet(key.place)
+            owner = loaded.inner.get(subnet.net_id) if subnet is not None else None
+            own = key.port
+        else:
+            owner = loaded.outer if net is loaded.outer.net else loaded.inner.get(net.net_id)
+            own = key
+        if owner is None or owner.filter is None:
+            return None
+        try:
+            return owner.filter.keeps(owner.place_nodes[own], token, owner.net.params, kept=kept)
+        except Exception:
+            return None
+
+    def _holdings(self, net: Net, path: tuple, event) -> list[_Holding]:
+        """The nets that the tokens a firing of ``net`` took or read, as its ``Reserved``
+        or ``Launched`` lists them, carry directly, in the order of its tokens and of
+        the nets in a token (``_Holding``), each with its path while held: where its
+        token stands, or stood when taken (§12.3), and the places where the firing
+        reserved room in it."""
+        carrying = [token for token in event.tokens if net.place(token.place).nested]
+        # The firing's own flight, at its moment: one look, not a list of every firing.
+        by_token = _firing_values(net, event.firing) if carrying else {}
+        if not by_token:
+            return []
+        around = Paths.of_steps(path)
+        rooms = [_carried_key(place) + (place.place,) for place, _room in event.room_reserved
+                 if isinstance(place, CarriedPlace)]
+        holdings: list[_Holding] = []
+        for token in carrying:
+            value = by_token.get((token.place, token.id), _MISSING)
+            if value is _MISSING or not NestedNets.holds_nets(value):
+                continue
+            for name, carried in NestedNets.of(value).items():
+                room = tuple(dict.fromkeys(
+                    place for (key, token_id, holder, place) in rooms if (key, token_id, holder) == (token.place, token.id, name)
+                ))
+                holdings.append(_Holding(
+                    carried, token.place, token.id, name, token.does == "take",
+                    (*around, *_token_steps(token.place, token.id, name)), room,
+                ))
+        return holdings
+
+    def _let_go_at(self, net: Net, path: tuple, event, holding: _Holding) -> Optional[tuple[wire.PathStep, ...]]:
+        """Where the net ``holding`` names is once ``event``, the end of the firing of
+        ``net`` that held it, is applied: a token read, or taken and put back, or kept by
+        an abandoned function, stands where it stood; one taken and passed on stands
+        where the firing put it, or wherever the net now is; ``None`` for a net gone
+        with its token."""
+        if not holding.took or not isinstance(event, core_events.Landed):
+            return holding.path
+        for produced in event.produced:
+            for name, carried in _carried_by(net, produced.place, produced.id):
+                if carried is holding.net:
+                    return (*Paths.of_steps(path), *_token_steps(produced.place, produced.id, name))
+        found = NestedNets.find(self._loaded.outer.net, holding.net.net_id)
+        return Paths.of_steps(found[0]) if found is not None else None
+
+    def _held_note(self, net: Net, path: tuple[wire.PathStep, ...], room: tuple[str, ...]) -> _HeldNote:
+        """The ``held`` line of ``net`` as it stands now (§7.1): who holds it
+        (``_direct_holders``), ``[]`` for none, and the ``coming`` of each place of
+        ``room``."""
+        return _HeldNote(
+            net, path, _holders(_direct_holders(net), self._loaded.outer.net) or [],
+            [wire.HeldPlace(place=place, coming=PlaceLimits.holding(net, place).coming) for place in room] or None,
+        )
+
+    def _room_changed(self, net_id: Optional[int], event) -> tuple[PlaceKey, ...]:
+        """The places of its own net where a firing's ``reserved`` or ``launched``
+        reserves room, or where its ``landed`` or ``failed`` frees the room it held
+        (``_Flying.room``): room at a port is a change of the port place in both nets
+        (§12.7). A place of a net a token carries is that net's, not a change here."""
+        if isinstance(event, (core_events.Reserved, core_events.Launched)):
+            return tuple(place for place, _room in event.room_reserved if not isinstance(place, CarriedPlace))
+        if isinstance(event, (core_events.Landed, core_events.Failed)):
+            key = (net_id, event.firing)
+            flying = self._loaded.flying.get(key) or self._loaded.reserved.get(key)
+            return flying.room if flying is not None else ()
+        return ()
+
+    def _note(
+        self, record: Optional[_NetRecord], net_id: Optional[int], path: tuple[wire.PathStep, ...], event,
+        notification: wire.Notification,
+    ) -> None:
+        """Keep a firing as its lines tell it: from its ``launched``, what it took and
+        read, its body's share of the capacity, the time and its net (``_Flying``); at
+        its ``landed`` or ``failed``, its log entry, progress and its end for the
+        answers that wait for it (``_Loaded.ends``), and, for a firing whose function
+        runs on, what it took and read until that function's ``function_returned``
+        (``_Loaded.keeping``)."""
+        loaded = self._loaded
+        clock = (record.net if record is not None else loaded.outer.net)._clock
+        if isinstance(event, core_events.Reserved):
+            loaded.reserved[(net_id, event.firing)] = _Flying(
+                net_id, event.firing, event.transition, event.reserved_at, clock.source.elapsed(),
+                consumed=_taken(event.tokens),
+                net=record.net if record is not None else None,
+                due_at=event.due_at,
+                times=event.times,
+                room=self._room_changed(net_id, event),
+                read=_read(event.tokens),
+            )
+            return
+        if isinstance(event, core_events.Launched):
+            transition = record.net.transition_named(event.transition) if record is not None else None
+            reserved = loaded.reserved.pop((net_id, event.firing), None)
+            flying = _Flying(
+                net_id, event.firing, event.transition, event.launched_at, clock.source.elapsed(),
+                consumed=(
+                    _taken(event.tokens) if event.tokens is not None
+                    else reserved.consumed if reserved is not None else []
+                ),
+                net=record.net if record is not None else None,
+                due_at=event.due_at, deadline_at=event.deadline_at,
+                times=event.times if event.tokens is not None else reserved.times if reserved is not None else None,
+                room=(
+                    self._room_changed(net_id, event) if event.tokens is not None
+                    else reserved.room if reserved is not None else ()
+                ),
+                read=_read(event.tokens) if event.tokens is not None else reserved.read if reserved is not None else (),
+            )
+            if transition is not None:
+                flying.on_thread = BodyThreads.needs_one(transition)
+                flying.per_thread = transition.per_thread
+            loaded.flying[(net_id, event.firing)] = flying
+            return
+        if isinstance(event, core_events.FunctionReturned):
+            loaded.keeping.pop((net_id, event.firing), None)
+            return
+        if isinstance(event, core_events.TryFailed):
+            key = (net_id, event.firing)
+            flying = loaded.flying.pop(key, None)
+            if flying is not None:
+                loaded.between[key] = flying
+            if ClockStates.stands_still(clock) and key not in loaded.ends:
+                loaded.ends[key] = {}  # an answer that waits for it is written with it between tries (§6.3)
+            return
+        if isinstance(event, core_events.TryLaunched):
+            key = (net_id, event.firing)
+            loaded.idle = False  # a try launched ends an idle spell, as a firing a turn launches does
+            flying = loaded.between.pop(key, None)
+            if flying is not None:
+                loaded.flying[key] = flying
+            if loaded.ends.get(key) == {}:
+                del loaded.ends[key]
+            return
+        if not isinstance(event, (core_events.Landed, core_events.Failed)):
+            return
+        key = (net_id, event.firing)
+        flying = loaded.flying.pop(key, None)
+        if flying is None:
+            flying = loaded.between.pop(key, None)  # it failed between tries
+        if flying is None:
+            flying = loaded.reserved.pop(key, None)  # a reservation ended without a launch
+        if flying is not None and isinstance(event, core_events.Failed) and event.abandoned:
+            loaded.keeping[key] = flying  # what it holds changes again at its function's return
+        landed = isinstance(event, core_events.Landed)
+        started = flying.launched_at if flying is not None else ClockStates.now(clock)
+        took = 0.0 if flying is None else max(0.0, (clock.source.elapsed() - flying.elapsed) * 1000.0)
+        if landed:
+            assert isinstance(notification, wire.Landed)
+            loaded.ends[key] = {"status": "landed", "produced": notification.produced, "note": notification.note}
+            if record is not None:
+                # Progress is per net (§5.4): the net that fired counts it, and no net
+                # around it does (the engine's ``FiringCounts`` and ``last_landed`` of that net).
+                record.last_progress_at = ClockStates.now(clock)
+        else:
+            assert isinstance(notification, wire.Failed)
+            loaded.ends[key] = {"status": "failed", "kind": notification.kind, "error": notification.error}
+        inner = net_id is not None
+        loaded.log_seq += 1
+        loaded.log.append(_Entry(wire.LogEntry(
+            seq=loaded.log_seq,
+            firing=event.firing,
+            transition=event.transition,
+            started_at=_iso(started),
+            due_at=_maybe_iso(flying.due_at) if flying is not None else None,
+            deadline_at=_maybe_iso(flying.deadline_at) if flying is not None else None,
+            times=flying.times if flying is not None else None,
+            duration_ms=event.duration_ms if isinstance(event, core_events.Landed) else took,
+            outcome="landed" if landed else "failed",
+            consumed=_log_tokens(flying.consumed if flying is not None else []),
+            produced=_log_tokens(event.produced) if isinstance(event, core_events.Landed) else [],
+            note=event.note if isinstance(event, core_events.Landed) else None,
+            error=notification.error if isinstance(notification, wire.Failed) else None,
+            path=list(path) if inner else None,
+            nested_id=str(net_id) if inner else None,
+        ), self._id_chain(path) if inner else ()))
+
+    def _cross(self, record: _NetRecord, notification: wire.Notification, changed) -> list[_NetRecord]:
+        """A state notification of ``record`` that changed the places ``changed``
+        (keyed as ``record`` names them), whose own version the caller has raised: a
         port place is in the markings of two nets, so for each port it changed the
         version of the net across the port rises by one too, and the notification
-        carries it (§12.7). A port of one of ``net``'s subnet places, named by its
+        carries it (§12.7). A port of one of ``record``'s subnet places, named by its
         pair, moves that subnet, given as ``subnet_marking_versions``; a port place
-        of ``net``'s own, when ``net`` is a subnet, moves the net around it, given
+        of ``record``'s own, when ``record`` is a subnet, moves the net around it, given
         as ``outer_marking_version``. Each net moves once per notification, however
         many of its tokens changed. Returns the nets moved, the net around first."""
-        across: list[_Net] = []
+        across: list[_NetRecord] = []
         versions: dict[str, int] = {}
         outer_version: Optional[int] = None
         for key in changed:
             if isinstance(key, Port):
                 if key.place not in versions:
-                    subnet = self._subnet_of(net, key.place)
+                    subnet = self._subnet_of(record, key.place)
                     subnet.marking_version += 1
                     versions[key.place] = subnet.marking_version
                     across.append(subnet)
-            elif outer_version is None and net.parent is not None:
-                node = net.place_nodes.get(key)
+            elif outer_version is None and record.parent is not None:
+                node = record.place_nodes.get(key)
                 if node is not None and node.port:
-                    net.parent.marking_version += 1
-                    outer_version = net.parent.marking_version
-                    across.insert(0, net.parent)
+                    record.parent.marking_version += 1
+                    outer_version = record.parent.marking_version
+                    across.insert(0, record.parent)
         if versions:
             notification.subnet_marking_versions = versions
         if outer_version is not None:
             notification.outer_marking_version = outer_version
         return across
 
-    def _report_fireable(self, net: _Net, out: Outgoing) -> None:
-        fireable = self._fireable_names(net)
-        if fireable != net.last_fireable:
-            net.last_fireable = fireable
-            self._emit(net, wire.Fireable(
-                transitions=fireable, marking_version=net.marking_version, running=self._loaded.running,
+    def _report_enabled(self, record: _NetRecord, out: Outgoing) -> None:
+        """``enabled`` for ``record`` when a transition's entry, its enabling degree,
+        its waiting for a free token, whether it is firable, whether it waits for a
+        thread, what outranks it, why a place's limit holds it back, whether its priority function failed, since when it
+        has been enabled, when it is due or whether its timing failed, changed since
+        the last one told, or the baseline (§7.2): those
+        transitions alone, in declaration order; and, for the loaded net, the
+        ``capacity`` when what is in use changed since the last one told, then
+        ``transitions`` perhaps ``{}``."""
+        now = self._enablings(record)
+        waiting = self._waiting_for_thread(record, now)
+        held_back = self._held_back(record, now)
+        changed = {
+            name: wire.EnablingEntry(
+                enabling_degree=standing.enabling.enabling_degree,
+                waiting_for_free_token=standing.enabling.waiting_for_free_token,
+                firable=standing.firable,
+                waiting_for_thread=name in waiting,
+                outranked_by=_outranked_by(standing),
+                held_back=held_back.get(name),
+                priority_failed=True if standing.priority_failed else None,
+                enabled_since=_maybe_iso(standing.enabled_since),
+                due=_maybe_iso(standing.due),
+                timing_failed=True if standing.timing_failed else None,
+            )
+            for name, standing in now.items()
+            if (_told(standing, name in waiting), held_back.get(name))
+            != (
+                _told(record.last_enabled.get(name, Standing()), name in record.last_waiting),
+                record.last_held_back.get(name),
+            )
+        }
+        record.last_enabled, record.last_waiting, record.last_held_back = now, waiting, held_back
+        capacity: Optional[wire.Capacity] = None
+        if record.is_outer:
+            in_use = self._in_use()
+            if in_use != self._loaded.last_in_use:
+                self._loaded.last_in_use = in_use
+                capacity = wire.Capacity(threads=self._loaded.threads, in_use=in_use)
+        if changed or capacity is not None:
+            self._emit(record, wire.Enabled(
+                transitions=changed, capacity=capacity,
+                marking_version=record.marking_version, running=self._loaded.running,
             ), out)
 
-    def _emit(self, net: _Net, notification: wire.Notification, out: Outgoing, changed=()) -> None:
-        """Write a notification of ``net``, raising its version if the
+    def _emit(self, record: _NetRecord, notification: wire.Notification, out: Outgoing, changed=()) -> None:
+        """Write a notification of ``record``, raising its version if the
         notification moves one, and the versions across the ports among the
         places ``changed`` (``_cross``), wrapped in ``nested`` for an inner net."""
         if notification.moves_version:
-            net.marking_version += 1
-            notification.marking_version = net.marking_version
-            self._cross(net, notification, changed)
-        out.lines.append(self._wrap(net, notification.line()))
+            record.marking_version += 1
+            notification.marking_version = record.marking_version
+            self._cross(record, notification, changed)
+        out.lines.append(self._wrap(record, notification.line()))
 
-    def _wrap(self, net: _Net, line: dict) -> dict:
+    def _wrap(self, record: _NetRecord, line: dict) -> dict:
         """An inner net's line inside a ``nested`` wrapper; an outer net's as is."""
-        if net.is_outer:
+        if record.is_outer:
             return line
         loaded = self._loaded
         return wire.NestedEvent(
-            path=list(self._path_of(net)), nested_id=str(net.nested_id), event=line,
+            path=list(self._path_of(record)), nested_id=str(record.nested_id), event=line,
             marking_version=loaded.outer.marking_version, running=loaded.running,
         ).line()
 
-    def _notification(self, net: Optional[_Net], event) -> wire.Notification:
+    def _notification(
+        self, record: Optional[_NetRecord], event, at: Optional[_AtEvent] = None,
+    ) -> wire.Notification:
         """One event as its notification, stamped with the net's current version
-        (the caller raises it for a state notification). ``net`` is ``None`` for
-        an inner net that no longer exists, whose tokens cannot be rendered. A
+        (the caller raises it for a state notification). ``record`` is ``None`` for
+        an inner net that no longer exists, whose tokens cannot be read now. What
+        ``at`` read at the event is told as it read it (``_note_at_event``), and
+        anything else as it stands now. A
         place the event names by a ``Port`` pair is told with ``port`` beside
         ``place``, and a port's token is projected by its subnet's filter and
         counted in its subnet's visible set (§12.7)."""
-        version = net.marking_version if net is not None else 0
+        placed = at.placed if at is not None else {}
+        judged = at.kept if at is not None else {}
+        version = record.marking_version if record is not None else 0
         stamp = {"marking_version": version, "running": self._loaded.running}
 
-        def owner(key: PlaceKey) -> _Net:
-            return self._owner_of(net, key)[0]
+        def owner(key: PlaceKey) -> _NetRecord:
+            return self._owner_of(record, key)[0]
 
-        if isinstance(event, core_events.Fired):
-            # The second piece: ``launched`` already named what it consumed.
-            produced = event.produced if net is None else self._shown(net, list(event.produced))
-            if net is not None:
-                for key, token_id in produced:
-                    if owner(key).filter is not None:
-                        owner(key).visible.add(token_id)
-            return wire.Distributed(
-                transition=event.transition,
-                produced=[self._produced(net, place, token_id) for place, token_id in produced],
+        if isinstance(event, (core_events.Launched, core_events.Reserved)) and event.tokens is not None:
+            # The tokens the connection was shown (§13.4), a port's by its subnet's
+            # filter: a taken token is in no place now, so the projection is what
+            # the connection was told of it.
+            shown = [
+                token for token in event.tokens
+                if record is None or owner(token.place).filter is None or token.id in owner(token.place).visible
+            ]
+            if record is not None:
+                record.launched_shown[event.firing] = {
+                    (token.place, token.id) for token in shown if token.does == "take"
+                }
+                for token in event.tokens:
+                    if token.does == "take":
+                        owner(token.place).visible.discard(token.id)
+            tokens = [
+                wire.LaunchedToken(arc=token.arc, **_where(token.place), id=str(token.id), does=token.does)
+                for token in shown
+            ]
+            room = left = None
+            if record is not None and (event.room_reserved or event.left_behind):
+                values = at.values if at is not None else self._values_of(record, event.firing)
+                room = self._room_reserved(record, event.room_reserved, values)
+                left = self._left_behind(record, event.left_behind, values)
+            if isinstance(event, core_events.Reserved):
+                return wire.Reserved(
+                    firing=event.firing, transition=event.transition, reserved_at=_iso(event.reserved_at),
+                    due_at=_maybe_iso(event.due_at), times=event.times, tokens=tokens, room_reserved=room,
+                    left_behind=left, **stamp,
+                )
+            return wire.Launched(
+                firing=event.firing, transition=event.transition, launched_at=_iso(event.launched_at),
+                due_at=_maybe_iso(event.due_at), deadline_at=_maybe_iso(event.deadline_at), times=event.times,
+                tokens=tokens, room_reserved=room, left_behind=left,
+                launch_value=LaunchValues.to_wire(event.launch_value), **stamp,
+            )
+        if isinstance(event, core_events.Launched):
+            # A firing that was reserved: its ``reserved`` told its tokens and its times.
+            return wire.Launched(
+                firing=event.firing, transition=event.transition, launched_at=_iso(event.launched_at),
+                due_at=_maybe_iso(event.due_at), deadline_at=_maybe_iso(event.deadline_at),
+                launch_value=LaunchValues.to_wire(event.launch_value), **stamp,
+            )
+        if isinstance(event, core_events.Landed):
+            produced = list(event.produced)
+            if record is not None:
+                record.launched_shown.pop(event.firing, None)
+                kept = set(self._shown(record, [(token.place, token.id) for token in produced], judged))
+                produced = [token for token in produced if (token.place, token.id) in kept]
+                for token in produced:
+                    if owner(token.place).filter is not None:
+                        owner(token.place).visible.add(token.id)
+            return wire.Landed(
+                firing=event.firing, transition=event.transition,
+                produced=[self._produced(record, token, placed.get((token.place, token.id))) for token in produced],
                 duration_ms=event.duration_ms,
+                note=event.note,
                 **stamp,
             )
         if isinstance(event, core_events.Failed):
-            consumed = list(event.consumed)
-            if net is not None:
+            put_back = list(event.put_back)
+            if record is not None:
                 # Projected as its ``launched`` was: the tokens it showed (§13.4).
-                consumed = [(key, token_id) for key, token_id in consumed
-                            if owner(key).filter is None or (key, token_id) in net.launched_shown]
-                if event.restored:
-                    # Back where they were, ids and all: shown again, and no ``added`` for them.
-                    for key, token_id in consumed:
-                        if owner(key).filter is not None:
-                            owner(key).visible.add(token_id)
+                shown_taken = record.launched_shown.pop(event.firing, set())
+                put_back = [token for token in put_back
+                            if owner(token.place).filter is None or (token.place, token.id) in shown_taken]
+                # Back where they were, ids and all: shown again, and no ``added`` for them.
+                for token in put_back:
+                    if owner(token.place).filter is not None:
+                        owner(token.place).visible.add(token.id)
             return wire.Failed(
-                transition=event.transition, error=self._failure(event), restored=event.restored,
-                consumed=_pairs(consumed), **stamp,
+                firing=event.firing, transition=event.transition, kind=event.kind, error=self._failure(event),
+                put_back=[wire.PutBackToken(arc=token.arc, **_where(token.place), id=str(token.id)) for token in put_back],
+                abandoned=True if event.abandoned else None,
+                **stamp,
             )
         if isinstance(event, core_events.Added):
-            token = self._live(net, event.place, event.token_id)
-            if net is not None and owner(event.place).filter is not None:
-                if token is _MISSING or not self._keeps(net, event.place, token):
+            token = self._live(record, event.place, event.token_id)
+            if record is not None and owner(event.place).filter is not None:
+                if not self._kept_now(record, event.place, event.token_id, token, judged):
                     return wire.Hidden(kind="added", **_where(event.place), **stamp)
                 owner(event.place).visible.add(event.token_id)
-            return self._added(net, event.place, event.token_id, token, stamp)
+            return self._added(
+                record, event.place, event.token_id, token, stamp, event.firing,
+                placed.get((event.place, event.token_id)),
+            )
+        if isinstance(event, core_events.Mutated):
+            token = self._live(record, event.place, event.token_id)
+            as_placed = placed.get((event.place, event.token_id))
+            if record is not None and owner(event.place).filter is not None:
+                # A token that comes into view is told added, one that leaves it
+                # removed, one out of view before and after hidden (§13.4).
+                seen = event.token_id in owner(event.place).visible
+                if not self._kept_now(record, event.place, event.token_id, token, judged):
+                    owner(event.place).visible.discard(event.token_id)
+                    if seen:
+                        return wire.Removed(**_where(event.place), id=str(event.token_id), **stamp)
+                    return wire.Hidden(kind="mutated", **_where(event.place), **stamp)
+                owner(event.place).visible.add(event.token_id)
+                if not seen:
+                    return self._added(record, event.place, event.token_id, token, stamp, as_placed=as_placed)
+            if as_placed is not None:
+                label, keys = as_placed.label, as_placed.keys
+            else:
+                entry = Tokens.entry(event.token_id, token, "") if token is not _MISSING else None
+                label, keys = entry.label if entry else None, self._keys(record, event.place, token)
+            return wire.Mutated(
+                **_where(event.place), id=str(event.token_id), label=label, keys=keys, firing=event.firing, **stamp,
+            )
         if isinstance(event, core_events.Removed):
-            if net is not None and owner(event.place).filter is not None:
+            if record is not None and owner(event.place).filter is not None:
                 if event.token_id not in owner(event.place).visible:
                     return wire.Hidden(kind="removed", **_where(event.place), **stamp)
                 owner(event.place).visible.discard(event.token_id)
-            return wire.Removed(**_where(event.place), id=str(event.token_id), **stamp)
-        if isinstance(event, core_events.Mutated):
-            token = self._live(net, event.place, event.token_id)
-            if net is not None and owner(event.place).filter is not None:
-                visible = owner(event.place).visible
-                kept = token is not _MISSING and self._keeps(net, event.place, token)
-                was_shown = event.token_id in visible
-                if kept and not was_shown:
-                    visible.add(event.token_id)
-                    return self._added(net, event.place, event.token_id, token, stamp)
-                if not kept and was_shown:
-                    visible.discard(event.token_id)
-                    return wire.Removed(**_where(event.place), id=str(event.token_id), **stamp)
-                if not kept:
-                    return wire.Hidden(kind="mutated", **_where(event.place), **stamp)
-            label = Tokens.entry(event.token_id, token, "").label if token is not _MISSING else None
-            keys = self._keys(net, event.place, token)
-            return wire.Mutated(**_where(event.place), id=str(event.token_id), label=label, keys=keys, **stamp)
-        if isinstance(event, core_events.Toggled):
-            return wire.Toggled(transition=event.transition, enabled=event.enabled, **stamp)
+            return wire.Removed(**_where(event.place), id=str(event.token_id), firing=event.firing, **stamp)
+        if isinstance(event, core_events.Switched):
+            return wire.Switched(transition=event.transition, switched_on=event.switched_on, **stamp)
         if isinstance(event, core_events.ParamChanged):
-            return wire.ParamChanged(param=event.param, transition=event.transition, **stamp)
+            return wire.ParamChanged(param=event.param, **stamp)
+        if isinstance(event, core_events.TryFailed):
+            return wire.TryFailed(
+                firing=event.firing, transition=event.transition, try_number=event.try_number, kind=event.kind,
+                error=event.error, next_try_at=_iso(event.next_try_at),
+                abandoned=True if event.abandoned else None, **stamp,
+            )
+        if isinstance(event, core_events.TryLaunched):
+            return wire.TryLaunched(
+                firing=event.firing, transition=event.transition, try_number=event.try_number,
+                launched_at=_iso(event.launched_at), **stamp,
+            )
+        if isinstance(event, core_events.FunctionReturned):
+            generation = next((
+                self._generation_of(watched) for watched, _generation in self._watching
+                if record is not None and watched.net is record.net
+                and watched.firing == event.firing and watched.transition == event.transition
+            ), None)
+            return wire.FunctionReturned(
+                firing=event.firing, transition=event.transition, generation=generation, **stamp,
+            )
         # Resynced, or an event this runner does not know: the marking moved in a
         # way it cannot describe.
-        generation = self.generation if net is None or net.is_outer else 1
+        generation = self.generation if record is None or record.is_outer else 1
         return wire.Reloaded(generation=generation, reason="resync", **stamp)
 
-    def _added(self, net: Optional[_Net], place: PlaceKey, token_id: int, token: Any, stamp: dict) -> wire.Added:
+    def _kept_now(self, record: _NetRecord, key: PlaceKey, token_id: int, token: Any, judged: dict) -> bool:
+        """Whether the connection's filter keeps the token ``token_id`` of the place
+        ``key`` that an ``added`` or ``mutated`` names: as it judged the token at its
+        event (``_judged``), or else ``token`` as it stands, if it stands anywhere."""
+        if (key, token_id) in judged:
+            return judged[(key, token_id)]
+        return token is not _MISSING and self._keeps(record, key, token, self._kept_for(record, key, token))
+
+    def _added(
+        self, record: Optional[_NetRecord], place: PlaceKey, token_id: int, token: Any, stamp: dict,
+        firing: Optional[int] = None, as_placed: Optional[_AsPlaced] = None,
+    ) -> wire.Added:
+        """An ``added`` of ``token``, told as ``as_placed`` has it when given (``_note_at_event``)."""
+        if as_placed is not None:
+            return wire.Added(
+                **_where(place), id=str(token_id), label=as_placed.label, fill=as_placed.fill, keys=as_placed.keys,
+                firing=firing, **stamp,
+            )
         entry = Tokens.entry(token_id, token, "") if token is not _MISSING else None
         return wire.Added(
             **_where(place), id=str(token_id),
-            label=entry.label if entry else "", color=entry.color if entry else None,
-            keys=self._keys(net, place, token), **stamp,
+            label=entry.label if entry else "", fill=entry.fill if entry else None,
+            keys=self._keys(record, place, token), firing=firing, **stamp,
         )
 
-    def _keys(self, net: Optional[_Net], place: PlaceKey, token: Any) -> Optional[dict]:
+    def _keys(self, record: Optional[_NetRecord], place: PlaceKey, token: Any) -> Optional[dict]:
         """A live token's keys when its place declares some."""
-        if net is None or token is _MISSING:
+        if record is None or token is _MISSING:
             return None
-        node = net.place_nodes.get(place)
-        return Tokens.keys(node, token) if node is not None else None
+        node = record.place_nodes.get(place)
+        return Tokens.keys(node, token, Keys.kept_for(node, token)) if node is not None else None
 
-    def _produced(self, net: Optional[_Net], place: PlaceKey, token_id: int) -> list[Any]:
-        token = self._live(net, place, token_id)
+    def _produced(
+        self, record: Optional[_NetRecord], produced: core_events.ArcToken, as_placed: Optional[_AsPlaced] = None,
+    ) -> wire.ProducedToken:
+        """A ``landed.produced`` entry, told as ``as_placed`` has the token when given
+        (``_note_at_event``), else as it stands now."""
+        name, port = Places.split(produced.place)
+        if as_placed is not None:
+            return wire.ProducedToken(
+                arc=produced.arc, place=name, port=port, id=str(produced.id),
+                label=as_placed.label, fill=as_placed.fill, keys=as_placed.keys,
+            )
+        token = self._live(record, produced.place, produced.id)
         if token is _MISSING:
-            return [Places.ref(place), str(token_id), ""]
-        return Tokens.produced(place, token_id, token, keys=self._keys(net, place, token))
-
-    def _live(self, net: Optional[_Net], place: PlaceKey, token_id: int) -> Any:
-        node = net.place_nodes.get(place) if net is not None else None
-        if node is None:
-            return _MISSING
-        ids = node.token_ids
-        for index in range(len(ids) - 1, -1, -1):  # new tokens are at the back
-            if ids[index] == token_id:
-                return node.tokens[index] if index < len(node.tokens) else _MISSING
-        return _MISSING
-
-
-# --- the firing coroutine ------------------------------------------------------------------
-
-
-async def _fire(net: _Net, transition: FunctionTransitionNode, generation: int) -> Landing:
-    """Fire ``transition`` in ``net`` through the engine's one-firing primitive,
-    with a selector pinned to it (the owner already ran the net's own selector)
-    and no descent into inner nets (the owner chose the net). The engine records
-    the firing's events; the owner reads them on landing."""
-    graph = net.graph
-    graph.last_fired = None
-
-    def pinned(_graph, fireable):
-        return transition if any(t is transition for t in fireable) else None
-
-    try:
-        await ExecutableGraphOperations.fire_one_transition(
-            executable_graph=graph,
-            place_names_to_nodes=net.place_nodes,
-            transition_names_to_incoming_edges=net.incoming,
-            transition_names_to_outgoing_edges=net.outgoing,
-            transition_names_to_read_edges=net.read,
-            transition_selector=pinned,
-            executor=net.ctx.thread_pool,
-            descend=False,
+            return wire.ProducedToken(arc=produced.arc, place=name, port=port, id=str(produced.id), label="")
+        return Tokens.produced(
+            produced.arc, produced.place, produced.id, token, keys=self._keys(record, produced.place, token),
         )
-    except Exception as error:
-        return Landing(transition.name, generation, net.nested_id, error)
-    return Landing(transition.name, generation, net.nested_id)
+
+    def _live(self, record: Optional[_NetRecord], place: PlaceKey, token_id: int) -> Any:
+        node = record.place_nodes.get(place) if record is not None else None
+        return _resting(node, token_id) if node is not None else _MISSING
+
+
+# --- the coroutines handed out ---
+
+
+async def _until_returned(net: Net, ended: asyncio.Future, generation: int, recheck: Optional[int] = None) -> Landing:
+    """Wait, changing nothing, until a call on ``net`` has something to land
+    (``NetOperations.until_returned``), the net's clock reads ``recheck``
+    (``ClockStates.until_reading``: a clock that stands still comes to it only when
+    moved), or the owner ends the wait (``ended``, at a ``reset`` or ``load``), for the
+    owner to land on its own turn."""
+    wake = asyncio.ensure_future(Flights.until_returned(net, recheck=False))
+    timer = None if recheck is None else asyncio.ensure_future(ClockStates.until_reading(net._clock, recheck))
+    try:
+        await asyncio.wait(
+            {wake, ended} if timer is None else {wake, ended, timer}, return_when=asyncio.FIRST_COMPLETED,
+        )
+    finally:
+        if not wake.done():
+            wake.cancel()
+        if timer is not None and not timer.done():
+            timer.cancel()
+    if wake.done():
+        wake.result()  # what the wait raised goes on out
+    return Landing(generation, ended)
+
+
+async def _turn(generation: int) -> Landing:
+    """A run's next turn, through the caller's queue."""
+    return Landing(generation)
+
+
+async def _returning(record: AbandonedFunction) -> Returned:
+    """Wait for an abandoned function to return, and say so."""
+    await AbandonedFunctions.returned(record)
+    return Returned(record.firing, record.transition)
 
 
 # --- helpers -------------------------------------------------------------------------------
 
 
 _MISSING = object()
+
+
+def _resting(node: Place, token_id: int) -> Any:
+    """The token ``token_id`` of the place ``node``, or ``_MISSING`` where it is not there."""
+    ids = node.token_ids
+    for index in range(len(ids) - 1, -1, -1):  # new tokens are at the back
+        if ids[index] == token_id:
+            return node.tokens[index] if index < len(node.tokens) else _MISSING
+    return _MISSING
+
+
+def _at_event(notes: dict[int, tuple[Any, _AtEvent]], event) -> Optional[_AtEvent]:
+    """What a batch's ``notes`` read at ``event`` (``_note_at_event``), ``None`` where
+    they read nothing."""
+    note = notes.get(id(event))
+    return note[1] if note is not None and note[0] is event else None
+
+
+def _firing_values(net: Net, firing: int) -> dict[tuple[PlaceKey, int], Any]:
+    """The tokens firing ``firing`` of ``net``, reserved or in flight, took or read, by
+    place and id; none once it has ended."""
+    flight = net._live.get(firing)
+    if flight is None:
+        return {}
+    values, _keys = NetOperations._values(net, flight.firing_ids)
+    return {(token.place, token.id): value for token, value in zip(flight.firing_ids.tokens, values)}
+
+
+def _holders(holders: tuple[Holder, ...], loaded: Optional[Net]) -> Optional[list[wire.HeldBy]]:
+    """The firings that hold a token or a net as the wire names them (§5.3, §12.3),
+    the library's reading (``NetOperations.token_held_by``, ``net_held_by``): each with
+    the nested id of the net it is a firing of unless that is the loaded net
+    ``loaded``, and ``reserved`` while it is reserved; ``None`` for none."""
+    return [
+        wire.HeldBy(
+            firing=holder.firing, transition=holder.transition,
+            nested_id=None if holder.net is loaded else str(holder.net.net_id),
+            reserved=True if holder.reserved else None,
+            between_tries=True if holder.between_tries else None,
+        )
+        for holder in holders
+    ] or None
+
+
+def _outranked_by(standing: Standing) -> Optional[wire.OutrankedBy]:
+    """What outranks a transition as the wire tells it (§5.2, §7.2), the library's
+    reading (``Standing.outranked_by``)."""
+    found = standing.outranked_by
+    if found is None:
+        return None
+    return wire.OutrankedBy(transition=found.transition, priority=found.priority, firing=found.firing)
+
+
+def _told(standing: Standing, waiting_for_thread: bool) -> tuple:
+    """What ``enabled`` tells of a transition (§7.2): its enabling degree, whether it
+    waits for a free token, whether it is firable, whether it waits for a thread, what
+    outranks it, whether its priority function failed, since when it has been enabled,
+    when it is due and whether its timing failed."""
+    return (
+        standing.enabling.enabling_degree, standing.enabling.waiting_for_free_token, standing.firable,
+        waiting_for_thread, standing.outranked_by, standing.priority_failed, standing.enabled_since, standing.due,
+        standing.timing_failed,
+    )
+
+
+def _wire_counts(counts: Counts) -> wire.Counts:
+    """The library's four counts as the wire tells them (§5.2, §5.4)."""
+    return wire.Counts(
+        reserved=counts.reserved, launched=counts.launched, landed=counts.landed, failed=counts.failed,
+    )
+
+
+def _failed_while_running(loaded: _Loaded, handle: Firing, cancelled: bool) -> None:
+    """A firing failed in the tree of ``loaded``'s net (``Flights.watch``): kept, while
+    the net runs and unless it was ``cancelled`` as asked for or declared, to stop the
+    run (``Owner._settle``)."""
+    if loaded.running and not cancelled:
+        loaded.failures.append(handle)
 
 
 def _cause(error: BaseException) -> BaseException:
@@ -2290,24 +3503,23 @@ def _cause(error: BaseException) -> BaseException:
     return error
 
 
-def _descend(graph: ExecutableGraph, step: wire.PathStep) -> ExecutableGraph:
-    """The net one step of a path below ``graph`` (§12.1), or ``LookupError``
+def _descend(net: Net, step: wire.PathStep) -> Net:
+    """The net one step of a path below ``net`` (§12.1), or ``LookupError``
     saying why the step names none. A step of the form ``{place, token, net}``
     names the net ``net`` in the token ``token`` of the nested place ``place``; a
     step of the form ``{place}`` names the subnet of the subnet place ``place``.
     Names are compared exactly as given."""
-    place = graph.place_named(step.place)
+    place = net.place_named(step.place)
     if place is None:
         raise LookupError(f"no place named {step.place!r}")
     if step.token is None:
-        if not isinstance(place, SubnetPlaceNode):
+        if not isinstance(place, SubnetPlace):
             raise LookupError(f"place {step.place!r} is not a subnet place")
-        return place.graph
-    if isinstance(place, SubnetPlaceNode):
+        return place.subnet
+    if isinstance(place, SubnetPlace):
         raise LookupError(f"place {step.place!r} is a subnet place, whose step names the place alone")
     if not place.nested:
         raise LookupError(f"place {step.place!r} holds no nets")
-    TokenIds.resync(graph)
     ids = place.token_ids
     token_id = _token_id(step.token)
     if token_id is None or token_id not in ids:
@@ -2318,16 +3530,12 @@ def _descend(graph: ExecutableGraph, step: wire.PathStep) -> ExecutableGraph:
     return nets[step.net]
 
 
-def _find(snapshot: _Snapshot, token_id: int) -> Optional[tuple[str, Any]]:
-    """The live token with this id in a snapshot's own places; a port's tokens
-    carry their subnet's ids and are found through the subnet."""
-    for key, view in snapshot.places.items():
-        if isinstance(key, Port):
-            continue
-        for index, candidate in enumerate(view.ids):
-            if candidate == token_id and index < len(view.tokens):
-                return view.name, view.tokens[index]
-    return None
+def _limit_said(error: Union[PlaceFullError, BelowMinimumError], act: str) -> str:
+    """A refused write's message in the library's words, naming ``act``, the request,
+    for what was refused (§3)."""
+    if isinstance(error, PlaceFullError):
+        return str(PlaceFullError(act, error.place, error.capacity, error.held, error.present, error.adding))
+    return str(BelowMinimumError(act, error.place, error.minimum, error.present, error.left, error.why))
 
 
 def _where(key: PlaceKey) -> dict:
@@ -2337,66 +3545,81 @@ def _where(key: PlaceKey) -> dict:
     return {"place": place} if port is None else {"place": place, "port": port}
 
 
+# The moments of a firing at which who holds a net it took or read may change (``Owner._observe``).
+_MOMENTS = (
+    core_events.Reserved, core_events.Launched, core_events.Landed, core_events.Failed, core_events.FunctionReturned,
+    core_events.TryFailed, core_events.TryLaunched,
+)
+
+
+def _direct_holders(net: Net) -> tuple[Holder, ...]:
+    """The firings that hold ``net`` through a token that carries it directly, in the
+    order holders are listed (``HeldTokens.net_holds``): a net deeper inside a held
+    net is held because a net around it is, and names none (§12.3)."""
+    return tuple(
+        HeldTokens.holder(side, transition, firing_ids)
+        for firing_ids, transition, side, _took, own in HeldTokens.net_holds(net)
+        if own and firing_ids.firing is not None
+    )
+
+
+def _token_steps(key: PlaceKey, token_id: int, name: str) -> tuple[wire.PathStep, ...]:
+    """The steps of a path from a net to the net ``name`` that its token ``token_id``
+    carries at ``key``: one step, or, at a port of a subnet place, the subnet's step
+    first (§12.1)."""
+    place, port = Places.split(key)
+    if port is None:
+        return (Paths.step(place, token_id, name),)
+    return (Paths.subnet_step(place), Paths.step(port, token_id, name))
+
+
+def _carried_key(place: CarriedPlace) -> tuple[PlaceKey, Optional[int], str]:
+    """The token a place of a carried net is reached through, as the firing's net
+    names its place, its id, and the net's name in it."""
+    last = place.path[-1]
+    key: PlaceKey = last.place if len(place.path) == 1 else Port(place.path[0].place, last.place)
+    return key, last.token, last.net or ""
+
+
+def _carried_by(net: Net, key: PlaceKey, token_id: int) -> list[tuple[str, Net]]:
+    """The nets the token ``token_id`` at ``key`` of ``net`` carries, by name; none
+    for a place that holds no nets or a token not there."""
+    node = net.place(key)
+    if not node.nested:
+        return []
+    ids = node.token_ids
+    if token_id not in ids:
+        return []
+    token = node.tokens[ids.index(token_id)]
+    return list(NestedNets.of(token).items()) if NestedNets.holds_nets(token) else []
+
+
+def _read(tokens) -> tuple[PlaceKey, ...]:
+    """The places a firing read tokens from, as its ``reserved`` or ``launched`` lists them."""
+    return tuple(token.place for token in tokens or () if token.does == "read")
+
+
 def _changed_by(event) -> tuple[PlaceKey, ...]:
     """The places a state notification made of ``event`` changes, keyed as the
-    event's net names them: a ``Fired``, told as ``distributed``, the places it
-    produced into (its ``launched`` told what it took); a ``Failed`` the places it
-    put back, when it restored; an ``Added``, ``Removed`` or ``Mutated`` its place."""
-    if isinstance(event, core_events.Fired):
-        return tuple(place for place, _token_id in event.produced)
-    if isinstance(event, core_events.Failed):
-        return tuple(place for place, _token_id in event.consumed) if event.restored else ()
+    event's net names them: a ``Reserved``, or a ``Launched`` that tells its tokens, the
+    places it took from (a read changes nothing; a reserved firing's launch nothing);
+    a ``Landed`` the places it produced into; a ``Failed`` the places it
+    put back what it took into; an ``Added``, ``Removed`` or ``Mutated`` its place."""
+    if isinstance(event, (core_events.Launched, core_events.Reserved)):
+        return tuple(token.place for token in event.tokens or () if token.does == "take")
+    if isinstance(event, (core_events.Landed, core_events.Failed)):
+        return tuple(token.place for token in (event.produced if isinstance(event, core_events.Landed) else event.put_back))
     if isinstance(event, (core_events.Added, core_events.Removed, core_events.Mutated)):
         return (event.place,)
     return ()
 
 
-def _subnets_reached(net: _Net, transition: str) -> list[str]:
-    """The subnet places one of whose ports ``transition`` of ``net`` has an edge
-    on, of any kind, in the order its edges name them."""
-    places: list[str] = []
-    graph = net.graph
-    for edge in (
-        *graph.argument_edges, *graph.return_edges, *graph.snapshot_edges, *graph.mutate_edges, *graph.read_edges,
-    ):
-        key = edge.place_node_name
-        if edge.transition_node_name == transition and isinstance(key, Port) and key.place not in places:
-            places.append(key.place)
-    return places
-
-
-def _lifted(net: _Net, handover: _Handover) -> Optional[_Handover]:
-    """A subnet's handover as the net around it names the same tokens: what it
-    takes from and hands over in the subnet's port places, each by its pair;
-    ``None`` when it takes and hands over nothing there."""
-    place = net.subnet_place
-
-    def at_port(key: PlaceKey) -> bool:
-        node = net.place_nodes.get(key)
-        return isinstance(key, str) and node is not None and node.port
-
-    lifted = _Handover(
-        consumed=[(Port(place, key), token_id) for key, token_id in handover.consumed if at_port(key)],
-        taken={Port(place, key): count for key, count in handover.taken.items() if at_port(key) and count},
-        mutated={Port(place, key): indices for key, indices in handover.mutated.items() if at_port(key) and indices},
-        keyed_taken={Port(place, key): indices for key, indices in handover.keyed_taken.items() if at_port(key)},
-        read={
-            Port(place, key): indices
-            for key, indices in handover.read.items()
-            if at_port(key) and key in net.nested_places and indices
-        },
-    )
-    if not (lifted.consumed or lifted.taken or lifted.mutated or lifted.keyed_taken or lifted.read):
-        return None
-    return lifted
-
-
-def _events_in(events: list, net: _Net):
-    """The events of ``net`` among a drained batch: the outer net's own records,
+def _events_in(events: list, record: _NetRecord):
+    """The events of ``record`` among a drained batch: the outer net's own records,
     or the records wrapped for the inner net."""
-    if net.is_outer:
+    if record.is_outer:
         return [e for e in events if not isinstance(e, core_events.Nested)]
-    return [e.event for e in events if isinstance(e, core_events.Nested) and e.nested_id == net.nested_id]
+    return [e.event for e in events if isinstance(e, core_events.Nested) and e.nested_id == record.nested_id]
 
 
 def _nets_within(token: Any) -> set[int]:
@@ -2411,13 +3634,13 @@ def _nets_within(token: Any) -> set[int]:
     return ids
 
 
-def _nets_of(graph: ExecutableGraph) -> set[int]:
-    """The id of ``graph`` and of every net inside it, at any depth: the nets of
+def _nets_of(net: Net) -> set[int]:
+    """The id of ``net`` and of every net inside it, at any depth: the nets of
     its tokens and its subnets."""
-    ids = {graph.net_id}
-    for place in graph.places:
-        if isinstance(place, SubnetPlaceNode):
-            ids |= _nets_of(place.graph)
+    ids = {net.net_id}
+    for place in net.places:
+        if isinstance(place, SubnetPlace):
+            ids |= _nets_of(place.subnet)
         elif place.nested:
             for held in place.tokens:
                 ids |= _nets_within(held)
@@ -2431,25 +3654,84 @@ def _repr(token: Any) -> str:
         return f"<{type(token).__name__}: repr raised {type(error).__name__}>"
 
 
-def _pairs(pairs) -> list[list[Any]]:
-    """``(place, id)`` pairs as the wire names them by position, a port by
-    ``{"place", "port"}`` (§7.1, §8, §12.7)."""
-    return [[Places.ref(place), str(token_id)] for place, token_id in pairs]
+def _taken(tokens) -> list[core_events.ArcToken]:
+    """The tokens a firing took, of those its ``Reserved`` or ``Launched`` tells,
+    each with its arc, for its log entry."""
+    return [core_events.ArcToken(token.arc, token.place, token.id) for token in tokens if token.does == "take"]
+
+
+def _log_tokens(tokens) -> list[wire.LogToken]:
+    """Tokens a firing took or placed as a log entry lists them (§8): each with its
+    arc, its place, ``port`` beside it for a port (§12.7), and its id."""
+    return [wire.LogToken(arc=token.arc, **_where(token.place), id=str(token.id)) for token in tokens]
 
 
 def _iso(moment: datetime) -> str:
-    """ISO 8601 in UTC with milliseconds and ``Z``; a naive time is taken as UTC."""
-    if moment.tzinfo is None:
-        moment = moment.replace(tzinfo=timezone.utc)
-    return moment.astimezone(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    """ISO 8601 in UTC with milliseconds and ``Z`` (``WireTimes.iso``)."""
+    return WireTimes.iso(moment)
 
 
-def _ms(start: datetime, end: datetime) -> float:
-    return max(0.0, (end - start).total_seconds() * 1000.0)
+def _instant(value: Any, key: str) -> datetime:
+    """An instant a request gives under ``key`` (``WireTimes.instant``)."""
+    return WireTimes.instant(value, repr(key))
+
+
+def _rate(value: Any, key: str) -> float:
+    """A clock's rate a request gives: a finite number, 0 or more."""
+    try:
+        return ClockStates.rate(value)
+    except ValueError as error:
+        raise ProtocolError(ErrorCode.INVALID_PARAMS, f"{key!r}: {error}") from error
+
+
+def _clock(params: dict, source: Optional[RealTime]) -> Clock:
+    """``load``'s ``clock``: ``{"kind": "real"}``, or ``{"kind": "simulated", "start":
+    <instant>, "rate"?: <number>}``, its rate 0 when absent; real when left out. A
+    key it does not know is ignored and a ``null`` counts as absent (§2). Anything
+    else is ``invalid_params``. Every clock names ``source`` as its source of real
+    time, or none when it is ``None``."""
+    value = params.get("clock")
+    if value is None:
+        return Clock.real(source)
+    if not isinstance(value, dict):
+        raise ProtocolError(ErrorCode.INVALID_PARAMS, "'clock' must be an object")
+    value = {key: item for key, item in value.items() if item is not None}
+    kind = value.get("kind")
+    if kind == "real":
+        if "start" in value or "rate" in value:
+            raise ProtocolError(
+                ErrorCode.INVALID_PARAMS, "a real clock follows the time of day: it takes no 'start' and no 'rate'",
+            )
+        return Clock.real(source)
+    if kind == "simulated":
+        start = _instant(value.get("start"), "clock.start")
+        rate = _rate(value["rate"], "clock.rate") if "rate" in value else 0.0
+        return Clock.simulated(start, rate, source)
+    raise ProtocolError(ErrorCode.INVALID_PARAMS, f"a clock's 'kind' is \"real\" or \"simulated\", not {kind!r}")
+
+
+def _number(value: float) -> Union[int, float]:
+    """A number as the wire writes it, a whole one without a fraction."""
+    return int(value) if float(value).is_integer() else value
+
+
+def _clock_reading(net: Net, next_due: Optional[str] = None) -> wire.ClockReading:
+    """The clock ``net`` goes by, as a state tells it (§5), with ``next_due``, the
+    earliest instant anything is due in the loaded net's tree, when there is one."""
+    state = net._clock
+    now = _iso(ClockStates.now(state))
+    if not state.simulated:
+        return wire.ClockReading(kind="real", now=now, next_due=next_due)
+    return wire.ClockReading(kind="simulated", now=now, rate=_number(state.rate), next_due=next_due)
+
+
+def _maybe_iso(moment: Optional[datetime]) -> Optional[str]:
+    """An instant as the wire writes it, or ``None`` for none."""
+    return None if moment is None else _iso(moment)
 
 
 def _token_id(text: str) -> Optional[int]:
-    """A protocol id as the graph's integer, or ``None`` if it is not one (only
+    """A protocol id as the net's integer, or ``None`` if it is not one (only
     the canonical decimal spelling names a token)."""
     if not text.isdecimal() or not text.isascii() or str(int(text)) != text:
         return None
@@ -2486,6 +3768,33 @@ def _count(params: dict, key: str) -> Optional[int]:
         return None
     if isinstance(value, bool) or not isinstance(value, int) or value < 0:
         raise ProtocolError(ErrorCode.INVALID_PARAMS, f"{key!r} must be a non-negative integer")
+    return value
+
+
+def _flag(params: dict, key: str) -> bool:
+    """A boolean field a request may leave out, ``false`` then; ``null`` counts as
+    absent (§2), anything else is ``invalid_params``."""
+    value = params.get(key)
+    if value is None:
+        return False
+    if not isinstance(value, bool):
+        raise ProtocolError(ErrorCode.INVALID_PARAMS, f"{key!r} must be true or false")
+    return value
+
+
+def _threads(params: dict) -> int:
+    """``load``'s ``threads``, the capacity in threads: a whole number of 1 or more,
+    the system's number when left out (``BodyThreads.available``); anything else is
+    ``invalid_params``."""
+    value = params.get("threads")
+    if value is None:
+        return BodyThreads.available()
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise ProtocolError(
+            ErrorCode.INVALID_PARAMS,
+            f'"threads" must be a whole number of 1 or more, how many threads the net\'s bodies may use at once, '
+            f"not {value!r}",
+        )
     return value
 
 

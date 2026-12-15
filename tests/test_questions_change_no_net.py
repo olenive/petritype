@@ -1,55 +1,68 @@
-"""A question changes no net (since 2026-11-27).
+"""A question changes no net.
 
-The library calls a transition's guard and priority, a place's key functions, a
-transition selector and an output distribution function to decide what fires and
-where a result goes. While one of them runs, the library's own functions refuse
-every change to every net with ``ReadOnlyError``: a put, a take, setting a
-parameter, loading a marking. Whatever asked fails, also when the function caught
-the error: a sequential step, a concurrent run, a query, or, for an output
-distribution function, the firing. Reading is not restricted, and once the
-function has returned the program and the bodies write as before."""
+The library calls a transition's guard and priority, a place's key functions and a
+transition selector to decide what fires. While one of them runs, the library's own
+functions refuse every change to every net with ``ReadOnlyError``: a put, a take,
+setting a parameter, loading a marking. Whatever asked fails, also when the function
+caught the error: a sequential step, a concurrent run, a put, or, for a key function
+asked as a firing lands its token, the firing. Reading is not restricted, and once
+the function has returned the program and the bodies write as before. An output
+distribution function, which runs with the body, is refused a change the same, its
+firing failing as for a body that raised
+(``test_an_output_distribution_function_runs_with_its_body``).
+
+A guard is handed the tokens of its transition's arcs and the net's parameters,
+never the net. Here ``Move``'s guard is handed the unit it moves, a net, and a guard
+that must reach the net around it to ask for a change there closes over it, which
+the rule forbids and nothing enforces."""
 
 import asyncio
 import io
 from contextlib import redirect_stderr
-from datetime import datetime, timezone
-from typing import Callable, Optional
+from typing import Callable, Optional, Union
 
 import pytest
 
 from petritype import (
+    Arcs,
     ControlSpec,
-    ExecutableGraph,
-    ExecutableGraphOperations,
+    Net,
+    NetOperations,
     ExecutionMode,
-    Filter,
-    FunctionTransitionNode,
-    ListPlaceNode,
-    MutateEdge,
+    Filters,
+    Guard,
+    Guards,
+    Transition,
+    Place,
     NestedNets,
     NetJson,
     PetritypeError,
+    Priorities,
+    Priority,
     Query,
     ReadOnlyError,
-    ReturnedEdgeFromTransition,
+    Results,
     RunContext,
     Runner,
-    TakeWhereEdge,
+    Selector,
+    Selectors,
     TransitionFailedError,
     apply_control,
     petri_net,
 )
-from petritype.core.executable_graph_components import NetParams
+from petritype.core.keys import Keys
+from petritype.core.net_components import NetParams
 from petritype.runner.owner import Owner
 from petritype.runner.registry import Registry
+from firing_helpers import fire_and_land
 
 
-def unit(open: bool = False) -> ExecutableGraph:
+def unit(exposed: bool = False) -> Net:
     """A net with one port, one private place and one parameter."""
-    return ExecutableGraphOperations.construct_graph([
-        ListPlaceNode("Orders In", str, ["standing order"], port=True),
-        ListPlaceNode("Log", str),
-    ], params={"speed": 1}, open=open)
+    return NetOperations.build([
+        Place("Orders In", str, ["standing order"], port=True),
+        Place("Log", str),
+    ], params={"speed": 1}, exposed=exposed)
 
 
 def same(x):
@@ -57,61 +70,70 @@ def same(x):
 
 
 def field(
-    guard: Optional[Callable] = None,
-    priority: Optional[Callable] = None,
-    selector: Optional[Callable] = None,
+    guard: Optional[Guard] = None,
+    priority: Union[float, Priority] = 0,
+    selector: Optional[Selector] = None,
     distribution: Optional[Callable] = None,
     body: Callable = same,
-    open: bool = False,
-) -> ExecutableGraph:
+    exposed: bool = False,
+) -> Net:
     """A net with one unit in ``Field`` and a transition ``Move`` that carries it
     to ``Done``, with the questions given."""
-    graph = ExecutableGraphOperations.construct_graph([
-        ListPlaceNode("Field", ExecutableGraph, [unit(open)], nested=True, port=True),
-        ListPlaceNode("Done", ExecutableGraph, nested=True),
-        FunctionTransitionNode(
+    net = NetOperations.build([
+        Place("Field", Net, [unit(exposed)], nested=True, port=True),
+        Place("Done", Net, nested=True),
+        Transition(
             "Move", body, guard=guard, priority=priority, output_distribution_function=distribution,
+            inputs=[Arcs.take("x", "Field", reaches=("Orders In",))],
+            outputs=[Arcs.output("done", "Done")],
         ),
-        MutateEdge("Field", "Move", "x", reaches=("Orders In",)),
-        ReturnedEdgeFromTransition("Move", "Done"),
-    ], params={"speed": 1}, open=open)
-    graph.transition_selector = selector
-    return graph
+    ], params={"speed": 1}, exposed=exposed, transition_selector=selector)
+    return net
 
 
-def the_unit(graph: ExecutableGraph) -> ExecutableGraph:
-    return (graph.place("Field").tokens or graph.place("Done").tokens)[0]
+def the_unit(net: Net) -> Net:
+    return (net.place("Field").tokens or net.place("Done").tokens)[0]
 
 
-def orders(graph: ExecutableGraph) -> list[str]:
-    return list(the_unit(graph).place("Orders In").tokens)
+def orders(net: Net) -> list[str]:
+    return list(the_unit(net).place("Orders In").tokens)
 
 
-async def step(graph: ExecutableGraph) -> None:
-    await ExecutableGraphOperations.execute_graph(graph, stop_after_n_firings=1)
+async def step(net: Net) -> None:
+    await fire_and_land(net, times=1)
 
 
-async def run_concurrently(graph: ExecutableGraph) -> None:
+async def run_concurrently(net: Net) -> None:
     await asyncio.wait_for(
-        Runner.run_to_completion(RunContext(graph=graph, mode=ExecutionMode.CONCURRENT)), timeout=5.0,
+        Runner.run_to_completion(RunContext(net=net, mode=ExecutionMode.CONCURRENT)), timeout=5.0,
     )
 
 
-# Each takes the net its question was asked about and asks to change a net.
+def closing_over_the_field(question: Callable[[Net, Net], bool]) -> Net:
+    """``field`` whose guard, handed the unit ``x``, answers ``question(field, unit)``:
+    it closes over the field to reach it."""
+    def asks(x: Net) -> bool:
+        return question(net, x)
+
+    net = field(guard=Guards.function(asks))
+    return net
+
+
+# Each takes the field and the unit the guard is handed, and asks to change a net.
 WRITES = {
-    "a put at a port": lambda graph: NestedNets.put(the_unit(graph), "Orders In", ["new"]),
-    "a take at a port": lambda graph: NestedNets.take(the_unit(graph), "Orders In"),
-    "a put into its own net": lambda graph: NestedNets.put(graph, "Field", [unit()]),
-    "a parameter of its own net": lambda graph: NetParams.set(graph, "speed", 9),
-    "a parameter of a net inside": lambda graph: NestedNets.set_param(the_unit(graph), "speed", 9),
-    "loading a marking": lambda graph: NetJson.import_marking(graph, NetJson.export_marking(graph)),
+    "a put at a port": lambda net, x: NestedNets.put(x, "Orders In", ["new"]),
+    "a take at a port": lambda net, x: NestedNets.take(x, "Orders In"),
+    "a put into its own net": lambda net, x: NestedNets.put(net, "Field", [unit()]),
+    "a parameter of its own net": lambda net, x: NetParams.set(net, "speed", 9),
+    "a parameter of a net inside": lambda net, x: NestedNets.set_param(x, "speed", 9),
+    "loading a marking": lambda net, x: NetJson.import_marking(net, NetJson.export_marking(net)),
 }
 
 
-def unchanged(graph: ExecutableGraph) -> bool:
+def unchanged(net: Net) -> bool:
     return (
-        orders(graph) == ["standing order"] and graph.params == {"speed": 1}
-        and the_unit(graph).params == {"speed": 1} and len(graph.place("Field").tokens) == 1
+        orders(net) == ["standing order"] and net.params == {"speed": 1}
+        and the_unit(net).params == {"speed": 1} and len(net.place("Field").tokens) == 1
     )
 
 
@@ -119,163 +141,169 @@ class TestAGuardChangesNoNet:
     @pytest.mark.asyncio
     @pytest.mark.parametrize("write", WRITES)
     async def test_a_sequential_step_fails_and_nothing_is_changed(self, write):
-        def guard(graph):
-            WRITES[write](graph)
+        def writes(net: Net, x: Net) -> bool:
+            WRITES[write](net, x)
             return True
 
-        graph = field(guard=guard)
+        net = closing_over_the_field(writes)
         with pytest.raises(ReadOnlyError) as raised:
-            await step(graph)
+            await step(net)
         assert raised.value.asked == "the guard of transition 'Move'"
         assert "guard of transition 'Move'" in str(raised.value) and "transition's body" in str(raised.value)
         assert isinstance(raised.value, PetritypeError) and isinstance(raised.value, RuntimeError)
-        assert unchanged(graph)
+        assert unchanged(net)
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("write", WRITES)
     async def test_a_concurrent_run_fails_and_nothing_is_changed(self, write):
-        def guard(graph):
-            WRITES[write](graph)
+        def writes(net: Net, x: Net) -> bool:
+            WRITES[write](net, x)
             return True
 
-        graph = field(guard=guard)
+        net = closing_over_the_field(writes)
         with pytest.raises(ReadOnlyError):
-            await run_concurrently(graph)
-        assert unchanged(graph)
+            await run_concurrently(net)
+        assert unchanged(net)
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("run", [step, run_concurrently])
     async def test_a_guard_that_catches_the_refusal_fails_all_the_same(self, run):
-        def guard(graph):
+        def puts(x: Net) -> bool:
             try:
-                NestedNets.put(the_unit(graph), "Orders In", ["new"])
+                NestedNets.put(x, "Orders In", ["new"])
             except ReadOnlyError:
                 pass
             return True
 
-        graph = field(guard=guard)
+        net = field(guard=Guards.function(puts))
         with pytest.raises(ReadOnlyError):
-            await run(graph)
-        assert unchanged(graph)
+            await run(net)
+        assert unchanged(net)
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("run", [step, run_concurrently])
     async def test_a_guard_presses_no_control(self, run):
         """A control is the net's own, so its command lands at any place; a guard
-        that presses one is refused all the same (since 2026-11-28)."""
+        that presses one is refused all the same."""
         add = ControlSpec.inject("Done", lambda _pressed: unit(), "Add")
 
-        def guard(graph):
-            ctx = RunContext(graph=graph, inbox=asyncio.Queue(), strict=True)
+        def presses(net: Net, x: Net) -> bool:
+            ctx = RunContext(net=net, inbox=asyncio.Queue(), strict=True)
             try:
-                apply_control(ctx, add, True)
+                apply_control(ctx, add, None)
                 Runner.drain_inbox(ctx)
             except PetritypeError:
                 pass
             return True
 
-        graph = field(guard=guard)
+        net = closing_over_the_field(presses)
         with pytest.raises(ReadOnlyError):
-            await run(graph)
-        assert unchanged(graph) and graph.place("Done").tokens == []
+            await run(net)
+        assert unchanged(net) and net.place("Done").tokens == []
 
     @pytest.mark.asyncio
-    async def test_a_net_declared_open_is_no_exception(self):
-        def guard(graph):
-            NestedNets.put(the_unit(graph), "Log", ["new"])
+    async def test_a_net_declared_exposed_is_no_exception(self):
+        def puts(x: Net) -> bool:
+            NestedNets.put(x, "Log", ["new"])
             return True
 
-        graph = field(guard=guard, open=True)
+        net = field(guard=Guards.function(puts), exposed=True)
         with pytest.raises(ReadOnlyError) as raised:
-            await step(graph)
+            await step(net)
         assert raised.value.act == "a put at place 'Log'"
-        assert the_unit(graph).place("Log").tokens == []
+        assert the_unit(net).place("Log").tokens == []
 
     @pytest.mark.asyncio
     async def test_a_net_the_guard_built_itself_is_no_exception(self):
-        def guard(graph):
+        def builds(x: Net) -> bool:
             NestedNets.put(unit(), "Orders In", ["new"])
             return True
 
         with pytest.raises(ReadOnlyError):
-            await step(field(guard=guard))
+            await step(field(guard=Guards.function(builds)))
 
     @pytest.mark.asyncio
     async def test_a_guard_reads_whatever_it_likes(self):
-        def guard(graph):
-            inner = the_unit(graph)
+        """The unit it is handed is a net: its places, its parameters, whether it can
+        fire and a query of it."""
+        def reads(x: Net) -> bool:
             return (
-                inner.place("Orders In").tokens == ["standing order"] and inner.params["speed"] == 1
-                and not NestedNets.can_fire(inner) and len(Query.matches(inner)) == 1
+                x.place("Orders In").tokens == ["standing order"] and x.params["speed"] == 1
+                and not NestedNets.can_fire(x) and len(Query.matches(x)) == 1
             )
 
-        graph = field(guard=guard)
-        await step(graph)
-        assert len(graph.place("Done").tokens) == 1
+        net = field(guard=Guards.function(reads))
+        await step(net)
+        assert len(net.place("Done").tokens) == 1
 
     @pytest.mark.asyncio
     async def test_once_the_guard_has_returned_the_program_and_the_body_write_as_before(self):
-        def guard(graph):
+        def puts(x: Net) -> bool:
             try:
-                NestedNets.put(the_unit(graph), "Orders In", ["from the guard"])
+                NestedNets.put(x, "Orders In", ["from the guard"])
             except ReadOnlyError:
                 return False
             return True
 
-        def body(x: ExecutableGraph) -> ExecutableGraph:
+        def passes(x: Net) -> bool:
+            return True
+
+        def body(x: Net) -> Net:
             NestedNets.put(x, "Orders In", ["from the body"])
             return x
 
-        # Declared open, so that the program reaches the unit's port: a closed field
-        # would shield it (since 2026-11-27).
-        refused = field(guard=guard, open=True)
+        # Declared exposed, so that the program reaches the unit's port: an encapsulated field
+        # would shield it.
+        refused = field(guard=Guards.function(puts), exposed=True)
         with pytest.raises(ReadOnlyError):
             await step(refused)
         NestedNets.put(the_unit(refused), "Orders In", ["from the program"])
         assert orders(refused) == ["standing order", "from the program"]
 
-        graph = field(guard=lambda graph: True, body=body)
-        await step(graph)
-        assert orders(graph) == ["standing order", "from the body"]
+        net = field(guard=Guards.function(passes), body=body)
+        await step(net)
+        assert orders(net) == ["standing order", "from the body"]
 
 
 class TestTheOtherQuestionsChangeNoNet:
     @pytest.mark.asyncio
     @pytest.mark.parametrize("run", [step, run_concurrently])
     async def test_a_priority(self, run):
-        def priority(graph):
-            NestedNets.put(the_unit(graph), "Orders In", ["new"])
+        def priority(x):
+            NestedNets.put(x, "Orders In", ["new"])
             return 1.0
 
-        graph = field(priority=priority)
+        net = field(priority=Priorities.function(priority))
         with pytest.raises(ReadOnlyError) as raised:
-            await run(graph)
+            await run(net)
         assert raised.value.asked == "the priority of transition 'Move'"
-        assert unchanged(graph)
+        assert unchanged(net)
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("run", [step, run_concurrently])
     async def test_a_selector_of_the_nets_own(self, run):
-        def selector(graph, fireable):
-            NestedNets.put(the_unit(graph), "Orders In", ["new"])
-            return fireable[0]
+        def selector(names):
+            NestedNets.put(the_unit(net), "Orders In", ["new"])
+            return names[0]
 
-        graph = field(selector=selector)
+        net = field(selector=Selectors.function(selector))
         with pytest.raises(ReadOnlyError) as raised:
-            await run(graph)
+            await run(net)
         assert raised.value.asked == "the transition selector"
-        assert unchanged(graph)
+        assert unchanged(net)
 
     @pytest.mark.asyncio
-    async def test_a_selector_the_caller_passes(self):
-        def selector(graph, fireable):
-            NetParams.set(graph, "speed", 9)
-            return fireable[0]
+    async def test_a_selector_setting_the_parameter_it_is_handed(self):
+        """A selector is handed a parameter's value, and setting it is refused as any
+        change is."""
+        def selector(names, speed):
+            NetParams.set(net, "speed", speed + 8)
+            return names[0]
 
-        graph = field()
+        net = field(selector=Selectors.function(selector))
         with pytest.raises(ReadOnlyError):
-            await ExecutableGraphOperations.execute_graph(graph, stop_after_n_firings=1, transition_selector=selector)
-        assert unchanged(graph)
+            await fire_and_land(net, times=1)
+        assert unchanged(net)
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("catches", [False, True])
@@ -286,71 +314,96 @@ class TestTheOtherQuestionsChangeNoNet:
             except ReadOnlyError:
                 if not catches:
                     raise
-            return {"Done": result}
+            return Results(done=result)
 
-        graph = field(distribution=distribution)
+        net = field(distribution=distribution)
         with pytest.raises(TransitionFailedError) as raised:
-            await step(graph)
+            await step(net)
         assert isinstance(raised.value.__cause__, ReadOnlyError)
         assert raised.value.__cause__.asked == "the output distribution function of transition 'Move'"
-        assert graph.place("Done").tokens == []
+        assert net.place("Done").tokens == []
 
     @staticmethod
-    def shelf(target: ExecutableGraph, catches: bool = False) -> ExecutableGraph:
-        """A net whose place derives a key by a function that puts a token into
-        ``target``, and a transition that takes by that key."""
+    def shelf(target: Net, catches: bool = False) -> Net:
+        """A net whose places derive a key by a function that, once the net is
+        built, puts a token into ``target``, and a transition that takes by that key
+        from ``Shelf`` and lands what it took in ``Out``, which works out its keys.
+        While the place is built the function writes nothing, since a key function
+        that raises refuses the tokens it is asked of."""
+        built: list[bool] = []
+
         def kind(token: str) -> str:
-            try:
-                NestedNets.put(target, "Orders In", [token])
-            except ReadOnlyError:
-                if not catches:
-                    raise
+            if built:
+                try:
+                    NestedNets.put(target, "Orders In", [token])
+                except ReadOnlyError:
+                    if not catches:
+                        raise
             return token[0]
 
-        return ExecutableGraphOperations.construct_graph([
-            ListPlaceNode("Shelf", str, ["apple", "bread"], keys={"kind": kind}),
-            ListPlaceNode("Out", str),
-            FunctionTransitionNode("Pick", same),
-            TakeWhereEdge("Shelf", "Pick", "x", where=Filter.where(kind="b")),
-            ReturnedEdgeFromTransition("Pick", "Out"),
+        net = NetOperations.build([
+            Place("Shelf", str, ["apple", "bread"], keys={"kind": kind}, port=True),
+            Place("Out", str, keys={"kind": kind}),
+            Transition(
+                "Pick", same,
+                inputs=[Arcs.take("x", "Shelf", filter=Filters.equal("kind", "b"))],
+                outputs=[Arcs.output("out", "Out")],
+            ),
         ])
+        built.append(True)
+        return net
 
     @pytest.mark.asyncio
+    @pytest.mark.reads_outside_its_token
     @pytest.mark.parametrize("run", [step, run_concurrently])
     @pytest.mark.parametrize("catches", [False, True])
-    async def test_a_key_function_asked_for_a_keyed_edge(self, run, catches):
+    async def test_a_key_function_asked_as_a_firing_lands_its_token_fails_the_firing(self, run, catches):
+        """The keyed arc reads the keys its tokens landed with, asking nothing."""
         target = unit()
-        graph = self.shelf(target, catches)
-        with pytest.raises(ReadOnlyError) as raised:
-            await run(graph)
-        assert raised.value.asked == "a key function of place 'Shelf'"
+        net = self.shelf(target, catches)
+        with pytest.raises(TransitionFailedError) as raised:
+            await run(net)
+        assert isinstance(raised.value.__cause__, ReadOnlyError)
+        assert raised.value.__cause__.asked == "a key function of place 'Out'"
         assert target.place("Orders In").tokens == ["standing order"]
-        assert graph.place("Shelf").tokens == ["apple", "bread"]
+        assert net.place("Shelf").tokens == ["apple", "bread"]
+        assert net.place("Out").tokens == []
 
     @pytest.mark.parametrize("catches", [False, True])
-    def test_a_key_function_asked_for_a_query(self, catches):
+    def test_a_key_function_asked_as_a_token_is_put(self, catches):
         target = unit()
-        graph = self.shelf(target, catches)
-        with pytest.raises(ReadOnlyError):
-            Query.matches(graph, Filter.where(kind="a"))
-        with pytest.raises(ReadOnlyError):
-            Query.distinct(graph, "kind")
+        net = self.shelf(target, catches)
+        with pytest.raises(ReadOnlyError) as raised:
+            NestedNets.put(net, "Shelf", ["cherry"])
+        assert raised.value.asked == "a key function of place 'Shelf'"
+        assert net.place("Shelf").tokens == ["apple", "bread"]
+        assert target.place("Orders In").tokens == ["standing order"]
+
+    @pytest.mark.reads_outside_its_token
+    @pytest.mark.parametrize("catches", [False, True])
+    def test_a_query_reads_the_keys_its_tokens_landed_with_and_asks_no_key_function(self, catches):
+        target = unit()
+        net = self.shelf(target, catches)
+        assert [match.token for match in Query.matches(net, Filters.equal("kind", "a"))] == ["apple"]
+        assert Query.distinct(net, "kind") == ["a", "b"]
         assert target.place("Orders In").tokens == ["standing order"]
 
     @pytest.mark.asyncio
     async def test_a_guard_that_catches_what_a_key_function_it_asked_was_refused_fails_too(self):
+        """The guard closes over another net, ``shelf``, and works out a key of one
+        of its tokens afresh (``Keys.of``)."""
         target = unit()
         shelf = self.shelf(target)
 
-        def guard(graph):
+        def asks(x: Net) -> bool:
             try:
-                Query.matches(shelf)
+                Keys.of(shelf.place("Shelf"), "apple")
             except ReadOnlyError:
                 pass
             return True
 
         with pytest.raises(ReadOnlyError) as raised:
-            await step(field(guard=guard))
+            await step(field(guard=Guards.function(asks)))
         assert raised.value.asked == "a key function of place 'Shelf'"
 
     @pytest.mark.asyncio
@@ -358,42 +411,46 @@ class TestTheOtherQuestionsChangeNoNet:
         target = unit()
         shelf = self.shelf(target)
 
-        def body(x: ExecutableGraph) -> ExecutableGraph:
+        def body(x: Net) -> Net:
             try:
-                Query.matches(shelf)
+                Keys.of(shelf.place("Shelf"), "apple")
             except ReadOnlyError:
                 pass
             return x
 
-        graph = field(body=body)
+        net = field(body=body)
         with pytest.raises(TransitionFailedError) as raised:
-            await step(graph)
+            await step(net)
         assert isinstance(raised.value.__cause__, ReadOnlyError)
         assert target.place("Orders In").tokens == ["standing order"]
 
 
-def guarded_by_a_writer(graph: ExecutableGraph) -> bool:
-    NestedNets.put(the_unit(graph), "Orders In", ["new"])
+def guarded_by_a_writer(x: Net) -> bool:
+    NestedNets.put(x, "Orders In", ["new"])
     return True
 
 
 @petri_net(name="writing-guard", description="A net whose guard asks to change a net")
-def writing_guard() -> ExecutableGraph:
-    return field(guard=guarded_by_a_writer)
+def writing_guard() -> Net:
+    return field(guard=Guards.function(guarded_by_a_writer))
 
 
 class TestTheProtocolRunner:
     @pytest.mark.asyncio
-    async def test_the_transition_cannot_fire_and_the_refusal_is_said_on_stderr_once(self):
+    async def test_the_refusal_is_an_error_that_the_step_answers_and_nothing_fires(self):
+        """As any guard that raises (PROTOCOL.md §5.2): the state shows the
+        transition not enabled, and the step is answered ``net_function_failed``, an
+        error before launch, naming the refusal."""
         owner = Owner(Registry.from_factories([writing_guard]))
-        now = datetime(2026, 11, 27, tzinfo=timezone.utc)
         said = io.StringIO()
         with redirect_stderr(said):
-            loaded = await owner.handle({"id": "1", "method": "load", "params": {"net": "writing-guard"}}, now)
-            state = await owner.handle({"id": "2", "method": "get_state", "params": {}}, now)
-            await owner.handle({"id": "3", "method": "get_state", "params": {}}, now)
+            loaded = await owner.handle({"id": "1", "method": "load", "params": {"net": "writing-guard"}})
+            state = await owner.handle({"id": "2", "method": "get_state", "params": {}})
+            stepped = await owner.handle({"id": "3", "method": "step", "params": {}})
         assert "result" in loaded.lines[-1]
-        assert state.lines[-1]["result"]["transitions"]["Move"]["fireable"] is False
-        [line] = said.getvalue().splitlines()
-        assert line.startswith("petritype runner: a put at place 'Orders In'")
-        assert "the guard of transition 'Move'" in line
+        assert state.lines[-1]["result"]["transitions"]["Move"]["enabled"] is False
+        [answer] = stepped.lines
+        assert answer["error"]["code"] == "net_function_failed"
+        assert "ReadOnlyError: a put at place 'Orders In'" in answer["error"]["message"]
+        assert "the guard of transition 'Move'" in answer["error"]["message"]
+        assert said.getvalue() == ""

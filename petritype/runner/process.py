@@ -17,11 +17,11 @@ function, factory_params}`` form can load anything.
 ``--module``, an unknown argument, or a module that fails to import: a message
 on stderr and exit 2. ``-h``/``--help`` prints the usage and exits 0.
 
-The heartbeat (and the clock tick that keeps a ``"24/7"`` net checking) fires
-every 30 seconds, or every ``PETRITYPE_RUNNER_HEARTBEAT_MS`` milliseconds when
-that environment variable holds a positive integer (meant for tests). A request
+The heartbeat fires every 30 seconds, or every ``PETRITYPE_RUNNER_HEARTBEAT_MS``
+milliseconds when that environment variable holds a positive integer (meant for
+tests). It tells the state; it does not drive the net. A request
 line may be 4 MiB long, without its newline, or ``PETRITYPE_RUNNER_MAX_LINE_BYTES``
-bytes when that holds a positive integer (since 2026-11-28).
+bytes when that holds a positive integer.
 
 Order at start
 --------------
@@ -44,16 +44,17 @@ While serving
   a request becomes a ``Malformed`` that the owner answers at once with
   ``invalid_params``, and so does a line longer than the cap, which is
   discarded up to its newline without being held (``Reading.lines``).
-- The **owner loop** takes one item at a time (a request, a landed firing, a
-  tick, end of file), calls ``handle``/``completed``/``tick`` with
-  ``datetime.now(UTC)``, hands the batch to the writer, and runs a ``Launch``
-  as a task that posts its ``Landing`` back to the queue.
+- The **owner loop** takes one item at a time (a request, a body that returned
+  or a run's next turn, an abandoned function's return, end of file), calls
+  ``handle``/``completed``/``function_returned``, hands the batch to the
+  writer, runs each ``Launch`` as a task that posts its ``Landing`` back to the
+  queue, and awaits each ``returning`` as a task that posts its ``Returned``.
 - The **writer**, ``ProtocolStream``, owns the protocol stream. It writes one
   batch as one ``write`` of newline-terminated JSON and one flush, under a
   lock, so a heartbeat can never land inside a request's batch.
 - The **heartbeat** thread wakes every period; while a net is loaded it
-  writes one ``heartbeat``, and it always posts a tick. It never touches the
-  owner: after each owner call, on the loop, the owner loop reads the owner's
+  writes one ``heartbeat``. It never touches the owner: after each owner call,
+  on the loop, the owner loop reads the owner's
   views into an immutable ``Gauges`` and hands it to the writer with the
   batch, under the same lock; the heartbeat reads the latest ``Gauges``
   there. So a heartbeat describes exactly the state the lines already written
@@ -64,10 +65,9 @@ While serving
 Exit
 ----
 On ``shutdown``, end of file or a broken protocol stream the loop stops the
-heartbeat and flushes. A body still running (a synchronous body on a thread
-of the executor) is abandoned with the process, as ``shutdown`` asks: the
-process ends with ``os._exit(0)``, since a normal interpreter exit would wait
-for that thread. Otherwise ``main`` returns 0.
+heartbeat and flushes. A body still running is abandoned with the process, as
+``shutdown`` asks: the process ends with ``os._exit(0)``. Otherwise ``main``
+returns 0.
 """
 
 from __future__ import annotations
@@ -81,18 +81,17 @@ import sys
 import threading
 import traceback
 from dataclasses import dataclass
-from datetime import UTC, datetime
 from typing import Any, BinaryIO, Callable, Iterator, Optional, Union
 
 from petritype.runner import protocol as wire
-from petritype.runner.owner import Executing, Landing, Launch, Owner
+from petritype.runner.owner import Beat, Landing, Launch, Owner, Returned
 from petritype.runner.protocol import Malformed, Request, Requests
 from petritype.runner.registry import Registry
 
 
 HEARTBEAT_ENV = "PETRITYPE_RUNNER_HEARTBEAT_MS"
 DEFAULT_HEARTBEAT_S = 30.0
-# The longest request line the reader takes, in bytes without its newline (since 2026-11-28).
+# The longest request line the reader takes, in bytes without its newline.
 MAX_LINE_ENV = "PETRITYPE_RUNNER_MAX_LINE_BYTES"
 DEFAULT_MAX_LINE_BYTES = 4 << 20
 
@@ -169,7 +168,7 @@ class CommandLine:
     def max_line_bytes(environ: Union[dict, os._Environ]) -> int:
         """The longest request line taken, in bytes without its newline:
         ``PETRITYPE_RUNNER_MAX_LINE_BYTES`` when it is a positive integer, else
-        4 MiB (since 2026-11-28)."""
+        4 MiB."""
         raw = environ.get(MAX_LINE_ENV, "").strip()
         try:
             limit = int(raw)
@@ -200,7 +199,7 @@ class Reading:
         returns ``b""``; a last line without a newline counts. Each byte is
         scanned once, so a long line costs no more than its length.
 
-        A line longer than ``max_line_bytes`` (since 2026-11-28) is a ``TooLong``
+        A line longer than ``max_line_bytes`` is a ``TooLong``
         in its place: as soon as it passes the cap what was read of it is let go,
         and the rest is skipped up to its newline unheld, so the reader never holds
         more than the cap and one chunk. The lines after it are read as ever."""
@@ -263,27 +262,23 @@ class Gauges:
     loaded: bool = False
     marking_version: int = 0
     running: bool = False
-    executing: Optional[Executing] = None
+    beat: Optional[Beat] = None
 
     @classmethod
     def of(cls, owner: Owner) -> "Gauges":
-        return cls(owner.loaded, owner.marking_version, owner.running, owner.status)
+        return cls(owner.loaded, owner.marking_version, owner.running, owner.beat)
 
     def heartbeat(self) -> Optional[dict]:
-        """The ``heartbeat`` line, or ``None`` when no net is loaded. It names
-        the body that runs, with the ``path`` and ``nested_id`` of its net when
-        that is an inner net (PROTOCOL.md §7.2)."""
+        """The ``heartbeat`` line, or ``None`` when no net is loaded: the firings
+        reserved, between tries and in flight in the loaded net's tree, the abandoned functions that
+        make it refuse launches, and the firing launched earliest (PROTOCOL.md §7.2)."""
         if not self.loaded:
             return None
-        body = self.executing
-        inner = body is not None and body.nested_id is not None
+        beat = self.beat if self.beat is not None else Beat()
         return wire.Heartbeat(
-            step_started_at=Frames.iso(body.started_at) if body is not None else None,
-            executing_transition=body.transition if body is not None else None,
-            path=list(body.path) if inner else None,
-            nested_id=str(body.nested_id) if inner else None,
-            marking_version=self.marking_version,
-            running=self.running,
+            reserved=beat.reserved, between_tries=beat.between_tries, in_flight=beat.in_flight,
+            abandoned=beat.abandoned, longest=beat.longest,
+            marking_version=self.marking_version, running=self.running,
         ).line()
 
 
@@ -298,11 +293,6 @@ class Frames:
         return b"".join(
             (json.dumps(line, ensure_ascii=False, allow_nan=False) + "\n").encode("utf-8") for line in lines
         )
-
-    @staticmethod
-    def iso(moment: datetime) -> str:
-        """ISO 8601 in UTC with milliseconds and ``Z``, as the owner writes times."""
-        return moment.astimezone(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
 class ProtocolStream:
@@ -379,7 +369,6 @@ class ProtocolStream:
 
 # Queue items besides requests and landings.
 _EOF = object()
-_TICK = object()
 
 
 class StdoutGuard:
@@ -421,8 +410,8 @@ class Process:
         max_line_bytes: int = DEFAULT_MAX_LINE_BYTES,
     ) -> bool:
         """Serve until ``shutdown``, end of file, a signal or a broken stream,
-        taking request lines of up to ``max_line_bytes``. True when a body was
-        still airborne at the end."""
+        taking request lines of up to ``max_line_bytes``. True when a firing was
+        still in flight at the end."""
         loop = asyncio.get_running_loop()
         queue: asyncio.Queue = asyncio.Queue()
         owner = Owner(registry)
@@ -448,11 +437,13 @@ class Process:
         def beat() -> None:
             while not stopping.wait(period):
                 stream.heartbeat()
-                post(_TICK)
 
         async def fly(launch: Launch) -> None:
             landing = await launch.coroutine
             queue.put_nowait(landing)
+
+        async def wait(returning) -> None:
+            queue.put_nowait(await returning)
 
         threading.Thread(target=read, name="petritype-runner-reader", daemon=True).start()
         threading.Thread(target=beat, name="petritype-runner-heartbeat", daemon=True).start()
@@ -468,17 +459,20 @@ class Process:
                 item = await queue.get()
                 if item is _EOF:
                     break
-                now = datetime.now(UTC)
-                if item is _TICK:
-                    out = await owner.tick(now)
-                elif isinstance(item, Landing):
-                    out = await owner.completed(item, now)
+                if isinstance(item, Landing):
+                    out = await owner.completed(item)
+                elif isinstance(item, Returned):
+                    out = await owner.function_returned(item)
                 else:
-                    out = await owner.handle(item, now)
+                    out = await owner.handle(item)
                 if not stream.write(out.lines, Gauges.of(owner)):
                     break
-                if out.launch is not None:
-                    task = loop.create_task(fly(out.launch))
+                for launch in out.launches:
+                    task = loop.create_task(fly(launch))
+                    bodies.add(task)
+                    task.add_done_callback(bodies.discard)
+                for returning in out.returning:
+                    task = loop.create_task(wait(returning))
                     bodies.add(task)
                     task.add_done_callback(bodies.discard)
                 if out.exit:

@@ -1,23 +1,32 @@
-"""Event records an ``ExecutableGraph`` appends while ``record_events`` is on.
+"""Event records: what a ``Net`` tells its observers (``NetOperations.observe``) and
+keeps while ``record_events`` is on, and makes only then (``NetEvents``).
 
-Passive, frozen dataclasses: the engine and the runtime construct them, a caller
-reads them back with ``ExecutableGraph.drain_events()``. They are the Python
+Passive, frozen dataclasses: the engine and the runtime construct them, an observer
+is handed each as it happens, and a caller reads the record back with
+``Net.drain_events()``. They are the Python
 counterpart of the Rust crate's ``Event`` and map one to one onto the protocol's
 state notifications (PROTOCOL.md §7.1), except ``Resynced``, which becomes
-``reloaded {reason: "resync"}`` (§7.2).
+``reloaded {reason: "resync"}`` (§7.2). Python has none for ``mutated``, which
+only Rust's replace of a token sends.
 
 Tokens are named by ``(place, token_id)`` pairs, where ``token_id`` is the
-stable integer id the graph gave the token when it entered a place (see
-``ExecutableGraph.next_token_id``) and ``place`` is a ``PlaceKey``: a place of
+stable integer id the net gave the token when it entered a place (see
+``Net.next_token_id``) and ``place`` is a ``PlaceKey``: a place of
 the net's own by its name, or a port place of one of its subnet places by the
 pair, ``Port("Level 3", "Lobby")``.
 
-A firing is reported once, when it completes: any ``Mutated`` records for the
-tokens it touched through mutate edges come first, then exactly one ``Fired`` or
-``Failed``. Python emits no launched/distributed pair.
+A firing is told at both its moments: ``Launched`` when its tokens are taken,
+then ``Landed`` when its outputs are placed, or ``Failed``; a firing with tries
+left after a failed try is told ``TryFailed``, and each later try ``TryLaunched``. A firing of a
+transition that waits for its launch (``Transition.waits_for_launch``) is told
+``Reserved`` when its tokens are taken, and ``Launched`` only when it is launched
+(``NetOperations.launch``). Every one carries the
+firing's id (``firing``), a whole number counted per net from 1, never used twice
+in one net, a reset included; a restored or duplicated net counts from 1. The
+fields are the protocol's, under the same names (PROTOCOL.md §7.1).
 
 An event inside an inner net (a net held by a token of a ``nested`` place, or
-the subnet of a subnet place, see ``NestedNets``) reaches the outer graph's log
+the subnet of a subnet place, see ``NestedNets``) reaches the outer net's log
 wrapped in a ``Nested`` record carrying the path to the net it happened in and
 that net's stable id, so a reader that knows nothing of nesting sees only
 records it already knows.
@@ -31,15 +40,15 @@ the subnet, naming the place by its own name, and lifted as ``Nested``.
 A path is a tuple of ``PathStep`` values, one per level, never text: no
 character in a name means anything. ``InnerFiring`` is how a deep step tells a
 firing inside an inner net, by that path and the transition's own name. These
-two are named tuples rather than dataclasses because they are dictionary keys
-inside pydantic models (``ExecutableGraph.fired_counts``, ``RunSummary.fired``),
-and a named tuple is what pydantic dumps to a key that stays hashable. ``Port``
-is one too, so it compares and hashes by value wherever a place's name would go:
-an edge's field, a dictionary key, an event.
+two are named tuples rather than dataclasses so that they compare and hash by
+value and pydantic dumps them as it dumps a tuple. ``Port`` is one too, so it
+compares and hashes by value wherever a place's name would go: an arc's field, a
+dictionary key, an event.
 """
 
+import datetime
 from dataclasses import dataclass
-from typing import NamedTuple, Optional, Union
+from typing import Literal, NamedTuple, Optional, Union
 
 
 class Port(NamedTuple):
@@ -47,7 +56,7 @@ class Port(NamedTuple):
     subnet place, and ``port``, the port's own name in the subnet. There is no
     combined name: ``Port("Level 3", "Lobby")`` is the lobby of level 3 and
     nothing else, whatever characters the two names hold, and it never equals a
-    place's name. An edge names a port with it where it would name a place, and
+    place's name. An arc names a port with it where it would name a place, and
     the outer net's events name a port with it where they would name a place."""
 
     place: str
@@ -85,54 +94,183 @@ class PathStep(NamedTuple):
         return self.token is None
 
 
+class CarriedPlace(NamedTuple):
+    """A place of a net a token carries, as a firing that took the token names it
+    where it reserved room there (``room_reserved``, ``LeftBehind``): ``path``, the
+    way down to the net from the firing's own net, its last step the token's place,
+    the id the token had there and the net's name within the token; and ``place``,
+    the place's name in that net. So
+    ``CarriedPlace((PathStep("Field", 3, "unit"),), "Orders In")`` is the port
+    ``Orders In`` of the net ``unit`` of token 3, taken from ``Field``."""
+
+    path: tuple[PathStep, ...]
+    place: str
+
+
 class InnerFiring(NamedTuple):
     """A firing inside an inner net, as a deep step tells it to the net it was
     taken on: ``path`` from that net down to the net the transition fired in,
     and ``transition``, the transition's own name there. So
     ``InnerFiring((PathStep("Depot", 1, "cabin"),), "Sit")`` is the bus's
-    cabin seating a passenger. It is what ``fire_one_transition`` with
-    ``descend`` returns for such a firing, and the key under which
-    ``fired_counts`` and ``RunSummary.fired`` count it. A firing of the net's
-    own transition is told by the transition's name alone."""
+    cabin seating a passenger. A ``Firing`` that ``NetOperations.fire``
+    naming none hands back for such a firing has that path; the firing is counted, and named in
+    ``last_landed``, by the net it happened in, not by the nets around it
+    (``FiringCounts``). A firing of the net's own transition is told by
+    the transition's name alone."""
 
     path: tuple[PathStep, ...]
     transition: str
 
 
 @dataclass(frozen=True)
-class Fired:
-    """A transition fired: ``consumed`` left their places, ``produced`` arrived.
+class LaunchedToken:
+    """A token a firing took or read at its launch: ``arc``, the name of the input
+    arc that did it; ``place`` and ``id``, where the token was and its id there;
+    ``does``, ``"take"`` or ``"read"`` as the arc does."""
 
-    ``consumed`` is in the order the tokens were taken: argument edge by argument
-    edge, as declared, a list-mode or drain edge's tokens oldest first, which is
-    the order PROTOCOL.md §5.1 promises a reader; ``produced`` in the order they
-    were deposited.
-    ``duration_ms`` is the wall time of the body (including output routing).
-    """
+    arc: str
+    place: PlaceKey
+    id: int
+    does: Literal["take", "read"]
 
+
+@dataclass(frozen=True)
+class ArcToken:
+    """A token as an arc of a firing placed it or put it back: ``arc``, the arc's
+    name; ``place`` and ``id``, where the token is and its id there."""
+
+    arc: str
+    place: PlaceKey
+    id: int
+
+
+# What a launch may hand a firing (``NetOperations.launch``): none, a boolean, a
+# finite number or a text.
+type LaunchValue = Union[None, bool, int, float, str]
+
+
+@dataclass(frozen=True)
+class LeftBehind:
+    """Tokens an arc that takes all left in its place because a limit held its take
+    back (``PlaceLimits``): ``arc``, the input arc; ``left``, how many of the tokens
+    its filter accepted it left; ``place``, the place whose limit it was, and
+    ``limit``, which: ``"minimum"``, the arc's own place keeping its minimum, or
+    ``"room"``, a place with a capacity that an output arc taking its number from
+    the arc feeds, or a reach entry into a place of a carried net
+    (``CarriedPlace``), which had no room for more."""
+
+    arc: str
+    left: int
+    place: Union[PlaceKey, CarriedPlace]
+    limit: Literal["minimum", "room"]
+
+
+@dataclass(frozen=True)
+class Reserved:
+    """A firing reserved: a firing of a transition that waits for its launch
+    (``Transition.waits_for_launch``) took its tokens and waits, its body not
+    started, until it is launched (``NetOperations.launch``) or cancelled.
+    ``firing`` is its id, ``reserved_at`` the time of its reservation on its net's
+    clock, the one ``NetOperations.firings_reserved`` gives for it, ``tokens`` every
+    token it took or read, as ``Launched`` lists them, and ``due_at`` the due instant
+    a firing of a timed transition was chosen for, ``None`` for an untimed one.
+    ``left_behind`` tells each arc that takes all and took fewer tokens than its
+    filter accepted, held back by a place's limit (``LeftBehind``), and
+    ``room_reserved`` the room it reserved for tokens coming, by place, as its
+    ``FiringReserved`` gives it: a reservation holds its room from the moment it is
+    made. ``times`` is how many times a batch firing does its transition, fixed
+    now (``Batches``), ``None`` for a firing of any other transition."""
+
+    firing: int
     transition: str
-    consumed: tuple[PlaceTokenId, ...]
-    produced: tuple[PlaceTokenId, ...]
+    reserved_at: datetime.datetime
+    tokens: tuple[LaunchedToken, ...]
+    due_at: Optional[datetime.datetime] = None
+    left_behind: tuple[LeftBehind, ...] = ()
+    room_reserved: tuple[tuple[Union[PlaceKey, CarriedPlace], int], ...] = ()
+    times: Optional[int] = None
+
+
+@dataclass(frozen=True)
+class Launched:
+    """A firing launched: its body is about to run.
+    ``firing`` is its id, and ``launched_at`` the time of its launch on its net's
+    clock, the one ``NetOperations.firings_in_flight`` gives for it. ``tokens`` lists every
+    token it took or read, input arc by input arc as declared, each arc's in the
+    order taken (a take of "all" oldest first, the order PROTOCOL.md §5.1 promises
+    a reader). An arc given no token lists nothing, and an inhibitor arc, which
+    hands over nothing, never lists one. For a firing that was reserved ``tokens``
+    is ``None``: its ``Reserved`` told them. ``launch_value`` is the value its
+    launch handed it, ``None`` for none and for every firing launched at once.
+    ``due_at`` is the due instant a firing of a timed transition was chosen for,
+    never after it was chosen, ``None`` for an untimed one; ``deadline_at`` its
+    net-time deadline (``Transition.net_time_deadline``), worked out at its launch,
+    ``None`` for a transition that declares none and where its deadline function
+    failed, which fails the firing. ``left_behind``, ``room_reserved`` and ``times``
+    are as for ``Reserved``, told with the tokens: empty, and ``None``, for a firing
+    that was reserved, whose ``Reserved`` told them."""
+
+    firing: int
+    transition: str
+    launched_at: datetime.datetime
+    tokens: Optional[tuple[LaunchedToken, ...]]
+    launch_value: LaunchValue = None
+    due_at: Optional[datetime.datetime] = None
+    deadline_at: Optional[datetime.datetime] = None
+    left_behind: tuple[LeftBehind, ...] = ()
+    room_reserved: tuple[tuple[Union[PlaceKey, CarriedPlace], int], ...] = ()
+    times: Optional[int] = None
+
+
+@dataclass(frozen=True)
+class Landed:
+    """A firing landed: its body returned and its outputs are placed. ``produced``
+    is in the order they were deposited, each with the output arc it went along.
+    A token passed on (``PassOn``) is in ``produced`` under the id it had, or under
+    its new id when it went into another net. ``duration_ms`` is the wall time of
+    the body, and ``note`` the note its body handed back (``FiringInfo.note``),
+    ``None`` when it set none."""
+
+    firing: int
+    transition: str
+    produced: tuple[ArcToken, ...]
     duration_ms: float
+    note: Optional[str] = None
 
 
 @dataclass(frozen=True)
 class Failed:
-    """A transition's body (or its output routing or deposit) raised after its
-    inputs were consumed. ``restored`` says whether the consumed tokens went back,
-    with the same ids, to the front of their places. ``error`` names the original
-    exception (``"TypeName: message"``).
+    """A firing failed after its launch, or a reservation was cancelled before its
+    launch (``Reserved``), as ``"cancelled"``. ``kind`` says how: ``"body"``, its body
+    (or what was done for it at the launch, a copy of a token or an observer told
+    of its ``Launched``) raised or did what it may not; ``"result"``, its result could
+    not be placed (given by an arc name it does not have, of the wrong type, a key
+    that could not be worked out, and the like); ``"timed_out"``, it ran past its
+    transition's real-time limit; ``"deadline_passed"``, it had not landed when its
+    net's clock read its net-time deadline (``Transition.net_time_deadline``);
+    ``"cancelled"``, its body was cancelled, or the run let go of it before it
+    landed. A deadline function that failed at the launch fails it as ``"body"``. A
+    function the engine let go of while it still ran runs on, abandoned, its result
+    and writes refused, until ``FunctionReturned``; ``abandoned`` says so, true only
+    then, so a ``"timed_out"``, ``"deadline_passed"`` or ``"cancelled"`` without it
+    left nothing running. ``put_back`` are the tokens it
+    took, every one of them back in its place with its id, where it was among the
+    others, as the arc that took it names it; a token it read never left. Nothing
+    it would have produced is anywhere. ``error`` names the original exception
+    (``"TypeName: message"``).
 
-    When that exception was a refusal that names a net (``ClosedNetError``,
-    ``HeldByBodyError``, ``ReadOnlyError``), the library keeps it on the event too,
+    When that exception was a refusal that names a net (``EncapsulatedNetError``,
+    ``UndeclaredReachError``, ``HeldByBodyError``, ``ReadOnlyError``), the library keeps it on the event too,
     in a private attribute, so that the protocol runner names the net in ``error``
-    as its requests address it (since 2026-11-30). It is no field: it takes no part
+    as its requests address it. It is no field: it takes no part
     in equality or the repr, and a copy or a pickle leaves it out."""
 
+    firing: int
     transition: str
-    consumed: tuple[PlaceTokenId, ...]
-    restored: bool
+    kind: Literal["body", "result", "timed_out", "deadline_passed", "cancelled"]
     error: str
+    put_back: tuple[ArcToken, ...]
+    abandoned: bool = False
 
     def __getstate__(self) -> dict:
         state = dict(self.__dict__)
@@ -141,55 +279,106 @@ class Failed:
 
 
 @dataclass(frozen=True)
+class TryFailed:
+    """A try of a firing failed and another follows (``Transition.tries``): the firing
+    keeps its tokens and its room and waits between tries. ``try_number`` is the try
+    that failed, 1 for the first; ``kind`` how, ``"body"`` or ``"timed_out"``, and
+    ``error`` the original exception (``"TypeName: message"``), as ``Failed`` gives
+    them; ``next_try_at`` the instant on its net's clock its next try is due; and
+    ``abandoned`` whether its function runs on (``FunctionReturned``). The last try's
+    failure is told as ``Failed`` alone."""
+
+    firing: int
+    transition: str
+    try_number: int
+    kind: Literal["body", "timed_out"]
+    error: str
+    next_try_at: datetime.datetime
+    abandoned: bool = False
+
+
+@dataclass(frozen=True)
+class TryLaunched:
+    """A try of a firing after the first was launched (``TryFailed``): ``try_number``,
+    2 or more, and ``launched_at``, the instant of this try's launch on its net's
+    clock. The firing's first try is told by its ``Launched``."""
+
+    firing: int
+    transition: str
+    try_number: int
+    launched_at: datetime.datetime
+
+
+@dataclass(frozen=True)
+class FunctionReturned:
+    """The function of a failed firing, which the engine abandoned while it still ran
+    (``AbandonedFunctions``), returned: the net launches again once none of its own,
+    nor any in the nets around it or inside them, still runs. ``firing`` is the
+    firing's id, ``transition`` its transition. What the function returned went
+    nowhere."""
+
+    firing: int
+    transition: str
+
+
+@dataclass(frozen=True)
 class Added:
-    """A token arrived from outside a firing (``Extend``, ``SetTokens``, or a
-    deposit that a failed firing left behind). ``place`` is a ``PlaceKey``."""
+    """A token arrived from outside a firing (``Extend``, ``SetTokens``, a put).
+    ``place`` is a ``PlaceKey``. ``firing`` is the id of the firing whose body made
+    the write, a firing of the net around that took the token carrying this net,
+    whose ``Landed`` follows (``BodyWrites``); ``None`` for a write by a program's
+    call."""
 
     place: PlaceKey
     token_id: int
+    firing: Optional[int] = None
 
 
 @dataclass(frozen=True)
 class Removed:
-    """A token was removed from outside a firing (``SetTokens``). ``place`` is a
-    ``PlaceKey``."""
+    """A token was removed from outside a firing (``SetTokens``, a take, a
+    removal by id, ``Remove``). ``place`` is a ``PlaceKey``; ``firing`` as for ``Added``."""
 
     place: PlaceKey
     token_id: int
+    firing: Optional[int] = None
 
 
 @dataclass(frozen=True)
 class Mutated:
-    """A token was handed to a body through a mutate edge and may have changed in
-    place. Its id is unchanged. ``place`` is a ``PlaceKey``."""
+    """A token was replaced in place from outside a firing, keeping its id and
+    its position among the place's tokens (``NestedNets.replace``, ``Replace``). A firing's own
+    tokens never are: a body changes a token by taking it and putting a new one back.
+    ``place`` is a ``PlaceKey``; ``firing`` as for ``Added``."""
 
     place: PlaceKey
     token_id: int
+    firing: Optional[int] = None
 
 
 @dataclass(frozen=True)
-class Toggled:
-    """The ``Enable``/``Disable`` switch of a transition changed."""
+class Switched:
+    """A transition was switched on or off (``SwitchOn``/``SwitchOff``)."""
 
     transition: str
-    enabled: bool
+    switched_on: bool
 
 
 @dataclass(frozen=True)
 class ParamChanged:
-    """``SetParam`` set keyword argument ``param`` of ``transition``, or, with
-    ``transition`` ``None``, ``NetParams.set`` set the net parameter ``param``
-    (``ExecutableGraph.params``)."""
+    """``NetParams.set`` set the net parameter ``param`` (``Net.params``). A
+    transition's constants are fixed when the net is built, so no event tells of
+    one."""
 
-    transition: Optional[str]
     param: str
 
 
 @dataclass(frozen=True)
 class Resynced:
-    """A place's token list no longer matched its id list (something assigned or
-    resized ``place.tokens`` directly), so every token in it got a fresh id. The
-    events cannot describe what happened there; refetch the place."""
+    """Every token of a place may have changed at once, each with a fresh id: the
+    place was loaded (``import_marking``, a saved form), or the net is told as it
+    is after changes no one was told of (``NetEvents``). The events cannot describe
+    what happened there; refetch the place."""
 
     place: str
 
@@ -197,7 +386,7 @@ class Resynced:
 @dataclass(frozen=True)
 class Nested:
     """``event`` happened inside an inner net. ``path`` leads to that net from the
-    graph this record was drained from, one ``PathStep`` per level, so
+    net this record was drained from, one ``PathStep`` per level, so
     ``(PathStep("Depot", 17, "cabin"),)`` for the cabin of token 17 standing in
     Depot, ``(PathStep("Level 3"),)`` for the subnet of the subnet place
     ``Level 3``, and two steps for a net one level further down. The path is as
@@ -212,4 +401,7 @@ class Nested:
     event: "Event"
 
 
-Event = Union[Fired, Failed, Added, Removed, Mutated, Toggled, ParamChanged, Resynced, Nested]
+Event = Union[
+    Reserved, Launched, Landed, Failed, TryFailed, TryLaunched, FunctionReturned, Added, Removed, Mutated, Switched,
+    ParamChanged, Resynced, Nested,
+]

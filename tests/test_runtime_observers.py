@@ -1,180 +1,255 @@
-"""Tests for observing firings across execution modes (SUGGESTIONS.md item 1).
+"""Tests for observing firings across execution modes.
 
-``fired_since`` diffs two snapshots of ``graph.fired_counts`` and is the
-lossless way for an observer to answer "what fired since I last looked" — it
-works identically under SEQUENTIAL and CONCURRENT. ``graph.last_fired`` is a
-convenience that the concurrent deposit loops also set, but it names only one
-completion per ``asyncio.wait`` batch, and the sequential loops' final
-quiescence probe resets it to None — so nothing here asserts on its post-run
-value, only on what observers see at notification time.
+An observer of a net (``NetOperations.observe``) is called at every change. Comparing two snapshots of
+``FiringCounts.by_transition`` answers "what fired since I last looked" identically
+under SEQUENTIAL and CONCURRENT. ``net.last_landed`` names only the latest landing.
 """
 
+from unittest.mock import ANY
 import asyncio
 import threading
 
 import pytest
 from pydantic import BaseModel
 
-from petritype.core.events import Failed, Fired, InnerFiring, PathStep
-from petritype.core.executable_graph_components import (
-    ArgumentEdgeToTransition,
-    ExecutableGraph,
-    ExecutableGraphOperations,
-    FunctionTransitionNode,
-    LaunchNotificationError,
-    ListPlaceNode,
-    ReturnedEdgeFromTransition,
+from petritype.core.events import ArcToken, Landed, Launched, LaunchedToken
+from petritype.core.events import PathStep
+from petritype.core.net_components import (
+    Arcs,
+    Counts,
+    FiringCounts,
+    NestedNets,
+    Net,
+    NetOperations,
+    Transition,
+    Place,
     TransitionFailedError,
 )
-from petritype.runtime import ExecutionMode, Fire, RunContext, Runner, fired_since
+from petritype.runtime import ExecutionMode, Fire, RunContext, Runner
+from firing_helpers import run_one
 
 
 def increment(x: int) -> int:
     return x + 1
 
 
-def _chain_graph(length: int, tokens=(0,)):
-    """A linear chain P0 -(T1)-> P1 -(T2)-> ... -(Tn)-> Pn with tokens in P0."""
-    parts = [ListPlaceNode('P0', int, list(tokens))]
+def _chain_net(length: int, tokens=(0,), inline=False):
+    """A linear chain P0 -(T1)-> P1 -(T2)-> ... -(Tn)-> Pn with tokens in P0, the
+    bodies on threads unless ``inline``."""
+    parts = [Place('P0', int, list(tokens))]
     for i in range(1, length + 1):
         parts += [
-            ArgumentEdgeToTransition(f'P{i - 1}', f'T{i}', 'x'),
-            FunctionTransitionNode(f'T{i}', increment),
-            ReturnedEdgeFromTransition(f'T{i}', f'P{i}'),
-            ListPlaceNode(f'P{i}', int),
+            Transition(
+                f'T{i}', increment, inline=inline,
+                inputs=[Arcs.take('x', f'P{i - 1}')],
+                outputs=[Arcs.output(f"p{i}", f'P{i}')],
+            ),
+            Place(f'P{i}', int),
         ]
-    return ExecutableGraphOperations.construct_graph(parts)
+    return NetOperations.build(parts)
 
 
-def _two_lane_graph():
-    """Two independent lanes, both fireable from the start. The concurrent sweep
+def _two_lane_net():
+    """Two independent lanes, both enabled from the start. The concurrent sweep
     launches both in one pass and their (synchronous) bodies complete in the
-    same ``asyncio.wait`` batch — the case where ``last_fired`` alone would
+    same ``asyncio.wait`` batch — the case where ``last_landed`` alone would
     lose a firing."""
-    return ExecutableGraphOperations.construct_graph([
-        ListPlaceNode('A', int, [1]),
-        ArgumentEdgeToTransition('A', 'Left', 'x'),
-        FunctionTransitionNode('Left', increment),
-        ReturnedEdgeFromTransition('Left', 'A Out'),
-        ListPlaceNode('A Out', int),
-        ListPlaceNode('B', int, [1]),
-        ArgumentEdgeToTransition('B', 'Right', 'x'),
-        FunctionTransitionNode('Right', increment),
-        ReturnedEdgeFromTransition('Right', 'B Out'),
-        ListPlaceNode('B Out', int),
+    return NetOperations.build([
+        Place('A', int, [1]),
+        Transition('Left', increment, inputs=[Arcs.take('x', 'A')], outputs=[Arcs.output("a_out", 'A Out')]),
+        Place('A Out', int),
+        Place('B', int, [1]),
+        Transition('Right', increment, inputs=[Arcs.take('x', 'B')], outputs=[Arcs.output("b_out", 'B Out')]),
+        Place('B Out', int),
     ])
 
 
 def _accumulating_observer():
-    """An observer that diffs ``fired_counts`` between notifications.
+    """An observer that compares snapshots of ``FiringCounts.by_transition``
+    between its calls, one an event.
 
-    Returns ``(observe, state)`` where ``state['totals']`` accumulates every
-    firing and ``state['last_fired_at_deposit']`` records what ``last_fired``
-    showed at each notification whose diff was non-empty.
+    Returns ``(observe, state)`` where ``state['totals']`` accumulates the
+    launches, landings and failures of every firing, by transition, and
+    ``state['last_landed_at_deposit']`` records what ``last_landed`` showed at
+    each call where some firing had landed since the one before.
     """
-    state = {'previous': {}, 'totals': {}, 'last_fired_at_deposit': []}
+    state = {'previous': {}, 'totals': {}, 'last_landed_at_deposit': []}
 
-    def observe(graph):
-        current = dict(graph.fired_counts)
-        delta = fired_since(state['previous'], current)
+    def observe(_event, _path, net):
+        current = FiringCounts.by_transition(net)
+        landed = False
+        for name, now in current.items():
+            before = state['previous'].get(name, Counts())
+            if now == before:
+                continue
+            total = state['totals'].get(name, Counts())
+            state['totals'][name] = Counts(
+                reserved=total.reserved + now.reserved - before.reserved,
+                launched=total.launched + now.launched - before.launched,
+                landed=total.landed + now.landed - before.landed,
+                failed=total.failed + now.failed - before.failed,
+            )
+            landed = landed or now.landed != before.landed
         state['previous'] = current
-        for name, count in delta.items():
-            state['totals'][name] = state['totals'].get(name, 0) + count
-        if delta:
-            state['last_fired_at_deposit'].append(graph.last_fired)
+        if landed:
+            state['last_landed_at_deposit'].append(net.last_landed)
 
     return observe, state
 
 
-class TestFiredSince:
-    def test_empty_previous_returns_current(self):
-        assert fired_since({}, {'A': 2, 'B': 1}) == {'A': 2, 'B': 1}
+def _three_lane_net(exposed=False):
+    """Three independent lanes, ``A``, ``B`` and ``C``, each moving its tokens
+    from ``<lane> In`` to ``<lane> Out`` one at a time; none holds a token."""
+    parts = []
+    for lane in ('A', 'B', 'C'):
+        parts += [
+            Place(f'{lane} In', int),
+            Transition(
+                lane, increment, inputs=[Arcs.take('x', f'{lane} In')], outputs=[Arcs.output('out', f'{lane} Out')],
+            ),
+            Place(f'{lane} Out', int),
+        ]
+    return NetOperations.build(parts, exposed=exposed)
 
-    def test_zero_deltas_are_omitted(self):
-        assert fired_since({'A': 2, 'B': 1}, {'A': 2, 'B': 3}) == {'B': 2}
 
-    def test_identical_snapshots_yield_empty(self):
-        assert fired_since({'A': 4}, {'A': 4}) == {}
+class TestTheSummaryCountsTheCall:
+    """``RunSummary.counts`` and ``transition_counts`` are what moved between the
+    counts at the start of the call and at its end."""
 
-    def test_multi_count_delta(self):
-        assert fired_since({'A': 1}, {'A': 4}) == {'A': 3}
+    @pytest.mark.asyncio
+    async def test_a_first_call_reports_every_count(self):
+        net = _three_lane_net(exposed=True)
+        NestedNets.put(net, 'A In', [1, 2])
+        NestedNets.put(net, 'B In', [1])
+        summary = await Runner.run(RunContext(net=net))
+        assert summary.transition_counts == {'A': Counts(reserved=2, launched=2, landed=2), 'B': Counts(reserved=1, launched=1, landed=1)}
+        assert summary.counts == Counts(reserved=3, launched=3, landed=3)
+
+    @pytest.mark.asyncio
+    async def test_a_transition_whose_counts_did_not_move_is_left_out(self):
+        net = _three_lane_net(exposed=True)
+        NestedNets.put(net, 'A In', [1, 2])
+        NestedNets.put(net, 'B In', [1])
+        await Runner.run(RunContext(net=net))
+        NestedNets.put(net, 'B In', [1, 2])
+        summary = await Runner.run(RunContext(net=net))
+        assert summary.transition_counts == {'B': Counts(reserved=2, launched=2, landed=2)}
+        assert summary.counts == Counts(reserved=2, launched=2, landed=2)
+        assert FiringCounts.by_transition(net) == {
+            'A': Counts(reserved=2, launched=2, landed=2), 'B': Counts(reserved=3, launched=3, landed=3), 'C': Counts(),
+        }
+
+    @pytest.mark.asyncio
+    async def test_a_call_that_fires_nothing_reports_nothing(self):
+        net = _three_lane_net(exposed=True)
+        NestedNets.put(net, 'A In', [1, 2, 3, 4])
+        await Runner.run(RunContext(net=net))
+        summary = await Runner.run(RunContext(net=net))
+        assert summary.transition_counts == {}
+        assert summary.counts == Counts()
+
+    @pytest.mark.asyncio
+    async def test_several_firings_of_one_transition_are_summed(self):
+        net = _three_lane_net(exposed=True)
+        NestedNets.put(net, 'A In', [1])
+        await Runner.run(RunContext(net=net))
+        NestedNets.put(net, 'A In', [1, 2, 3])
+        summary = await Runner.run(RunContext(net=net))
+        assert summary.transition_counts == {'A': Counts(reserved=3, launched=3, landed=3)}
+        assert FiringCounts.of_transition(net, 'A') == Counts(reserved=4, launched=4, landed=4)
 
 
 class TestObserverSeesEveryFiring:
     @pytest.mark.asyncio
     async def test_concurrent_chain_reports_every_transition(self):
-        graph = _chain_graph(12)
+        net = _chain_net(12)
         observe, state = _accumulating_observer()
-        ctx = RunContext(graph=graph, mode=ExecutionMode.CONCURRENT, observers=(observe,))
+        NetOperations.observe(net, observe)
+        ctx = RunContext(net=net, mode=ExecutionMode.CONCURRENT)
         await Runner.run_to_completion(ctx)
-        assert state['totals'] == {f'T{i}': 1 for i in range(1, 13)}
+        assert state['totals'] == {f'T{i}': Counts(reserved=1, launched=1, landed=1) for i in range(1, 13)}
 
     @pytest.mark.asyncio
-    async def test_last_fired_is_set_at_concurrent_deposits(self):
-        # Regression: the concurrent loops used to never set last_fired, so
-        # every deposit notification observed None.
-        graph = _chain_graph(12)
+    async def test_last_landed_is_set_at_concurrent_deposits(self):
+        # Regression: the concurrent loops used to never set it, so every deposit
+        # an observer saw named None.
+        net = _chain_net(12)
         observe, state = _accumulating_observer()
-        ctx = RunContext(graph=graph, mode=ExecutionMode.CONCURRENT, observers=(observe,))
+        NetOperations.observe(net, observe)
+        ctx = RunContext(net=net, mode=ExecutionMode.CONCURRENT)
         await Runner.run_to_completion(ctx)
-        assert state['last_fired_at_deposit']
-        assert all(name is not None for name in state['last_fired_at_deposit'])
+        assert state['last_landed_at_deposit']
+        assert all(name is not None for name in state['last_landed_at_deposit'])
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('mode', [ExecutionMode.SEQUENTIAL, ExecutionMode.CONCURRENT])
+    async def test_a_run_ends_with_last_landed_naming_its_last_landing(self, mode):
+        # The attempt that finds nothing to fire, which ends a run, clears nothing.
+        net = _chain_net(3)
+        await Runner.run(RunContext(net=net, mode=mode))
+        assert net.last_landed == 'T3'
 
     @pytest.mark.asyncio
     async def test_same_batch_completions_are_not_lost(self):
-        graph = _two_lane_graph()
+        net = _two_lane_net()
         observe, state = _accumulating_observer()
-        ctx = RunContext(graph=graph, mode=ExecutionMode.CONCURRENT, observers=(observe,))
+        NetOperations.observe(net, observe)
+        ctx = RunContext(net=net, mode=ExecutionMode.CONCURRENT)
         await Runner.run_to_completion(ctx)
-        assert state['totals'] == {'Left': 1, 'Right': 1}
+        assert state['totals'] == {'Left': Counts(reserved=1, launched=1, landed=1), 'Right': Counts(reserved=1, launched=1, landed=1)}
 
     @pytest.mark.asyncio
     async def test_sequential_and_concurrent_report_identical_multisets(self):
         totals_by_mode = {}
         for mode in (ExecutionMode.SEQUENTIAL, ExecutionMode.CONCURRENT):
-            graph = _chain_graph(5, tokens=(0, 10))
+            net = _chain_net(5, tokens=(0, 10))
             observe, state = _accumulating_observer()
-            ctx = RunContext(graph=graph, mode=mode, observers=(observe,))
+            NetOperations.observe(net, observe)
+            ctx = RunContext(net=net, mode=mode)
             await Runner.run_to_completion(ctx)
             totals_by_mode[mode] = state['totals']
-        assert totals_by_mode[ExecutionMode.SEQUENTIAL] == {f'T{i}': 2 for i in range(1, 6)}
+        assert totals_by_mode[ExecutionMode.SEQUENTIAL] == {f'T{i}': Counts(reserved=2, launched=2, landed=2) for i in range(1, 6)}
         assert totals_by_mode[ExecutionMode.SEQUENTIAL] == totals_by_mode[ExecutionMode.CONCURRENT]
 
 
-def _single_transition_graph(body, execution='inline'):
-    """One transition ``Work`` from ``In`` (holding one token) to ``Out``."""
-    return ExecutableGraphOperations.construct_graph([
-        ListPlaceNode('In', int, [1]),
-        ArgumentEdgeToTransition('In', 'Work', 'x'),
-        FunctionTransitionNode('Work', body, execution=execution),
-        ReturnedEdgeFromTransition('Work', 'Out'),
-        ListPlaceNode('Out', int),
+def _single_transition_net(body, inline=False):
+    """One transition ``Work`` from ``In`` (holding one token) to ``Out``, its body
+    on a thread unless ``inline``."""
+    return NetOperations.build([
+        Place('In', int, [1]),
+        Transition(
+            'Work', body, inline=inline,
+            inputs=[Arcs.take('x', 'In')],
+            outputs=[Arcs.output("out", 'Out')],
+        ),
+        Place('Out', int),
     ])
 
 
 class TestSequentialInFlight:
-    """Sequential firing names the running transition in ``graph.in_flight`` for
+    """Sequential firing names the running transition in ``net.in_flight`` for
     the length of its body, and leaves the set empty once the body returns or
-    raises, so a heartbeat reading the graph can say what is working."""
+    raises, so a heartbeat reading the net can say what is working."""
 
     @pytest.mark.asyncio
-    async def test_body_sees_itself_in_flight_and_step_clears_it(self):
+    @pytest.mark.parametrize("inline", [False, True], ids=["on a thread", "inline"])
+    async def test_body_sees_itself_in_flight_and_step_clears_it(self, inline):
         seen = []
         holder = {}
 
         def body(x: int) -> int:
-            seen.append(set(holder['graph'].in_flight))
+            seen.append(set(holder['net'].in_flight))
             return x
 
-        graph = _single_transition_graph(body)
-        holder['graph'] = graph
-        assert await Runner.step(RunContext(graph=graph)) == 1
+        net = _single_transition_net(body, inline)
+        holder['net'] = net
+        assert await run_one(RunContext(net=net)) == 1
         assert seen == [{'Work'}]
-        assert graph.in_flight == set()
+        assert net.in_flight == set()
 
     @pytest.mark.asyncio
     async def test_thread_body_is_visible_from_the_event_loop(self):
-        """A slow ``execution="thread"`` body leaves the loop free, so a watcher
+        """A slow body on a thread leaves the loop free, so a watcher
         task on it plays the heartbeat: it must read the running transition's
         name while the body runs."""
         started = threading.Event()
@@ -183,67 +258,69 @@ class TestSequentialInFlight:
         seen_inside = []
 
         def body(x: int) -> int:
-            seen_inside.append(set(holder['graph'].in_flight))
+            seen_inside.append(set(holder['net'].in_flight))
             started.set()
             release.wait(timeout=5)
             return x
 
-        graph = _single_transition_graph(body, execution='thread')
-        holder['graph'] = graph
-        step = asyncio.ensure_future(Runner.step(RunContext(graph=graph)))
+        net = _single_transition_net(body)
+        holder['net'] = net
+        step = asyncio.ensure_future(run_one(RunContext(net=net)))
         await asyncio.get_running_loop().run_in_executor(None, started.wait, 5)
-        observed_while_running = set(graph.in_flight)
+        observed_while_running = set(net.in_flight)
         release.set()
         assert await step == 1
         assert seen_inside == [{'Work'}]
         assert observed_while_running == {'Work'}
-        assert graph.in_flight == set()
+        assert net.in_flight == set()
 
     @pytest.mark.asyncio
-    async def test_raising_body_clears_in_flight(self):
+    @pytest.mark.parametrize("inline", [False, True], ids=["on a thread", "inline"])
+    async def test_raising_body_clears_in_flight(self, inline):
         def body(x: int) -> int:
             raise ValueError('boom')
 
-        graph = _single_transition_graph(body)
+        net = _single_transition_net(body, inline)
         with pytest.raises(TransitionFailedError):
-            await Runner.step(RunContext(graph=graph))
-        assert graph.in_flight == set()
+            await run_one(RunContext(net=net))
+        assert net.in_flight == set()
 
     @pytest.mark.asyncio
-    async def test_each_write_assigns_a_fresh_set(self):
+    @pytest.mark.parametrize("inline", [False, True], ids=["on a thread", "inline"])
+    async def test_each_write_assigns_a_fresh_set(self, inline):
         """Readers on another thread rely on the reference being replaced, never
         mutated: a set captured during the body keeps its contents afterwards."""
         holder = {}
         captured = []
 
         def body(x: int) -> int:
-            captured.append(holder['graph'].in_flight)
+            captured.append(holder['net'].in_flight)
             return x
 
-        graph = _single_transition_graph(body)
-        holder['graph'] = graph
-        await Runner.run_to_completion(RunContext(graph=graph))
+        net = _single_transition_net(body, inline)
+        holder['net'] = net
+        await Runner.run_to_completion(RunContext(net=net))
         assert captured[0] == {'Work'}
-        assert graph.in_flight == set()
-        assert graph.in_flight is not captured[0]
+        assert net.in_flight == set()
+        assert net.in_flight is not captured[0]
 
 
 def _in_flight_recorder():
-    """An observer that appends ``set(graph.in_flight)`` on each call, and keeps a
-    snapshot of the graph at each launch call (one where the set is non-empty).
+    """An observer that appends ``(the event's kind, set(net.in_flight))`` on each call,
+    and keeps a snapshot of the net at each launch.
 
     Returns ``(observe, calls, launches)``.
     """
     calls, launches = [], []
 
-    def observe(graph):
-        calls.append(set(graph.in_flight))
-        if graph.in_flight:
+    def observe(event, _path, net):
+        calls.append((type(event).__name__, set(net.in_flight)))
+        if isinstance(event, Launched):
             launches.append({
-                'tokens': {place.name: list(place.tokens) for place in graph.places},
-                'step_count': graph.step_count,
-                'last_fired': graph.last_fired,
-                'fired_counts': dict(graph.fired_counts),
+                'tokens': {place.name: list(place.tokens) for place in net.places},
+                'counts': FiringCounts.of_net(net),
+                'last_landed': net.last_landed,
+                'transition_counts': FiringCounts.by_transition(net),
             })
 
     return observe, calls, launches
@@ -252,36 +329,60 @@ def _in_flight_recorder():
 class _Box(BaseModel):
     """A token holding one inner net, ``counter``."""
 
-    inner: ExecutableGraph
+    inner: Net
 
-    def __petritype_nets__(self) -> dict[str, ExecutableGraph]:
+    def __petritype_nets__(self) -> dict[str, Net]:
         return {'counter': self.inner}
 
 
-class TestSequentialLaunchNotification:
-    """Sequential firing notifies observers once more per firing, as the
-    transition goes in flight and before its body runs, so an observer on the
-    event loop sees the set non-empty as the concurrent loop already lets it."""
+async def _step_until_quiet(ctx: RunContext) -> None:
+    """``step`` until nothing fires."""
+    while await run_one(ctx):
+        pass
+
+
+class TestTheLaunchIsTold:
+    """An observer is told of each firing as it goes in flight, before its body runs,
+    and as it lands or fails: the ``Launched`` event tells it of a launch."""
 
     @pytest.mark.asyncio
-    async def test_run_notifies_at_marking_launch_and_completion(self):
-        graph = _single_transition_graph(increment)
+    @pytest.mark.parametrize("inline", [False, True], ids=["on a thread", "inline"])
+    async def test_a_sequential_run_tells_each_launch_and_landing_and_nothing_else(self, inline):
+        """Rewritten from the call once a round: the calls are the firings' two
+        moments, each with the marking as the event left it."""
+        net = _chain_net(2, inline=inline)
         observe, calls, launches = _in_flight_recorder()
-        await Runner.run(RunContext(graph=graph, observers=(observe,)))
-        assert calls == [set(), {'Work'}, set()]
+        marks = []
+        NetOperations.observe(net, observe)
+        NetOperations.observe(net, lambda _event, _path, seen: marks.append(
+            [list(seen.place_named(f'P{i}').tokens) for i in range(3)]))
+        await Runner.run(RunContext(net=net))
+        assert calls == [('Launched', {'T1'}), ('Landed', set()), ('Launched', {'T2'}), ('Landed', set())]
+        assert marks == [[[], [], []], [[], [1], []], [[], [], []], [[], [], [2]]]
+        assert [launch['last_landed'] for launch in launches] == [None, 'T1']
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("inline", [False, True], ids=["on a thread", "inline"])
+    async def test_step_tells_the_launch_and_the_landing(self, inline):
+        net = _single_transition_net(increment, inline)
+        observe, calls, launches = _in_flight_recorder()
+        NetOperations.observe(net, observe)
+        assert await run_one(RunContext(net=net)) == 1
+        assert calls == [('Launched', {'Work'}), ('Landed', set())]
         assert launches == [{
             'tokens': {'In': [], 'Out': []},
-            'step_count': 0,
-            'last_fired': None,
-            'fired_counts': {},
+            'counts': Counts(reserved=1, launched=1),
+            'last_landed': None,
+            'transition_counts': {'Work': Counts(reserved=1, launched=1)},
         }]
 
     @pytest.mark.asyncio
-    async def test_step_notifies_at_launch_and_completion(self):
-        graph = _single_transition_graph(increment)
-        observe, calls, _launches = _in_flight_recorder()
-        assert await Runner.step(RunContext(graph=graph, observers=(observe,))) == 1
-        assert calls == [{'Work'}, set()]
+    async def test_a_launch_call_sees_the_landing_before_it(self):
+        net = _chain_net(2)
+        observe, _calls, launches = _in_flight_recorder()
+        NetOperations.observe(net, observe)
+        await _step_until_quiet(RunContext(net=net))
+        assert [launch['last_landed'] for launch in launches] == [None, 'T1']
 
     @pytest.mark.asyncio
     async def test_thread_body_agrees_with_the_launch_call(self):
@@ -289,97 +390,139 @@ class TestSequentialLaunchNotification:
         seen_inside = []
 
         def body(x: int) -> int:
-            seen_inside.append(set(holder['graph'].in_flight))
+            seen_inside.append(set(holder['net'].in_flight))
             return x
 
-        graph = _single_transition_graph(body, execution='thread')
-        holder['graph'] = graph
+        net = _single_transition_net(body)
+        holder['net'] = net
         observe, calls, _launches = _in_flight_recorder()
-        assert await Runner.step(RunContext(graph=graph, observers=(observe,))) == 1
-        assert calls == [{'Work'}, set()]
+        NetOperations.observe(net, observe)
+        assert await run_one(RunContext(net=net)) == 1
+        assert calls == [('Launched', {'Work'}), ('Landed', set())]
         assert seen_inside == [{'Work'}]
 
     @pytest.mark.asyncio
-    async def test_raising_body_is_seen_at_launch_and_still_raises(self):
+    @pytest.mark.parametrize("inline", [False, True], ids=["on a thread", "inline"])
+    async def test_a_raising_body_is_seen_at_launch_and_failed_and_still_raises(self, inline):
         def body(x: int) -> int:
             raise ValueError('boom')
 
-        graph = _single_transition_graph(body)
+        net = _single_transition_net(body, inline)
         observe, calls, _launches = _in_flight_recorder()
+        NetOperations.observe(net, observe)
         with pytest.raises(TransitionFailedError):
-            await Runner.run(RunContext(graph=graph, observers=(observe,)))
-        assert calls == [set(), {'Work'}]
-        assert graph.in_flight == set()
+            await run_one(RunContext(net=net))
+        assert calls == [('Launched', {'Work'}), ('Failed', set())]
+        assert net.in_flight == set()
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize('restore', [True, False])
-    async def test_observer_raising_at_launch_fails_the_firing(self, restore):
+    @pytest.mark.parametrize("mode", [ExecutionMode.SEQUENTIAL, ExecutionMode.CONCURRENT])
+    @pytest.mark.parametrize("inline", [False, True], ids=["on a thread", "inline"])
+    @pytest.mark.parametrize("stop", [False, True], ids=["by default", "stop on failure"])
+    async def test_an_observer_raising_at_a_launch_leaves_it_whole(self, inline, mode, stop):
+        """An observer's failure never disturbs the launch it was told of: the launch is whole, every
+        other observer is told of it, and the body runs and the firing lands. By
+        default the run carries on to its end; attached with ``stop_on_failure``, the
+        observer's error ends the run once the firing in flight has landed."""
         ran = []
 
         def body(x: int) -> int:
             ran.append(x)
             return x
 
-        graph = _single_transition_graph(body)
-        graph.restore_tokens_on_failure = restore
-        graph.record_events = True
+        net = _single_transition_net(body, inline)
+        net.record_events = True
         boom = ValueError('boom')
-        raised = []
+        raised: list = []
+        others: list = []
 
-        def observe(graph):
-            if graph.in_flight and not raised:
+        def observe(event, _path, _net):
+            if isinstance(event, Launched) and not raised:
                 raised.append(True)
                 raise boom
 
-        with pytest.raises(TransitionFailedError) as caught:
-            await Runner.run(RunContext(graph=graph, observers=(observe,)))
-        launch_error = caught.value.__cause__
-        assert isinstance(launch_error, LaunchNotificationError)
-        assert launch_error.transition_name == 'Work'
-        assert launch_error.observer_error is boom
-        assert launch_error.__cause__ is boom
-        assert str(launch_error) == (
-            "an observer raised at the launch notification of 'Work', before its body ran: "
-            "ValueError('boom')"
-        )
-        assert ran == [], 'the body never ran'
-        assert caught.value.restored is restore
-        assert graph.place_named('In').tokens == ([1] if restore else [])
-        assert graph.place_named('Out').tokens == []
-        assert graph.in_flight == set()
-        events = graph.drain_events()
-        failed = [event for event in events if isinstance(event, Failed)]
-        assert len(failed) == 1
-        assert failed[0].restored is restore
-        assert 'launch notification' in failed[0].error
-        assert not any(isinstance(event, Fired) for event in events)
+        NetOperations.observe(net, observe, stop_on_failure=stop)
+        NetOperations.observe(net, lambda event, _path, _net: others.append(type(event).__name__))
+        if stop:
+            with pytest.raises(ValueError) as caught:
+                await Runner.run(RunContext(net=net, mode=mode))
+            assert caught.value is boom
+        else:
+            summary = await Runner.run(RunContext(net=net, mode=mode))
+            assert summary.quiesced and summary.counts == Counts(reserved=1, launched=1, landed=1)
+        assert ran == [1], 'the body ran'
+        assert net.place_named('In').tokens == [] and net.place_named('Out').tokens == [1]
+        assert net.in_flight == set() and net.observer_failures == 1
+        assert others == ['Launched', 'Landed'], 'the other observer told of each'
+        events = net.drain_events()
+        assert events[0] == Launched(1, 'Work', ANY, (LaunchedToken('x', 'In', 1, 'take'),))
+        assert isinstance(events[1], Landed) and events[1].produced == (ArcToken('out', 'Out', 2),)
+        assert len(events) == 2
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("stop", [False, True], ids=["by default", "stop on failure"])
+    async def test_an_observer_raising_at_a_landing_leaves_it_whole(self, stop):
+        """An observer that fails at a landing leaves the landing made and recorded
+        whole. By default the run
+        carries on to its end; attached with ``stop_on_failure``, its exception ends
+        the run there."""
+        net = _chain_net(2)
+        net.record_events = True
+
+        def observe(event, _path, _net):
+            if isinstance(event, Landed):
+                raise KeyError('seen')
+
+        NetOperations.observe(net, observe, stop_on_failure=stop)
+        if stop:
+            with pytest.raises(KeyError, match='seen'):
+                await Runner.run(RunContext(net=net))
+            assert net.place_named('P1').tokens == [1] and net.last_landed == 'T1'
+            assert FiringCounts.by_transition(net)['T1'] == Counts(reserved=1, launched=1, landed=1)
+            assert [type(event) for event in net.drain_events()] == [Launched, Landed], 'the record kept whole'
+        else:
+            await Runner.run(RunContext(net=net))
+            assert net.place_named('P2').tokens == [2] and net.last_landed == 'T2'
+            assert net.observer_failures == 2, 'each landing told, and each failure counted'
 
     @pytest.mark.asyncio
     async def test_bookkeeping_is_unchanged_by_the_launch_call(self):
-        """The counts, the summary and the log are what a run gave before the
-        launch notification existed; the observer saw one launch per firing."""
-        graph = _chain_graph(3)
-        graph.record_events = True
+        """The counts and the log are what steps gave before observers were called at
+        a launch; the observer saw one launch per firing, each counted as launched and
+        not yet landed."""
+        net = _chain_net(3)
+        net.record_events = True
         observe, calls, launches = _in_flight_recorder()
-        summary = await Runner.run(RunContext(graph=graph, observers=(observe,)))
-        assert summary.n_fired == 3
-        assert summary.fired == {'T1': 1, 'T2': 1, 'T3': 1}
-        assert graph.step_count == 3
-        assert graph.fired_counts == {'T1': 1, 'T2': 1, 'T3': 1}
-        events = graph.drain_events()
-        assert all(isinstance(event, Fired) for event in events)
-        assert [(event.transition, event.consumed, event.produced) for event in events] == [
-            ('T1', (('P0', 1),), (('P1', 2),)),
-            ('T2', (('P1', 2),), (('P2', 3),)),
-            ('T3', (('P2', 3),), (('P3', 4),)),
+        NetOperations.observe(net, observe)
+        ctx = RunContext(net=net)
+        await _step_until_quiet(ctx)
+        each = Counts(reserved=1, launched=1, landed=1)
+        assert ctx.n_launched == 3
+        assert FiringCounts.of_net(net) == Counts(reserved=3, launched=3, landed=3)
+        assert FiringCounts.by_transition(net) == {'T1': each, 'T2': each, 'T3': each}
+        events = net.drain_events()
+        assert [type(event) for event in events] == [Launched, Landed] * 3
+        assert events[0::2] == [
+            Launched(1, 'T1', ANY, (LaunchedToken('x', 'P0', 1, 'take'),)),
+            Launched(2, 'T2', ANY, (LaunchedToken('x', 'P1', 2, 'take'),)),
+            Launched(3, 'T3', ANY, (LaunchedToken('x', 'P2', 3, 'take'),)),
         ]
-        assert [call for call in calls if call] == [{'T1'}, {'T2'}, {'T3'}]
-        assert [launch['step_count'] for launch in launches] == [0, 1, 2]
+        assert [(event.firing, event.transition, event.produced) for event in events[1::2]] == [
+            (1, 'T1', (ArcToken('p1', 'P1', 2),)),
+            (2, 'T2', (ArcToken('p2', 'P2', 3),)),
+            (3, 'T3', (ArcToken('p3', 'P3', 4),)),
+        ]
+        assert [in_flight for _kind, in_flight in calls if in_flight] == [{'T1'}, {'T2'}, {'T3'}]
+        assert [launch['counts'] for launch in launches] == [
+            Counts(reserved=1, launched=1), Counts(reserved=2, launched=2, landed=1), Counts(reserved=3, launched=3, landed=2),
+        ]
 
     @pytest.mark.asyncio
-    async def test_an_inner_firing_has_no_launch_call(self):
-        """An inner net's launch notifies nothing: the outer observer sees the
-        marking and the completion, and the outer set stays empty throughout."""
+    async def test_an_inner_firing_is_told_with_the_way_down_and_the_inner_net(self):
+        """Rewritten from "an inner firing has no launch call": an observer of the
+        outer net, with ``inside``, is told of the inner firing's launch and landing,
+        with the way down and the inner net; the outer net's own ``in_flight`` stays
+        empty throughout."""
         holder = {}
         outer_in_flight = []
 
@@ -387,27 +530,33 @@ class TestSequentialLaunchNotification:
             outer_in_flight.append(set(holder['outer'].in_flight))
             return x
 
-        outer = ExecutableGraphOperations.construct_graph([
-            ListPlaceNode('Shelf', _Box, [_Box(inner=_single_transition_graph(body))], nested=True),
+        outer = NetOperations.build([
+            Place('Shelf', _Box, [_Box(inner=_single_transition_net(body))], nested=True),
         ])
         holder['outer'] = outer
-        observe, calls, _launches = _in_flight_recorder()
-        summary = await Runner.run(RunContext(graph=outer, observers=(observe,)), stop_after_n_firings=1)
-        assert calls == [set(), set()]
+        inner = outer.place_named('Shelf').tokens[0].inner
+        told = []
+        NetOperations.observe(outer, lambda event, path, at: told.append(
+            (type(event).__name__, path, at is inner, set(at.in_flight), set(outer.in_flight))))
+        summary = await Runner.run(RunContext(net=outer), stop_after_n_firings=1)
+        way = (PathStep('Shelf', 1, 'counter'),)
+        assert told == [('Launched', way, True, {'Work'}, set()), ('Landed', way, True, set(), set())]
         assert outer_in_flight == [set()]
-        work = InnerFiring((PathStep('Shelf', 1, 'counter'),), 'Work')
-        assert summary.fired == {work: 1}
-        assert outer.fired_counts == {work: 1}
+        assert summary.transition_counts == {}, 'the inner firing is not the outer net\'s'
+        assert summary.counts == Counts(reserved=1, launched=1, landed=1), 'but it is the run\'s'
+        assert FiringCounts.of_net(outer) == Counts()
+        assert FiringCounts.by_transition(inner) == {'Work': Counts(reserved=1, launched=1, landed=1)}
 
     @pytest.mark.asyncio
-    async def test_a_fire_command_has_no_launch_call(self):
-        """``Fire`` fires inside the synchronous drain, possibly on a helper
-        thread's loop, so observers hear of it once, after the drain."""
-        graph = _single_transition_graph(increment)
+    async def test_a_fire_command_is_told_as_it_fires(self):
+        """A ``Fire``'s launch is told within the input step that applies it, and its
+        landing as the run lands it, on the thread that makes the change."""
+        net = _single_transition_net(increment)
         observe, calls, _launches = _in_flight_recorder()
-        ctx = RunContext(graph=graph, observers=(observe,), inbox=asyncio.Queue())
+        NetOperations.observe(net, observe)
+        ctx = RunContext(net=net, inbox=asyncio.Queue())
         ctx.inbox.put_nowait(Fire('Work'))
-        assert await Runner.step(ctx) == 0, 'the Fire took the one token; the step found nothing'
-        assert calls == [set()]
-        assert ctx.n_fired == 1
-        assert graph.fired_counts == {'Work': 1}
+        assert await run_one(ctx) == 1, 'the Fire, launched in the input step, took the one token'
+        assert calls == [('Launched', {'Work'}), ('Landed', set())]
+        assert ctx.n_launched == 1
+        assert FiringCounts.by_transition(net) == {'Work': Counts(reserved=1, launched=1, landed=1)}

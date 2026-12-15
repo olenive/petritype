@@ -1,0 +1,2190 @@
+"""A net's firings between their two moments, and the calls that launch and land them:
+``fire``, ``step``, ``wait`` and ``catch_up``, with ``until_returned``, a wake at a
+body's return, and ``cancel_in_flight`` (``NetOperations``).
+
+A firing has two moments, its launch and its landing (or failure). ``fire`` and ``step``
+return at launch and hand back each firing as a ``Firing``. The net changes only
+inside a call the program makes on it: a body's result, once the body returns, waits
+with the net and is landed by the next call on that net that lands (``wait``,
+``catch_up``, another ``fire`` or ``step``, ``cancel_in_flight``, or a run), which lands
+what has returned before it does anything else. No thread of the library's own lands
+anything; ``until_returned`` only wakes the program. A body on
+a thread hands its result to the net, not to an event loop, so a program may ``fire``
+under one ``asyncio.run`` and ``wait`` under another; an async body is a task on the
+loop that was running at its launch, and a firing whose loop closes first is cancelled,
+its tokens back. A real-time limit that passes is noticed at the next such call, which
+fails the firing as timed out; a body that asks its firing whether it was abandoned
+reads it from the clock, on time (``FiringInfo.abandoned``).
+
+The net keeps each firing in flight (``Net._live``) until it lands or fails, and nothing
+after: the outcome lives with the ``Firing`` the program was handed.
+
+**A firing reserved.** A firing of a transition that waits for its launch
+(``Transition.waits_for_launch``) is chosen as any firing is, by ``fire``, ``step``, a
+run, a ``Fire`` or a deep step, and asked everything a launch asks, but is reserved:
+its tokens are taken and held as a launch holds them, its id given and ``Reserved``
+told, and nothing of the launch happens: no thread is taken, no real-time limit starts, no
+parameter is read and its body does not start. It waits on the net (``Net._live``)
+until ``launch`` launches it, the oldest of its transition first or by its id, while
+its transition is switched on, or a cancel ends it (``cancel``, ``cancel_in_flight``),
+switched on or off. A reservation is a state of rest: it is
+not in flight, holds no lower priority back, is no firing a wait waits on, and leaves
+the nets its net is inside at rest; it counts against its transition's
+auto-concurrency and holds what it took and reads as a firing in flight does.
+
+**Tries.** A firing of a transition with more than one try whose try fails, its function
+failing or past its real-time limit, waits between tries (``Retries``): kept on the net
+as a reservation is, ``firing_ids.next_try_ms`` set, holding its tokens and room. Every
+call that lands launches the tries due once it has landed (``launch_due``), and a wait
+waits through them on a clock that moves.
+
+**The capacity in threads** applies to every way of launching (``BodyThreads``): a net
+never has more than the cap's worth of bodies on threads, whoever launched them. What is
+in use is a fact about the net, its bodies in flight on threads and those of every net
+inside it, each ``1 / per_thread``; each launching call is judged against the cap it
+states, ``threads``, or the system's number. A ``step`` launches what fits, an unnamed
+``fire`` passes over what does not fit, as a run does, and a named ``fire`` that does not
+fit is refused (``WaitingForThreadError``).
+
+**Refusals.** A named ``fire`` that cannot launch is refused with the first of these that
+applies, and nothing changes: ``UnknownTransitionError``, ``FunctionStillRunningError``,
+``NetHeldError``, ``NotEnabledError``, ``OutrankedError``, ``TokensBeingReadError`` or
+``CarrierBusyError``, ``WaitingForThreadError``. An unnamed ``fire``, a ``step`` and a run
+are refused only for the two that stop the whole net: a function still running and the
+net held still.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextvars
+import datetime
+import functools
+import math
+import inspect
+from dataclasses import dataclass
+from typing import Any, Callable, Literal, Optional, Sequence
+
+from pydantic import BaseModel, ConfigDict
+
+from petritype.core.clock import ClockState, ClockStates, RealTime
+from petritype.core.events import ArcToken, InnerFiring, LaunchValue, PathStep, TryFailed, TryLaunched
+from petritype.core.net_components import (
+    _ACTIVE_FIRING_IDS,
+    AbandonedFunctions,
+    BodyThreads,
+    CarrierBusyError,
+    Containment,
+    EnablingDegrees,
+    EncapsulatedNets,
+    Firable,
+    FiringTokenIds,
+    HeldTokens,
+    KeptAnswers,
+    Member,
+    NestedNets,
+    Net,
+    NetEvents,
+    NetOperations,
+    NetTimeDeadlines,
+    NotEnabledError,
+    OutrankedError,
+    PlaceLimits,
+    RealTimeLimits,
+    ResultsByArc,
+    Retries,
+    Selection,
+    Stage1Binding,
+    ThreadCapacity,
+    ThreadUnavailableError,
+    TimedTransitions,
+    TokensBeingReadError,
+    Transition,
+    TransitionFailedError,
+    UnknownTransitionError,
+    WaitingForThreadError,
+    _BodyThread,
+    _Refusals,
+    _RunWatch,
+    _Running,
+    _Writers,
+    _BUSY_WHY,
+    _RESERVED_WHY,
+)
+
+FailureKind = Literal["body", "result", "timed_out", "deadline_passed", "cancelled"]
+
+
+class FiringOutcome(BaseModel):
+    """How a firing ended (``Firing.outcome``): ``landed``, with what it
+    ``produced``, each token with the output arc it went along, its place and its id,
+    in the order deposited, and ``note``, the note its body handed back
+    (``FiringInfo.note``), ``None`` when it set none; or failed, with ``kind``,
+    ``"body"``, ``"result"``, ``"timed_out"``, ``"deadline_passed"`` or
+    ``"cancelled"`` as its ``Failed`` says, and ``error``, the ``TransitionFailedError`` it failed with, which names the
+    tokens put back and has the error met as its cause, and no note. A frozen value."""
+
+    model_config = ConfigDict(frozen=True, arbitrary_types_allowed=True)
+
+    landed: bool
+    produced: tuple[ArcToken, ...] = ()
+    note: Optional[str] = None
+    kind: Optional[FailureKind] = None
+    error: Optional[TransitionFailedError] = None
+
+
+class Firing:
+    """What ``fire`` and ``step`` hand back for one firing, read-only:
+    its ``id`` in the net it fired in (``FiringIds``); its ``transition``'s name there;
+    ``due_at``, the due instant a firing of a timed transition was chosen for;
+    ``deadline_at``, its net-time deadline once it has launched; ``path``, the way down to that net from the net the call was made on, ``()`` for
+    that net's own (``PathStep``); and its ``outcome`` once it has ended, ``None``
+    while it is in flight. ``wait`` and ``catch_up`` take and hand back the same
+    values. The net keeps nothing for a firing that has ended: a program that drops
+    the handle leaves nothing behind."""
+
+    __slots__ = (
+        "_id", "_transition", "_path", "_outcome", "_flight", "_reserved_at", "_due_at", "_deadline_at", "_tries",
+        "__weakref__",
+    )
+
+    def __init__(
+        self, firing: int, transition: str, flight: Optional["_Flight"],
+        reserved_at: Optional[datetime.datetime] = None, due_at: Optional[datetime.datetime] = None,
+        deadline_at: Optional[datetime.datetime] = None,
+    ) -> None:
+        object.__setattr__(self, "_id", firing)
+        object.__setattr__(self, "_transition", transition)
+        object.__setattr__(self, "_path", ())
+        object.__setattr__(self, "_outcome", None)
+        object.__setattr__(self, "_flight", flight)
+        object.__setattr__(self, "_reserved_at", reserved_at)
+        object.__setattr__(self, "_due_at", due_at)
+        object.__setattr__(self, "_deadline_at", deadline_at)
+        object.__setattr__(self, "_tries", 1)
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        raise AttributeError("a Firing is read-only")
+
+    def __delattr__(self, name: str) -> None:
+        raise AttributeError("a Firing is read-only")
+
+    @property
+    def id(self) -> int:
+        """The firing's id in the net it fired in."""
+        return self._id
+
+    @property
+    def transition(self) -> str:
+        """The name of the firing's transition, in the net it fired in."""
+        return self._transition
+
+    @property
+    def path(self) -> tuple[PathStep, ...]:
+        """The way down to the net the firing is in, ``()`` for the net the call was made on."""
+        return self._path
+
+    @property
+    def outcome(self) -> Optional[FiringOutcome]:
+        """How the firing ended, or ``None`` while it is reserved, in flight or between tries."""
+        return self._outcome
+
+    @property
+    def reserved(self) -> bool:
+        """Whether the firing is reserved and waits for its launch (``launch``)."""
+        flight = self._flight
+        return flight is not None and flight.reserved and flight.firing_ids.next_try_ms is None
+
+    @property
+    def between_tries(self) -> bool:
+        """Whether the firing waits between tries, a try failed and another to follow
+        once it is due (``Transition.tries``, ``Retries``)."""
+        flight = self._flight
+        return flight is not None and flight.firing_ids.next_try_ms is not None
+
+    @property
+    def try_number(self) -> int:
+        """The number of the firing's try, 1 for its first: the one in flight, the
+        last made while it is between tries, and its last once it has ended."""
+        flight = self._flight
+        return flight.firing_ids.try_number if flight is not None else self._tries
+
+    @property
+    def next_try_at(self) -> Optional[datetime.datetime]:
+        """While the firing is between tries, the instant on its net's clock its next
+        try is due; ``None`` otherwise."""
+        flight = self._flight
+        return flight.firing_ids.next_try_at if flight is not None else None
+
+    @property
+    def reserved_at(self) -> Optional[datetime.datetime]:
+        """When the firing was reserved, on its net's clock, for a firing of a
+        transition that waits for its launch; ``None`` for one launched as it was
+        chosen."""
+        return self._reserved_at
+
+    @property
+    def due_at(self) -> Optional[datetime.datetime]:
+        """The due instant, on its net's clock, a firing of a timed transition was
+        chosen for (``Transition.timing``); ``None`` for an untimed one."""
+        return self._due_at
+
+    @property
+    def deadline_at(self) -> Optional[datetime.datetime]:
+        """The instant on its net's clock by which the firing must have landed, worked
+        out at its launch (``Transition.net_time_deadline``); ``None`` for a transition
+        that declares none, for a firing reserved and not yet launched, and where the
+        deadline function failed."""
+        return self._deadline_at
+
+    @property
+    def ended(self) -> bool:
+        """Whether the firing has landed or failed."""
+        return self._outcome is not None
+
+    def __repr__(self) -> str:
+        where = f", path={self._path!r}" if self._path else ""
+        if self._outcome is None:
+            state = "reserved" if self.reserved else "between tries" if self.between_tries else "in flight"
+        elif self._outcome.landed:
+            state = "landed"
+        else:
+            state = f"failed ({self._outcome.kind})"
+        return f"Firing(id={self._id}, transition={self._transition!r}{where}, {state})"
+
+
+def _below(handle: Firing, step: PathStep) -> Firing:
+    """``handle``, its path one step longer: as the net above the one it fired in names it."""
+    object.__setattr__(handle, "_path", (step, *handle._path))
+    return handle
+
+
+# What a body came to: whether it returned, what it returned or raised, when it ended
+# and how long it took in milliseconds, both read from the source of real time its
+# firing's limit is counted on (``RealTimeLimits.elapsed``).
+_Done = tuple[bool, Any, float, float]
+
+
+@dataclass(eq=False)
+class _Flight:
+    """A firing reserved or in flight (``Flights``), kept on its net (``Net._live``)
+    until it lands or fails: the net, the transition, its ids, what its body is handed,
+    the net's places, the thread its body runs on until it is handed it, its ``Firing``,
+    the task of an async body and the loop that runs it, whether its body has started,
+    what its body came to (``done``, set by whoever sees the body end) and the
+    reading of its net's clock as it ended (``returned_at``), whether its body
+    counts in the net's capacity in threads, what an observer raised when told of
+    its reservation or launch, whether it is reserved, waiting for its launch
+    (``Flights._launch_reserved``), or between tries (``Retries``), as a firing
+    reserved is, ``firing_ids.next_try_ms`` set; whether a cancel of it was asked for
+    or declared (``drop``, ``cancel``): its failure as cancelled then ends no run;
+    and whether what it came to is its last failure whatever tries remain (``last``):
+    a deadline passed or a wait that failed while it was between tries."""
+
+    net: Net
+    transition: Transition
+    firing_ids: FiringTokenIds
+    arguments: dict
+    place_nodes: dict
+    thread: Optional[_BodyThread]
+    handle: Firing
+    task: Optional[asyncio.Future] = None
+    loop: Optional[asyncio.AbstractEventLoop] = None
+    started: bool = False
+    started_at: float = 0.0
+    done: Optional[_Done] = None
+    returned_at: Optional[int] = None
+    counted: bool = False
+    observer_error: Optional[Exception] = None
+    reserved: bool = False
+    cancelling: bool = False
+    last: bool = False
+
+
+class _Waiter:
+    """A wait at a body's return on a net (``Flights.until_returned``), kept in its
+    ``Net._wakes``: the loop it waits on, and the future a launch in the net or a net
+    inside it sets so that the wait looks again (``Flights._look_again``)."""
+
+    __slots__ = ("loop", "relook")
+
+    def __init__(self, loop: asyncio.AbstractEventLoop) -> None:
+        self.loop = loop
+        self.relook: asyncio.Future = loop.create_future()
+
+
+class Flights:
+    """Functions over a net's firings in flight: launch, start, notice, land, wait."""
+
+    @staticmethod
+    def _launch(
+        net: Net,
+        transition: Transition,
+        maps: tuple[dict, dict, dict],
+        binding: Stage1Binding,
+        priority: Optional[float] = None,
+        capacity: Optional[ThreadCapacity] = None,
+    ) -> _Flight:
+        """Launch a firing of ``transition`` with ``binding``: have the thread its body
+        runs on (``BodyThreads``), take its tokens, giving it its id and recording
+        ``Launched`` (``stage_1_extract_argument_tokens_from_places``), hold what it
+        reads (``HeldTokens``), keep it on the net in flight and count its body in the
+        net's capacity, then tell its launch. Its body is not started (``start``).
+        Raises as the take does, before anything is taken: a guard, a filter or a copy
+        that raises, or no thread to be had (``ThreadUnavailableError``, the capacity
+        ``capacity`` marked refused first when a body of the net is in flight on a
+        thread). An async body needs a running event loop, refused with
+        ``RuntimeError`` before anything is taken.
+
+        A transition that waits for its launch is reserved instead (``_reserve``)."""
+        if transition.waits_for_launch:
+            return Flights._reserve(net, transition, maps, binding, priority)
+        with TimedTransitions.event():
+            return Flights._launch_now(net, transition, maps, binding, priority, capacity)
+
+    @staticmethod
+    def _launch_now(
+        net: Net,
+        transition: Transition,
+        maps: tuple[dict, dict, dict],
+        binding: Stage1Binding,
+        priority: Optional[float],
+        capacity: Optional[ThreadCapacity],
+    ) -> _Flight:
+        """``_launch`` of a transition that does not wait for its launch, within one
+        event (``TimedTransitions.event``)."""
+        place_nodes, incoming, read = maps
+        Flights._ensure_loop(transition)
+        if priority is None:
+            priority = Firable.priority(net, transition, binding)
+        thread = BodyThreads.make_sure(transition, capacity)
+        firing_ids = FiringTokenIds(
+            priority=priority, net=net, transition=transition.name, within=_ACTIVE_FIRING_IDS.get(),
+            due_at=TimedTransitions.due_at(net, transition),
+        )
+        try:
+            with EncapsulatedNets.moving(net):
+                arguments = NetOperations._stage_1_extract_argument_tokens_from_places(
+                    transition=transition,
+                    transition_names_to_incoming_arcs=incoming,
+                    place_names_to_nodes=place_nodes,
+                    transition_names_to_read_arcs=read,
+                    firing_ids=firing_ids,
+                    net_params=net.params,
+                    binding=binding,
+                    net=net,
+                )
+        except BaseException:
+            BodyThreads.let_go(thread)
+            raise
+        HeldTokens._hold(net, transition.name, firing_ids)
+        firing = firing_ids.firing
+        assert firing is not None
+        flight = _Flight(
+            net, transition, firing_ids, arguments, place_nodes, thread,
+            Firing(firing, transition.name, None, due_at=firing_ids.due_at, deadline_at=firing_ids.deadline_at),
+        )
+        object.__setattr__(flight.handle, "_flight", flight)
+        net._live[firing] = flight
+        # In flight before its launch is told: a fresh set, so a reader on another thread sees a whole value.
+        _Writers.field(net, "in_flight", net.in_flight | {transition.name})
+        if BodyThreads.needs_one(transition):
+            flight.counted = True
+            BodyThreads.took(capacity, transition)
+        TimedTransitions.chosen(net, transition)
+        flight.observer_error = NetEvents.tell_reserved_or_launched(net, firing_ids)
+        return flight
+
+    @staticmethod
+    def _ensure_loop(transition: Transition) -> None:
+        """Refuse with ``RuntimeError`` the launch of an async body while no event loop
+        runs: its body is a task on the loop running at its launch."""
+        if not inspect.iscoroutinefunction(transition.function):
+            return
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            raise RuntimeError(
+                f"transition {transition.name!r} did not launch: its body is a coroutine function, which runs as a "
+                f"task on the event loop running at its launch, and none is running; launch it from a coroutine"
+            ) from None
+
+    @staticmethod
+    def _reserve(
+        net: Net,
+        transition: Transition,
+        maps: tuple[dict, dict, dict],
+        binding: Stage1Binding,
+        priority: Optional[float] = None,
+    ) -> _Flight:
+        """Reserve a firing of ``transition``, which waits for its launch, with
+        ``binding``: take its tokens as a launch takes them, giving it its id and
+        recording ``Reserved`` (``stage_1_extract_argument_tokens_from_places``), hold
+        what it reads (``HeldTokens``) and keep it on the net, reserved, then tell its
+        reservation. Its priority is worked out now and holds lower transitions back
+        from its launch. No thread is taken, no real-time limit starts and its body does not
+        start (``launch``). Raises as the take does, before anything is taken."""
+        with TimedTransitions.event():
+            return Flights._reserve_now(net, transition, maps, binding, priority)
+
+    @staticmethod
+    def _reserve_now(
+        net: Net,
+        transition: Transition,
+        maps: tuple[dict, dict, dict],
+        binding: Stage1Binding,
+        priority: Optional[float],
+    ) -> _Flight:
+        """``_reserve`` within one event (``TimedTransitions.event``)."""
+        place_nodes, incoming, read = maps
+        if priority is None:
+            priority = Firable.priority(net, transition, binding)
+        firing_ids = FiringTokenIds(
+            priority=priority, net=net, transition=transition.name, within=_ACTIVE_FIRING_IDS.get(),
+            due_at=TimedTransitions.due_at(net, transition),
+        )
+        with EncapsulatedNets.moving(net):
+            arguments = NetOperations._stage_1_extract_argument_tokens_from_places(
+                transition=transition,
+                transition_names_to_incoming_arcs=incoming,
+                place_names_to_nodes=place_nodes,
+                transition_names_to_read_arcs=read,
+                firing_ids=firing_ids,
+                net_params=net.params,
+                binding=binding,
+                net=net,
+                reserve=True,
+            )
+        HeldTokens._hold(net, transition.name, firing_ids)
+        firing = firing_ids.firing
+        assert firing is not None
+        flight = _Flight(
+            net, transition, firing_ids, arguments, place_nodes, None,
+            Firing(firing, transition.name, None, firing_ids.reserved_at, firing_ids.due_at), reserved=True,
+        )
+        object.__setattr__(flight.handle, "_flight", flight)
+        net._live[firing] = flight
+        KeptAnswers.changed(net)
+        TimedTransitions.chosen(net, transition)
+        flight.observer_error = NetEvents.tell_reserved_or_launched(net, firing_ids)
+        return flight
+
+    @staticmethod
+    def _launch_reserved(flight: _Flight, capacity: Optional[ThreadCapacity], value: LaunchValue) -> None:
+        """Launch a reserved firing, handing it ``value``: take the thread its body runs
+        on (``BodyThreads``), start its real-time limit (``RealTimeLimits``), record ``Launched``,
+        put it in flight and count its body in the net's capacity, then tell its
+        launch. Its body is not started (``start``). Raises, the reservation left
+        standing, for an async body with no running event loop (``RuntimeError``) and
+        for no thread to be had (``ThreadUnavailableError``)."""
+        with TimedTransitions.event():
+            Flights._launch_reserved_now(flight, capacity, value)
+
+    @staticmethod
+    def _launch_reserved_now(flight: _Flight, capacity: Optional[ThreadCapacity], value: LaunchValue) -> None:
+        """``_launch_reserved`` within one event (``TimedTransitions.event``)."""
+        net, transition, firing_ids = flight.net, flight.transition, flight.firing_ids
+        Flights._ensure_loop(transition)
+        flight.thread = BodyThreads.make_sure(transition, capacity)
+        flight.reserved = False
+        firing_ids.launch_value = value
+        firing_ids.launched_at = ClockStates.now(net._clock)
+        RealTimeLimits.start(net, transition, firing_ids)
+        NetTimeDeadlines.start(net, transition, firing_ids)
+        object.__setattr__(flight.handle, "_deadline_at", firing_ids.deadline_at)
+        NetEvents._record_launch(net, transition, firing_ids)
+        # In flight before its launch is told: a fresh set, so a reader on another thread sees a whole value.
+        _Writers.field(net, "in_flight", net.in_flight | {transition.name})
+        if BodyThreads.needs_one(transition):
+            flight.counted = True
+            BodyThreads.took(capacity, transition)
+        flight.observer_error = NetEvents.tell_reserved_or_launched(net, firing_ids)
+
+    @staticmethod
+    def _at_once(flight: _Flight) -> bool:
+        """Whether a call that launches ``flight`` lands it before it returns: an inline
+        body, which ran as it launched, and a firing whose net-time deadline could not
+        be worked out, or was its launch, which failed before its body started
+        (``start``)."""
+        return flight.transition.inline or flight.firing_ids.deadline_failure is not None
+
+    @staticmethod
+    def reserved(net: Net) -> list[_Flight]:
+        """The firings of ``net`` reserved, in the order reserved: a firing between
+        tries is not among them (``between_tries``)."""
+        return [flight for flight in net._live.values() if flight.reserved and flight.firing_ids.next_try_ms is None]
+
+    @staticmethod
+    def between_tries(net: Net) -> list[_Flight]:
+        """The firings of ``net`` between tries (``Retries``), in the order first launched."""
+        return [flight for flight in net._live.values() if flight.firing_ids.next_try_ms is not None]
+
+    @staticmethod
+    def in_flight(net: Net) -> list[_Flight]:
+        """The firings of ``net`` in flight, launched and not ended, in the order taken."""
+        return [flight for flight in net._live.values() if not flight.reserved]
+
+    @staticmethod
+    def start(flight: _Flight) -> None:
+        """Start the body of a firing ``launch`` launched: an inline body runs here and
+        now, on the caller's thread, its limit checked as it returns; an async body as a
+        task on the running loop; any other on its thread. Those two begin a moment
+        later, and one whose firing has ended, or run out of time, by then never runs
+        (``_Running.begin``). Its output distribution function, if any, is asked in
+        the same place, right after the body returns without failing
+        (``ResultsByArc.distributed``). What it comes to is kept on
+        the flight (``done``) for a call to land. An observer that raised when told of
+        the launch does not stop it: the launch is whole, and the caller raises its
+        error once the body has started. A reserved firing's body starts after its
+        launch (``launch``). A firing whose net-time deadline could not be worked out
+        at its launch (``NetTimeDeadlines``) fails here, its body not started, as a
+        body that raised, and one whose deadline was its launch as past it; either
+        lands at once (``_at_once``)."""
+        if flight.started or flight.reserved:
+            return
+        flight.started = True
+        transition, firing_ids, net = flight.transition, flight.firing_ids, flight.net
+        flight.started_at = RealTimeLimits.elapsed(firing_ids)
+        if firing_ids.deadline_failure is not None:
+            # Its deadline failed, or was its launch: it fails with that error, its body never started.
+            flight.done = (False, firing_ids.deadline_failure, flight.started_at, 0.0)
+            return
+        if transition.inline:
+            try:
+                result = NetOperations._call_inline(transition, flight.arguments, net.params, firing_ids, net)
+            except Exception as error:
+                flight.done = (False, error, RealTimeLimits.elapsed(firing_ids), Flights._since(flight))
+                return
+            flight.done = (True, result, RealTimeLimits.elapsed(firing_ids), Flights._since(flight))
+            return
+        kwargs = NetOperations._handed(transition, flight.arguments, net.params, firing_ids)
+        running = _Running()
+        firing_ids.running = running
+        Flights._look_again(net)
+        active = _ACTIVE_FIRING_IDS.set(firing_ids)
+        try:
+            if inspect.iscoroutinefunction(transition.function):
+                loop = asyncio.get_running_loop()
+                flight.loop = loop
+                task = loop.create_task(Flights._async_body(running, firing_ids, transition, kwargs))
+                flight.task = task
+                task.add_done_callback(lambda finished: Flights._task_ended(flight, finished, running))
+                return
+            context = contextvars.copy_context()
+        finally:
+            _ACTIVE_FIRING_IDS.reset(active)
+        function = transition.function
+
+        def call() -> Any:
+            return ResultsByArc.distributed(transition, function(**kwargs))
+
+        def run() -> None:
+            if not running.begin(firing_ids):
+                return  # its firing ended, or ran out of time, before its body began: it never runs
+            started = RealTimeLimits.elapsed(firing_ids)
+            try:
+                outcome: _Done = (True, context.run(call), RealTimeLimits.elapsed(firing_ids),
+                                  (RealTimeLimits.elapsed(firing_ids) - started) * 1000.0)
+            except BaseException as error:
+                ended = RealTimeLimits.elapsed(firing_ids)
+                outcome = (False, error, ended, (ended - started) * 1000.0)
+            Flights._returned(flight, outcome, running)
+
+        thread = flight.thread
+        assert thread is not None
+        flight.thread = None
+        BodyThreads.hand(thread, run)
+
+    @staticmethod
+    async def _async_body(
+        running: _Running, firing_ids: FiringTokenIds, transition: Transition, kwargs: dict[str, Any],
+    ) -> Any:
+        """An async body as its task runs it: called at the task's first step, unless
+        its firing ended or ran out of time first (``_Running.begin``), when it never is.
+        Its output distribution function, if any, is asked in the task as it returns
+        (``ResultsByArc.distributed``)."""
+        if not running.begin(firing_ids):
+            raise asyncio.CancelledError("its firing ended, or ran out of time, before its body began")
+        return ResultsByArc.distributed(transition, await transition.function(**kwargs))
+
+    @staticmethod
+    def _since(flight: _Flight) -> float:
+        return (RealTimeLimits.elapsed(flight.firing_ids) - flight.started_at) * 1000.0
+
+    @staticmethod
+    def _look_again(net: Net) -> None:
+        """A body of ``net`` starts on a thread or as a task, or a firing of it that a
+        run watches fails (``_told_failed``): every wait at a body's return on the net,
+        or on a net its note says it is inside, looks again (``until_returned``), so
+        that its return ends the wait too."""
+        for each in (net, *Containment.noted_around(net)):
+            for waiter in each._wakes:
+                _Running.wake(waiter.loop, waiter.relook)
+
+    @staticmethod
+    def _returned(flight: _Flight, outcome: _Done, running: Optional[_Running] = None) -> None:
+        """A body on a thread, or an async one, ended with ``outcome``: kept on the
+        flight with the reading of its net's clock (``returned_at``) unless the firing
+        already ended (out of time or past its deadline, cancelled), the body was
+        never called (``_Running.begin``) or was abandoned, its try over, then whoever
+        waits is woken. ``running`` is the body's own, the firing's now unless given:
+        a later try has one of its own. Called on the body's own thread, or on the
+        loop for a task."""
+        if running is None:
+            running = flight.firing_ids.running
+        assert running is not None
+        reading = ClockStates.reading(flight.net._clock)
+        with running.lock:
+            first = not running.returned
+            if flight.done is None and running.begun is not False and running.abandoned is None \
+                    and flight.firing_ids.running is running:
+                flight.done = outcome
+                flight.returned_at = reading
+        if first:
+            running.finish()
+
+    @staticmethod
+    def _task_ended(flight: _Flight, task: asyncio.Future, running: Optional[_Running] = None) -> None:
+        ended = RealTimeLimits.elapsed(flight.firing_ids)
+        if task.cancelled():
+            outcome: _Done = (False, asyncio.CancelledError("the body's task was cancelled"), ended, Flights._since(flight))
+        else:
+            error = task.exception()
+            if error is not None:
+                outcome = (False, error, ended, Flights._since(flight))
+            else:
+                outcome = (True, task.result(), ended, Flights._since(flight))
+        Flights._returned(flight, outcome, running)
+
+    # --- what has ended ---
+
+    @staticmethod
+    def _check_loop(flight: _Flight) -> None:
+        """An async body whose loop has closed before its task ended: the firing is
+        cancelled."""
+        task, loop = flight.task, flight.loop
+        if flight.done is not None or task is None or loop is None or task.done() or not loop.is_closed():
+            return
+        Flights._returned(flight, (
+            False, asyncio.CancelledError("the event loop its body ran on closed before it returned"),
+            RealTimeLimits.elapsed(flight.firing_ids), Flights._since(flight),
+        ))
+
+    @staticmethod
+    async def notice(net: Net) -> None:
+        """Tell each function abandoned in ``net``'s tree that has returned
+        (``AbandonedFunctions.notice``), then fail each firing of ``net`` in flight whose
+        real-time limit has passed, as timed out (``RealTimeLimits``), or whose net-time
+        deadline the clock reads, as past it (``NetTimeDeadlines``), the real-time
+        limit told where both have: a body on a thread that has begun is abandoned and runs on
+        (``AbandonedFunctions``); an async one is cancelled and given one turn of the
+        loop to stop, and abandoned if it has not. And a firing whose async body's loop
+        has closed is cancelled. Each lands, failed, with what has returned, in the
+        order launched (``land_returned``)."""
+        AbandonedFunctions.notice(net)
+        for flight in list(net._live.values()):
+            Flights._check_loop(flight)
+            if flight.done is not None or not flight.started:
+                continue
+            kind = Flights._overdue(flight)
+            if kind is not None:
+                await Flights._end_overdue(flight, kind)
+
+    @staticmethod
+    def _overdue(flight: _Flight) -> Optional[Literal["timed_out", "deadline_passed"]]:
+        """Which limit of a firing in flight has passed, the real-time limit first, or ``None``."""
+        if RealTimeLimits.past(flight.firing_ids):
+            return "timed_out"
+        if NetTimeDeadlines.passed(flight.firing_ids):
+            return "deadline_passed"
+        return None
+
+    @staticmethod
+    async def _end_overdue(flight: _Flight, kind: Literal["timed_out", "deadline_passed"]) -> None:
+        """End a firing whose limit ``kind`` has passed, its function abandoned or an
+        async body cancelled; it lands, failed, with what has returned."""
+        transition, firing_ids, net = flight.transition, flight.firing_ids, flight.net
+        task = flight.task
+        cancelled = False
+        if task is not None and not task.done():
+            task.cancel()
+            try:
+                running_loop: Optional[asyncio.AbstractEventLoop] = asyncio.get_running_loop()
+            except RuntimeError:
+                running_loop = None
+            if running_loop is flight.loop:
+                await asyncio.wait({task}, timeout=0)
+            cancelled = task.done()
+            if cancelled:
+                Flights._task_ended(flight, task)
+        if kind == "timed_out":
+            error: Exception = NetOperations._timed_out(transition, firing_ids, net, cancelled=cancelled)
+        else:
+            error = NetOperations._deadline_passed(transition, firing_ids, net, cancelled=cancelled)
+        running = firing_ids.running
+        outcome: _Done = (False, error, RealTimeLimits.elapsed(firing_ids), Flights._since(flight))
+        if running is None:
+            flight.done = outcome
+            return
+        with running.lock:
+            flight.done = outcome
+        if task is not None and task.done() and not task.cancelled():
+            task.exception()  # retrieved: what a body ended with past its limit goes nowhere
+
+    @staticmethod
+    def _land_returned(net: Net) -> list[Firing]:
+        """Land every firing of ``net`` whose body has come to something, in the order
+        launched (``land``), and hand back their handles."""
+        ended: list[Firing] = []
+        for flight in list(net._live.values()):
+            Flights._check_loop(flight)
+            if not flight.started or flight.done is None:
+                continue
+            ended.append(Flights.land(flight))
+        return ended
+
+    @staticmethod
+    def land(flight: _Flight) -> Firing:
+        """Land a firing whose body has come to something: its outputs deposited and
+        ``Landed`` recorded (``deposit_and_record``), or, when its body raised, ended
+        past its limit, was cancelled, did what the rule on encapsulated nets refuses or
+        its result cannot be placed, its tokens put back and ``Failed`` recorded. Either
+        way it leaves the net's firings in flight, and its outcome is set on its handle,
+        which is handed back. An observer that raises as it is told is raised once the
+        landing is whole (``NetEvents.one_change``)."""
+        with NetEvents.one_change():
+            return Flights._land(flight)
+
+    @staticmethod
+    def _land(flight: _Flight) -> Firing:
+        net, transition, firing_ids = flight.net, flight.transition, flight.firing_ids
+        done = flight.done
+        assert done is not None
+        ok, value, ended, duration_ms = done
+        failure: Optional[BaseException] = None if ok else value
+        limited = firing_ids.timed_out or firing_ids.deadline_passed
+        if ok and NetOperations._ended_late(firing_ids, ended) and not limited:
+            failure = NetOperations._timed_out(transition, firing_ids, net)
+        elif not limited and isinstance(failure, (type(None), Exception)) \
+                and not isinstance(failure, asyncio.CancelledError) \
+                and NetTimeDeadlines.late(firing_ids, flight.returned_at):
+            # Its function ended as the clock read its deadline or later: it had not returned by then.
+            late = NetOperations._deadline_passed(transition, firing_ids, net)
+            late.__cause__ = failure
+            failure = late
+        place_nodes = flight.place_nodes
+        outcome: FiringOutcome
+        found = EncapsulatedNets.release(firing_ids)
+        if failure is None and found is not None:
+            failure = found
+        if isinstance(failure, Exception) and not isinstance(failure, asyncio.CancelledError) \
+                and not flight.cancelling and not flight.last:
+            kind = NetTimeDeadlines.kind(firing_ids)
+            if Retries.tried_again(kind, firing_ids, Retries.tries_of(net, transition)):
+                wait_failure = Flights._try_failed(flight, failure, kind)
+                if wait_failure is None:
+                    return flight.handle
+                failure = wait_failure  # the wait failed: the firing fails with its error
+        # Out of flight before it is told landed or failed.
+        Flights._out_of_flight(flight)
+        try:
+            with EncapsulatedNets.moving(net):
+                if isinstance(failure, asyncio.CancelledError):
+                    NetOperations._drop_firing(transition.name, firing_ids, place_nodes, net, failure)
+                    outcome = Flights._failed(transition, firing_ids, failure, "cancelled")
+                elif failure is not None:
+                    if not isinstance(failure, Exception):
+                        # A body that raised what no firing catches (``SystemExit``, say) fails as cancelled.
+                        NetOperations._drop_firing(transition.name, firing_ids, place_nodes, net, failure)
+                        outcome = Flights._failed(transition, firing_ids, failure, "cancelled")
+                    else:
+                        kind = NetTimeDeadlines.kind(firing_ids)
+                        try:
+                            NetOperations._handle_failed_firing(transition, failure, place_nodes, firing_ids, net)
+                        except TransitionFailedError as error:
+                            outcome = FiringOutcome.model_construct(landed=False, produced=(), kind=kind, error=error)
+                else:
+                    try:
+                        NetOperations._deposit_and_record(
+                            net=net, transition=transition, result=value, place_names_to_nodes=place_nodes,
+                            firing_ids=firing_ids, duration_ms=duration_ms,
+                        )
+                    except TransitionFailedError as error:
+                        outcome = FiringOutcome.model_construct(landed=False, produced=(), kind="result", error=error)
+                    else:
+                        outcome = FiringOutcome.model_construct(
+                            landed=True, produced=tuple(firing_ids.produced), note=firing_ids.note, kind=None,
+                            error=None,
+                        )
+        finally:
+            Flights.let_go(flight)
+        object.__setattr__(flight.handle, "_outcome", outcome)
+        if not outcome.landed:
+            Flights._told_failed(flight, Flights._switched_off(flight, outcome))
+        return flight.handle
+
+    @staticmethod
+    def _switched_off(flight: _Flight, outcome: FiringOutcome) -> bool:
+        """A firing failed as ``outcome`` says: where its transition is switched off
+        when one fails (``Retries.switched_off_when_failed``) and it was not cancelled,
+        it is switched off now, told as any switch is, after its failure. Whether it
+        was, so that the failure ends no run."""
+        net, transition = flight.net, flight.transition
+        if outcome.kind == "cancelled" or not Retries.switched_off_when_failed(net, transition):
+            return False
+        NetOperations._switch(net, transition.name, False)
+        return True
+
+    # --- tries ---
+
+    @staticmethod
+    def _try_failed(flight: _Flight, failure: Exception, kind: FailureKind) -> Optional[Exception]:
+        """A try of ``flight`` failed as ``kind`` with ``failure`` and another follows
+        (``Retries``): nothing it produced or wrote is kept, its thread and its share
+        of the capacity are let go and it holds back nothing of lower priority, but its
+        tokens, its room and what it reads stay its own, and the nets its tokens carry
+        are held again as a reservation holds them. Its wait is asked when the next try
+        is due, from the clock's reading now; it waits between tries, told
+        ``TryFailed``. Its function, if it still runs, was abandoned as it ran out of
+        time (``AbandonedFunctions``). A wait that fails leaves it in flight and is
+        handed back, for the firing to fail with its error, as ``"body"``."""
+        net, transition, firing_ids = flight.net, flight.transition, flight.firing_ids
+        start = ClockStates.reading(net._clock)
+        try:
+            at = Retries.next_try(net, transition, start, firing_ids.try_number)
+        except Exception as error:
+            error.__context__ = failure
+            firing_ids.timed_out = False  # it fails for its wait, as a body that raised
+            return error
+        abandoned = HeldTokens.keeps(firing_ids)
+        firing = flight.handle.id
+        # Out of flight, keeping what it holds (``PlaceLimits``, ``HeldTokens``).
+        net._flights.pop(firing, None)
+        flight.reserved = True
+        _Writers.field(net, "in_flight", {each.transition.name for each in net._live.values() if not each.reserved})
+        BodyThreads.let_go(flight.thread)
+        flight.thread = None
+        if flight.counted:
+            flight.counted = False
+            net._thread_refused = False
+        firing_ids.writes = []
+        firing_ids.write_events = []
+        firing_ids.produced = []
+        firing_ids.note = None
+        firing_ids.refusal = None
+        firing_ids.reaching = []
+        EncapsulatedNets.lend(firing_ids, firing_ids.lent, transition.name)
+        if not abandoned:
+            firing_ids.ended = False
+            firing_ids.running = None
+        firing_ids.timed_out = False
+        firing_ids.deadline = None  # no real-time limit runs between tries
+        firing_ids.try_failed_at = start
+        firing_ids.next_try_ms = at
+        firing_ids.next_try_at = ClockStates.instant(at)
+        flight.started = False
+        flight.done = None
+        flight.returned_at = None
+        flight.task = None
+        flight.loop = None
+        flight.observer_error = None
+        KeptAnswers.changed(net)
+        if NetEvents.observed(net):
+            if NetEvents.keeping(net):
+                NestedNets.drain(net)
+            NetEvents.tell(net, TryFailed(
+                firing=firing, transition=transition.name, try_number=firing_ids.try_number,
+                kind="timed_out" if kind == "timed_out" else "body", error=f"{type(failure).__name__}: {failure}",
+                next_try_at=firing_ids.next_try_at, abandoned=abandoned,
+            ))
+        Flights._look_again(net)
+        return None
+
+    @staticmethod
+    def _launch_try(flight: _Flight, capacity: Optional[ThreadCapacity]) -> None:
+        """Launch the next try of ``flight``, between tries: the thread its body runs
+        on taken (``BodyThreads``), its tokens handed afresh as the first try had them
+        (``NetOperations._handed_again``), its real-time limit started anew, in flight
+        again holding lower transitions back, its body counted in the capacity, told
+        ``TryLaunched``, and its body started (``start``). Its deadline is the one
+        worked out at its first launch. Raises, nothing changed, for an async body with
+        no running event loop and for no thread to be had (``ThreadUnavailableError``)."""
+        net, transition, firing_ids = flight.net, flight.transition, flight.firing_ids
+        Flights._ensure_loop(transition)
+        flight.thread = BodyThreads.make_sure(transition, capacity)
+        with TimedTransitions.event():
+            firing_ids.try_number += 1
+            firing_ids.next_try_ms = None
+            firing_ids.next_try_at = None
+            firing_ids.try_failed_at = None
+            firing_ids.wait_failure = None
+            firing_ids.ended = False
+            firing_ids.running = None
+            flight.arguments = NetOperations._handed_again(net, transition, firing_ids)
+            flight.reserved = False
+            launched_at = ClockStates.now(net._clock)
+            RealTimeLimits.start(net, transition, firing_ids)
+            net._flights[flight.handle.id] = (transition.name, firing_ids.priority)
+            _Writers.field(net, "in_flight", net.in_flight | {transition.name})
+            if BodyThreads.needs_one(transition):
+                flight.counted = True
+                BodyThreads.took(capacity, transition)
+            KeptAnswers.changed(net)
+            if NetEvents.observed(net):
+                NetEvents.tell(net, TryLaunched(
+                    firing=flight.handle.id, transition=transition.name, try_number=firing_ids.try_number,
+                    launched_at=launched_at,
+                ))
+        Flights.start(flight)
+
+    @staticmethod
+    def _end_between(flight: _Flight, error: BaseException) -> Firing:
+        """Fail ``flight``, between tries, with ``error``, its last failure whatever
+        tries remain (``last``): a deadline that passed, or a wait that failed when a
+        parameter changed. It lands, failed, as a try in flight would."""
+        firing_ids = flight.firing_ids
+        firing_ids.next_try_ms = None
+        firing_ids.next_try_at = None
+        flight.reserved = False
+        flight.started = True
+        flight.last = True
+        flight.done = (False, error, RealTimeLimits.elapsed(firing_ids), 0.0)
+        return Flights.land(flight)
+
+    @staticmethod
+    def launch_due(net: Net, capacity: Optional[ThreadCapacity] = None) -> list[_Flight]:
+        """Launch each try of ``net`` that is due, what a call that lands does once it
+        has landed and failed and before it chooses anything new (``Retries``): the
+        earliest due first, then the lower firing id. A try waits, due, while its
+        transition is switched off, while a function abandoned in its tree runs, while
+        the net is held still, and while its body does not fit ``capacity``, the cap in
+        force unless given. A firing whose deadline the clock reads fails as past it,
+        and one whose wait failed when a parameter changed fails with its error. An
+        inline try lands here, and one that fails with its next due at once is tried
+        again in the same call. Hands back the tries launched whose bodies run on."""
+        launched: list[_Flight] = []
+        while True:
+            between = Flights.between_tries(net)
+            if not between:
+                return launched
+            reading = ClockStates.reading(net._clock)
+            for flight in between:
+                firing_ids = flight.firing_ids
+                if NetTimeDeadlines.passed(firing_ids):
+                    Flights._end_between(flight, NetOperations._deadline_passed(flight.transition, firing_ids, net))
+            due = sorted(
+                (
+                    (at, flight.handle.id, flight) for flight in Flights.between_tries(net)
+                    if (at := Retries.due_at(net, flight)) is not None and at <= reading
+                ),
+                key=lambda entry: (entry[0], entry[1]),
+            )
+            if not due:
+                return launched
+            if AbandonedFunctions.in_tree(net) or Firable.holding_it(net) is not None:
+                return launched
+            if capacity is None:
+                capacity = BodyThreads.of_net(net)
+            again = False
+            for _at, _firing, flight in due:
+                wait_failure = flight.firing_ids.wait_failure
+                if wait_failure is not None:
+                    Flights._end_between(flight, wait_failure)
+                    continue
+                if not BodyThreads.fits_body(capacity, flight.transition):
+                    continue
+                try:
+                    Flights._launch_try(flight, capacity)
+                except ThreadUnavailableError:
+                    if not capacity.refused:
+                        raise
+                    net._thread_refused = True
+                    return launched
+                if Flights._at_once(flight):
+                    Flights.land(flight)
+                    again = again or flight.firing_ids.next_try_ms is not None
+                else:
+                    launched.append(flight)
+            if not again:
+                return launched
+
+    @staticmethod
+    def _failed(
+        transition: Transition, firing_ids: FiringTokenIds, cause: BaseException, kind: FailureKind,
+    ) -> FiringOutcome:
+        error = TransitionFailedError(transition.name, NetOperations.taken_by_arc(transition, firing_ids))
+        error.__cause__ = cause
+        return FiringOutcome.model_construct(landed=False, produced=(), kind=kind, error=error)
+
+    @staticmethod
+    def _out_of_flight(flight: _Flight) -> None:
+        """The firing leaves the net's firings in flight, and ``in_flight`` no longer
+        names it unless another firing of its transition is in flight; what it held
+        in places with a capacity is free again (``PlaceLimits``), before its outputs
+        land or its tokens go back."""
+        net = flight.net
+        firing = flight.handle.id
+        PlaceLimits._release(flight.firing_ids)
+        if net._live.get(firing) is flight:
+            del net._live[firing]
+            # A fresh set, so a reader on another thread sees a whole value.
+            _Writers.field(
+                net, "in_flight", {each.transition.name for each in net._live.values() if not each.reserved},
+            )
+
+    @staticmethod
+    def let_go(flight: _Flight) -> None:
+        """What a firing held until it ended: its place among the net's firings in
+        flight, the tokens it read, the thread its body would have run on, and its share
+        of the net's capacity in threads."""
+        net = flight.net
+        Flights._out_of_flight(flight)
+        HeldTokens._let_go(net, flight.firing_ids)
+        BodyThreads.let_go(flight.thread)
+        flight.thread = None
+        if flight.counted:
+            # A thread the system refused is asked for again.
+            flight.counted = False
+            net._thread_refused = False
+        flight.firing_ids.next_try_ms = None
+        flight.firing_ids.next_try_at = None
+        object.__setattr__(flight.handle, "_tries", flight.firing_ids.try_number)
+        object.__setattr__(flight.handle, "_flight", None)
+
+    @staticmethod
+    def drop(flight: _Flight, error: Optional[BaseException] = None, *, cancelled: bool = False) -> Firing:
+        """End a firing that will not land (a run that is cancelled lets go of it): an
+        async body's task is cancelled, a body still running is abandoned, every token
+        it took goes back and ``Failed`` is recorded, of kind ``"cancelled"``, or, unless
+        ``cancelled``, of the kind of a body that had failed before it was let go of. An
+        observer that raises as it is told is raised once the firing has ended. Its
+        cancel was asked for (``cancelling``)."""
+        flight.cancelling = True
+        with NetEvents.one_change():
+            return Flights._drop(flight, error, cancelled=cancelled)
+
+    @staticmethod
+    def _drop(flight: _Flight, error: Optional[BaseException] = None, *, cancelled: bool = False) -> Firing:
+        net, transition, firing_ids = flight.net, flight.transition, flight.firing_ids
+        task = flight.task
+        if task is not None and not task.done() and not getattr(task, "cancelling", lambda: 0)():
+            task.cancel()
+        done = flight.done
+        Flights._out_of_flight(flight)
+        try:
+            with EncapsulatedNets.moving(net):
+                if not cancelled and done is not None and not done[0] and isinstance(done[1], Exception) \
+                        and not isinstance(done[1], asyncio.CancelledError):
+                    kind = NetTimeDeadlines.kind(firing_ids)
+                    NetOperations._drop_firing(transition.name, firing_ids, flight.place_nodes, net, done[1], kind)
+                    outcome = Flights._failed(transition, firing_ids, done[1], kind)
+                else:
+                    NetOperations._drop_firing(transition.name, firing_ids, flight.place_nodes, net, error)
+                    outcome = Flights._failed(
+                        transition, firing_ids,
+                        error if error is not None else asyncio.CancelledError("the firing was cancelled"),
+                        "cancelled",
+                    )
+        finally:
+            Flights.let_go(flight)
+        object.__setattr__(flight.handle, "_outcome", outcome)
+        Flights._told_failed(flight, Flights._switched_off(flight, outcome))
+        return flight.handle
+
+    # --- the runs a failure ends ---
+
+    @staticmethod
+    def watch(net: Net, watch: _RunWatch) -> None:
+        """Tell ``watch`` of ``net`` and every net inside it, at any depth, from now
+        until ``unwatch``, whoever acts there: each count of a firing's moment as it
+        moves, reserved, launched, landed or failed (``FiringCounts``), and the
+        ``Firing`` of each firing that fails, a cancelled one included, as its outcome
+        is set, in the order the failures are told, with whether it was cancelled as
+        asked for or declared (``cancelling``), which ends no run. A firing whose body
+        itself ended as cancelled, or whose event loop closed, was cancelled at no
+        one's asking. For a run, which counts what happens in its tree and which a
+        failure there ends (``Runner.run``, the protocol runner's ``start``)."""
+        net._runs = [*net._runs, watch]
+
+    @staticmethod
+    def unwatch(net: Net, watch: _RunWatch) -> None:
+        """Stop telling ``watch`` (``watch``)."""
+        net._runs = [each for each in net._runs if each is not watch]
+
+    @staticmethod
+    def _told_failed(flight: _Flight, switched_off: bool = False) -> None:
+        """A firing failed: each run watching its net or a net it is inside now, at any
+        depth (``Containment.watching``), is told (``watch``), and each wait at a
+        return there looks again (``_look_again``), so that a run waiting sees the
+        failure at once. A failure that switched its transition off
+        (``switched_off``) ends no run, as a cancel asked for does not."""
+        watches = Containment.watching(flight.net)
+        if not watches:
+            return
+        outcome = flight.handle.outcome
+        asked = (flight.cancelling and outcome is not None and outcome.kind == "cancelled") or switched_off
+        for watch in watches:
+            watch.failed(flight.handle, asked)
+        Flights._look_again(flight.net)
+
+    # --- waiting ---
+
+    @staticmethod
+    async def until_any_returns(flights: Sequence[_Flight], also: Sequence[asyncio.Future] = ()) -> None:
+        """Block until one of ``flights`` has a body that came to something, one of
+        ``also`` is done, or the earliest real-time limit among ``flights`` passes on
+        the source of real time it is counted on (``RealTimeLimits``), or the clock of
+        their net reads the earliest net-time deadline among them
+        (``NetTimeDeadlines``). No polling: a body on a thread wakes this loop when it
+        returns, a source moved by hand (``ManualTime``) when it is moved, and a clock
+        that stands still when it is advanced."""
+        loop = asyncio.get_running_loop()
+        woken: asyncio.Future = loop.create_future()
+        registered: list[_Running] = []
+        deadlines: dict[int, tuple[RealTime, float]] = {}
+        dues: dict[int, tuple[ClockState, int]] = {}
+        timers: list[asyncio.Future] = []
+        try:
+            for flight in flights:
+                Flights._check_loop(flight)
+                if flight.done is not None:
+                    return
+                if not flight.started:
+                    continue
+                running = flight.firing_ids.running
+                if running is not None:
+                    if not running.wake_on(loop, woken):
+                        if flight.done is not None:
+                            return
+                    else:
+                        registered.append(running)
+                if RealTimeLimits.past(flight.firing_ids) or NetTimeDeadlines.passed(flight.firing_ids):
+                    return
+                Flights._fold(deadlines, flight.firing_ids)
+                Flights._fold_due(dues, flight.firing_ids)
+            if not registered and not deadlines and not also:
+                return  # nothing that could end the wait: no body of these runs
+            timers = Flights._timers(deadlines, dues)
+            await asyncio.wait({woken, *also, *timers}, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            for running in registered:
+                with running.lock:
+                    running.wakers = [each for each in running.wakers if each[1] is not woken]
+            for timer in timers:
+                timer.cancel()
+            if not woken.done():
+                woken.cancel()
+
+    @staticmethod
+    async def until_any_returns_or_starts(
+        net: Net, flights: Sequence[_Flight], also: Sequence[asyncio.Future] = (),
+    ) -> None:
+        """``until_any_returns``, ended too as a body starts on a thread or as a task in
+        ``net`` or a net inside it (``_look_again``), so that a firing launched there
+        while the wait goes on, by whoever launched it, is waited for from then on: the
+        caller looks again. The wait is kept on the net (``Net._wakes``) while it lasts."""
+        waiter = _Waiter(asyncio.get_running_loop())
+        net._wakes = [*net._wakes, waiter]
+        try:
+            await Flights.until_any_returns(flights, [*also, waiter.relook])
+        finally:
+            net._wakes = [each for each in net._wakes if each is not waiter]
+            if not waiter.relook.done():
+                waiter.relook.cancel()
+
+    @staticmethod
+    def _fold(deadlines: dict[int, tuple[RealTime, float]], firing_ids: FiringTokenIds) -> None:
+        """Keep in ``deadlines``, by the source of real time it is counted on, the
+        earliest deadline of a firing's real-time limit (``RealTimeLimits``)."""
+        source, deadline = firing_ids.source, firing_ids.deadline
+        if source is None or deadline is None:
+            return
+        kept = deadlines.get(id(source))
+        if kept is None or deadline < kept[1]:
+            deadlines[id(source)] = (source, deadline)
+
+    @staticmethod
+    def _fold_due(dues: dict[int, tuple[ClockState, int]], firing_ids: FiringTokenIds) -> None:
+        """Keep in ``dues``, by the clock its net goes by, the earliest net-time deadline
+        of a firing (``NetTimeDeadlines``)."""
+        at, net = firing_ids.deadline_ms, firing_ids.net
+        if at is None or net is None:
+            return
+        clock = net._clock
+        kept = dues.get(id(clock))
+        if kept is None or at < kept[1]:
+            dues[id(clock)] = (clock, at)
+
+    @staticmethod
+    def _timers(
+        deadlines: dict[int, tuple[RealTime, float]], dues: Optional[dict[int, tuple[ClockState, int]]] = None,
+    ) -> list[asyncio.Future]:
+        """A wait for each source in ``deadlines`` until it reads past its earliest
+        deadline, more than it, as ``RealTimeLimits.past`` fails a firing
+        (``ClockStates.until_elapsed`` to the next number above it), and for each clock
+        in ``dues`` until it reads its earliest net-time deadline or later, as
+        ``NetTimeDeadlines.passed`` fails one (``ClockStates.until_reading``)."""
+        return [
+            *(
+                asyncio.ensure_future(ClockStates.until_elapsed(source, math.nextafter(at, math.inf)))
+                for source, at in deadlines.values()
+            ),
+            *(asyncio.ensure_future(ClockStates.until_reading(clock, at)) for clock, at in (dues or {}).values()),
+        ]
+
+    @staticmethod
+    async def until_ended(net: Net, flights: Sequence[_Flight]) -> None:
+        """Land what has returned in ``net`` (and fail what is out of time), and launch
+        each try that is due (``launch_due``), until every one of ``flights`` has
+        ended, a reserved one left out: no wait waits on a reservation. One between
+        tries is waited for until its next try is due, launched and ended, on a clock
+        that moves; on a clock that stands still, which only an advance moves, the wait
+        ends with it between tries, as it does while its try is held up and nothing it
+        waits for can end. A try due that a function abandoned in the tree holds up
+        ends the wait with ``FunctionStillRunningError``, or, where each such function's
+        transition is switched off when it fails, is waited for until they have
+        returned (``Retries.ensure_run_may_launch``)."""
+        while True:
+            await Flights.notice(net)
+            Flights._land_returned(net)
+            Flights.launch_due(net)
+            pending = [
+                flight for flight in flights
+                if flight.handle.outcome is None and (not flight.reserved or flight.firing_ids.next_try_ms is not None)
+            ]
+            if not pending:
+                return
+            flying = [flight for flight in pending if not flight.reserved]
+            timers: list[asyncio.Future] = []
+            also: list[asyncio.Future] = []
+            reading = ClockStates.reading(net._clock)
+            if not ClockStates.stands_still(net._clock):
+                ahead = [
+                    at for flight in pending if flight.reserved
+                    for at in (Retries.due_at(net, flight), flight.firing_ids.deadline_ms)
+                    if at is not None and at > reading
+                ]
+                if ahead:
+                    timers.append(asyncio.ensure_future(ClockStates.until_reading(net._clock, min(ahead))))
+            held = [
+                flight for flight in pending
+                if flight.reserved and (at := Retries.due_at(net, flight)) is not None and at <= reading
+            ]
+            if held and AbandonedFunctions.in_tree(net):
+                # Its try is due and an abandoned function holds it: the wait ends with the error, or waits for
+                # the return of functions whose transitions are switched off when they fail, as a run does.
+                loop = asyncio.get_running_loop()
+                also = [
+                    asyncio.ensure_future(AbandonedFunctions.returned(record))
+                    for record in Retries.ensure_run_may_launch(net, f"a wait for firing {held[0].handle.id}")
+                    if record._future is not None and record.loop is loop
+                ]
+            if not flying and not timers and not also:
+                return
+            try:
+                await Flights.until_any_returns(list(net._live.values()), [*timers, *also])
+            finally:
+                for each in (*timers, *also):
+                    each.cancel()
+
+    @staticmethod
+    async def body_ended(flight: _Flight) -> None:
+        """Wait, without landing, until the body of ``flight`` has come to something,
+        failing it at its real-time limit or its net-time deadline; at once for a reserved firing, on which no
+        wait waits. A cancellation of the wait drops the firing as cancelled (``drop``)
+        and goes on."""
+        try:
+            while flight.done is None and not flight.reserved:
+                Flights._check_loop(flight)
+                if flight.done is not None:
+                    break
+                kind = Flights._overdue(flight)
+                if kind is not None:
+                    await Flights._end_overdue(flight, kind)
+                    break
+                await Flights.until_any_returns([flight])
+        except asyncio.CancelledError:
+            if flight.handle.outcome is None:
+                # Its function, if it still runs, is let go of (``AbandonedFunctions``).
+                AbandonedFunctions._let_go(flight.net, flight.transition.name, flight.firing_ids)
+                Flights.drop(flight)
+            raise
+
+    # --- the whole tree: a wake at a body's return, and cancelling what is in flight ---
+
+    @staticmethod
+    def _entered(net: Net) -> bool:
+        """Whether a firing is in flight or reserved in ``net`` or a net inside it, as
+        what it keeps of itself says (``KeptAnswers.tree``)."""
+        tree = KeptAnswers.tree(net)
+        return tree.in_flight or tree.reserved
+
+    @staticmethod
+    def tree(net: Net, abandoned: bool = False) -> list[Net]:
+        """``net`` and every net inside it, at any depth, a subnet or a net a token in
+        a place carries, in which or below which a firing is in flight, or with
+        ``abandoned`` a function abandoned there runs on: a net before the nets inside
+        it, each level in walk order (``KeptAnswers.with_flights``). The others are
+        not looked into."""
+        return KeptAnswers.with_flights(net, abandoned)
+
+    @staticmethod
+    def _to_land(flight: _Flight) -> bool:
+        """Whether a call that lands has something to do for ``flight``: its body has
+        come to something, its real-time limit has passed or the clock reads its
+        net-time deadline, or the loop of its async body has closed. Changes nothing."""
+        if flight.done is not None or Flights._overdue(flight) is not None:
+            return True
+        task, loop = flight.task, flight.loop
+        return task is not None and loop is not None and not task.done() and loop.is_closed()
+
+    @staticmethod
+    async def until_returned(net: Net, recheck: bool = True) -> None:
+        """``NetOperations.until_returned``: block, landing nothing and changing
+        nothing, until a firing in flight in ``net``'s tree (``tree``) has something to
+        land (``_to_land``), at once if one has, or a function abandoned there has
+        returned and is not yet told (``AbandonedFunctions.notice``), at once if one
+        has, woken as it returns when it ran under the running loop; or an answer the
+        net keeps for a time stops holding, a transition that reads external state
+        rechecked after a time
+        (``NetOperations.recheck_in``). The wait is kept on the net (``Net._wakes``), so
+        that a body started in the tree while it waits has it look again
+        (``_look_again``). No polling: a body's return wakes it (``_Running``), the
+        earliest real-time limit on its source (``ClockStates.until_elapsed``), and
+        the earliest net-time deadline and the recheck when the net's clock reads its
+        instant
+        (``ClockStates.until_reading``): a clock that stands still comes to it only
+        when moved. Without ``recheck``
+        it waits for a firing or an abandoned function alone."""
+        loop = asyncio.get_running_loop()
+        waiter = _Waiter(loop)
+        net._wakes = [*net._wakes, waiter]
+        try:
+            while True:
+                relook = waiter.relook
+                returned: asyncio.Future = loop.create_future()
+                wake = functools.partial(Flights._end_wait, returned)
+                registered: list[_Running] = []
+                told: list[asyncio.Future] = []
+                deadlines: dict[int, tuple[RealTime, float]] = {}
+                dues: dict[int, tuple[ClockState, int]] = {}
+                timers: list[asyncio.Future] = []
+                try:
+                    until = KeptAnswers.earliest(net) if recheck else None
+                    clock = net._clock
+                    if until is not None and ClockStates.reading(clock) >= until:
+                        return  # an answer kept for a time stopped holding: a call asks again
+                    for each in Flights.tree(net, abandoned=True):
+                        for flight in list(each._live.values()):
+                            if not flight.started:
+                                continue
+                            if Flights._to_land(flight):
+                                return
+                            running = flight.firing_ids.running
+                            if running is not None:
+                                if running.wake_on(loop, returned):
+                                    registered.append(running)
+                                elif flight.done is not None:
+                                    return  # it returned as it was looked at
+                            Flights._fold(deadlines, flight.firing_ids)
+                            Flights._fold_due(dues, flight.firing_ids)
+                        for record in AbandonedFunctions._holding(each):
+                            if record.told:
+                                continue
+                            if record.returned.is_set():
+                                return  # a call tells its return
+                            future = record._future
+                            if future is None or record.loop is not loop:
+                                continue  # it wakes no wait on this loop: the next call tells it
+                            future.add_done_callback(wake)
+                            told.append(future)
+                    timers = Flights._timers(deadlines, dues)
+                    if until is not None:
+                        timers.append(asyncio.ensure_future(ClockStates.until_reading(clock, until)))
+                    await asyncio.wait({returned, relook, *timers}, return_when=asyncio.FIRST_COMPLETED)
+                    if returned.done() or (until is not None and ClockStates.reading(clock) >= until):
+                        return
+                finally:
+                    for timer in timers:
+                        timer.cancel()
+                    for running in registered:
+                        with running.lock:
+                            running.wakers = [each for each in running.wakers if each[1] is not returned]
+                    for future in told:
+                        future.remove_done_callback(wake)
+                    if not returned.done():
+                        returned.cancel()
+                    if not relook.done():
+                        relook.cancel()
+                # Before the next look, so that a start during it is not missed.
+                waiter.relook = loop.create_future()
+        finally:
+            net._wakes = [each for each in net._wakes if each is not waiter]
+
+    @staticmethod
+    def _end_wait(wait: asyncio.Future, _told: asyncio.Future) -> None:
+        """An abandoned function returned: the wait at a return ends."""
+        if not wait.done():
+            wait.set_result(None)
+
+    @staticmethod
+    async def cancel(flights: Sequence[_Flight]) -> list[Firing]:
+        """End each of ``flights`` still in flight as cancelled, in the order given: an
+        async body's task is cancelled and given one turn of the loop to stop; a body
+        that still runs is abandoned (``AbandonedFunctions``); its tokens go back and
+        ``Failed`` is recorded (``drop``), of kind ``"cancelled"`` whatever the body
+        came to meanwhile. Hands back the handles of those it ended."""
+        pending = [flight for flight in flights if flight.handle.outcome is None]
+        for flight in pending:
+            flight.cancelling = True  # whoever lands it while its task stops
+        tasks = [flight.task for flight in pending if flight.task is not None and not flight.task.done()]
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.wait(tasks, timeout=0)
+            for flight in pending:
+                if flight.task is not None and flight.task.done() and flight.done is None:
+                    Flights._task_ended(flight, flight.task)
+        ended: list[Firing] = []
+        for flight in pending:
+            if flight.handle.outcome is not None:
+                continue
+            ended.append(Flights.drop(flight, cancelled=True))
+        return ended
+
+
+class Launching:
+    """The calls that launch: a firing by name, the net's choice, a maximal step."""
+
+    # --- refusals ---
+
+    @staticmethod
+    def held(net: Net, act: str) -> None:
+        """Refuse ``act`` with ``NetHeldError`` while the net is held still (``Firable._hold``)."""
+        found = Firable.holding_it(net)
+        if found is not None:
+            transition, around = found
+            raise _Refusals.net_held(act, transition, around)
+
+    @staticmethod
+    def named(
+        net: Net,
+        name: str,
+        capacity: ThreadCapacity,
+        act: str,
+        *,
+        before_launch: Optional[Callable[[Transition], None]] = None,
+    ) -> _Flight:
+        """Launch the transition named ``name``, chosen by no selector, and start its
+        body, or refuse with the first reason that applies (``Flights`` module
+        docstring); nothing changes on a refusal. A guard, a filter or a priority that
+        raises as it is asked raises as it is. ``before_launch`` is asked once it would
+        launch (a run's fuse)."""
+        transition = net.transition_named(name) if isinstance(name, str) else None
+        if transition is None:
+            raise UnknownTransitionError(name, act)
+        AbandonedFunctions.ensure_none(net, act)
+        Launching.held(net, act)
+        maps = NetOperations.maps(net)
+        if transition.name in net.switched_off:
+            raise NotEnabledError(transition.name, act, "switched off")
+        if EnablingDegrees.room(net, transition) <= 0:
+            raise NotEnabledError(
+                transition.name, act, f"its auto-concurrency, {transition.auto_concurrency}, is reached",
+            )
+        KeptAnswers.begin(net)
+        answer = KeptAnswers.answer(net, transition, maps)
+        binding, launchable = answer.binding, answer.launchable
+        if binding is None:
+            raise NotEnabledError(transition.name, act, PlaceLimits.why_held_back(net, transition, maps) or "no binding")
+        TimedTransitions.ensure_due(net, transition, act)
+        offer = Firable._offer(net, maps, capacity=capacity)
+        outranked = Firable.outranked(net, offer, transition)
+        if outranked is not None:
+            raise OutrankedError(transition.name, act, outranked)
+        if not launchable:
+            Launching._ensure_free(net, transition, binding, act)
+        if not BodyThreads.fits(capacity, transition):
+            raise WaitingForThreadError(
+                transition.name, act, capacity.cap, BodyThreads.in_use(capacity), capacity.refused,
+            )
+        if before_launch is not None:
+            before_launch(transition)
+        NestedNets.drain(net)
+        try:
+            flight = Flights._launch(net, transition, maps, binding, offer.priorities[transition.name], capacity)
+        except ThreadUnavailableError:
+            if not capacity.refused:
+                raise
+            net._thread_refused = True
+            raise WaitingForThreadError(
+                transition.name, act, capacity.cap, BodyThreads.in_use(capacity), True,
+            ) from None
+        Flights.start(flight)
+        return flight
+
+    # --- a launch of a firing reserved ---
+
+    @staticmethod
+    def checked_value(value: Any) -> LaunchValue:
+        """``value`` as a launch hands it to a firing: ``None``, ``True`` or ``False``, a
+        finite number or a text; anything else is refused with ``ValueError``."""
+        if value is None or isinstance(value, (bool, str, int)):
+            return value
+        if isinstance(value, float) and math.isfinite(value):
+            return value
+        raise ValueError(
+            f"a launch hands its firing None, True or False, a finite number or a text, not {value!r}"
+        )
+
+    @staticmethod
+    def act(transition: Optional[str], firing: Optional[int]) -> str:
+        """What a launch is, in a few words, as its refusals name it."""
+        return f"launching {transition!r}" if transition is not None else f"launching firing {firing}"
+
+    @staticmethod
+    def reservation(
+        net: Net,
+        transition: Optional[str],
+        firing: Optional[int],
+        capacity: ThreadCapacity,
+        act: str,
+        value: LaunchValue = None,
+        *,
+        before_launch: Optional[Callable[[Transition], None]] = None,
+        tree: Optional[Net] = None,
+    ) -> _Flight:
+        """Launch the oldest firing reserved of the transition named ``transition``, or
+        the reserved firing whose id is ``firing``, handing it ``value``, and start its
+        body; or refuse with the first reason that applies, and the reservation stands:
+        ``UnknownTransitionError``, ``FunctionStillRunningError`` (for a function
+        abandoned in ``tree``, ``net``'s own unless given), ``NetHeldError``,
+        ``NotReservedError``, ``NotEnabledError`` while its transition is switched off,
+        ``WaitingForThreadError``. ``before_launch`` is asked once it would launch (a
+        run's fuse)."""
+        named = Launching._named(net, transition, act)
+        AbandonedFunctions.ensure_none(net if tree is None else tree, act)
+        Launching.held(net, act)
+        flight = Launching._reserved(net, named, firing, act)
+        chosen = flight.transition
+        if chosen.name in net.switched_off:
+            raise NotEnabledError(chosen.name, act, f"switched off; firing {flight.handle.id} stays reserved")
+        if not BodyThreads.fits_body(capacity, chosen):
+            raise WaitingForThreadError(chosen.name, act, capacity.cap, BodyThreads.in_use(capacity), capacity.refused)
+        if before_launch is not None:
+            before_launch(chosen)
+        NestedNets.drain(net)
+        try:
+            Flights._launch_reserved(flight, capacity, value)
+        except ThreadUnavailableError:
+            if not capacity.refused:
+                raise
+            net._thread_refused = True
+            raise WaitingForThreadError(chosen.name, act, capacity.cap, BodyThreads.in_use(capacity), True) from None
+        Flights.start(flight)
+        return flight
+
+    @staticmethod
+    def _named(net: Net, transition: Optional[str], act: str) -> Optional[Transition]:
+        """The transition a launch or a cancel names, ``None`` when it names a firing;
+        ``UnknownTransitionError`` for a name the net has no transition by."""
+        if transition is None:
+            return None
+        named = net.transition_named(transition) if isinstance(transition, str) else None
+        if named is None:
+            raise UnknownTransitionError(transition, act)
+        return named
+
+    @staticmethod
+    def _reserved(
+        net: Net, named: Optional[Transition], firing: Optional[int], act: str, *, cancel: bool = False,
+    ) -> _Flight:
+        """The firing reserved a launch or a cancel names: the oldest of ``named``, or
+        the one whose id is ``firing``; ``NotReservedError`` when ``named`` does not wait
+        for its launch or has nothing reserved, or the firing is not reserved. A firing
+        between tries is passed by when a transition is named, and named by its id is
+        cancelled, never launched (``Retries``)."""
+        if named is not None:
+            if not named.waits_for_launch:
+                raise _Refusals.not_reserved(net, act, transition=named.name, waits=False, cancel=cancel)
+            flight = next((each for each in Flights.reserved(net) if each.transition is named), None)
+            if flight is None:
+                raise _Refusals.not_reserved(net, act, transition=named.name, cancel=cancel)
+            return flight
+        found = net._live.get(firing) if isinstance(firing, int) and not isinstance(firing, bool) else None
+        if found is None or not found.reserved:
+            raise _Refusals.not_reserved(net, act, firing=firing, cancel=cancel)
+        if found.firing_ids.next_try_ms is not None and not cancel:
+            raise _Refusals.not_reserved(net, act, firing=firing, between=found.firing_ids.next_try_at)
+        return found
+
+    # --- a cancel of a firing reserved ---
+
+    @staticmethod
+    def cancel_act(transition: Optional[str], firing: Optional[int]) -> str:
+        """What a cancel is, in a few words, as its refusals name it."""
+        return f"cancelling {transition!r}" if transition is not None else f"cancelling firing {firing}"
+
+    @staticmethod
+    def cancellation(net: Net, transition: Optional[str], firing: Optional[int], act: str) -> Firing:
+        """Fail as cancelled the oldest firing reserved of the transition named
+        ``transition``, or the reserved firing whose id is ``firing``, as
+        ``cancel_in_flight`` fails each reservation (``Flights.drop``), switched on or
+        off, and hand back its handle; or refuse with the first reason that applies,
+        and nothing changes: ``UnknownTransitionError``, ``NotReservedError``. Nothing
+        that keeps a body from starting refuses it."""
+        named = Launching._named(net, transition, act)
+        flight = Launching._reserved(net, named, firing, act, cancel=True)
+        NestedNets.drain(net)
+        return Flights.drop(flight, cancelled=True)
+
+    @staticmethod
+    async def cancel(net: Net, transition: Optional[str] = None, *, firing: Optional[int] = None) -> Firing:
+        """``NetOperations.cancel``."""
+        if (transition is None) == (firing is None):
+            raise TypeError("a cancel names a transition or a firing: one of the two, not both and not neither")
+        act = Launching.cancel_act(transition, firing)
+        EncapsulatedNets.ensure_not_driven(net, act)
+        await Flights.notice(net)
+        Flights._land_returned(net)
+        Flights.launch_due(net)
+        return Launching.cancellation(net, transition, firing, act)
+
+    @staticmethod
+    def _ensure_free(net: Net, transition: Transition, binding: Stage1Binding, act: str) -> None:
+        """Refuse a transition that waits for a free token, naming the firing that holds it."""
+        found = HeldTokens.in_use(net, transition, binding)
+        who, why = found if found is not None else ("a firing in flight holds them", "")
+        if why in (_BUSY_WHY, _RESERVED_WHY):
+            raise CarrierBusyError(transition.name, act, HeldTokens.busy_holder(transition, binding), who, why)
+        reader = Launching._reader(net, binding)
+        raise TokensBeingReadError(
+            transition.name, act, reader[0] if reader else "", reader[1] if reader else None, who, why,
+        )
+
+    @staticmethod
+    def _reader(net: Net, binding: Stage1Binding) -> Optional[tuple[str, Optional[int]]]:
+        for item in binding.incoming:
+            if item.arc.does != "take":
+                continue
+            ids = item.place._token_ids
+            held = HeldTokens.reader(net, item.arc.place, [ids[index] for index in item.indices if index < len(ids)])
+            if held is not None:
+                return held[0], held[1].firing
+        return None
+
+    # --- the net's choice ---
+
+    @staticmethod
+    async def choice(
+        net: Net,
+        capacity: ThreadCapacity,
+        *,
+        land: bool,
+        later: Optional[list[_Flight]] = None,
+        before_launch: Optional[Callable[[Transition], None]] = None,
+        run_inside: bool = True,
+    ) -> Optional[_Flight | Firing]:
+        """One deep step of ``net``, the old one-at-a-time step: the turns ahead of its
+        own (its inner-first places, then the ring after its cursor), its own selector's
+        choice among what it offers (``Firable.offer``), then the turns behind (the rest
+        of the ring, then its outer-first places), each net by its own rules. A turn
+        inside launches there and runs the body within the call: with ``land`` it lands
+        it and hands back its handle, its path the way down; without, it puts the
+        firing in ``later`` once its body has returned, for a run to land. Without
+        ``run_inside`` (the protocol runner, which serves other requests while a body
+        runs) a turn inside hands back the handle of a firing whose body is started and
+        not waited for, landed within the call only when its body is inline. The net's
+        own choice is launched and its body started, the flight handed back. A
+        transition whose body does not fit the capacity waits for a thread, not
+        offered; a thread the system refuses with a body of the net in flight is the
+        same, the choice made again with the cursors put back. ``None`` when nothing
+        could launch."""
+        NestedNets.drain(net)
+        since = net._gen
+        deep = NestedNets.any_nested(net)
+        if deep:
+            found = await Launching.turn(net, "ahead", capacity, land=land, later=later,
+                                         before_launch=before_launch, run_inside=run_inside)
+            if found is not None:
+                return found
+        own = Launching.own_choice(net, capacity, before_launch=before_launch)
+        if own is not None:
+            return own
+        if deep:
+            found = await Launching.turn(net, "behind", capacity, land=land, later=later,
+                                         before_launch=before_launch, run_inside=run_inside)
+            if found is not None:
+                return found
+        KeptAnswers.settle(net, since)
+        return None
+
+    @staticmethod
+    def own_choice(
+        net: Net,
+        capacity: ThreadCapacity,
+        *,
+        before_launch: Optional[Callable[[Transition], None]] = None,
+    ) -> Optional[_Flight]:
+        """The net's own turn: its selector's choice among the transitions it offers,
+        launched with its body started, its ring's cursor moved to it; ``None`` when it
+        offers nothing. A net held still makes no choice."""
+        if Firable.holding_it(net) is not None:
+            return None
+        maps = NetOperations.maps(net)
+        KeptAnswers.begin(net)
+        while True:
+            offer = Firable._offer(net, maps, capacity=capacity)
+            Firable._hold(net, offer)
+            if not offer.offered:
+                return None
+            cursors = (net._last_pick, net._ring_cursor)
+            transition = Selection.pick(net, offer.offered)
+            if before_launch is not None:
+                before_launch(transition)
+            NestedNets.took_own_turn(net)
+            try:
+                flight = Flights._launch(net, transition, maps, offer.bindings[transition.name], offer.level, capacity)
+            except ThreadUnavailableError:
+                # The choice is put back, so that it is the next one offered.
+                net._last_pick, net._ring_cursor = cursors
+                if not capacity.refused:
+                    raise
+                net._thread_refused = True
+                continue
+            Flights.start(flight)
+            return flight
+
+    @staticmethod
+    async def turn(
+        net: Net,
+        part: Literal["ahead", "behind"],
+        capacity: ThreadCapacity,
+        *,
+        land: bool,
+        later: Optional[list[_Flight]] = None,
+        before_launch: Optional[Callable[[Transition], None]] = None,
+        run_inside: bool = True,
+    ) -> Optional[Firing]:
+        """One firing among the turns of one part of ``net``'s round
+        (``NestedNets.turns``): the first member whose deep step launches. Its body
+        runs within the call; it lands here with ``land``, else goes in ``later``;
+        without ``run_inside`` it is not waited for (``choice``). The ring's cursor
+        moves to the member, a failed firing as well, and the member's events are
+        gathered into ``net``'s log. Its handle is handed back, its path the way down
+        from ``net``. A cancellation while the body runs drops the firing as cancelled
+        and goes on."""
+        for member in NestedNets.turns(net, part):
+            if KeptAnswers.quiet(member.net):
+                continue
+            try:
+                found = await Launching._member(member, capacity, land=land, later=later,
+                                                before_launch=before_launch, run_inside=run_inside)
+            except asyncio.CancelledError:
+                # A firing cancelled while its body ran failed: it was the member's turn.
+                NestedNets.took_turn(net, member)
+                NestedNets.drain(net)
+                raise
+            if found is None:
+                continue
+            NestedNets.took_turn(net, member)
+            NestedNets.drain(net)
+            return _below(found, member.step)
+        return None
+
+    @staticmethod
+    async def _member(
+        member: Member,
+        capacity: ThreadCapacity,
+        *,
+        land: bool,
+        later: Optional[list[_Flight]],
+        before_launch: Optional[Callable[[Transition], None]],
+        run_inside: bool = True,
+    ) -> Optional[Firing]:
+        inner = member.net
+        found = await Launching.choice(
+            inner, capacity, land=land, later=later, before_launch=before_launch, run_inside=run_inside,
+        )
+        if found is None or isinstance(found, Firing):
+            return found
+        flight = found
+        if flight.reserved:
+            return flight.handle
+        if not run_inside:
+            return Flights.land(flight) if Flights._at_once(flight) else flight.handle
+        try:
+            await Flights.body_ended(flight)
+        except asyncio.CancelledError:
+            NestedNets.drain(inner)
+            raise
+        if land:
+            return Flights.land(flight)
+        assert later is not None
+        later.append(flight)
+        return flight.handle
+
+    # --- a maximal step ---
+
+    @staticmethod
+    def maximal_step(
+        net: Net,
+        capacity: ThreadCapacity,
+        *,
+        limit: Optional[int] = None,
+        before_launch: Optional[Callable[[Transition], None]] = None,
+        after_launch: Optional[Callable[[_Flight], None]] = None,
+        timed_chosen: frozenset[str] = frozenset(),
+    ) -> list[_Flight]:
+        """Launch one step of the net, the literature's maximal step, honouring
+        priority, the net's selector or tie-break, its switches, auto-concurrency, its
+        guards and the capacity in threads, up to ``limit`` launches, and hand back the
+        firings launched, in launch order, each body started. Nothing in the nets inside.
+
+        The step is judged on the marking before it: only the transitions firable when it
+        starts that can launch then (``Firable.offer``), at the priority level fixed then,
+        may launch in it. Timed ones launch in the order they came due, each once in the
+        step, though a timing that answers its own start, a delay of 0, is due again at
+        once (``TimedTransitions``); ``timed_chosen`` names those a run's round chose in
+        an earlier step, which this one passes over. They are handed to the net's selector in declaration order
+        (``Selection.pick``), the one chosen is launched (``before_launch`` asked first,
+        a run's fuse), and the selector is asked again among those of them that can still
+        launch, until none can. A transition may be picked again while its
+        auto-concurrency allows; a priority function is asked again of its next binding,
+        which launches only at the step's level. A launch never lets another transition
+        into the same step. An inline body runs as it launches, and nothing lands here.
+
+        What a launch changes is all that is looked at again: each member's answer is
+        the one its net keeps (``KeptAnswers``), worked out again only where the launch
+        reached, a place it took from or read at, or the transition itself. A member
+        launches only while its body fits the capacity (``BodyThreads.fits``); one that
+        does not, as the step starts or after a launch,
+        waits for a thread and leaves the step. A thread the system refuses while a body
+        of the net is in flight on one is a wait for every member whose body needs one,
+        the tie-break's cursor put back; with none in flight it is
+        ``ThreadUnavailableError``, raised unless the step launched something already,
+        which it keeps and hands back. A net held still makes no step."""
+        if Firable.holding_it(net) is not None:
+            return []
+        maps = NetOperations.maps(net)
+        transitions = net.transitions
+        KeptAnswers.begin(net)
+        offer = Firable._offer(net, maps, capacity=capacity)
+        Firable._hold(net, offer)
+        level = offer.level
+        members = set(offer.bindings) | set(offer.due_later)
+        timed = any(transition.timing is not None for transition in transitions)
+        position_of = {transition.name: position for position, transition in enumerate(transitions)}
+        offered = [transition for transition in offer.offered if transition.name not in timed_chosen]
+        positions: list[int] = [position_of[transition.name] for transition in offered]
+        candidates: list[Transition] = offered
+        launchable: dict[str, tuple[int, Stage1Binding]] = {
+            transition.name: (position_of[transition.name], offer.bindings[transition.name])
+            for transition in offered
+        }
+        once = set(timed_chosen)
+        launched: list[_Flight] = []
+
+        while candidates and (limit is None or len(launched) < limit):
+            last_pick = net._last_pick
+            chosen = Selection.pick(net, list(candidates))
+            if before_launch is not None:
+                before_launch(chosen)
+            position, binding = launchable[chosen.name]
+            try:
+                flight = Flights._launch(net, chosen, maps, binding, level, capacity)
+            except ThreadUnavailableError:
+                net._last_pick = last_pick
+                if not capacity.refused:
+                    if launched:
+                        break
+                    raise
+                net._thread_refused = True
+                Launching._keep_fitting(positions, candidates, launchable, capacity)
+                continue
+            launched.append(flight)
+            if chosen.timing is not None:
+                once.add(chosen.name)
+            Flights.start(flight)
+            if after_launch is not None:
+                after_launch(flight)
+            # What the launch changed is marked (``KeptAnswers``): each member's answer
+            # is the one kept, worked out again only where the launch reached.
+            for at, transition in enumerate(transitions):
+                if transition.name not in members:
+                    continue
+                answer = KeptAnswers.answer(net, transition, maps)
+                if answer.failure is not None:
+                    raise answer.failure
+                found = answer.binding if answer.launchable else None
+                if found is not None and not BodyThreads.fits(capacity, transition):
+                    found = None
+                if found is not None and answer.priority != level:
+                    found = None
+                if found is not None and transition.timing is not None and (
+                    transition.name in once or not TimedTransitions.due_now(net, transition)
+                ):
+                    found = None  # chosen once in the step, or not due
+                Launching._keep_candidate(positions, candidates, launchable, at, transition, found)
+            if timed:
+                Launching._keep_due_order(net, positions, candidates, launchable)
+
+        if launched:
+            NestedNets.took_own_turn(net)
+        return launched
+
+    @staticmethod
+    def _keep_candidate(
+        positions: list[int],
+        candidates: list[Transition],
+        launchable: dict[str, tuple[int, Stage1Binding]],
+        position: int,
+        transition: Transition,
+        found: Optional[Stage1Binding],
+    ) -> None:
+        """Put ``transition``, at ``position`` in declaration order, among a step's
+        candidates with the binding it launches with, or take it out when that is None."""
+        from bisect import bisect_left
+        at = bisect_left(positions, position)
+        present = at < len(positions) and positions[at] == position
+        if found is None:
+            if present:
+                del positions[at]
+                del candidates[at]
+                del launchable[transition.name]
+            return
+        if not present:
+            positions.insert(at, position)
+            candidates.insert(at, transition)
+        launchable[transition.name] = (position, found)
+
+    @staticmethod
+    def _keep_due_order(
+        net: Net,
+        positions: list[int],
+        candidates: list[Transition],
+        launchable: dict[str, tuple[int, Stage1Binding]],
+    ) -> None:
+        """Take out of a step's candidates each timed transition that came due later
+        than another timed candidate: it is offered once those have been chosen
+        (``TimedTransitions``)."""
+        dues = {}
+        for transition in candidates:
+            state = net._timed.get(transition.name) if transition.timing is not None else None
+            if state is not None and state.due is not None:
+                dues[transition.name] = state.due
+        if not dues:
+            return
+        earliest = min(dues.values())
+        for at in reversed(range(len(candidates))):
+            name = candidates[at].name
+            if name in dues and dues[name] != earliest:
+                del positions[at]
+                del candidates[at]
+                del launchable[name]
+
+    @staticmethod
+    def _keep_fitting(
+        positions: list[int],
+        candidates: list[Transition],
+        launchable: dict[str, tuple[int, Stage1Binding]],
+        capacity: ThreadCapacity,
+    ) -> None:
+        """Take out of a step's candidates each whose body no longer fits the
+        capacity (``BodyThreads.fits``): it waits for a thread."""
+        if not capacity.refused and capacity.cap - BodyThreads.in_use(capacity) >= 1:
+            return  # a whole thread is free, and no body uses more
+        for at in reversed(range(len(candidates))):
+            transition = candidates[at]
+            if not BodyThreads.fits(capacity, transition):
+                del positions[at]
+                del candidates[at]
+                del launchable[transition.name]
+
+    # --- the calls a program makes ---
+
+    @staticmethod
+    def capacity(net: Net, threads: Optional[int]) -> ThreadCapacity:
+        """The capacity a launching call judges by: the cap it states, or the system's
+        number, kept on the net as the cap in force (``BodyThreads.of_net``)."""
+        cap = BodyThreads.checked_cap(threads) if threads is not None else BodyThreads.available()
+        net._threads = cap
+        return BodyThreads.of_net(net, cap)
+
+    @staticmethod
+    async def fire(
+        net: Net, transition: Optional[str] = None, *, wait: bool = False, threads: Optional[int] = None,
+        run_inside: bool = True,
+    ) -> Optional[Firing]:
+        """``NetOperations.fire``. Without ``run_inside`` (the protocol runner), a turn
+        that falls to a net inside is handed back in flight unless its body is inline
+        (``choice``)."""
+        act = "a firing" if transition is None else f"firing {transition!r} by name"
+        EncapsulatedNets.ensure_not_driven(net, act)
+        await Flights.notice(net)
+        Flights._land_returned(net)
+        capacity = Launching.capacity(net, threads)
+        Flights.launch_due(net, capacity)
+        if transition is not None:
+            flight = Launching.named(net, transition, capacity, act)
+        else:
+            AbandonedFunctions.ensure_none(net, act)
+            Launching.held(net, act)
+            found = await Launching.choice(net, capacity, land=True, run_inside=run_inside)
+            if found is None:
+                return None
+            if isinstance(found, Firing):
+                return found
+            flight = found
+        observer_error = flight.observer_error
+        if Flights._at_once(flight) and not flight.reserved:
+            Flights.land(flight)
+            Flights.launch_due(net, capacity)  # a try due at once after the failure it found
+        if observer_error is not None:
+            raise observer_error
+        if wait:
+            await Flights.until_ended(net, [flight])
+        return flight.handle
+
+    @staticmethod
+    async def launch(
+        net: Net,
+        transition: Optional[str] = None,
+        *,
+        firing: Optional[int] = None,
+        value: LaunchValue = None,
+        wait: bool = False,
+        threads: Optional[int] = None,
+        within: Optional[Net] = None,
+    ) -> Firing:
+        """``NetOperations.launch``. ``within``, a net ``net`` is inside, is the tree
+        the launch is judged in, as the protocol runner judges a launch in a net inside
+        the net it loaded: the functions abandoned anywhere in it refuse the launch, and
+        the bodies on threads anywhere in it count against ``threads``; ``net``'s own
+        tree unless given."""
+        if (transition is None) == (firing is None):
+            raise TypeError("a launch names a transition or a firing: one of the two, not both and not neither")
+        value = Launching.checked_value(value)
+        act = Launching.act(transition, firing)
+        EncapsulatedNets.ensure_not_driven(net, act)
+        await Flights.notice(net)
+        Flights._land_returned(net)
+        capacity = Launching.capacity(net if within is None else within, threads)
+        Flights.launch_due(net, capacity)
+        flight = Launching.reservation(net, transition, firing, capacity, act, value, tree=within)
+        observer_error = flight.observer_error
+        if Flights._at_once(flight):
+            Flights.land(flight)
+            Flights.launch_due(net, capacity)  # a try due at once after the failure it found
+        if observer_error is not None:
+            raise observer_error
+        if wait:
+            await Flights.until_ended(net, [flight])
+        return flight.handle
+
+    @staticmethod
+    async def step(net: Net, *, wait: bool = False, threads: Optional[int] = None) -> list[Firing]:
+        """``NetOperations.step``."""
+        act = "a step"
+        EncapsulatedNets.ensure_not_driven(net, act)
+        await Flights.notice(net)
+        Flights._land_returned(net)
+        capacity = Launching.capacity(net, threads)
+        Flights.launch_due(net, capacity)
+        AbandonedFunctions.ensure_none(net, act)
+        Launching.held(net, act)
+        NestedNets.drain(net)
+        raised: list[Exception] = []
+
+        def after(flight: _Flight) -> None:
+            if flight.observer_error is not None:
+                raised.append(flight.observer_error)
+                raise _StepStopped()
+
+        try:
+            launched = Launching.maximal_step(net, capacity, after_launch=after)
+        except _StepStopped:
+            raise raised[0] from None
+        for flight in launched:
+            if Flights._at_once(flight) and flight.handle.outcome is None and not flight.reserved:
+                Flights.land(flight)
+        Flights.launch_due(net, capacity)  # a try due at once after a failure the step found
+        if wait:
+            await Flights.until_ended(net, launched)
+        return [flight.handle for flight in launched]
+
+    @staticmethod
+    async def wait(net: Net, firings: Sequence[Firing]) -> list[Optional[FiringOutcome]]:
+        """``NetOperations.wait``."""
+        flights: list[_Flight] = []
+        for handle in firings:
+            if not isinstance(handle, Firing):
+                raise TypeError(f"wait takes the firings fire and step handed back, not {handle!r}")
+            flight = handle._flight
+            if flight is None:
+                continue
+            if flight.net is not net:
+                raise ValueError(f"{handle!r} is in flight in another net; wait for it on that net")
+            flights.append(flight)
+        if any(not flight.reserved or flight.firing_ids.next_try_ms is not None for flight in flights):
+            EncapsulatedNets.ensure_not_driven(net, "a wait", landing=True)
+            await Flights.until_ended(net, flights)
+        return [handle.outcome for handle in firings]
+
+    @staticmethod
+    async def catch_up(net: Net) -> list[Firing]:
+        """``NetOperations.catch_up``."""
+        if not net._live:
+            AbandonedFunctions.notice(net)
+            return []
+        EncapsulatedNets.ensure_not_driven(net, "a catch-up", landing=True)
+        await Flights.notice(net)
+        ended = Flights._land_returned(net)
+        Flights.launch_due(net)
+        return ended
+
+    @staticmethod
+    async def until_returned(net: Net) -> None:
+        """``NetOperations.until_returned``."""
+        await Flights.until_returned(net)
+
+    @staticmethod
+    async def cancel_in_flight(net: Net) -> list[Firing]:
+        """``NetOperations.cancel_in_flight``: what has returned in each net of the
+        tree lands first, then the rest is cancelled (``Flights.cancel``), the two in
+        one change (``NetEvents.one_change``). A net's own firings are cancelled
+        before the nets inside it are looked for (``KeptAnswers.depth_first_afresh``):
+        a token a cancelled firing took is back in its place by then, so a firing
+        reserved in a net it carries, which no walk found while the firing held it,
+        is cancelled too. The events of the nets inside are gathered into ``net``'s
+        log after each of the two, so that its record keeps them in the order they
+        happened (``NestedNets.drain``)."""
+        nets = Flights.tree(net)
+        if not any(each._live for each in nets):
+            return []
+        EncapsulatedNets.ensure_not_driven(net, "a cancellation")
+        cancelled: list[Firing] = []
+        with NetEvents.one_change():
+            for each in nets:
+                await Flights.notice(each)
+                Flights._land_returned(each)
+            NestedNets.drain(net)
+            for each in KeptAnswers.depth_first_afresh(net, Flights._entered):
+                cancelled.extend(await Flights.cancel(list(each._live.values())))
+            NestedNets.drain(net)
+        return cancelled
+
+
+class _StepStopped(Exception):
+    """An observer raised at a step's launch: the step goes no further."""
+
+
+def inner_firing(handle: Firing) -> str | InnerFiring:
+    """A handle as the old one-at-a-time step named what it fired: the transition's
+    name for the net's own, an ``InnerFiring`` for one inside."""
+    if not handle.path:
+        return handle.transition
+    return InnerFiring(handle.path, handle.transition)
+
+
+__all__ = ["Firing", "FiringOutcome", "Flights", "Launching", "inner_firing"]

@@ -4,13 +4,19 @@ from typing import (
     Annotated,
     Any,
     Literal,
+    Optional,
     Tuple,
     Type,
     TypeAliasType,
+    TypeVar,
     Union,
     get_args,
     get_origin,
 )
+
+from petritype.core.pass_on import PassOn
+from petritype.core.results import Results
+from petritype.core.shared import Shared
 
 
 class CompareTypes:
@@ -20,8 +26,11 @@ class CompareTypes:
         """
         Strict type checking that treats int, float, and bool as distinct types.
         Unlike typeguard's check_type, this does NOT accept int as float,
-        and unlike plain isinstance(), this does NOT accept bool as int.
+        and unlike plain isinstance(), this does NOT accept bool as int. A
+        ``Results`` fits no type, ``Any`` included: it is never a token.
         """
+        if isinstance(value, Results):
+            return False
         if type_ is Any:
             return True
 
@@ -66,6 +75,11 @@ class CompareTypes:
                 return False
 
             args = get_args(type_)
+
+            # What a Shared holds is judged by its outermost class alone, so the
+            # check costs the same however large it is.
+            if origin is Shared:
+                return CompareTypes.outermost(value.value, args[0])
 
             # Check tuple types before `if not args` because tuple[()] has args == ()
             if origin is tuple:
@@ -154,7 +168,162 @@ class CompareTypes:
         return isinstance(value, type_)
 
     @staticmethod
+    def outermost(value: Any, type_: Any) -> bool:
+        """Whether ``value`` fits ``type_`` judged by its outermost class alone, as
+        ``between_value_and_type`` judges it but without looking at the members of a
+        parameterised generic (``list[int]`` takes any list), so that the check costs
+        the same however large ``value`` is. A type variable is judged by its bound,
+        and an annotation that names no class, a forward reference say, takes any
+        value."""
+        if isinstance(type_, TypeAliasType):
+            return CompareTypes.outermost(value, type_.__value__)
+        if isinstance(type_, TypeVar):
+            return type_.__bound__ is None or CompareTypes.outermost(value, type_.__bound__)
+        supertype = getattr(type_, "__supertype__", None)  # a NewType
+        if supertype is not None:
+            return CompareTypes.outermost(value, supertype)
+        origin = get_origin(type_)
+        if origin is Annotated:
+            return CompareTypes.outermost(value, get_args(type_)[0])
+        if origin in (Union, UnionType):
+            return any(CompareTypes.outermost(value, member) for member in get_args(type_))
+        if origin is not None and origin is not Literal:
+            return isinstance(origin, type) and isinstance(value, origin)
+        if type_ is Any or type_ is None or origin is Literal or isinstance(type_, type):
+            return CompareTypes.between_value_and_type(value, type_)
+        return True
+
+    @staticmethod
+    def uncheckable_kind(type_: Any) -> Optional[str]:
+        """``"NewType"``, ``"TypedDict"`` or ``"Protocol"`` where ``type_``, or the
+        generic it subscripts (``P[int]``), is one Python refuses an instance check
+        against: a ``NewType``, a ``TypedDict``, of typing or typing_extensions, or
+        a ``Protocol`` not marked ``@runtime_checkable``; ``"type alias with type
+        parameters"`` where it is a type alias given its arguments (``Box[int]`` of
+        ``type Box[T] = list[T]``), of typing or typing_extensions, which the check
+        cannot read through, or such an alias bare (``Box``), which leaves its
+        parameters free; ``None`` otherwise."""
+        if getattr(type_, "__supertype__", None) is not None:
+            return "NewType"
+        if CompareTypes._alias_given_arguments(type_) or (
+            isinstance(type_, TypeAliasType) and type_.__type_params__
+        ):
+            return "type alias with type parameters"
+        kind = get_origin(type_) or type_
+        if not isinstance(kind, type):
+            return None
+        if issubclass(kind, dict) and hasattr(kind, "__required_keys__"):
+            return "TypedDict"
+        if getattr(kind, "_is_protocol", False) and not getattr(kind, "_is_runtime_protocol", False):
+            return "Protocol"
+        return None
+
+    @staticmethod
+    def uncheckable_part(type_: Any) -> Optional[Any]:
+        """The first part of ``type_`` that ``between_value_and_type`` checks a
+        value against and Python refuses to (``uncheckable_kind``), or ``None``.
+        It looks where that check looks: through a type alias, ``Annotated`` and
+        each arm of a union; at a subscripted generic's own class; at the members
+        of a tuple, the keys and values of a mapping, the element of any other
+        iterable that is not an iterator, ``T`` in ``type[T]``, and what a
+        ``Shared`` holds as ``outermost`` judges it. The arguments of any other
+        generic, ``Callable[...]``, an iterator or a class of one's own, are not
+        checked, so not looked at."""
+        if CompareTypes.uncheckable_kind(type_) is not None:
+            return type_
+        if isinstance(type_, TypeAliasType):
+            return CompareTypes.uncheckable_part(type_.__value__)
+        origin, args = get_origin(type_), get_args(type_)
+        if origin is Annotated or origin in (Union, UnionType):
+            parts: tuple[Any, ...] = args[:1] if origin is Annotated else args
+        elif origin is None or origin is Literal or not isinstance(origin, type) or not args:
+            return None
+        elif origin is Shared:
+            return CompareTypes._uncheckable_outermost(args[0])
+        elif origin is tuple:
+            parts = tuple(arg for arg in args if arg is not Ellipsis and arg != ())
+        elif origin is type:
+            targets = get_args(args[0]) if get_origin(args[0]) in (Union, UnionType) else args[:1]
+            return next((target for target in targets if isinstance(target, type)
+                         and CompareTypes.uncheckable_kind(target) is not None), None)
+        elif issubclass(origin, Mapping) or (issubclass(origin, ItemsView) and len(args) == 2):
+            parts = args
+        elif issubclass(origin, Iterable) and not issubclass(origin, Iterator) and len(args) == 1:
+            parts = args
+        else:
+            return None
+        return next((found for part in parts if (found := CompareTypes.uncheckable_part(part)) is not None), None)
+
+    @staticmethod
+    def _alias_given_arguments(type_: Any) -> bool:
+        """Whether ``type_`` is a type alias given its arguments, ``Box[int]`` of
+        ``type Box[T] = list[T]``: the alias is its origin, which is no class and
+        has type parameters, of typing or typing_extensions."""
+        origin = get_origin(type_)
+        return origin is not None and not isinstance(origin, type) and bool(getattr(origin, "__type_params__", ()))
+
+    @staticmethod
+    def _uncheckable_outermost(type_: Any) -> Optional[Any]:
+        """``uncheckable_part`` for the check ``outermost`` makes: a ``NewType`` by
+        the type it wraps, a parameterised generic by its own class alone, a type
+        alias given its arguments refused, since its class cannot be read, and a bare
+        one looked through, since its class can."""
+        if isinstance(type_, TypeAliasType):
+            return CompareTypes._uncheckable_outermost(type_.__value__)
+        if isinstance(type_, TypeVar):
+            return None if type_.__bound__ is None else CompareTypes._uncheckable_outermost(type_.__bound__)
+        supertype = getattr(type_, "__supertype__", None)
+        if supertype is not None:
+            return CompareTypes._uncheckable_outermost(supertype)
+        origin = get_origin(type_)
+        if origin is Annotated:
+            return CompareTypes._uncheckable_outermost(get_args(type_)[0])
+        if origin in (Union, UnionType):
+            return next((found for member in get_args(type_)
+                         if (found := CompareTypes._uncheckable_outermost(member)) is not None), None)
+        return type_ if CompareTypes.uncheckable_kind(type_) is not None else None
+
+    @staticmethod
+    def passed_on_types(annotation: Any) -> list[Any]:
+        """Every ``T`` a body's return annotation passes on as ``PassOn[T]``, alone
+        or inside lists and unions, ``Any`` for a bare ``PassOn``. A tuple is a
+        token, so what it holds is never passed on."""
+        if annotation is PassOn:
+            return [Any]
+        origin, arguments = get_origin(annotation), get_args(annotation)
+        if origin is PassOn:
+            return [arguments[0] if arguments else Any]
+        if origin not in (list, Union, UnionType):
+            return []
+        return [kind for argument in arguments for kind in CompareTypes.passed_on_types(argument)]
+
+    @staticmethod
+    def passed_on_as_tokens(annotation: Any) -> Any:
+        """A body's return annotation with ``PassOn[T]`` read as ``T``, a bare
+        ``PassOn`` as ``Any``, inside lists and unions too, so that what a body
+        passes on is checked against its places as a token of its type is.
+        A tuple is a token, so a ``PassOn`` inside one is read as it
+        is, and fits no place that takes ``T``."""
+        if annotation is PassOn:
+            return Any
+        origin, arguments = get_origin(annotation), get_args(annotation)
+        if origin is PassOn:
+            return arguments[0] if arguments else Any
+        if not arguments or origin not in (list, Union, UnionType):
+            return annotation
+        read = tuple(CompareTypes.passed_on_as_tokens(argument) for argument in arguments)
+        if read == arguments:
+            return annotation
+        if origin is list:
+            return list[read[0]]
+        return Union[read]
+
+    @staticmethod
     def between_annotations(annotation1: Type, annotation2: Type) -> bool:
+        """Whether two annotations name the same type: equal, either ``Any``, or so
+        once a type alias or ``Annotated[...]`` on either side is looked through,
+        an ``Annotated`` type by the type it wraps, since a body's annotations are
+        read with ``Annotated`` stripped."""
         if annotation1 == annotation2:
             return True
 
@@ -167,6 +336,11 @@ class CompareTypes:
             return CompareTypes.between_annotations(annotation1.__value__, annotation2)
         if isinstance(annotation2, TypeAliasType):
             return CompareTypes.between_annotations(annotation1, annotation2.__value__)
+
+        if get_origin(annotation1) is Annotated:
+            return CompareTypes.between_annotations(get_args(annotation1)[0], annotation2)
+        if get_origin(annotation2) is Annotated:
+            return CompareTypes.between_annotations(annotation1, get_args(annotation2)[0])
 
         return False
 
@@ -189,41 +363,3 @@ class CompareTypes:
             return CompareTypes.between_annotations(annotation_not_in_list, inner_type)
 
         return CompareTypes.between_annotations(annotation_not_in_list, annotation_maybe_in_list)
-
-    @staticmethod
-    def between_annotations_where_both_maybe_in_list(
-        annotation1: Type,
-        annotation2: Type
-    ) -> bool:
-        # TODO: Delete this function if it is not needed.
-        """Compare two type annotations that may be in lists.
-
-        Handles both symmetric cases (list[T] vs list[T]) and asymmetric cases
-        where one is a list and the other is the element type (T vs list[T]).
-
-        For Petri nets: checks if a token of type T can be extracted from a
-        place holding list[T], or vice versa.
-        """
-        origin1 = get_origin(annotation1)
-        args1 = get_args(annotation1)
-
-        origin2 = get_origin(annotation2)
-        args2 = get_args(annotation2)
-
-        # Case 1: Both are lists - compare element types
-        if origin1 is list and origin2 is list and len(args1) == 1 and len(args2) == 1:
-            inner_type1 = args1[0]
-            inner_type2 = args2[0]
-            return CompareTypes.between_annotations(inner_type1, inner_type2)
-
-        # Case 2: One is a list, one is not - compare element type with non-list type
-        if origin1 is list and origin2 is not list and len(args1) == 1:
-            inner_type1 = args1[0]
-            return CompareTypes.between_annotations(inner_type1, annotation2)
-
-        if origin2 is list and origin1 is not list and len(args2) == 1:
-            inner_type2 = args2[0]
-            return CompareTypes.between_annotations(annotation1, inner_type2)
-
-        # Case 3: Neither is a list - direct comparison
-        return CompareTypes.between_annotations(annotation1, annotation2)

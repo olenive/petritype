@@ -1,83 +1,180 @@
 """The shared conformance net ``workshop`` (PROTOCOL.md §6.3, §7.1, §11, §12.7):
 pots glazed on a bench and unloaded from a kiln through its port, where a
 cracked pot fails the firing that holds it, so that a transcript shows a failed
-firing that loses its tokens, one that gives them back, and both for a firing
-that took its token from a port place of a subnet.
+firing that gives its token back, also for a firing that took its token from a
+port place of a subnet; a pot moulded into what the transition has no output for,
+a failure of kind ``result``; and a pot that dries far longer than its transition's
+real-time limit, a failure of kind ``timed_out`` whose function is abandoned and
+holds the net until it returns; a pot packed while the workshop runs, whose
+reserved firing a cancel ends without stopping the run and whose launch, for a
+cracked pot, fails and stops it; and a pot polished, tried again after its first
+coat fails, which lands, and a cracked one whose last try fails, switching
+``Polish`` off while the workshop runs on.
 
-Its names, places, transitions, template, load parameter and seed are fixed in
-PROTOCOL.md §11, so that the Rust runner can build the same net from the text
-alone and replay ``tests/protocol/12_failures.json``. ``Bench`` and ``Shelf``
+Its names, places, transitions, template and seed match its Rust twin's (PROTOCOL.md §11), so that both
+runners replay ``tests/protocol/12_failures.json``. ``Bench`` and ``Shelf``
 hold pots, which are strings; ``Kiln`` is a subnet place whose subnet has one
 place, its port ``Hatch``, and no transition. ``Glaze`` takes a pot from the
-bench and ``Unload`` takes one from the kiln's hatch, each putting it on the
-shelf unchanged, and each body fails for a pot whose text begins with
-``"Cracked"``. The load parameter ``restore`` says whether a failed firing of the
-net puts its tokens back: this library sets it for the whole net
-(``restore_tokens_on_failure``), the Rust core for each transition, so the Rust
-twin gives both transitions the same setting. Every place starts empty; the
-transcript brings each pot in with ``inject``, so that one transition at most is
-fireable at a time: into ``Bench``, the workshop's port, or into ``Hatch``, the
-kiln's, addressed to the kiln by path. Since 2026-11-27 every net not declared
-open is closed, and a closed net refuses a write from outside at the pair of a
-subnet's port, which is never one of its own ports, so the transcript stopped
-injecting into the hatch by the pair on the workshop. Later that day a closed
-net came to shield the nets inside it as well: the program and the runner write
-no place of a subnet of a closed net, however they address it. So the workshop
-is declared open (since 2026-11-27), and the injects addressed to the kiln land
-at ``Hatch``, the kiln's port; the kiln is closed and takes them there because
+bench and ``Unload`` takes one from the kiln's hatch, each passing it on to the
+shelf, and each body fails for a pot whose text begins with
+``"Cracked"``; a failed firing puts back what it took. ``Mould`` takes a pot from
+``Clay`` and gives it along ``vase``, which is none of its outputs (its one output,
+``pot``, goes to the shelf), so its result cannot be placed. ``Dry`` takes a pot from
+``Rack`` and passes it on to the shelf, its body on a thread; a pot that dries is waited
+for, not worked on, so ten of its bodies are counted for each thread of a run's
+capacity, each running on a thread of its own (``per_thread``). ``Pack`` takes a pot from
+the shelf into ``Crate``, its body inline and failing for a cracked pot as ``Glaze``'s does,
+and waits for its launch, so that a running workshop, which is ``"24/7"`` and idles at
+rest, reserves it and leaves the launch to the host. ``Polish`` takes a pot from
+``Rough`` and passes it on to the shelf, its body inline; it has 2 tries, its wait
+between them the library's, doubling from one second, and is switched off when a
+firing of it fails. Its body fails the first coat of every pot it has not polished
+before, so a whole pot lands at its second try, and fails every coat of a cracked
+pot, so a cracked pot fails at its second try. The transcript loads the workshop again
+on a simulated clock that stands still to show it, so that ``advance`` alone brings
+the next try due. ``Dry`` and ``Mould`` are
+declared first, so each is the one a step chooses once its place has a pot. Every place starts empty;
+the transcript brings each pot in with ``inject``, so that one transition at most is
+enabled at a time: into ``Bench``, the workshop's port, or into ``Hatch``, the
+kiln's, addressed to the kiln by path. Every net not declared exposed is
+encapsulated, and an encapsulated net shields the nets inside it: the program and
+the runner write no place of a subnet of an encapsulated net, however they address
+it. So the workshop is declared exposed, and the injects addressed to the kiln land
+at ``Hatch``, the kiln's port; the kiln is encapsulated and takes them there because
 ``Hatch`` is its port. ``Bench`` stays marked as a port, where pots come in.
 
+The workshop reads real time from a source of its own (``ManualTime``), which stands
+still at ``OPENING`` until a drying pot moves it, so that how ``Dry`` fails does not
+depend on how fast the machine is. ``Dry``'s body, once begun, moves that source on by
+``DRYING`` seconds, past its ``real_time_limit`` of ``DRY_LIMIT`` seconds: its firing
+has run out of time while the body runs, and the body is abandoned. The body then cools
+for ``COOLING`` seconds of the machine's time, so that it still runs while the host
+asks for the state and fires again, and returns. So no body can find its limit passed
+before it begins, and no limit but ``Dry``'s is ever reached.
+
 The kiln's net is stamped with the template name ``Kiln`` by
-``construct_graph(template=...)`` and not registered by that name, as the
-``levels`` net does with ``Level``: nothing in the protocol rebuilds a subnet by
-its template's name (§12.5).
+``build(template=...)`` and not registered by that name: nothing in the protocol
+rebuilds a subnet by its template's name (§12.5).
 """
 
-from petritype import petri_net
+import datetime
+import time
+from typing import Callable
+
+from petritype import Clock, ManualTime, PassOn, Results, petri_net
 from petritype.core.events import Port
-from petritype.core.executable_graph_components import (
-    ArgumentEdgeToTransition,
-    ExecutableGraph,
-    ExecutableGraphOperations,
-    FunctionTransitionNode,
-    ListPlaceNode,
-    ReturnedEdgeFromTransition,
-    SubnetPlaceNode,
+from petritype.core.net_components import (
+    Arcs,
+    Net,
+    NetOperations,
+    Transition,
+    Place,
+    SubnetPlace,
 )
+
+
+# Where the workshop's source of real time stands until a pot dries.
+OPENING = datetime.datetime(2026, 12, 14, 8, 0, tzinfo=datetime.timezone.utc)
+# How far a drying pot moves the workshop's real time on, and the most real time a firing
+# of ``Dry`` may take, in seconds.
+DRYING = 0.55
+DRY_LIMIT = 0.05
+# How long, in seconds of the machine's time, a dried pot cools in its abandoned body.
+COOLING = 1.0
 
 
 class Cracked(Exception):
     """A pot that breaks in the hands of the firing that holds it."""
 
 
-def handle(pot: str) -> str:
-    """A whole pot moves on unchanged; a cracked one fails the firing."""
+def handle(pot: str) -> PassOn[str]:
+    """A whole pot is passed on; a cracked one fails the firing."""
     if pot.startswith("Cracked"):
         raise Cracked(f"{pot} broke")
-    return pot
+    return PassOn(pot)
 
 
-def kiln() -> ExecutableGraph:
+def mould(pot: str) -> Results:
+    """The pot, given along ``vase``, which is no output of ``Mould``."""
+    return Results(vase=pot)
+
+
+def drying(source: ManualTime) -> Callable[[str], PassOn[str]]:
+    """``Dry``'s body, on the workshop's source of real time."""
+
+    def dry(pot: str) -> PassOn[str]:
+        """The pot, passed on once it has dried, long after its firing ran out of time,
+        and cooled."""
+        source.move_on(datetime.timedelta(seconds=DRYING))
+        time.sleep(COOLING)
+        return PassOn(pot)
+
+    return dry
+
+
+class Streaky(Exception):
+    """A coat that did not take: the pot needs another."""
+
+
+def polishing() -> Callable[[str], PassOn[str]]:
+    """``Polish``'s body, which knows the pots it has coated once, for one net."""
+    coated: set[str] = set()
+
+    def polish(pot: str) -> PassOn[str]:
+        """A cracked pot breaks; any other is passed on at its second coat."""
+        if pot.startswith("Cracked"):
+            raise Cracked(f"{pot} broke")
+        if pot not in coated:
+            coated.add(pot)
+            raise Streaky(f"{pot} needs another coat")
+        return PassOn(pot)
+
+    return polish
+
+
+def kiln() -> Net:
     """The ``Kiln`` template: one place, ``Hatch``, its port, and no transition.
     No parameters, no tokens."""
-    return ExecutableGraphOperations.construct_graph([
-        ListPlaceNode("Hatch", str, port=True),
+    return NetOperations.build([
+        Place("Hatch", str, port=True),
     ], template="Kiln")
 
 
 @petri_net(
     name="workshop",
+    mode="24/7",
     description="Pots are glazed on a bench and unloaded from a kiln, and a cracked pot fails the firing that holds it",
 )
-def workshop(restore: bool = False) -> ExecutableGraph:
-    return ExecutableGraphOperations.construct_graph([
-        ListPlaceNode("Bench", str, port=True),
-        SubnetPlaceNode("Kiln", kiln()),
-        ListPlaceNode("Shelf", str),
-        FunctionTransitionNode("Glaze", handle),
-        ArgumentEdgeToTransition("Bench", "Glaze", "pot"),
-        ReturnedEdgeFromTransition("Glaze", "Shelf"),
-        FunctionTransitionNode("Unload", handle),
-        ArgumentEdgeToTransition(Port("Kiln", "Hatch"), "Unload", "pot"),
-        ReturnedEdgeFromTransition("Unload", "Shelf"),
-    ], restore_tokens_on_failure=restore, open=True)
+def workshop() -> Net:
+    source = ManualTime(OPENING)
+    return NetOperations.build([
+        Place("Bench", str, port=True),
+        SubnetPlace("Kiln", kiln()),
+        Place("Shelf", str),
+        Place("Clay", str),
+        Place("Rack", str),
+        Place("Crate", str),
+        Place("Rough", str),
+        Transition(
+            "Dry", drying(source), inputs=[Arcs.take("pot", "Rack")], outputs=[Arcs.output("pot", "Shelf", passes_on="pot")],
+            real_time_limit=DRY_LIMIT, per_thread=10,
+        ),
+        Transition("Mould", mould, inputs=[Arcs.take("pot", "Clay")], outputs=[Arcs.output("pot", "Shelf")]),
+        Transition(
+            "Glaze", handle, inputs=[Arcs.take("pot", "Bench")], outputs=[Arcs.output("pot", "Shelf", passes_on="pot")],
+        ),
+        Transition(
+            "Unload", handle,
+            inputs=[Arcs.take("pot", Port("Kiln", "Hatch"))],
+            outputs=[Arcs.output("pot", "Shelf", passes_on="pot")],
+        ),
+        Transition(
+            "Pack", handle, inputs=[Arcs.take("pot", "Shelf")], outputs=[Arcs.output("pot", "Crate", passes_on="pot")],
+            inline=True, waits_for_launch=True,
+        ),
+        Transition(
+            "Polish", polishing(), inputs=[Arcs.take("pot", "Rough")],
+            outputs=[Arcs.output("pot", "Shelf", passes_on="pot")], inline=True, tries=2,
+            switched_off_when_failed=True,
+        ),
+    ], exposed=True, clock=Clock.real(source))

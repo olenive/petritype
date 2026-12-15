@@ -1,20 +1,23 @@
 """Wildlife: species occurrences across habitats, with keys to query them by.
 
-The example of ``TOKEN_QUERYING_AND_FILTERING.md`` §2, and the conformance net
-``wildlife`` of PROTOCOL.md §11. Places are habitats; a token is one species
-occurring in one habitat, and carries its own category (``class``), so "all
+The conformance net ``wildlife`` of PROTOCOL.md §11. Places are habitats; a token is one
+species occurring in one habitat, and carries its own category (``class``), so "all
 birds" is a question about keys the tokens carry, never something derived from
-names. Every place declares the keys ``species``, ``class`` and ``diet``, and
-every transition but ``Settle`` acts through a keyed edge: in autumn the oldest
-bird of the forest and of the tundra migrates to the wetland, the savanna's
-egrets spread to the wetland while there are more than ``spread_threshold`` of
-them, the forest's deer thin down to a floor of ten and the tundra's lemmings
-crash down to a hundred. Each guard reads the token its edge would take, so a
-plain run is about nineteen firings and then nothing is fireable. New species are
+names. Every place declares the keys ``species``, ``class``, ``diet`` and
+``population``, and every transition but ``Settle`` acts through a keyed arc: in
+autumn, a guard asking the parameter ``season``, the oldest bird of the forest
+and of the tundra migrates to the wetland; the savanna's egrets spread to the
+wetland while there are more than ``spread_threshold`` of them, the forest's deer
+thin down to a floor of ten and the tundra's lemmings crash down to a hundred, each
+arc's filter saying which species and how many, and each firing putting the species
+back into its habitat as a new token. Crowded egrets, more than ten times the
+threshold, spread before anything else: the priority function ``crowding`` reads the
+egrets and the parameter, so lowering the threshold holds the rest back. So a plain
+run is about nineteen firings and then nothing is enabled. New species are
 brought in at any habitat: the five habitats are the net's ports, and ``Migrating``,
 where a bird is between two of them, is its own.
 
-Run it to see the five filters of the design document answered on the seed::
+Run it to see five questions answered on the seed::
 
     uv run python examples/token_view_filtering/wildlife.py
 """
@@ -25,20 +28,20 @@ from typing import Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from petritype import petri_net
-from petritype.core.executable_graph_components import (
-    ArgumentEdgeToTransition,
-    ExecutableGraph,
-    ExecutableGraphOperations,
-    FunctionTransitionNode,
-    ListPlaceNode,
-    ReturnedEdgeFromTransition,
+from petritype import Guards, Priorities, Results, petri_net
+from petritype.core.net_components import (
+    Arcs,
+    Net,
+    NetOperations,
+    Transition,
+    Place,
 )
-from petritype.core.keys import Filter, MutateWhereEdge, Query, TakeWhereEdge
+from petritype.core.filters import Filter, Filters, Parameter
+from petritype.core.keys import Key, Query
 
 HABITATS = ("Forest", "Wetland", "Savanna", "Reef", "Tundra")
 # Where species are brought in from outside (an ``inject``): every habitat is a port.
-# The net is closed, as every net not declared open is, so from outside it takes tokens
+# The net is encapsulated, as every net not declared exposed is, so from outside it takes tokens
 # only there, and ``Migrating`` takes none.
 PORTS = HABITATS
 Class = Literal["Bird", "Mammal", "Reptile", "Fish"]
@@ -59,24 +62,30 @@ class Species(BaseModel):
 
 
 KEYS = {
-    "species": lambda s: s.name,
-    "class": lambda s: s.class_,
-    "diet": lambda s: s.diet,
+    "species": Key(lambda s: s.name, kind=str),
+    "class": Key(lambda s: s.class_, kind=str),
+    "diet": Key(lambda s: s.diet, kind=str),
+    "population": Key(lambda s: s.population, kind=int),
 }
 
 
-# --- the filters the keyed edges carry ------------------------------------------------------
+# --- the filters the keyed arcs carry -------------------------------------------------------
 
-BIRDS = Filter.where(class_="Bird")
-HERBIVORES = Filter.where(diet="Herbivore")
-LEMMINGS = Filter.where(species="Lemming")
+BIRDS = Filters.equal("class", "Bird")
+# The savanna's birds while there are more than the threshold; the forest's herbivores above
+# ten; the tundra's lemmings above a hundred.
+BIRDS_ABOVE_THRESHOLD = Filters.all_of(BIRDS, Filters.greater_than("population", Parameter("spread_threshold")))
+HERBIVORES_ABOVE_TEN = Filters.all_of(Filters.equal("diet", "Herbivore"), Filters.greater_than("population", 10))
+LEMMINGS_ABOVE_A_HUNDRED = Filters.all_of(
+    Filters.equal("species", "Lemming"), Filters.greater_than("population", 100),
+)
 
 
 # --- bodies ---------------------------------------------------------------------------------
 
 
 def migrate(species: Species) -> Species:
-    """The keyed edge hands over the oldest bird of the habitat and nothing else;
+    """The keyed arc hands over the oldest bird of the habitat and nothing else;
     the other tokens stay where they are, with their ids."""
     species.destination = "Wetland"
     return species
@@ -86,51 +95,39 @@ def settle(species: Species) -> Species:
     return species
 
 
-def route_settlement(species: Species) -> dict[str, Species]:
+def route_settlement(species: Species) -> Results:
+    """Along the output arc to the habitat the species is headed for, named after it."""
     destination, species.destination = species.destination, None
-    return {destination: species}
+    return Results(**{destination.lower(): species})
 
 
-def spread(species: Species) -> Species:
-    """The token stays where it is with half its population (rounded down); a
-    copy carrying the rest is produced into the destination."""
+def spread(species: Species) -> Results:
+    """Half the population (rounded down) goes back to its habitat as a new
+    token; a new token carrying the rest is produced into the wetland."""
     kept = species.population // 2
-    moved = species.population - kept
-    species.population = kept
-    return species.model_copy(update={"population": moved})
+    return Results(
+        species=species.model_copy(update={"population": kept}),
+        wetland=species.model_copy(update={"population": species.population - kept}),
+    )
 
 
-def decline(species: Species) -> None:
-    species.population //= 2
+def decline(species: Species) -> Species:
+    """Half the population (rounded down) goes back to its habitat as a new token."""
+    return species.model_copy(update={"population": species.population // 2})
 
 
-# --- guards: each reads the token its edge would take ----------------------------------------
+# --- the guard and the priority: they ask for parameters -------------------------------------
 
 
-def _oldest(graph: ExecutableGraph, place: str, filter: Filter) -> Optional[Species]:
-    """The oldest token of ``place`` the filter keeps: the one a keyed edge takes."""
-    node = graph.place_named(place)
-    index = Query.first(graph, node, filter)
-    return None if index is None else node.tokens[index]
+def autumn(season: str) -> bool:
+    """``Migrate``'s guard, asking only the parameter ``season``."""
+    return season == "Autumn"
 
 
-def autumn(graph: ExecutableGraph) -> bool:
-    return graph.params["season"] == "Autumn"
-
-
-def savanna_birds_above_threshold(graph: ExecutableGraph) -> bool:
-    bird = _oldest(graph, "Savanna", BIRDS)
-    return bird is not None and bird.population > graph.params["spread_threshold"]
-
-
-def forest_herbivores_above_ten(graph: ExecutableGraph) -> bool:
-    herbivore = _oldest(graph, "Forest", HERBIVORES)
-    return herbivore is not None and herbivore.population > 10
-
-
-def lemmings_above_a_hundred(graph: ExecutableGraph) -> bool:
-    lemmings = _oldest(graph, "Tundra", LEMMINGS)
-    return lemmings is not None and lemmings.population > 100
+def crowding(species: Species, spread_threshold: int) -> float:
+    """``Spread``'s priority, handed the egrets its arc would take and the parameter:
+    1, above the others' 0, while they are more than ten times the threshold."""
+    return 1.0 if species.population > 10 * spread_threshold else 0.0
 
 
 # --- the net ---------------------------------------------------------------------------------
@@ -163,61 +160,79 @@ def seed() -> dict[str, list[Species]]:
     }
 
 
-def build_wildlife(record_events: bool = True) -> ExecutableGraph:
+def build_wildlife(record_events: bool = True) -> Net:
     tokens = seed()
-    return ExecutableGraphOperations.construct_graph([
+    return NetOperations.build([
         *[
-            ListPlaceNode(habitat, Species, tokens[habitat], keys=KEYS, port=habitat in PORTS)
+            Place(habitat, Species, tokens[habitat], keys=KEYS, port=habitat in PORTS)
             for habitat in HABITATS
         ],
-        ListPlaceNode("Migrating", Species, keys=KEYS),
+        Place("Migrating", Species, keys=KEYS),
         # In autumn the oldest bird of the forest, and of the tundra, leaves for the wetland.
-        FunctionTransitionNode("Migrate Forest Wetland", migrate, guard=autumn),
-        TakeWhereEdge("Forest", "Migrate Forest Wetland", "species", where=BIRDS),
-        ReturnedEdgeFromTransition("Migrate Forest Wetland", "Migrating"),
-        FunctionTransitionNode("Migrate Tundra Wetland", migrate, guard=autumn),
-        TakeWhereEdge("Tundra", "Migrate Tundra Wetland", "species", where=BIRDS),
-        ReturnedEdgeFromTransition("Migrate Tundra Wetland", "Migrating"),
-        FunctionTransitionNode("Settle", settle, output_distribution_function=route_settlement),
-        ArgumentEdgeToTransition("Migrating", "Settle", "species"),
-        *[ReturnedEdgeFromTransition("Settle", habitat) for habitat in HABITATS],
-        # The savanna's egrets follow the herds and roost in the wetland: half of them go.
-        FunctionTransitionNode("Spread Savanna Wetland", spread, guard=savanna_birds_above_threshold),
-        MutateWhereEdge("Savanna", "Spread Savanna Wetland", "species", where=BIRDS),
-        ReturnedEdgeFromTransition("Spread Savanna Wetland", "Wetland"),
+        Transition(
+            "Migrate Forest Wetland", migrate, guard=Guards.function(autumn),
+            inputs=[Arcs.take("species", "Forest", filter=BIRDS)],
+            outputs=[Arcs.output("migrating", "Migrating")],
+        ),
+        Transition(
+            "Migrate Tundra Wetland", migrate, guard=Guards.function(autumn),
+            inputs=[Arcs.take("species", "Tundra", filter=BIRDS)],
+            outputs=[Arcs.output("migrating", "Migrating")],
+        ),
+        Transition(
+            "Settle", settle, output_distribution_function=route_settlement,
+            inputs=[Arcs.take("species", "Migrating")],
+            outputs=[Arcs.output(habitat.lower(), habitat, at_least=0, at_most=1) for habitat in HABITATS],
+        ),
+        # The savanna's egrets follow the herds and roost in the wetland: half of them go,
+        # before anything else while they are crowded (``crowding``).
+        Transition(
+            "Spread Savanna Wetland", spread, priority=Priorities.function(crowding),
+            inputs=[Arcs.take("species", "Savanna", filter=BIRDS_ABOVE_THRESHOLD)],
+            outputs=[Arcs.output("wetland", "Wetland"), Arcs.output("species", "Savanna")],
+        ),
         # The forest's deer thin, down to a floor; the tundra's lemmings crash.
-        FunctionTransitionNode("Decline Forest", decline, guard=forest_herbivores_above_ten),
-        MutateWhereEdge("Forest", "Decline Forest", "species", where=HERBIVORES),
-        FunctionTransitionNode("Decline Tundra", decline, guard=lemmings_above_a_hundred),
-        MutateWhereEdge("Tundra", "Decline Tundra", "species", where=LEMMINGS),
+        Transition(
+            "Decline Forest", decline,
+            inputs=[Arcs.take("species", "Forest", filter=HERBIVORES_ABOVE_TEN)],
+            outputs=[Arcs.output("species", "Forest")],
+        ),
+        Transition(
+            "Decline Tundra", decline,
+            inputs=[Arcs.take("species", "Tundra", filter=LEMMINGS_ABOVE_A_HUNDRED)],
+            outputs=[Arcs.output("species", "Tundra")],
+        ),
     ], params={"season": "Autumn", "spread_threshold": 200}, record_events=record_events)
 
 
 @petri_net(name="wildlife", description="Species migrate, spread and decline across habitats")
-def wildlife() -> ExecutableGraph:
+def wildlife() -> Net:
     return build_wildlife()
 
 
 # --- the five questions ------------------------------------------------------------------------
 
-FILTERS = {
-    "species in {Robin}": Filter.where(species="Robin"),
-    "class in {Bird}": Filter.where(class_="Bird"),
-    "class in {Bird, Mammal}": Filter.where(class_=["Bird", "Mammal"]),
-    "class in {Bird} and diet in {Insectivore}": Filter.where(class_="Bird", diet="Insectivore"),
-    "class in {Mammal} in {Forest, Tundra}": Filter.where(class_="Mammal").in_places("Forest", "Tundra"),
+# Each question: a filter, and the places it is limited to (None for every place).
+QUESTIONS: dict[str, tuple[Filter, Optional[tuple[str, ...]]]] = {
+    "species is Robin": (Filters.equal("species", "Robin"), None),
+    "class is Bird": (Filters.equal("class", "Bird"), None),
+    "class is one of Bird, Mammal": (Filters.one_of("class", ["Bird", "Mammal"]), None),
+    "class is Bird and diet is Insectivore": (
+        Filters.all_of(Filters.equal("class", "Bird"), Filters.equal("diet", "Insectivore")), None,
+    ),
+    "class is Mammal, in Forest and Tundra": (Filters.equal("class", "Mammal"), ("Forest", "Tundra")),
 }
 
 
-def answer(graph: ExecutableGraph, filter: Filter) -> list[tuple[str, str]]:
-    return [(match.place, match.token.name) for match in Query.matches(graph, filter)]
+def answer(net: Net, filter: Filter, places: Optional[tuple[str, ...]] = None) -> list[tuple[str, str]]:
+    return [(match.place, match.token.name) for match in Query.matches(net, filter, places=places)]
 
 
 def main() -> None:
-    graph = build_wildlife()
-    for question, filter in FILTERS.items():
-        print(f"{question}: {answer(graph, filter)}")
-    print(f"distinct class: {Query.distinct(graph, 'class')}")
+    net = build_wildlife()
+    for question, (filter, places) in QUESTIONS.items():
+        print(f"{question}: {answer(net, filter, places)}")
+    print(f"distinct class: {Query.distinct(net, 'class')}")
 
 
 if __name__ == "__main__":

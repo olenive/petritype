@@ -24,7 +24,7 @@ from pydantic import TypeAdapter
 
 from petritype.runner import protocol as wire
 from petritype.runner.protocol import ErrorCode, ProtocolError
-from petritype.runner.translate import NetNames, StrictJson, TypeNames
+from petritype.runner.translate import NetNames, StrictJson, TypeNames, WireTimes
 
 
 @dataclass(frozen=True)
@@ -43,7 +43,7 @@ class ParamSpec:
 
 @dataclass(frozen=True)
 class NetEntry:
-    """A net this runner can build: ``factory(**params)`` returns an ``ExecutableGraph``."""
+    """A net this runner can build: ``factory(**params)`` returns a ``Net``."""
 
     name: str
     factory: Callable
@@ -136,7 +136,7 @@ class NetEntries:
             json_default = False
             if has_default:
                 try:
-                    json.dumps(parameter.default, allow_nan=False)
+                    json.dumps(WireTimes.to_wire(parameter.default), allow_nan=False)
                     json_default = True
                 except (TypeError, ValueError):
                     json_default = False
@@ -157,7 +157,7 @@ class NetEntries:
         for spec in entry.params:
             fields: dict = {"name": spec.name, "type_name": spec.type_name, "required": spec.required}
             if spec.has_default and spec.json_default:
-                fields["default"] = spec.default
+                fields["default"] = WireTimes.to_wire(spec.default)
             params.append(wire.ParamDescription(**fields))
         return wire.NetDescription(
             name=entry.name,
@@ -215,7 +215,13 @@ class NetEntries:
     def decode(spec: ParamSpec, value: Any) -> Any:
         """``value`` validated against the parameter's annotation in strict JSON
         mode (``invalid_params`` when it does not validate); as given when there is
-        no annotation to validate against (``adapter``)."""
+        no annotation to validate against (``adapter``). A parameter declared a
+        length (``timedelta``) takes a number of seconds, 0 or more, and one declared
+        an instant (``datetime``) an instant's text, as the wire writes them
+        (``WireTimes``)."""
+        read = WireTimes.decoder(spec.annotation)
+        if read is not None:
+            return read(value, f"parameter {spec.name!r}")
         adapter = NetEntries.adapter(spec)
         if adapter is None:
             return value
@@ -287,6 +293,8 @@ class Registry:
     def describe(self) -> wire.Describe:
         """The ``describe`` answer (PROTOCOL.md §6.1)."""
         return wire.Describe(
+            protocol_version=wire.PROTOCOL_VERSION,
+            runtime=wire.RUNTIME,
             runtime_version=runtime_version(),
             nets=[NetEntries.describe(entry) for entry in self.entries.values()],
         )

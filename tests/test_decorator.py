@@ -9,7 +9,7 @@ def test_decorator_attaches_config():
 
     @petri_net(name="test-net", mode="manual")
     def my_net():
-        return "graph"
+        return "net"
 
     assert hasattr(my_net, "_petri_net_config")
     config = my_net._petri_net_config
@@ -39,7 +39,7 @@ def test_decorator_with_all_options():
         schedule="0 * * * *",
     )
     def scheduled_net():
-        return "graph"
+        return "net"
 
     config = scheduled_net._petri_net_config
     assert config["name"] == "scheduled-net"

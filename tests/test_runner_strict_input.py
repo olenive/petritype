@@ -1,8 +1,8 @@
 """The runner validates wire input with JSON semantics in strict mode.
 
 User-supplied data reaches pydantic at three wire boundaries only: ``inject``
-decoding a token for a pydantic-model place, ``set_param`` decoding a keyword's
-value, and ``load`` decoding a factory's parameters. The wire is JSON, so each
+decoding a token for a pydantic-model place, ``set_param`` decoding a net
+parameter's value, and ``load`` decoding a factory's parameters. The wire is JSON, so each
 validates as ``model_validate_json`` / ``TypeAdapter.validate_json`` with
 ``strict=True`` would: no ``"9"`` for an ``int``, no ``9`` for a ``str``, no
 ``1`` for a ``bool``, no ``true`` for an ``int``, all the way down nested
@@ -19,19 +19,17 @@ import pytest
 from pydantic import BaseModel
 
 from petritype import petri_net
-from petritype.core.executable_graph_components import (
-    ArgumentEdgeToTransition,
-    ExecutableGraphOperations,
-    FunctionTransitionNode,
-    ListPlaceNode,
-    ReturnedEdgeFromTransition,
+from petritype.core.net_components import (
+    Arcs,
+    NetOperations,
+    Transition,
+    Place,
 )
 from petritype.runner.owner import Owner
 from petritype.runner.registry import Registry
 
 pytestmark = pytest.mark.asyncio
 
-NOW = datetime(2026, 10, 3, 9, 15, 2, 413000, tzinfo=timezone.utc)
 ISO = "2026-10-03T09:15:02Z"
 
 
@@ -48,7 +46,8 @@ class Reading(BaseModel):
     inner: Inner | None = None
 
 
-# What the factory and the transition body last received, by keyword.
+# What the factory and the transition body last received, by keyword: the body is
+# handed the net's parameters, which ``set_param`` sets.
 SEEN: dict = {}
 
 
@@ -75,13 +74,11 @@ def readings(
     inner: Inner | None = None,
 ):
     SEEN["load"] = dict(n=n, s=s, b=b, f=f, at=at, inner=inner)
-    return ExecutableGraphOperations.construct_graph([
-        ListPlaceNode("In", Reading, [Reading()]),
-        ArgumentEdgeToTransition("In", "Tune", "reading"),
-        FunctionTransitionNode("Tune", tune),
-        ReturnedEdgeFromTransition("Tune", "Out"),
-        ListPlaceNode("Out", Reading, port=True),  # where the runner injects
-    ])
+    return NetOperations.build([
+        Place("In", Reading, [Reading()]),
+        Transition("Tune", tune, inputs=[Arcs.take("reading", "In")], outputs=[Arcs.output("out", "Out")]),
+        Place("Out", Reading, port=True),  # where the runner injects
+    ], params=dict(n=n, s=s, b=b, f=f, at=at, inner=inner))
 
 
 class Harness:
@@ -96,11 +93,13 @@ class Harness:
         request = {"id": str(self.next_id), "method": method}
         if params is not None:
             request["params"] = params
-        out = await self.owner.handle(request, NOW)
+        out = await self.owner.handle(request)
         lines = list(out.lines)
-        while out.launch is not None:
-            out = await self.owner.completed(await out.launch.coroutine, NOW)
+        queue = list(out.launches)
+        while queue:
+            out = await self.owner.completed(await queue.pop(0).coroutine)
             lines.extend(out.lines)
+            queue.extend(out.launches)
         return lines
 
 
@@ -120,10 +119,11 @@ async def via_inject(field, value):
 async def via_set_param(field, value):
     h = Harness()
     assert "result" in (await h.send("load", {"net": "readings"}))[-1]
-    lines = await h.send("set_param", {"transition": "Tune", "param": field, "value": value})
+    lines = await h.send("set_param", {"param": field, "value": value})
     if "result" in lines[-1]:
         SEEN.pop("set_param", None)
-        assert (await h.send("step"))[-1]["result"]["fired"] is True
+        [firing] = (await h.send("fire", {"wait": True}))[-1]["result"]["firings"]
+        assert firing["status"] == "landed", firing
         return lines[-1], SEEN["set_param"][field]
     return lines[-1], None
 
@@ -195,9 +195,11 @@ async def test_strictness_reaches_a_nested_model(boundary, code):
 
 @pytest.mark.parametrize("boundary, code", BOUNDARIES)
 async def test_a_date_only_string_or_a_unix_number_for_a_datetime_is_rejected(boundary, code):
+    """A token's date-time is read by pydantic; a parameter that holds an instant is an
+    instant as the wire writes it (PROTOCOL.md §6.2, §6.4)."""
     for value in ("2026-10-03", 1700000000):
         line, _ = await boundary("at", value)
-        assert_rejected(line, code, "valid datetime")
+        assert_rejected(line, code, "valid datetime" if boundary is via_inject else "must be an instant")
 
 
 # --- accepted ----------------------------------------------------------------------------------

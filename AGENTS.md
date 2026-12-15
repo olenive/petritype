@@ -8,7 +8,7 @@
 - Functional style: stateless functions, grouped in namespace classes with no `self`, each decorated `@staticmethod` (outermost) so type checkers accept calls through the class. Minimise inheritance. Pydantic `BaseModel` for data.
 - Minimal mutable state: no global or module-level mutable state; pass configuration as values.
 - Everything is unit tested: a change lands with tests that fail without it. Be careful not to simplify tests in a way that makes it pass but removes the actual checking of relevant functionality.
-- Code and drawing cannot disagree: what a net or an edge declares is enforced, and what is enforced is drawn.
+- Code and drawing cannot disagree: what a net or an arc declares is enforced, and what is enforced is drawn.
 - The base install depends on `pydantic` alone; anything else sits in an extra and is reached through `petritype._optional.require`.
 - Type annotations where helpful; the public interface must pass `pyright`. Library code logs with `logging.getLogger(__name__)`, never `print`.
 - `uv`, not `pip`. Run from the repository root.

@@ -11,7 +11,7 @@
     {
      "id": "1",
      "result": {
-      "protocol_version": 2,
+      "protocol_version": 3,
       "runtime": "<label>",
       "runtime_version": "<label>",
       "nets": [
@@ -45,7 +45,8 @@
    "send": {
     "method": "load",
     "params": {
-     "net": "nowhere"
+     "net": "nowhere",
+     "threads": 4
     }
    },
    "expect": [
@@ -62,7 +63,8 @@
    "send": {
     "method": "load",
     "params": {
-     "net": "parcel-distribution"
+     "net": "parcel-distribution",
+     "threads": 4
     }
    },
    "expect": [
@@ -103,12 +105,16 @@
     {
      "id": "5",
      "result": {
-      "protocol_version": 2,
+      "protocol_version": 3,
       "runtime": "<label>",
       "net": "parcel-distribution",
       "generation": 1,
       "marking_version": "<version>",
       "running": false,
+      "clock": {
+       "kind": "real",
+       "now": "<time>"
+      },
       "topology": {
        "places": [
         {
@@ -136,91 +142,243 @@
        "transitions": [
         {
          "name": "Sort",
-         "detail": "<any>"
+         "detail": "<any>",
+         "inline": false,
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
         },
         {
          "name": "Stage",
-         "detail": "<any>"
+         "detail": "<any>",
+         "inline": false,
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
         },
         {
          "name": "Dispatch Truck",
-         "detail": "<any>"
+         "detail": "<any>",
+         "inline": false,
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
+        },
+        {
+         "name": "Dispatch Last Truck",
+         "detail": "<any>",
+         "inline": false,
+         "waits_for_launch": false,
+         "real_time_limit": 300.0,
+         "auto_concurrency": 1,
+         "per_thread": 1,
+         "priority": 0.0,
+         "tries": 1,
+         "switched_off_when_failed": false
         }
        ],
-       "edges": {
-        "<unordered>": [
-         {
-          "place": "Receiving",
-          "transition": "Sort",
-          "direction": "in",
-          "kind": "take"
+       "arcs": [
+        {
+         "name": "parcel",
+         "place": "Receiving",
+         "transition": "Sort",
+         "direction": "in",
+         "does": "take"
+        },
+        {
+         "name": "parcel",
+         "place": "Sorting",
+         "transition": "Sort",
+         "direction": "out",
+         "count": {
+          "as_many_as": "parcel"
          },
-         {
-          "place": "Sorting",
-          "transition": "Sort",
-          "direction": "out"
+         "passes_on": "parcel"
+        },
+        {
+         "name": "parcel",
+         "place": "Sorting",
+         "transition": "Stage",
+         "direction": "in",
+         "does": "take"
+        },
+        {
+         "name": "parcel",
+         "place": "Staging Area",
+         "transition": "Stage",
+         "direction": "out",
+         "count": {
+          "as_many_as": "parcel"
          },
-         {
-          "place": "Sorting",
-          "transition": "Stage",
-          "direction": "in",
-          "kind": "take"
+         "passes_on": "parcel"
+        },
+        {
+         "name": "parcels",
+         "place": "Staging Area",
+         "transition": "Dispatch Truck",
+         "direction": "in",
+         "does": "take",
+         "list_of": "all",
+         "at_least": 2
+        },
+        {
+         "name": "dispatched",
+         "place": "Dispatched",
+         "transition": "Dispatch Truck",
+         "direction": "out",
+         "at_least": 0,
+         "at_most": {
+          "as_many_as": "parcels"
          },
-         {
-          "place": "Staging Area",
-          "transition": "Stage",
-          "direction": "out"
-         },
-         {
-          "place": "Staging Area",
-          "transition": "Dispatch Truck",
-          "direction": "in",
-          "kind": "take_all"
-         },
-         {
-          "place": "Dispatched",
-          "transition": "Dispatch Truck",
-          "direction": "out",
-          "slot": 0
-         },
-         {
-          "place": "Staging Area",
-          "transition": "Dispatch Truck",
-          "direction": "out",
-          "slot": 1
+         "passes_on": "parcels"
+        },
+        {
+         "name": "left",
+         "place": "Staging Area",
+         "transition": "Dispatch Truck",
+         "direction": "out",
+         "at_least": 0,
+         "at_most": {
+          "as_many_as": "parcels"
          }
-        ]
-       }
+        },
+        {
+         "name": "parcels",
+         "place": "Staging Area",
+         "transition": "Dispatch Last Truck",
+         "direction": "in",
+         "does": "take",
+         "list_of": "all",
+         "at_least": 1
+        },
+        {
+         "name": "receiving",
+         "place": "Receiving",
+         "transition": "Dispatch Last Truck",
+         "direction": "in",
+         "does": "inhibit",
+         "count": 1
+        },
+        {
+         "name": "sorting",
+         "place": "Sorting",
+         "transition": "Dispatch Last Truck",
+         "direction": "in",
+         "does": "inhibit",
+         "count": 1
+        },
+        {
+         "name": "dispatched",
+         "place": "Dispatched",
+         "transition": "Dispatch Last Truck",
+         "direction": "out",
+         "at_least": 0,
+         "at_most": {
+          "as_many_as": "parcels"
+         },
+         "passes_on": "parcels"
+        },
+        {
+         "name": "left",
+         "place": "Staging Area",
+         "transition": "Dispatch Last Truck",
+         "direction": "out",
+         "at_least": 0,
+         "at_most": {
+          "as_many_as": "parcels"
+         }
+        }
+       ],
+       "tie_break": "first_declared"
       },
       "transitions": {
        "Sort": {
+        "switched_on": true,
         "enabled": true,
-        "fireable": true,
-        "in_flight": false,
+        "enabling_degree": 1,
+        "waiting_for_free_token": false,
+        "firable": true,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        },
         "priority": 0.0
        },
        "Stage": {
-        "enabled": true,
-        "fireable": false,
-        "in_flight": false,
-        "priority": 0.0
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
        },
        "Dispatch Truck": {
-        "enabled": true,
-        "fireable": false,
-        "in_flight": false,
-        "priority": 0.0
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
+       },
+       "Dispatch Last Truck": {
+        "switched_on": true,
+        "enabled": false,
+        "enabling_degree": 0,
+        "waiting_for_free_token": false,
+        "firable": false,
+        "waiting_for_thread": false,
+        "reserved": [],
+        "in_flight": [],
+        "between_tries": [],
+        "counts": {
+         "reserved": 0,
+         "launched": 0,
+         "landed": 0,
+         "failed": 0
+        }
        }
       },
       "marking": {
        "places": {
         "Receiving": {
-         "count": 8,
+         "count": 7,
          "tokens": [
-          {
-           "id": "<id>",
-           "label": "<label>"
-          },
           {
            "id": "<id>",
            "label": "<label>"
@@ -266,10 +424,19 @@
        }
       },
       "progress": {
-       "step_count": 0,
-       "last_fired": null,
-       "fired_counts": {},
+       "counts": {
+        "reserved": 0,
+        "launched": 0,
+        "landed": 0,
+        "failed": 0
+       },
+       "last_landed": null,
        "last_progress_at": null
+      },
+      "abandoned": [],
+      "capacity": {
+       "threads": 4,
+       "in_use": []
       }
      }
     }
@@ -286,18 +453,22 @@
     {
      "id": "6",
      "result": {
-      "protocol_version": 2,
+      "protocol_version": 3,
       "runtime": "<label>",
       "net": "parcel-distribution",
       "generation": 1,
       "marking_version": "<version>",
       "running": false,
+      "clock": {
+       "kind": "real",
+       "now": "<time>"
+      },
       "topology": "<any>",
       "transitions": "<any>",
       "marking": {
        "places": {
         "Receiving": {
-         "count": 8,
+         "count": 7,
          "tokens": [
           {
            "id": "<id>",
@@ -323,7 +494,12 @@
         }
        }
       },
-      "progress": "<any>"
+      "progress": "<any>",
+      "abandoned": [],
+      "capacity": {
+       "threads": 4,
+       "in_use": []
+      }
      }
     }
    ]
@@ -343,7 +519,7 @@
      "result": {
       "place": "Receiving",
       "marking_version": "<version>",
-      "count": 8,
+      "count": 7,
       "offset": 2,
       "limit": 3,
       "tokens": [
@@ -380,14 +556,10 @@
      "result": {
       "place": "Receiving",
       "marking_version": "<version>",
-      "count": 8,
+      "count": 7,
       "offset": 6,
       "limit": 3,
       "tokens": [
-       {
-        "id": "<id>",
-        "label": "<label>"
-       },
        {
         "id": "<id>",
         "label": "<label>"

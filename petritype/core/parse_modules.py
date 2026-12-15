@@ -110,15 +110,3 @@ class ExtractImportStatements:
                     import_statements.append(f"from {module} import {alias.name}{as_clause}")
         return import_statements
 
-
-class ExtractClassCode:
-
-    @staticmethod
-    def from_parsed_module(
-        parsed_module: ParsedModule,
-        class_name: str,
-    ) -> str:
-        module_ast = ast.parse(parsed_module.code)
-        class_declarations = ASTModule.class_declarations(module_ast)
-        class_def = class_declarations[class_name]
-        return ast.unparse(class_def)

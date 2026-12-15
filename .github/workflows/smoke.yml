@@ -127,7 +127,7 @@ jobs:
           python -P -c "
           from petritype import petri_net
           import petritype.runtime
-          import petritype.core.executable_graph_components
+          import petritype.core.net_components
           import petritype.core.type_comparisons
           print('imports OK')
           "

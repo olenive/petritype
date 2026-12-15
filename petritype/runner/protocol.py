@@ -1,7 +1,7 @@
-"""The wire shapes of the petritype net protocol, version 2 (PROTOCOL.md).
+"""The wire shapes of the petritype net protocol, version 3 (PROTOCOL.md).
 
 Pydantic models for every object the protocol defines, serialised to plain
-dicts ready for ``json.dumps``. Nothing here knows about ``ExecutableGraph``:
+dicts ready for ``json.dumps``. Nothing here knows about ``Net``:
 ``petritype.runner.owner`` builds these from a net, and anything else (a test,
 a host written in Python) can read them.
 
@@ -11,6 +11,10 @@ protocol sends as ``null`` (``nullable_fields``) *and* it was given explicitly.
 The second condition is what lets ``ParamDescription.default`` be the JSON
 value ``null`` when a factory's default is ``None``, and be absent when it has
 no default at all.
+
+A field the protocol always sends is required, ``null`` where it may be that: a
+message read without it is refused, naming the field. A field the protocol marks
+optional is read as absent.
 
 Token ids are strings on the wire; the runner converts at the boundary. The
 address of an inner net, its ``path``, is a list of ``PathStep``s, one per
@@ -24,12 +28,17 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Any, ClassVar, Literal, Optional, Union
+from typing import Annotated, Any, ClassVar, Literal, Optional, Union
 
-from pydantic import BaseModel, ConfigDict, model_serializer
+from pydantic import (
+    BaseModel, ConfigDict, Field, StrictInt, ValidationError, field_validator, model_serializer, model_validator,
+)
+
+from petritype.core.filters import FilterJson, GuardJson
+from petritype.core.timings import TAKES
 
 
-PROTOCOL_VERSION = 2
+PROTOCOL_VERSION = 3
 RUNTIME = "python"
 
 
@@ -47,9 +56,36 @@ class ErrorCode(StrEnum):
     UNKNOWN_CONTROL = "unknown_control"
     NOT_SERIALIZABLE = "not_serializable"
     INVALID_TOKEN = "invalid_token"
-    # An ``inject`` from outside a closed net at a place that is not one of its ports
-    # (since 2026-11-23, §3, §6.4, §12.7).
-    CLOSED_NET = "closed_net"
+    # An ``inject`` from outside an encapsulated net at a place that is not one of its ports
+    # (§3, §6.4, §12.7).
+    ENCAPSULATED_NET = "encapsulated_net"
+    # A change addressed into a net a firing holds (§3, §12.3).
+    HELD_BY_FIRING = "held_by_firing"
+    # A request's write that would take a place over its capacity, or leave fewer tokens
+    # present than before and fewer than the place's minimum (§3, §6.4, §6.6).
+    PLACE_FULL = "place_full"
+    BELOW_MINIMUM = "below_minimum"
+    # The refusals of a launch (``fire``, ``step``, ``start``, a ``press`` that fires), in
+    # the library's order (§3, §6.3).
+    FUNCTION_STILL_RUNNING = "function_still_running"
+    NET_HELD = "net_held"
+    NOT_ENABLED = "not_enabled"
+    OUTRANKED = "outranked"
+    TOKENS_BEING_READ = "tokens_being_read"
+    CARRIER_BUSY = "carrier_busy"
+    WAITING_FOR_THREAD = "waiting_for_thread"
+    THREAD_UNAVAILABLE = "thread_unavailable"
+    # A ``launch`` or a ``cancel`` naming nothing reserved, a firing not reserved, or a
+    # transition that does not wait for its launch (§3, §6.3).
+    NOT_RESERVED = "not_reserved"
+    # ``advance`` and ``set_clock_rate`` on a real clock; ``advance`` on a clock that
+    # stands still past what is due, or while something due has not happened (§6.3).
+    CLOCK_NOT_SIMULATED = "clock_not_simulated"
+    DUE_FIRST = "due_first"
+    # A ``fire`` or a press that fires of a timed transition enabled and not yet due
+    # (§3, §6.3), refused after ``not_enabled`` and before ``outranked``.
+    NOT_DUE = "not_due"
+    NET_FUNCTION_FAILED = "net_function_failed"
     UNSUPPORTED = "unsupported"
     INTERNAL = "internal"
 
@@ -69,10 +105,36 @@ class ProtocolError(Exception):
 
 class Wire(BaseModel):
     """Base of every wire model: drops ``None`` fields when serialised, except a
-    field listed in ``nullable_fields`` that was set explicitly."""
+    field listed in ``nullable_fields`` that was set explicitly. A field without a
+    default is one the protocol always sends, and a message read without it is
+    refused with words that name it (``_always_sent``). A field the model does not
+    know is read as if it were absent (§2)."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="ignore")
     nullable_fields: ClassVar[frozenset[str]] = frozenset()
+
+    @model_validator(mode="wrap")
+    @classmethod
+    def _always_sent(cls, data: Any, handler):
+        """Refuse a message that lacks a field the protocol always sends, saying which,
+        and what else is wrong with it. A message with no field
+        missing is refused as pydantic words it."""
+        try:
+            return handler(data)
+        except ValidationError as error:
+            found = error.errors()
+            missing = [".".join(str(step) for step in each["loc"]) for each in found if each["type"] == "missing"]
+            if not missing:
+                raise
+            said = (
+                f"{cls.__name__} lacks {', '.join(repr(name) for name in missing)}, which version {PROTOCOL_VERSION} "
+                f"of the protocol always sends"
+            )
+            others = [
+                f"{'.'.join(str(step) for step in each['loc'])}: {each['msg']}" for each in found
+                if each["type"] != "missing"
+            ]
+            raise ValueError(said + "".join(f"; and {other}" for other in others)) from None
 
     @model_serializer(mode="wrap")
     def _omit_absent(self, handler):
@@ -90,13 +152,12 @@ class Wire(BaseModel):
 
 
 class Tolerant(Wire):
-    """Base of the models a topology is read into (§5.1): ``Topology``, ``Place``,
-    ``SubnetPlace``, ``PlaceStyle``, ``Transition``, ``Edge`` and ``Control``. Since
-    2026-11-23 a field this version does not know is kept as it came when a topology
-    is read, written back with the rest by ``wire``, and the rest of the topology is
-    read; until then such a field refused the whole topology. The runner itself
-    writes only the fields these models declare. Every other model still refuses a
-    field it does not know."""
+    """Base of the models a topology is read into (§5.1): ``Topology``, ``TopologyPlace``,
+    ``TopologyKey``, ``TopologySubnetPlace``, ``PlaceStyle``, ``TopologyTransition``, ``Arc``
+    and ``Control``. A field this version does not know is kept as it came when a
+    topology is read, written back with the rest by ``wire``, and the rest of the
+    topology is read. The runner itself writes only the fields these models declare.
+    Every other model leaves a field it does not know out (``Wire``)."""
 
     model_config = ConfigDict(extra="allow")
 
@@ -152,7 +213,7 @@ class Requests:
     @staticmethod
     def null_as_absent(method: str, params: Any) -> Any:
         """``params`` without its ``null`` fields: ``null`` for an optional field of
-        a request counts as the field's absence (PROTOCOL.md §2, since 2026-10-12),
+        a request counts as the field's absence (PROTOCOL.md §2),
         so ``query {filter: null}`` is ``query {}`` and ``get_state {token_limit:
         null}`` is ``get_state {}``. A required field given ``null`` is then
         missing, which is ``invalid_params`` as a ``null`` of the wrong type was.
@@ -204,12 +265,12 @@ class NetDescription(Wire):
     description: Optional[str] = None
     mode: Optional[str] = None
     schedule: Optional[str] = None
-    params: list[ParamDescription] = []
+    params: list[ParamDescription]
 
 
 class Describe(Wire):
-    protocol_version: int = PROTOCOL_VERSION
-    runtime: str = RUNTIME
+    protocol_version: int
+    runtime: str
     runtime_version: str
     nets: list[NetDescription]
 
@@ -226,13 +287,28 @@ class PlaceStyle(Tolerant):
 
 SteppingName = Literal["inner_first", "take_turns", "outer_first", "passive"]
 
+# The kind of a key (§13.1): a string, a whole number, true or false, a number with a fraction.
+KeyKindWord = Literal["string", "whole", "boolean", "real"]
 
-class Place(Tolerant):
+
+class TopologyKey(Tolerant):
+    """A key a place declares (§13.1): its name and its kind, and ``optional``,
+    written only when true, for a key that may be absent."""
+
+    name: str
+    kind: KeyKindWord
+    optional: Optional[Literal[True]] = None
+
+
+class TopologyPlace(Tolerant):
     """``stepping`` is present exactly on a place that holds nets, its stepping
     rule (§5.1, §12.3); ``port`` on a port place in its own net's topology,
-    whichever net that is (§12.7, since 2026-11-23); ``group`` on a place in a
-    group, in its own net's topology, never on a port listed in its subnet
-    place's ``ports`` (§5.1)."""
+    whichever net that is (§12.7); ``capacity`` on a place that declares one, the
+    most tokens it may hold, and ``minimum`` on one that declares a minimum above
+    0, how many a token leaving it must leave behind, a port listed in its subnet
+    place's ``ports`` included (§5.1); ``keys`` on a place that declares keys, in
+    declared order (§13.1); ``group`` on a place in a group, in its own net's
+    topology, never on a port listed in its subnet place's ``ports`` (§5.1)."""
 
     name: str
     type_name: str
@@ -240,64 +316,314 @@ class Place(Tolerant):
     nested: Optional[bool] = None
     stepping: Optional[SteppingName] = None
     port: Optional[bool] = None
-    key_names: Optional[list[str]] = None
+    capacity: Optional[Annotated[StrictInt, Field(ge=1)]] = None
+    minimum: Optional[Annotated[StrictInt, Field(ge=0)]] = None
+    keys: Optional[list[TopologyKey]] = None
     style: Optional[PlaceStyle] = None
     group: Optional[str] = None
 
 
-class SubnetPlace(Tolerant):
+class TopologySubnetPlace(Tolerant):
     """A subnet place in the topology of the net around it (§5.1, §12.7):
     ``type_name`` the template that built its subnet (``""`` for none), ``ports``
-    its port places in the subnet's declaration order, each as a ``Place`` of the
+    its port places in the subnet's declaration order, each as a ``TopologyPlace`` of the
     subnet's own topology without ``port`` and ``group``, its stepping rule, and
     the outer net's group it is in, when it is in one (§5.1)."""
 
     name: str
     type_name: str
-    subnet: Literal[True] = True
-    ports: list[Place]
+    subnet: Literal[True]
+    ports: list[TopologyPlace]
     stepping: SteppingName
     group: Optional[str] = None
 
 
-class Transition(Tolerant):
-    """``group`` on a transition in a group (§5.1)."""
+class TopologyTransition(Tolerant):
+    """``group`` on a transition in a group, and ``guard`` on one with a guard (§5.1).
+    ``guard`` is kept as the JSON it came as: a guard with no ``function``, or whose
+    members do not fit its function, refuses the transition, and a designer's guard is
+    kept by its name (§13.2). ``inline`` and ``real_time_limit``, how its body runs and
+    the seconds of real time a firing may take, ``waits_for_launch``, whether a firing
+    chosen is reserved until a launch, ``auto_concurrency``, the most of its
+    firings in flight at once, ``per_thread``, how many of its bodies are counted for
+    each thread of a run's capacity, each running on a thread of its own, and ``priority``, a number or the name of its priority function, are
+    on every transition, and a topology read without one is refused.
+    ``reads_external_state`` is on a transition so
+    marked: ``{}``, with ``recheck_every`` in seconds and ``what`` when stated.
+    ``timing`` is on a timed transition and ``net_time_deadline`` on one that declares
+    a deadline, each in a filter's shape (``TimingJson``). ``tries``, how many times
+    a firing's function may start, and ``switched_off_when_failed`` are on every
+    transition; ``wait_between_tries``, in a timing's shape, on one whose ``tries``
+    is above 1. ``batch_at_least``, a number of 1 or more, and ``batch_at_most``, a
+    number of 1 or more or ``"any"``, are on a batch transition, together, and on no
+    other: a topology that gives one without the other, or a least above a numeric
+    most, is refused."""
 
     name: str
     detail: Optional[dict[str, Any]] = None
     group: Optional[str] = None
+    guard: Optional[dict[str, Any]] = None
+    inline: bool
+    waits_for_launch: bool
+    real_time_limit: float
+    auto_concurrency: int
+    per_thread: int
+    priority: Union[float, str]
+    reads_external_state: Optional[dict[str, Any]] = None
+    timing: Optional[dict[str, Any]] = None
+    net_time_deadline: Optional[dict[str, Any]] = None
+    tries: int
+    switched_off_when_failed: bool
+    wait_between_tries: Optional[dict[str, Any]] = None
+    batch_at_least: Optional[Annotated[StrictInt, Field(ge=1)]] = None
+    batch_at_most: Optional[Union[Annotated[StrictInt, Field(ge=1)], Literal["any"]]] = None
+
+    @model_validator(mode="after")
+    def _batch_bounds(self) -> "TopologyTransition":
+        least, most = self.batch_at_least, self.batch_at_most
+        if (least is None) != (most is None):
+            raise ValueError(
+                f"transition {self.name!r} carries {'batch_at_least' if most is None else 'batch_at_most'} alone; a "
+                f"batch transition carries both batch_at_least and batch_at_most"
+            )
+        if isinstance(most, int) and least is not None and least > most:
+            raise ValueError(f"transition {self.name!r} has batch_at_least {least} above batch_at_most {most}")
+        return self
+
+    @field_validator("tries")
+    @classmethod
+    def _tries(cls, value: int) -> int:
+        if value < 1:
+            raise ValueError(f"a transition's tries is a whole number, 1 or more, not {value!r}")
+        return value
+
+    @field_validator("guard")
+    @classmethod
+    def _a_guard(cls, value: Optional[dict[str, Any]]) -> Optional[dict[str, Any]]:
+        if value is not None:
+            GuardJson.read(value, by_name=True)
+        return value
+
+    @field_validator("timing", "net_time_deadline", "wait_between_tries")
+    @classmethod
+    def _a_timing(cls, value: Optional[dict[str, Any]]) -> Optional[dict[str, Any]]:
+        if value is not None:
+            TimingJson.read(value)
+        return value
 
 
-# The input edge kinds of §5.1 this runner writes; the read kinds since 2026-11-23.
-EDGE_KINDS = (
-    "take", "take_all", "snapshot", "mutate", "take_where", "mutate_where", "drain", "survey",
-    "read", "read_where", "read_all",
-)
+class TimingJson:
+    """A timing as the topology carries it (§5.1), in a filter's shape:
+    ``{"function": "after", "length"}``, ``{"function": "every", "length", "anchor"?}``,
+    ``{"function": "daily_at", "time", "utc_offset"}``, ``{"function": "doubling",
+    "length"}`` for a wait between tries, or a designer's by its name
+    alone, ``{"function": name}``. A length is a number of seconds, 0 or more; an
+    anchor an instant's text; a time and an offset text as the drawing writes them;
+    any of them ``{"parameter": name}`` for a net parameter."""
+
+    # What each standard timing needs and may be given, as a ``Timing`` takes it.
+    MEMBERS: ClassVar[dict[str, tuple[frozenset[str], frozenset[str]]]] = TAKES
+
+    @staticmethod
+    def read(value: Any) -> None:
+        """Refuse, with ``ValueError``, a timing with no ``function``, and a standard
+        one whose members do not fit it: one missing, one it does not take, or one of
+        the wrong kind. A function that is no standard one's is a designer's, known by
+        its name alone, and kept with whatever it carries."""
+        if not isinstance(value, dict) or not isinstance(value.get("function"), str):
+            raise ValueError(f"a timing is an object with a 'function', not {value!r}")
+        function = value["function"]
+        if function not in TimingJson.MEMBERS:
+            return
+        required, optional = TimingJson.MEMBERS[function]
+        given = set(value) - {"function"}
+        if not required <= given or not given <= required | optional:
+            raise ValueError(
+                f"the timing {function!r} takes {', '.join(sorted(required))}"
+                + (f" and perhaps {', '.join(sorted(optional))}" if optional else "") + f", not {sorted(given)}"
+            )
+        for member in sorted(given):
+            argument = value[member]
+            if isinstance(argument, dict) and set(argument) == {"parameter"} and isinstance(argument["parameter"], str):
+                continue
+            if member == "length":
+                fits = isinstance(argument, (int, float)) and not isinstance(argument, bool) and argument >= 0
+            else:
+                fits = isinstance(argument, str)
+            if not fits:
+                raise ValueError(f"the {member} of the timing {function!r} is {argument!r}, which does not fit it")
 
 
-class Edge(Tolerant):
-    """``port`` names one of the ports of ``place`` when ``place`` is a subnet
-    place (§12.7).
+# A number of tokens on the wire: a whole number, never below zero.
+_Counted = Annotated[StrictInt, Field(ge=0)]
 
-    ``kind`` is one of ``EDGE_KINDS`` when this runner writes it, and any string
-    when a topology is read (since 2026-11-23): a kind this version does not know
-    is kept as it came, for the reader to draw as a plain edge (§5.1), and the
-    rest of the topology is read. ``filter`` is kept as the JSON it came as, so a
-    clause of a shape this version does not know is kept as such too (§13.2).
 
-    ``reaches`` (since 2026-11-23), on an input edge on a place whose tokens carry
-    nets, names the ports its body reaches in those nets, in the order declared,
-    and is left out when it names none. A field this version does not know is kept
-    as it came (``Tolerant``)."""
+class AsManyAs(Wire):
+    """``{"as_many_as": arc}``: as many tokens as the input arc named ``arc``, of the
+    same transition, took in the firing, an output arc's or a reach entry's ``count``
+    or ``at_most`` (§5.1). Any other object is refused."""
 
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    as_many_as: str
+
+
+# What an output arc or a reach entry may carry as its count, and as its most (§5.1).
+_OutputCount = Union[_Counted, AsManyAs]
+# How many tokens an arc that takes or reads hands its body as a list (§5.1).
+_ListOf = Union[Annotated[StrictInt, Field(ge=1)], Literal["all"]]
+_OutputMost = Union[_Counted, Literal["any"], AsManyAs]
+
+
+class ArcNumbers:
+    """How many tokens an output arc or a reach entry carries, as the topology reads
+    it (§5.1)."""
+
+    @staticmethod
+    def check(said: str, count: Any, at_least: Optional[int], at_most: Any, *, required: bool) -> None:
+        """Refuse, with ``ValueError``, what an output arc (``required``) or a reach
+        entry says of what it puts in any but its forms: ``count`` alone, a number of
+        1 or more or as many as an input arc took, or ``at_least`` and ``at_most``
+        together, the most a number of 1 or more, ``"any"`` or as many as an input arc
+        took. ``said`` names it."""
+        has_count, has_range = count is not None, at_least is not None or at_most is not None
+        if has_count and has_range:
+            raise ValueError(f"{said} carries both a count and a range; it carries one or the other")
+        if required and not has_count and not has_range:
+            raise ValueError(f"{said} carries neither a count nor a range; it carries one or the other")
+        if has_range and (at_least is None or at_most is None):
+            raise ValueError(f"{said} carries a range without both at_least and at_most")
+        if isinstance(count, int) and count < 1:
+            raise ValueError(f"{said} has count {count}; an exact count is 1 or more")
+        if isinstance(at_most, int) and at_most < 1:
+            raise ValueError(f"{said} has at_most {at_most}; a most is 1 or more")
+        if isinstance(at_most, int) and at_least is not None and at_least > at_most:
+            raise ValueError(f"{said} has at_least {at_least} above at_most {at_most}")
+
+
+class ReachEntry(Tolerant):
+    """One place an input arc reaches in the nets its tokens carry (§5.1): the
+    place's name there, and, where the entry declares them, how many tokens its body
+    puts there for each net taken, ``count`` or ``at_least`` and ``at_most`` as an
+    output arc carries them, and ``passes_on``, the input arc whose tokens it moves
+    there; and how many it removes there, ``removes``, a number of 1 or more, or
+    ``removes_at_least`` and ``removes_at_most``, a number of 1 or more or
+    ``"any"``. An entry that declares no number carries ``place`` alone, and one
+    that removes and puts nothing its removal alone. A bare name, the form before
+    2026-12-12, and a most of 0 for what is put, the form before 2026-12-14, are
+    refused."""
+
+    place: str
+    count: Optional[_OutputCount] = None
+    at_least: Optional[_Counted] = None
+    at_most: Optional[_OutputMost] = None
+    passes_on: Optional[str] = None
+    removes: Optional[Annotated[StrictInt, Field(ge=1)]] = None
+    removes_at_least: Optional[_Counted] = None
+    removes_at_most: Optional[Union[Annotated[StrictInt, Field(ge=1)], Literal["any"]]] = None
+
+    @model_validator(mode="after")
+    def _a_number(self) -> "ReachEntry":
+        said = f"the reach of {self.place!r}"
+        ArcNumbers.check(said, self.count, self.at_least, self.at_most, required=False)
+        has_range = self.removes_at_least is not None or self.removes_at_most is not None
+        if self.removes is not None and has_range:
+            raise ValueError(f"{said} carries both removes and a range of removals; it carries one or the other")
+        if has_range and (self.removes_at_least is None or self.removes_at_most is None):
+            raise ValueError(f"{said} carries a range of removals without both removes_at_least and removes_at_most")
+        if isinstance(self.removes_at_most, int) and (self.removes_at_least or 0) > self.removes_at_most:
+            raise ValueError(
+                f"{said} has removes_at_least {self.removes_at_least} above removes_at_most {self.removes_at_most}"
+            )
+        return self
+
+
+class Arc(Tolerant):
+    """An arc as the topology lists it (§5.1): its declared ``name``; ``port``, one
+    of the ports of ``place`` when ``place`` is a subnet place (§12.7).
+
+    An input arc carries ``does``. One that takes or reads carries ``list_of``, a
+    number of 1 or more or ``"all"``, where it declares one, and ``at_least``
+    exactly when that is ``"all"``; with neither it hands one token. An inhibitor
+    arc carries ``count``, a number. Each carries ``filter`` and ``reaches`` when
+    it declares them. This runner writes ``does`` as ``"take"``, ``"read"`` or
+    ``"inhibit"``; when a topology is read it is any string, and one this version
+    does not know is kept as it came. ``filter`` is kept as the JSON it came as: a
+    filter with no ``function``, or whose members do not fit its function, refuses
+    the arc, and a designer's filter is kept by its name (§13.2). ``reaches``, on an
+    arc that takes from a place whose tokens carry nets, lists every place its body
+    changes in those nets (``ReachEntry``), in the order declared.
+    ``cancels_reserved``, ``true`` and only where declared, on an arc that takes from
+    such a place, says it cancels the firings reserved in the nets of the tokens it
+    takes; a topology that gives it to an arc that reads or inhibits, or to an output
+    arc, is refused.
+
+    An output arc carries how many tokens a firing produces along it: ``count``, a
+    number of 1 or more or as many as an input arc took (``AsManyAs``), ``1`` for an
+    arc that declares nothing; or ``at_least`` and ``at_most``, the most a number of
+    1 or more, ``"any"`` or as many as an input arc took. It carries ``passes_on``,
+    the input arc whose tokens it passes on, where it passes tokens on. A topology
+    whose output arc carries neither form, or both, or a value of another shape, is
+    refused, as one whose input arc carries what it cannot: a ``count`` that is no
+    number of tokens, a ``count`` on an arc that takes or reads, or a ``list_of``
+    on any other arc."""
+
+    name: str
     place: str
     port: Optional[str] = None
     transition: str
     direction: Literal["in", "out"]
-    kind: Optional[str] = None
-    slot: Optional[int] = None
+    does: Optional[str] = None
+    list_of: Optional[_ListOf] = None
+    count: Optional[Union[_Counted, Literal["all"], AsManyAs]] = None
+    at_least: Optional[_Counted] = None
+    at_most: Optional[_OutputMost] = None
+    passes_on: Optional[str] = None
     filter: Optional[dict[str, Any]] = None
-    reaches: Optional[list[str]] = None
+    reaches: Optional[list[ReachEntry]] = None
+    cancels_reserved: Optional[Literal[True]] = None
+
+    @field_validator("filter")
+    @classmethod
+    def _a_filter(cls, value: Optional[dict[str, Any]]) -> Optional[dict[str, Any]]:
+        if value is not None:
+            FilterJson.read(value, by_name=True)
+        return value
+
+    @model_validator(mode="after")
+    def _a_count(self) -> "Arc":
+        """An input arc that takes or reads carries ``list_of`` or nothing, never
+        ``count``; an inhibitor arc carries a ``count``, a number of tokens, never
+        ``"all"`` or ``list_of``, and a ``count`` on an arc whose ``does`` this
+        version does not know is a number too; an output arc carries its number
+        in one of its forms, never ``"all"`` or ``list_of``. ``cancels_reserved`` is on
+        no output arc and no arc that reads or inhibits."""
+        said = f"{'output' if self.direction == 'out' else 'input'} arc {self.name!r}"
+        if self.cancels_reserved and (self.direction == "out" or self.does in ("read", "inhibit")):
+            raise ValueError(
+                f"{said} {'' if self.direction == 'out' else self.does + 's and '}has cancels_reserved; only an arc "
+                f"that takes cancels what is reserved in the nets of the tokens it takes"
+            )
+        if self.direction == "in":
+            if self.does in ("take", "read") and self.count is not None:
+                raise ValueError(
+                    f"{said} {self.does}s and has count {self.count!r}; an arc that takes or reads carries "
+                    f"list_of where it declares one, and an inhibitor arc alone a count"
+                )
+            if self.does == "inhibit" and self.list_of is not None:
+                raise ValueError(f"{said} inhibits and has list_of {self.list_of!r}; an inhibitor arc carries a count")
+            if self.count == "all" or isinstance(self.count, AsManyAs):
+                shown = self.count.wire() if isinstance(self.count, AsManyAs) else repr(self.count)
+                if self.does == "inhibit":
+                    raise ValueError(f"{said} inhibits and has count {shown}; an inhibitor arc's count is a number")
+                raise ValueError(f"{said} has count {shown}; an input arc's count is a number")
+            return self
+        if self.list_of is not None:
+            raise ValueError(f"{said} has list_of {self.list_of!r}; an output arc carries a count or a range")
+        if self.count == "all":
+            raise ValueError(f"{said} has count \"all\"; an output arc's count is a number or as many as an input arc")
+        ArcNumbers.check(said, self.count, self.at_least, self.at_most, required=True)
+        return self
 
 
 class Control(Tolerant):
@@ -309,31 +635,202 @@ class Control(Tolerant):
     label: str
     kind: Literal["button", "toggle", "slider", "select", "text"]
     node: Optional[str] = None
-    action: Optional[Literal["inject", "fire", "enable"]] = None
+    action: Optional[Literal["inject", "fire", "switch", "launch", "cancel"]] = None
     config: Optional[dict[str, Any]] = None
 
 
 class Topology(Tolerant):
     """``groups``: the net's groups in declared order, absent when it has none,
-    each net's own (§5.1). ``open``: ``true`` on a net whose definition declares it
-    open, absent otherwise, so a net that shows no ``open`` is closed (§5.1, §12.7).
-    Read tolerantly, with its places, transitions,
-    edges and controls (``Tolerant``, since 2026-11-23)."""
+    each net's own (§5.1). ``exposed``: ``true`` on a net whose definition declares it
+    exposed, absent otherwise, so a net that shows no ``exposed`` is encapsulated (§5.1, §12.7).
+    ``tie_break``: how the net chooses among the transitions it offers when it has no
+    selector, ``"first_declared"``, ``"last_declared"`` or ``"round_robin"``, on every
+    topology; ``selector``: the name of the net's selector, present only when it has
+    one (§5.1). Read tolerantly, with its places, transitions, arcs and controls
+    (``Tolerant``)."""
 
-    places: list[Union[Place, SubnetPlace]]
-    transitions: list[Transition]
-    edges: list[Edge]
+    places: list[Union[TopologyPlace, TopologySubnetPlace]]
+    transitions: list[TopologyTransition]
+    arcs: list[Arc]
     groups: Optional[list[str]] = None
-    open: Optional[bool] = None
+    exposed: Optional[bool] = None
+    tie_break: str
+    selector: Optional[str] = None
     hints: Optional[dict[str, Any]] = None
     controls: Optional[list[Control]] = None
 
 
+class Counts(Wire):
+    """The four counts of a transition's firings, or of a net's (§5.2, §5.4)."""
+
+    reserved: int
+    launched: int
+    landed: int
+    failed: int
+
+
+class OutrankedBy(Wire):
+    """What holds an enabled transition back by priority (§5.2, §7.2): the
+    transition the ``outranked`` refusal names and its priority, with ``firing`` when
+    a firing of it in flight holds it back rather than its being firable."""
+
+    transition: str
+    priority: float
+    firing: Optional[int] = None
+
+
+class HeldBy(Wire):
+    """A firing that holds a token (§5.3) or a net (§12.3): its id and transition,
+    ``nested_id`` of the net it is a firing of when that is not the loaded net,
+    ``reserved``, present only as true, while the firing is reserved (§6.3), and
+    ``between_tries``, present only as true, while it is between tries."""
+
+    firing: int
+    transition: str
+    nested_id: Optional[str] = None
+    reserved: Optional[bool] = None
+    between_tries: Optional[bool] = None
+
+
+class FiringToken(Wire):
+    """A token a firing in flight took or reads (§5.2): ``arc``, ``place`` (``port``
+    beside it for a port) and ``does`` as in ``launched``, with the token's whole
+    entry as the state lists one (``Token``)."""
+
+    arc: str
+    place: str
+    port: Optional[str] = None
+    does: Literal["take", "read"]
+    id: str
+    label: str
+    fill: Optional[str] = None
+    type_name: Optional[str] = None
+    keys: Optional[dict[str, Union[str, int, bool, float]]] = None
+    nets: Optional[list["NestedNet"]] = None
+    held_by: Optional[list[HeldBy]] = None
+
+
+class RoomReserved(Wire):
+    """The room a firing reserved in one place for tokens coming (§5.2, §7.1): a
+    place of the firing's own net named as an arc names its place, ``port`` beside
+    it for a port of a subnet place, or a place of a net a taken token carries,
+    named by that net's ``nested_id`` and the place's name there; and ``room``."""
+
+    place: str
+    port: Optional[str] = None
+    nested_id: Optional[str] = None
+    room: int
+
+
+class LeftBehind(Wire):
+    """Tokens an arc that takes all left in its place because a place's limit held
+    its take back (§5.2, §7.1): the input arc, how many of the tokens its filter
+    accepted it left, the place whose limit it was, named as in ``RoomReserved``,
+    and which limit: ``"minimum"``, the arc's own place keeping its minimum, or
+    ``"room"``, a place with no room for more. This runner writes only those two;
+    a ``limit`` read that this version does not know is kept as it came, as an
+    arc's ``does`` is (``Arc``)."""
+
+    arc: str
+    left: int
+    place: str
+    port: Optional[str] = None
+    nested_id: Optional[str] = None
+    limit: str
+
+
+class HeldBack(Wire):
+    """Why a place's limit alone holds a transition back, which has the tokens for a
+    firing (§5.2, §7.2): which limit, as in ``LeftBehind``; the transition's arc
+    whose limit it is, the input arc for a minimum, the output arc for room, the
+    reaching input arc for room in a carried net; and the place, named as in
+    ``RoomReserved``, a carried net's the net of the oldest token that arc would
+    take. No numbers: the marking and the topology hold them."""
+
+    limit: str
+    arc: str
+    place: str
+    port: Optional[str] = None
+    nested_id: Optional[str] = None
+
+
+class FiringReserved(Wire):
+    """``due_at``, for a firing of a timed transition, the due instant it was chosen
+    for, and ``times``, for a batch firing, how many times it does its transition
+    (§5.2). One firing of a transition reserved and not launched (§5.2): its id, when it
+    was reserved, every token it took or reads, and, each when not empty, the room it
+    reserved (``room_reserved``) and what its arcs that take all left behind
+    (``left_behind``)."""
+
+    firing: int
+    reserved_at: str
+    due_at: Optional[str] = None
+    tokens: list[FiringToken]
+    room_reserved: Optional[list[RoomReserved]] = None
+    left_behind: Optional[list[LeftBehind]] = None
+    times: Optional[int] = None
+
+
+class FiringInFlight(Wire):
+    """``due_at`` and ``times`` as in ``FiringReserved``, and ``deadline_at``, its net-time deadline,
+    where its transition declares one (§5.2). One firing of a transition in flight (§5.2): its id, when it launched,
+    every token it took or reads, and ``room_reserved`` and ``left_behind`` as in ``FiringReserved``;
+    ``try_number``, the number of its try in flight, where it is above 1."""
+
+    firing: int
+    launched_at: str
+    due_at: Optional[str] = None
+    deadline_at: Optional[str] = None
+    tokens: list[FiringToken]
+    room_reserved: Optional[list[RoomReserved]] = None
+    left_behind: Optional[list[LeftBehind]] = None
+    times: Optional[int] = None
+    try_number: Optional[int] = None
+
+
+class FiringBetweenTries(Wire):
+    """One firing of a transition between tries (§5.2), shaped as a ``FiringInFlight``,
+    with ``try_number``, the tries made so far, and ``next_try_at``, when the next is
+    due."""
+
+    firing: int
+    launched_at: str
+    due_at: Optional[str] = None
+    deadline_at: Optional[str] = None
+    tokens: list[FiringToken]
+    room_reserved: Optional[list[RoomReserved]] = None
+    left_behind: Optional[list[LeftBehind]] = None
+    times: Optional[int] = None
+    try_number: int
+    next_try_at: str
+
+
 class TransitionState(Wire):
+    """A transition's state (§5.2): ``enabling_degree``, ``waiting_for_free_token``,
+    ``firable``, ``waiting_for_thread``, ``outranked_by``, ``held_back`` and ``priority_failed`` as in
+    ``EnablingEntry``; ``reserved``, its firings reserved, in the order reserved;
+    ``in_flight``, its firings in flight, oldest first; ``between_tries``, its firings
+    between tries, in the order first launched; ``priority``
+    worked out from its oldest binding, absent when it has none; ``enabled_since``,
+    ``due`` and ``timing_failed`` as in ``EnablingEntry``."""
+
+    switched_on: bool
     enabled: bool
-    fireable: bool
-    in_flight: bool
+    enabling_degree: int
+    waiting_for_free_token: bool
+    firable: bool
+    waiting_for_thread: bool
+    reserved: list[FiringReserved]
+    in_flight: list[FiringInFlight]
+    between_tries: list[FiringBetweenTries]
+    counts: Counts
     priority: Optional[float] = None
+    outranked_by: Optional[OutrankedBy] = None
+    held_back: Optional[HeldBack] = None
+    priority_failed: Optional[bool] = None
+    enabled_since: Optional[str] = None
+    due: Optional[str] = None
+    timing_failed: Optional[bool] = None
 
 
 class PathStep(Wire):
@@ -344,7 +841,7 @@ class PathStep(Wire):
     exactly as given, whatever characters they hold. Frozen, so a path is a
     value that can be kept and compared."""
 
-    model_config = ConfigDict(extra="forbid", frozen=True)
+    model_config = ConfigDict(extra="ignore", frozen=True)
 
     place: str
     token: Optional[str] = None
@@ -364,20 +861,29 @@ class NestedNet(Wire):
 
 
 class Token(Wire):
+    """A token's entry (§5.3): ``held_by``, the firings that hold it, of either net
+    at a port, in the order of holders (§12.3), absent when it is free."""
+
     id: str
     label: str
-    color: Optional[str] = None
+    fill: Optional[str] = None
     type_name: Optional[str] = None
-    keys: Optional[dict[str, Union[str, int, bool]]] = None
+    keys: Optional[dict[str, Union[str, int, bool, float]]] = None
     nets: Optional[list[NestedNet]] = None
+    held_by: Optional[list[HeldBy]] = None
 
 
 class PlaceMarking(Wire):
-    """``count`` is every token; ``matching`` how many the connection's filter
-    keeps (§13.4), present only while a filter is set."""
+    """``count`` is every token present; ``matching`` how many the connection's filter
+    keeps (§13.4), present only while a filter is set; ``out`` and ``coming``, on a
+    place that declares a capacity and on no other, the tokens firings reserved or in
+    flight took from it and the room they reserved in it beyond those, a port's
+    counting the firings of both nets (§5.3)."""
 
     count: int
     matching: Optional[int] = None
+    out: Optional[int] = None
+    coming: Optional[int] = None
     tokens: list[Token]
 
 
@@ -405,30 +911,72 @@ class Marking(Wire):
 
 
 class Progress(Wire):
-    nullable_fields: ClassVar[frozenset[str]] = frozenset({"last_fired", "last_progress_at"})
+    """``last_landed`` and ``last_progress_at`` are always sent, ``null`` before any
+    landing (§5.4)."""
 
-    step_count: int
-    last_fired: Optional[str] = None
-    fired_counts: dict[str, int]
-    last_progress_at: Optional[str] = None
+    nullable_fields: ClassVar[frozenset[str]] = frozenset({"last_landed", "last_progress_at"})
+
+    counts: Counts
+    last_landed: Optional[str]
+    last_progress_at: Optional[str]
+
+
+class AbandonedFiring(Wire):
+    """A firing whose function the engine abandoned and which still runs (§5, §6.3):
+    ``kind``, why its firing failed, and ``launched_at``, when it launched;
+    ``generation`` for a firing of an earlier generation (§6.3)."""
+
+    firing: int
+    transition: str
+    kind: Literal["timed_out", "deadline_passed", "cancelled"]
+    launched_at: str
+    generation: Optional[int] = None
+
+
+class Capacity(Wire):
+    """The loaded net's capacity in threads (§5): ``threads``, the cap ``load`` set, and
+    ``in_use``, ``[per_thread, bodies]`` pairs in ascending ``per_thread``, each with
+    ``bodies`` above 0, counted over the loaded net and every net inside it."""
+
+    threads: int
+    in_use: list[tuple[int, int]]
+
+
+class ClockReading(Wire):
+    """The clock a net goes by, in its state (§5): ``kind``, ``"real"`` or
+    ``"simulated"``; ``now``, its reading; and ``rate`` for a simulated clock, a whole
+    number written without a fraction. A net inside another tells the clock of the
+    outermost net."""
+
+    kind: Literal["real", "simulated"]
+    now: str
+    rate: Optional[Union[StrictInt, float]] = None
+    next_due: Optional[str] = None
 
 
 class State(Wire):
-    """``get_state``; ``path``, ``nested_id`` and ``template`` for an inner net (§12.3)."""
+    """``get_state``; ``path``, ``nested_id`` and ``template`` for an inner net (§12.3),
+    and ``held_by`` for one a firing holds. ``abandoned`` lists the net's own firings
+    whose abandoned functions have not been told returned; ``capacity`` is the loaded
+    net's."""
 
-    protocol_version: int = PROTOCOL_VERSION
-    runtime: str = RUNTIME
+    protocol_version: int
+    runtime: str
     net: str
     generation: int
     marking_version: int
     running: bool
+    clock: ClockReading
     topology: Topology
     transitions: dict[str, TransitionState]
     marking: Marking
     progress: Progress
+    abandoned: list[AbandonedFiring]
+    capacity: Capacity
     path: Optional[list[PathStep]] = None
     nested_id: Optional[str] = None
     template: Optional[str] = None
+    held_by: Optional[list[HeldBy]] = None
 
 
 # --- other results (§6) ---------------------------------------------------------------------
@@ -463,6 +1011,7 @@ class TokenValue(Wire):
     path: Optional[list[PathStep]] = None
     nested_id: Optional[str] = None
     nets: Optional[list[NestedNet]] = None
+    held_by: Optional[list[HeldBy]] = None
 
 
 class QueryResult(Wire):
@@ -479,43 +1028,82 @@ class QueryResult(Wire):
 class DistinctResult(Wire):
     marking_version: int
     key: str
-    values: list[Union[str, int, bool]]
+    values: list[Union[str, int, bool, float]]
+
+
+class FiringEntry(Wire):
+    """One firing in the answer to ``fire``, ``step`` or a ``press`` (§6.3): its id and
+    transition, ``path`` and ``nested_id`` for a firing in a net inside, and, once it
+    has ended as the answer is written, ``status`` with ``produced`` and ``note`` as its
+    ``landed`` told them, or with ``kind`` and ``error`` as its ``failed`` did."""
+
+    firing: int
+    transition: str
+    path: Optional[list[PathStep]] = None
+    nested_id: Optional[str] = None
+    status: Optional[Literal["landed", "failed"]] = None
+    produced: Optional[list["ProducedToken"]] = None
+    note: Optional[str] = None
+    kind: Optional[Literal["body", "result", "timed_out", "deadline_passed", "cancelled"]] = None
+    error: Optional[str] = None
 
 
 class PressResult(Wire):
-    """``press`` (§6): ``"pressed"`` when the control applied something, ``"nothing"``
-    with a ``reason`` when it chose not to."""
+    """``press`` (§6.6): ``"pressed"`` when the control applied something, with
+    ``firings`` for one that fires, launches or cancels, and ``reserved`` for a fire that
+    only reserved; ``"nothing"`` with a ``reason`` when it chose not to."""
 
     status: Literal["pressed", "nothing"]
     reason: Optional[str] = None
+    firings: Optional[list[FiringEntry]] = None
+    reserved: Optional[list[FiringEntry]] = None
     marking_version: int
 
 
-class StepResult(Wire):
-    """``step``; ``path`` and ``nested_id`` when the firing was in an inner net."""
+class LaunchResult(Wire):
+    """``fire``, ``step``, ``launch`` and ``cancel`` (§6.3): the firings launched, or
+    the one cancelled, empty when nothing could be, and ``reserved``, the firings
+    reserved, absent when none was; ``path`` and ``nested_id`` for a ``launch`` or a
+    ``cancel`` addressed to a net inside, whose version ``marking_version`` then is
+    (§12.3)."""
 
-    fired: bool
-    transition: Optional[str] = None
-    failed: Optional[bool] = None
-    path: Optional[list[PathStep]] = None
-    nested_id: Optional[str] = None
+    firings: list[FiringEntry]
+    reserved: Optional[list[FiringEntry]] = None
     marking_version: int
     running: bool
+    path: Optional[list[PathStep]] = None
+    nested_id: Optional[str] = None
+
+
+class LogToken(Wire):
+    """A token a firing took or placed, in a ``get_log`` entry (§8): the arc, the
+    place (``port`` beside it for a port, §12.7) and the token's id."""
+
+    arc: str
+    place: str
+    port: Optional[str] = None
+    id: str
 
 
 class LogEntry(Wire):
-    """One ``get_log`` entry (§8), keyed by place names and protocol token ids,
-    a port place by the object ``{"place", "port"}`` (§12.7)."""
+    """One ``get_log`` entry (§8): ``outcome`` ``"landed"`` or ``"failed"``, the
+    tokens the firing took (``consumed``) and placed (``produced``), and the ``note``
+    of a firing that landed with one; ``due_at``, ``deadline_at`` and ``times`` as its
+    ``reserved`` or ``launched`` told them."""
 
     seq: int
+    firing: int
     transition: str
     started_at: str
+    due_at: Optional[str] = None
+    deadline_at: Optional[str] = None
+    times: Optional[int] = None
     duration_ms: float
-    outcome: Literal["fired", "failed"]
-    consumed: list[list[Any]]
-    produced: list[list[Any]]
+    outcome: Literal["landed", "failed"]
+    consumed: list[LogToken]
+    produced: list[LogToken]
+    note: Optional[str] = None
     error: Optional[str] = None
-    restored: Optional[bool] = None
     path: Optional[list[PathStep]] = None
     nested_id: Optional[str] = None
 
@@ -550,52 +1138,168 @@ class PortChange(Notification):
     outer_marking_version: Optional[int] = None
 
 
-class Fired(PortChange):
-    """A firing in one piece: legal for a runtime that cannot observe a body
-    part-way. Neither runner sends it; the Python runner sent it until
-    2026-10-04 and now sends ``Launched`` then ``Distributed``."""
+class LaunchedToken(Wire):
+    """A token a firing took or read, in ``launched`` (§7.1): the arc that did it,
+    the place, with ``port`` beside it for a port (§12.7), the token's id, and
+    ``does``, ``"take"`` or ``"read"``."""
 
-    method: ClassVar[str] = "fired"
+    arc: str
+    place: str
+    port: Optional[str] = None
+    id: str
+    does: Literal["take", "read"]
+
+
+class ProducedToken(Wire):
+    """A token a firing placed, in ``landed`` (§7.1): the output arc it went along,
+    the place (``port`` beside it for a port), its id and label, and ``fill`` and
+    ``keys`` when it has them."""
+
+    arc: str
+    place: str
+    port: Optional[str] = None
+    id: str
+    label: str
+    fill: Optional[str] = None
+    keys: Optional[dict[str, Union[str, int, bool, float]]] = None
+
+
+class PutBackToken(Wire):
+    """A token a failed firing took and put back, in ``failed`` (§7.1): the arc
+    that took it, the place (``port`` beside it for a port) and its id."""
+
+    arc: str
+    place: str
+    port: Optional[str] = None
+    id: str
+
+
+class Reserved(PortChange):
+    """A firing reserved (§7.1): its tokens taken, its body waiting for a launch.
+    Shaped as ``launched``, ``reserved_at`` the time of its reservation, the one its
+    ``reserved`` entry gives (§5.2), with its ``times``, ``room_reserved`` and
+    ``left_behind`` as that entry has them."""
+
+    method: ClassVar[str] = "reserved"
     moves_version: ClassVar[bool] = True
 
+    firing: int
     transition: str
-    consumed: list[list[Any]]
-    produced: list[list[Any]]
-    duration_ms: float
+    reserved_at: str
+    due_at: Optional[str] = None
+    tokens: list[LaunchedToken]
+    room_reserved: Optional[list[RoomReserved]] = None
+    left_behind: Optional[list[LeftBehind]] = None
+    times: Optional[int] = None
 
 
 class Launched(PortChange):
-    """The first piece of a firing: inputs taken, body started."""
+    """A firing launched (§7.1): its body started. ``firing`` is
+    its id, a whole number counted per net from 1; ``launched_at`` the time of its
+    launch, the one its ``in_flight`` entry gives (§5.2); ``tokens`` the tokens it
+    took, absent for a firing that was reserved, whose ``reserved`` told them;
+    ``times``, ``room_reserved`` and ``left_behind`` as its ``in_flight`` entry has
+    them, absent likewise for a firing that was reserved; and ``launch_value``, the
+    value its launch handed it, present when there was one."""
 
     method: ClassVar[str] = "launched"
     moves_version: ClassVar[bool] = True
 
+    firing: int
     transition: str
-    consumed: list[list[Any]]
+    launched_at: str
+    due_at: Optional[str] = None
+    deadline_at: Optional[str] = None
+    tokens: Optional[list[LaunchedToken]] = None
+    room_reserved: Optional[list[RoomReserved]] = None
+    left_behind: Optional[list[LeftBehind]] = None
+    times: Optional[int] = None
+    launch_value: Optional[Union[bool, int, float, str]] = None
 
 
-class Distributed(PortChange):
-    """The second piece of a firing: body returned, outputs placed."""
+class Landed(PortChange):
+    """A firing landed: its body returned and its outputs are placed. ``note`` is the
+    note its body handed back, absent when it set none (§7.1)."""
 
-    method: ClassVar[str] = "distributed"
+    method: ClassVar[str] = "landed"
     moves_version: ClassVar[bool] = True
 
+    firing: int
     transition: str
-    produced: list[list[Any]]
+    produced: list[ProducedToken]
     duration_ms: float
+    note: Optional[str] = None
 
 
 class Failed(PortChange):
+    """A firing failed: ``kind`` ``"body"`` (the body failed), ``"result"`` (its
+    result could not be placed), ``"timed_out"`` (it ran past its real-time limit) or
+    ``"cancelled"`` (its body was cancelled, or let go of); the tokens it took are
+    back, in ``put_back``. ``abandoned``, present only as true, says its function
+    still runs."""
+
     method: ClassVar[str] = "failed"
     moves_version: ClassVar[bool] = True
 
+    firing: int
     transition: str
+    kind: Literal["body", "result", "timed_out", "deadline_passed", "cancelled"]
     error: str
-    restored: bool
-    consumed: list[list[Any]]
+    put_back: list[PutBackToken]
+    abandoned: Optional[bool] = None
+
+
+class TryFailed(Notification):
+    """A try of a firing failed and another follows (§7.1): ``try_number``, the try
+    that failed; ``kind``, ``"body"`` or ``"timed_out"``, and ``error`` as ``failed``
+    gives them; ``next_try_at``, when the next is due; ``abandoned``, present only as
+    true, while its function runs on. The tokens stay with the firing."""
+
+    method: ClassVar[str] = "try_failed"
+    moves_version: ClassVar[bool] = True
+
+    firing: int
+    transition: str
+    try_number: int
+    kind: Literal["body", "timed_out"]
+    error: str
+    next_try_at: str
+    abandoned: Optional[bool] = None
+
+
+class TryLaunched(Notification):
+    """A try of a firing after its first was launched (§7.1): ``try_number``, 2 or
+    more, and ``launched_at``, when this try launched."""
+
+    method: ClassVar[str] = "try_launched"
+    moves_version: ClassVar[bool] = True
+
+    firing: int
+    transition: str
+    try_number: int
+    launched_at: str
+
+
+class FunctionReturned(PortChange):
+    """The function of a failed firing, which the engine abandoned, returned (§7.1):
+    the net launches again once none still runs. It moves the version, the net's
+    ``abandoned`` having changed, and that of the net across each port where the
+    firing still held a token (§12.7). ``generation`` for a firing of an earlier
+    generation."""
+
+    method: ClassVar[str] = "function_returned"
+    moves_version: ClassVar[bool] = True
+
+    firing: int
+    transition: str
+    generation: Optional[int] = None
 
 
 class Added(PortChange):
+    """A token arrived from outside a firing (§7.1); ``firing``, in a net a token
+    carries, the id of the firing of the net around whose body wrote it, which lands
+    next."""
+
     method: ClassVar[str] = "added"
     moves_version: ClassVar[bool] = True
 
@@ -603,20 +1307,27 @@ class Added(PortChange):
     port: Optional[str] = None
     id: str
     label: str
-    color: Optional[str] = None
-    keys: Optional[dict[str, Union[str, int, bool]]] = None
+    fill: Optional[str] = None
+    keys: Optional[dict[str, Union[str, int, bool, float]]] = None
+    firing: Optional[int] = None
 
 
 class Removed(PortChange):
+    """A token removed from outside a firing (§7.1); ``firing`` as in ``Added``."""
+
     method: ClassVar[str] = "removed"
     moves_version: ClassVar[bool] = True
 
     place: str
     port: Optional[str] = None
     id: str
+    firing: Optional[int] = None
 
 
 class Mutated(PortChange):
+    """A token replaced in place by a caller (§7.1): a program's
+    ``NestedNets.replace`` on a net this runner hosts. No firing sends it."""
+
     method: ClassVar[str] = "mutated"
     moves_version: ClassVar[bool] = True
 
@@ -624,7 +1335,8 @@ class Mutated(PortChange):
     port: Optional[str] = None
     id: str
     label: Optional[str] = None
-    keys: Optional[dict[str, Union[str, int, bool]]] = None
+    keys: Optional[dict[str, Union[str, int, bool, float]]] = None
+    firing: Optional[int] = None
 
 
 class Hidden(PortChange):
@@ -640,12 +1352,12 @@ class Hidden(PortChange):
     port: Optional[str] = None
 
 
-class Toggled(Notification):
-    method: ClassVar[str] = "toggled"
+class Switched(Notification):
+    method: ClassVar[str] = "switched"
     moves_version: ClassVar[bool] = True
 
     transition: str
-    enabled: bool
+    switched_on: bool
 
 
 class ParamChanged(Notification):
@@ -653,7 +1365,27 @@ class ParamChanged(Notification):
     moves_version: ClassVar[bool] = True
 
     param: str
-    transition: Optional[str] = None
+
+
+class HeldPlace(Wire):
+    """A place of a held net whose ``coming`` changed with the firing that holds the
+    net, in ``held`` (§7.1): its name and its ``coming`` now."""
+
+    place: str
+    coming: int
+
+
+class Held(Notification):
+    """Who holds a net that a token carries directly, told on that net's own stream
+    (§7.1, §12.3): ``held_by`` as its state now gives it, ``[]`` once nothing holds
+    it, and ``places``, each place whose ``coming`` changed with it, absent when
+    none did."""
+
+    method: ClassVar[str] = "held"
+    moves_version: ClassVar[bool] = True
+
+    held_by: list[HeldBy]
+    places: Optional[list[HeldPlace]] = None
 
 
 class Reloaded(Notification):
@@ -663,16 +1395,54 @@ class Reloaded(Notification):
     reason: Literal["load", "reset", "resync"]
 
 
-class Fireable(Notification):
-    method: ClassVar[str] = "fireable"
+class EnablingEntry(Wire):
+    """What ``enabled`` tells of one transition (§7.2): how many more firings it
+    could start now, whether it is enabled with only tokens in use to fire with,
+    whether it is firable, whether it waits for a thread, what outranks it when it
+    is enabled and outranked, why a place's limit holds it back when that alone keeps
+    it from being enabled (``HeldBack``), and ``priority_failed``, present only as true; for a
+    timed transition enabled, ``enabled_since`` and ``due``, and ``timing_failed``,
+    present only as true (§5.2)."""
 
-    transitions: list[str]
+    enabling_degree: int
+    waiting_for_free_token: bool
+    firable: bool
+    waiting_for_thread: bool
+    outranked_by: Optional[OutrankedBy] = None
+    held_back: Optional[HeldBack] = None
+    priority_failed: Optional[bool] = None
+    enabled_since: Optional[str] = None
+    due: Optional[str] = None
+    timing_failed: Optional[bool] = None
+
+
+class Enabled(Notification):
+    """The transitions whose entry changed since the last one told, in declaration
+    order, and the loaded net's ``capacity`` when what is in use changed (§7.2)."""
+
+    method: ClassVar[str] = "enabled"
+
+    transitions: dict[str, EnablingEntry]
+    capacity: Optional[Capacity] = None
+
+
+class ClockChanged(Notification):
+    """``clock`` (§7.2): the loaded net's clock after an ``advance`` or a
+    ``set_clock_rate`` that was done, so that every viewer follows: its reading and
+    its rate."""
+
+    method: ClassVar[str] = "clock"
+
+    now: str
+    rate: Union[StrictInt, float]
+    next_due: Optional[str] = None
 
 
 class Idle(Notification):
     method: ClassVar[str] = "idle"
 
     idle_since: str
+    next_due: Optional[str] = None
 
 
 class ExecutionStopped(Notification):
@@ -681,23 +1451,35 @@ class ExecutionStopped(Notification):
     reason: str
     error_type: Optional[str] = None
     message: Optional[str] = None
+    next_due: Optional[str] = None
+
+
+class Longest(Wire):
+    """The firing in flight launched earliest, in a ``heartbeat`` (§7.2): its id,
+    transition and launch time, and ``path`` and ``nested_id`` of its net when that
+    is not the loaded net, as a firing in the answer to ``fire`` names it."""
+
+    firing: int
+    transition: str
+    launched_at: str
+    path: Optional[list[PathStep]] = None
+    nested_id: Optional[str] = None
 
 
 class Heartbeat(Notification):
-    """``step_started_at`` and ``executing_transition`` are both ``null`` when no
-    body runs: pass them explicitly. ``path`` and ``nested_id`` name the inner
-    net the body runs in, as a ``step`` result does, and are left out for a
-    body of the loaded net and when no body runs (since 2026-11-22)."""
+    """What is in flight in the loaded net's tree (§7.2): ``reserved``, its firings
+    reserved; ``in_flight``, its firings
+    in flight; ``between_tries``, its firings between tries; ``abandoned``, the
+    abandoned functions that make it refuse launches;
+    ``longest``, the firing in flight launched earliest, absent when none flies."""
 
     method: ClassVar[str] = "heartbeat"
-    nullable_fields: ClassVar[frozenset[str]] = frozenset(
-        {"step_started_at", "executing_transition"}
-    )
 
-    step_started_at: Optional[str] = None
-    executing_transition: Optional[str] = None
-    path: Optional[list[PathStep]] = None
-    nested_id: Optional[str] = None
+    reserved: int
+    in_flight: int
+    between_tries: int
+    abandoned: int
+    longest: Optional[Longest] = None
 
 
 class LoadProgress(Notification):
@@ -710,11 +1492,18 @@ class LoadProgress(Notification):
 class NestedEvent(Notification):
     """An event in an inner net (§12.4): ``event`` is the line that net would
     have written on its own, ``{method, params}``, with the inner net's own
-    ``marking_version`` inside; the wrapper carries the outer net's, unmoved,
-    and the inner net's full ``path`` from the loaded net."""
+    ``marking_version`` inside; the wrapper carries the loaded net's, and the inner
+    net's full ``path`` from the loaded net."""
 
     method: ClassVar[str] = "nested"
 
     path: list[PathStep]
     nested_id: str
     event: dict[str, Any]
+
+
+# ``FiringEntry`` names ``ProducedToken``, and ``FiringToken`` ``NestedNet``, each declared after it.
+FiringToken.model_rebuild()
+FiringEntry.model_rebuild()
+PressResult.model_rebuild()
+LaunchResult.model_rebuild()

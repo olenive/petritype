@@ -1,51 +1,52 @@
-"""Regression tests for engine bugs found in the July 2026 design review.
+"""Regression tests for engine bugs found in a design review.
 
-Each test encodes intended behavior that the engine at the time violated:
+Each test guards against one of these bugs, holding the engine to the intended behaviour:
 
-1. ensure_all_token_types_match_place_types iterated the pydantic model
-   itself (yielding (field_name, value) tuples), so it validated nothing.
-2. add_tokens_to_places discarded the CompareTypes booleans, so its
-   check_types=True contract was a no-op. (At the execute_graph level this
-   was masked: type-based routing rejects whole-value mistypes and the
-   output-distribution path validates at the routing step, so the tests
-   target the function directly.)
-3. The return-edge construction check read the place type via
+1. A sweep of the whole marking before each firing iterated the pydantic
+   model itself (yielding (field_name, value) tuples), so it validated nothing.
+   The sweep is gone: a token is checked once, where it enters, since a place's
+   list is read-only to a program.
+2. The landing discarded the CompareTypes booleans, so a mistyped token
+   landed. (Through a firing this was masked: type-based routing rejects
+   whole-value mistypes and the output-distribution path validates at the
+   routing step, so the tests target the landing directly.)
+3. The return-arc construction check read the place type via
    get_type_hints(place).get('type') (always None) instead of place.type,
-   so mismatched return edges constructed cleanly.
-4. Tokens consumed in stage 1 were silently lost when the transition body
-   raised in stage 2; now the failure raises TransitionFailedError carrying
-   the consumed tokens. They are deliberately NOT put back by default (the
-   body may have mutated them before failing); restore_tokens_on_failure=True
-   opts into best-effort restoration.
-5. execute_graph(stop_after_n_firings=None) crashed on `>=` against None instead
-   of running until no transition is fireable.
+   so mismatched return arcs constructed cleanly.
+4. Tokens consumed at launch were silently lost when the transition body
+   raised in flight; now the failure raises TransitionFailedError carrying
+   the consumed tokens, which are back in their places.
+5. execute_net(stop_after_n_firings=None) crashed on `>=` against None instead
+   of running until no transition is enabled.
 6. return_index was assigned by the construction helpers but ignored by the
-   fire path; indexed return edges now split a tuple result by position.
+   fire path. It is gone: a tuple is always one token, and a
+   result for several outputs is given by arc name (``Results``).
 7. ensure_token_type_matches_place_type treated any list token in a
-   ListPlaceNode as a batch of tokens to check element-wise, so a place whose
+   Place as a batch of tokens to check element-wise, so a place whose
    element type is itself a list (e.g. list[int]) rejected its own valid
    tokens. add_tokens_to_places already guarded this with get_origin; the
    validation path did not.
 8. The pre-flight sweep classified a token *already resting* in a place with
    the deposit-side disposition rule, so a list mistakenly sitting in a scalar
    place (e.g. [1, 2] in an int place) was read as a batch and validated
-   element-wise instead of being flagged as a mistyped whole token. A resident
-   value is by definition one token; the sweep must agree with the place's own
-   construction validator (check_type_matches_tokens), which already checks
+   element-wise instead of being flagged as a mistyped whole token. A value put
+   into a place is one token; the check where it enters must agree with the
+   place's own construction validator (check_type_matches_tokens), which checks
    each token whole.
 """
 
 import pytest
-from petritype.core.executable_graph_components import (
-    ArgumentEdgeToTransition,
-    ExecutableGraphCheck,
-    ExecutableGraphOperations,
-    FunctionTransitionNode,
-    ListPlaceNode,
-    ReturnedEdgeFromTransition,
+from petritype import Results
+from petritype.core.net_components import (
+    Arcs,
+    NestedNets,
+    NetCheck,
+    NetOperations,
+    Transition,
+    Place,
     TransitionFailedError,
-    function_transition_node_and_output_edges,
 )
+from firing_helpers import fire_and_land
 
 
 def identity(x: int) -> int:
@@ -78,259 +79,253 @@ def pass_through_list(lst):
     return lst
 
 
-class TestTokenSweepValidation:
-    """Issue 1: the pre-execution token/place type sweep validates nothing."""
+class TestAMistypedTokenNeverRests:
+    """Issue 1: a mistyped token in a built net's place. It is refused where it
+    would enter, so no firing meets it."""
 
-    def _graph_with_mistyped_token(self):
-        graph = ExecutableGraphOperations.construct_graph([
-            ListPlaceNode('Input', int, [1]),
-            ArgumentEdgeToTransition('Input', 'Identity', 'x'),
-            FunctionTransitionNode('Identity', identity),
-            ReturnedEdgeFromTransition('Identity', 'Output'),
-            ListPlaceNode('Output', int),
-        ])
-        # Simulate user code mutating a place after construction.
-        graph.place_named('Input').tokens.append("not an int")
-        return graph
+    def _net(self):
+        return NetOperations.build([
+            Place('Input', int, [1]),
+            Transition(
+                'Identity', identity,
+                inputs=[Arcs.take('x', 'Input')],
+                outputs=[Arcs.output("output", 'Output')],
+            ),
+            Place('Output', int),
+        ], exposed=True)
 
-    def test_check_raises_on_mistyped_token(self):
-        graph = self._graph_with_mistyped_token()
+    def test_user_code_cannot_append_one(self):
+        net = self._net()
         with pytest.raises(TypeError):
-            ExecutableGraphCheck.ensure_all_token_types_match_place_types(graph)
+            net.place_named('Input').tokens.append("not an int")
+        assert net.place_named('Input').tokens == [1]
+
+    def test_the_library_refuses_one_where_it_enters(self):
+        net = self._net()
+        with pytest.raises(TypeError):
+            NestedNets.put(net, 'Input', ["not an int"])
+        assert net.place_named('Input').tokens == [1] and net.next_token_id == 2
 
     @pytest.mark.asyncio
-    async def test_execute_graph_rejects_mistyped_token_up_front(self):
-        graph = self._graph_with_mistyped_token()
-        with pytest.raises(TypeError):
-            await ExecutableGraphOperations.execute_graph(graph, stop_after_n_firings=1)
+    async def test_fire_and_step_go_on_with_the_tokens_that_entered(self):
+        for launch in (NetOperations.fire, NetOperations.step):
+            net = self._net()
+            with pytest.raises(TypeError):
+                NestedNets.put(net, 'Input', ["not an int"])
+            assert await launch(net, wait=True)
+            assert net.place_named('Output').tokens == [1]
 
 
 class TestOutputTypeEnforcement:
-    """Issue 2: add_tokens_to_places' check_types=True contract is a no-op.
-
-    Both call sites invoke CompareTypes.between_value_and_type and discard
-    the returned boolean, so with check_types=True (the default) a mistyped
-    token is appended anyway. Through execute_graph this is currently masked
-    by type-based routing, so these tests exercise the function directly —
-    it is the designated stage-3 defence and callers (present or future) are
-    entitled to believe its signature.
-    """
+    """The landing checks every token against its place's type, so a mistyped
+    token raises with no place changed. Exercised directly: the landing is the
+    defence, whatever routed the token there."""
 
     def test_mistyped_scalar_token_raises(self):
-        place = ListPlaceNode('Output', int)
+        place = Place('Output', int)
         with pytest.raises(TypeError):
-            ExecutableGraphOperations.add_tokens_to_places(
-                {'Output': "not an int"},
+            NetOperations._add_tokens_to_places(
+                Results(output="not an int"),
+                [Arcs.output('output', 'Output')],
                 {'Output': place},
-                check_types=True,
             )
+        assert place.tokens == []
 
     def test_mistyped_list_of_tokens_raises(self):
-        place = ListPlaceNode('Output', int)
+        place = Place('Output', int)
         with pytest.raises(TypeError):
-            ExecutableGraphOperations.add_tokens_to_places(
-                {'Output': ["a", "b"]},  # extended element-wise into an int place
+            NetOperations._add_tokens_to_places(
+                Results(output=["a", "b"]),  # extended element-wise into an int place
+                [Arcs.output('output', 'Output')],
                 {'Output': place},
-                check_types=True,
             )
+        assert place.tokens == []
 
 
-class TestReturnEdgeConstructionCheck:
-    """Issue 3: a return edge with a mismatched type must fail construction."""
+class TestReturnArcConstructionCheck:
+    """Issue 3: a return arc with a mismatched type must fail construction."""
 
-    def test_mismatched_return_edge_rejected_at_construction(self):
+    def test_mismatched_return_arc_rejected_at_construction(self):
         with pytest.raises(TypeError):
-            ExecutableGraphOperations.construct_graph([
-                ListPlaceNode('Input', int, [1]),
-                ArgumentEdgeToTransition('Input', 'Stringify', 'x'),
-                FunctionTransitionNode('Stringify', stringify),
-                ReturnedEdgeFromTransition('Stringify', 'Output'),
-                ListPlaceNode('Output', int),  # int place fed a str return
+            NetOperations.build([
+                Place('Input', int, [1]),
+                Transition(
+                    'Stringify', stringify,
+                    inputs=[Arcs.take('x', 'Input')],
+                    outputs=[Arcs.output("output", 'Output')],
+                ),
+                Place('Output', int),  # int place fed a str return
             ])
 
-    def test_control_argument_edge_mismatch_already_rejected(self):
-        # Control (passes today): the argument-edge check reads place.type
+    def test_control_argument_arc_mismatch_already_rejected(self):
+        # Control (passes today): the argument-arc check reads place.type
         # correctly, so the same mismatch on the input side does raise. The
-        # return-edge check above should behave identically.
+        # return-arc check above should behave identically.
         with pytest.raises(TypeError):
-            ExecutableGraphOperations.construct_graph([
-                ListPlaceNode('Input', str, ["a"]),
-                ArgumentEdgeToTransition('Input', 'Identity', 'x'),
-                FunctionTransitionNode('Identity', identity),  # x: int
-                ReturnedEdgeFromTransition('Identity', 'Output'),
-                ListPlaceNode('Output', int),
+            NetOperations.build([
+                Place('Input', str, ["a"]),
+                Transition(
+                    'Identity', identity,
+                    inputs=[Arcs.take('x', 'Input')],
+                    outputs=[Arcs.output("output", 'Output')],
+                ),  # x: int
+                Place('Output', int),
             ])
 
 
 class TestFailedFiringSemantics:
-    """Issue 4: a failed firing must not silently destroy consumed tokens.
-
-    Default: the tokens are NOT restored — the body may have mutated them
-    before failing, and a place silently holding corrupted tokens is worse
-    than a visible loss. Instead the raised TransitionFailedError carries
-    them. restore_tokens_on_failure=True opts into best-effort restoration.
+    """Issue 4: a failed firing must not silently destroy consumed tokens: the
+    raised TransitionFailedError carries them, and they are back in their places.
     """
 
-    def _exploding_graph(self, **construct_kwargs):
-        return ExecutableGraphOperations.construct_graph([
-            ListPlaceNode('Input', int, [42]),
-            ArgumentEdgeToTransition('Input', 'Explode', 'x'),
-            FunctionTransitionNode('Explode', explode),
-            ReturnedEdgeFromTransition('Explode', 'Output'),
-            ListPlaceNode('Output', int),
+    def _exploding_net(self, **construct_kwargs):
+        return NetOperations.build([
+            Place('Input', int, [42]),
+            Transition('Explode', explode, inputs=[Arcs.take('x', 'Input')], outputs=[Arcs.output("output", 'Output')]),
+            Place('Output', int),
         ], **construct_kwargs)
 
     @pytest.mark.asyncio
     async def test_failure_raises_error_carrying_consumed_tokens(self):
-        graph = self._exploding_graph()
+        net = self._exploding_net()
         with pytest.raises(TransitionFailedError) as excinfo:
-            await ExecutableGraphOperations.execute_graph(graph, stop_after_n_firings=1)
+            await fire_and_land(net, times=1)
         assert excinfo.value.transition_name == 'Explode'
         assert excinfo.value.consumed == {'x': 42}
-        assert excinfo.value.restored is False
         assert isinstance(excinfo.value.__cause__, RuntimeError)
-        # The loss is visible in the marking, not papered over.
-        assert graph.place_named('Input').tokens == []
+        assert net.place_named('Input').tokens == [42]
+
+
+class TestATupleIsOneToken:
+    """Issue 6: a tuple is always one token, never split by
+    position; a result for several outputs is given by arc name."""
 
     @pytest.mark.asyncio
-    async def test_restore_flag_on_graph_puts_tokens_back(self):
-        graph = self._exploding_graph(restore_tokens_on_failure=True)
-        with pytest.raises(TransitionFailedError) as excinfo:
-            await ExecutableGraphOperations.execute_graph(graph, stop_after_n_firings=1)
-        assert excinfo.value.restored is True
-        assert graph.place_named('Input').tokens == [42]
-
-    @pytest.mark.asyncio
-    async def test_restore_flag_as_parameter_overrides_graph(self):
-        graph = self._exploding_graph()  # graph default: no restore
-        with pytest.raises(TransitionFailedError):
-            await ExecutableGraphOperations.execute_graph(
-                graph,
-                stop_after_n_firings=1,
-                restore_tokens_on_failure=True,
-            )
-        assert graph.place_named('Input').tokens == [42]
-
-
-class TestReturnIndexRouting:
-    """Issue 6: return_index is constructed and validated but never executed.
-
-    function_transition_node_and_output_edges(use_return_indices=True)
-    builds indexed return edges, and ExecutableGraphCheck has dedicated
-    return-index predicates (which nothing calls), but the fire path routes
-    the whole result by type matching — a tuple result matches no scalar
-    place and firing raises ValueError instead of splitting the tuple by
-    index. Note for the fix: the return-edge construction check must become
-    index-aware too, or fixing issue 3 will make these nets fail to build.
-    """
-
-    @pytest.mark.asyncio
-    async def test_tuple_result_is_split_across_indexed_edges(self):
-        graph = ExecutableGraphOperations.construct_graph([
-            *function_transition_node_and_output_edges(
-                name='Emit',
-                function=emit_int_and_str,
-                output_place_names=['Ints', 'Strs'],
-                use_return_indices=True,
-            ),
-            ListPlaceNode('Ints', int),
-            ListPlaceNode('Strs', str),
+    async def test_a_tuple_lands_as_one_token_in_a_place_of_tuples(self):
+        net = NetOperations.build([
+            # Not annotated, so that the build does not refuse the place of ints no tuple fits.
+            Transition('Emit', lambda: (1, "a"), outputs=[
+                Arcs.output('pairs', 'Pairs'), Arcs.output('ints', 'Ints', at_least=0, at_most=1),
+            ]),
+            Place('Pairs', tuple[int, str]),
+            Place('Ints', int),
         ])
-        updated_graph, fired = await ExecutableGraphOperations.execute_graph(
-            graph,
-            stop_after_n_firings=1,
-        )
+        fired = await fire_and_land(net, times=1)
+        updated_net = net
         assert fired == 1
-        assert updated_graph.place_named('Ints').tokens == [1]
-        assert updated_graph.place_named('Strs').tokens == ["a"]
+        assert updated_net.place_named('Pairs').tokens == [(1, "a")]
+        assert updated_net.place_named('Ints').tokens == []
+
+    def test_a_tuple_annotation_fits_no_place_of_its_elements(self):
+        with pytest.raises(TypeError, match="does not match return type"):
+            NetOperations.build([
+                Transition(
+                    'Emit', emit_int_and_str, outputs=[Arcs.output('ints', 'Ints'), Arcs.output('strs', 'Strs')],
+                ),
+                Place('Ints', int),
+                Place('Strs', str),
+            ])
+
+    @pytest.mark.asyncio
+    async def test_a_result_for_several_outputs_is_given_by_arc_name(self):
+        def emit() -> Results:
+            return Results(ints=1, strs="a")
+
+        net = NetOperations.build([
+            Transition('Emit', emit, outputs=[Arcs.output('ints', 'Ints'), Arcs.output('strs', 'Strs')]),
+            Place('Ints', int),
+            Place('Strs', str),
+        ])
+        await fire_and_land(net, times=1)
+        assert net.place_named('Ints').tokens == [1] and net.place_named('Strs').tokens == ["a"]
 
 
 class TestUnboundedExecution:
-    """Issue 5: stop_after_n_firings=None means run until nothing is fireable."""
+    """Issue 5: stop_after_n_firings=None means run until nothing is enabled."""
 
     @pytest.mark.asyncio
     async def test_stop_after_n_firings_none_runs_to_completion(self):
-        graph = ExecutableGraphOperations.construct_graph([
-            ListPlaceNode('Input', int, [1, 2, 3]),
-            ArgumentEdgeToTransition('Input', 'Inc', 'x'),
-            FunctionTransitionNode('Inc', increment),
-            ReturnedEdgeFromTransition('Inc', 'Output'),
-            ListPlaceNode('Output', int),
+        net = NetOperations.build([
+            Place('Input', int, [1, 2, 3]),
+            Transition('Inc', increment, inputs=[Arcs.take('x', 'Input')], outputs=[Arcs.output("output", 'Output')]),
+            Place('Output', int),
         ])
-        updated_graph, fired = await ExecutableGraphOperations.execute_graph(
-            graph,
-            stop_after_n_firings=None,
-        )
+        fired = await fire_and_land(net, times=None)
+        updated_net = net
         assert fired == 3
-        assert updated_graph.place_named('Input').tokens == []
-        assert updated_graph.place_named('Output').tokens == [2, 3, 4]
+        assert updated_net.place_named('Input').tokens == []
+        assert updated_net.place_named('Output').tokens == [2, 3, 4]
 
 
 class TestListTypedPlaceValidation:
     """Issue 7: a place whose element type is a list rejects its own tokens.
 
     ensure_token_type_matches_place_type sees `isinstance(token, list)` on a
-    ListPlaceNode and assumes the list is a batch to validate element-wise. For
+    Place and assumes the list is a batch to validate element-wise. For
     a place declared list[int], the valid token [100] is torn open and 100 is
     compared against list[int], which fails. add_tokens_to_places gets this
     right (it checks `get_origin(place.type) is not list` before extending), so
-    the token is written successfully and the *next* execute_graph call dies on
+    the token is written successfully and the *next* execute_net call dies on
     its up-front sweep — the net appears to stop after one step.
 
     Mirrors examples/special_cases/returning_empty_list.py.
     """
 
-    def _list_of_lists_graph(self):
-        graph = ExecutableGraphOperations.construct_graph([
-            ListPlaceNode('Input Number', int, [1, 2, 0, 3]),
-            ArgumentEdgeToTransition('Input Number', 'Generate', 'n'),
-            FunctionTransitionNode('Generate', generate_list_of_integers),
-            ReturnedEdgeFromTransition('Generate', 'Integer Lists'),
-            ListPlaceNode('Integer Lists', list[int]),
-            ArgumentEdgeToTransition('Integer Lists', 'Pass Through', 'lst'),
-            FunctionTransitionNode('Pass Through', pass_through_list),
-            ReturnedEdgeFromTransition('Pass Through', 'Final Output'),
-            ListPlaceNode('Final Output', int),
+    def _list_of_lists_net(self):
+        net = NetOperations.build([
+            Place('Input Number', int, [1, 2, 0, 3]),
+            Transition(
+                'Generate', generate_list_of_integers,
+                inputs=[Arcs.take('n', 'Input Number')],
+                outputs=[Arcs.output("integer_lists", 'Integer Lists')],
+            ),
+            Place('Integer Lists', list[int]),
+            Transition(
+                'Pass Through', pass_through_list,
+                inputs=[Arcs.take('lst', 'Integer Lists')],
+                outputs=[Arcs.output("final_output", 'Final Output', at_least=0, at_most="any")],
+            ),
+            Place('Final Output', int),
         ])
-        return graph
+        return net
 
     def test_list_token_in_list_typed_place_is_valid(self):
-        place = ListPlaceNode('Integer Lists', list[int], [[100], [100, 101], []])
-        ExecutableGraphCheck.ensure_token_type_matches_place_type([100], place)
+        place = Place('Integer Lists', list[int], [[100], [100, 101], []])
+        NetCheck.ensure_token_type_matches_place_type([100], place)
 
-    def test_sweep_accepts_list_typed_place_holding_its_own_tokens(self):
-        graph = ExecutableGraphOperations.construct_graph([
-            ListPlaceNode('Integer Lists', list[int], [[100], [100, 101], []]),
-            ArgumentEdgeToTransition('Integer Lists', 'Pass Through', 'lst'),
-            FunctionTransitionNode('Pass Through', pass_through_list),
-            ReturnedEdgeFromTransition('Pass Through', 'Final Output'),
-            ListPlaceNode('Final Output', int),
-        ])
-        ExecutableGraphCheck.ensure_all_token_types_match_place_types(graph)
+    def test_a_put_accepts_list_tokens_at_a_list_typed_place(self):
+        net = NetOperations.build([
+            Place('Integer Lists', list[int], [[100], [100, 101], []]),
+            Transition(
+                'Pass Through', pass_through_list,
+                inputs=[Arcs.take('lst', 'Integer Lists')],
+                outputs=[Arcs.output("final_output", 'Final Output')],
+            ),
+            Place('Final Output', int),
+        ], exposed=True)
+        NestedNets.put(net, 'Integer Lists', [[7], []])
+        assert net.place_named('Integer Lists').tokens == [[100], [100, 101], [], [7], []]
 
     def test_genuinely_mistyped_token_in_list_typed_place_still_raises(self):
         """The guard must not degrade into accepting anything list-shaped."""
-        place = ListPlaceNode('Integer Lists', list[int])
+        place = Place('Integer Lists', list[int])
         with pytest.raises(TypeError):
-            ExecutableGraphCheck.ensure_token_type_matches_place_type(["a", "b"], place)
+            NetCheck.ensure_token_type_matches_place_type(["a", "b"], place)
 
     @pytest.mark.asyncio
     async def test_stepping_one_transition_at_a_time_reaches_completion(self):
         """The bug's visible symptom, as the notebooks hit it.
 
-        The up-front sweep runs once per execute_graph call, so a single
+        The up-front sweep runs once per execute_net call, so a single
         stop_after_n_firings=None call never revalidates the tokens it writes and
         sails through. Stepping — repeated stop_after_n_firings=1 calls, which is
         what the notebooks' fire_one does — re-sweeps every call and dies on
         the token the previous step legitimately wrote.
         """
-        graph = self._list_of_lists_graph()
+        net = self._list_of_lists_net()
         fired_total = 0
         for _ in range(20):
-            _updated, fired = await ExecutableGraphOperations.execute_graph(
-                graph,
-                stop_after_n_firings=1,
-            )
+            fired = await fire_and_land(net, times=1)
             if not fired:
                 break
             fired_total += fired
@@ -338,71 +333,68 @@ class TestListTypedPlaceValidation:
 
     @pytest.mark.asyncio
     async def test_net_runs_to_completion_and_empty_list_yields_no_tokens(self):
-        graph = self._list_of_lists_graph()
-        updated_graph, fired = await ExecutableGraphOperations.execute_graph(
-            graph,
-            stop_after_n_firings=None,
-        )
+        net = self._list_of_lists_net()
+        fired = await fire_and_land(net, times=None)
+        updated_net = net
         # 4 Generate firings + 4 Pass Through firings.
         assert fired == 8
-        assert updated_graph.place_named('Input Number').tokens == []
-        assert updated_graph.place_named('Integer Lists').tokens == []
+        assert updated_net.place_named('Input Number').tokens == []
+        assert updated_net.place_named('Integer Lists').tokens == []
         # Input 0 produced [], which contributes nothing to Final Output; the
         # other three inputs contribute 1 + 2 + 3 = 6 tokens.
-        assert updated_graph.place_named('Final Output').tokens == [
+        assert updated_net.place_named('Final Output').tokens == [
             100, 100, 101, 100, 101, 102,
         ]
 
 
 class TestResidentTokenIsNeverABatch:
-    """Issue 8: the sweep is lenient about a list resting in a scalar place.
+    """Issue 8: a list resting in a scalar place.
 
     value_disposition_for_place is the deposit-side rule — at a *destination*,
-    a list arriving at a scalar place is a batch to unpack. The pre-flight
-    sweep reuses it to validate tokens already in place, but a resident value
-    is by definition exactly one token, so 'batch' is a category error there.
+    a list arriving at a scalar place is a batch to unpack. A token put into a
+    place by the program is exactly one token, so 'batch' is a category error
+    there (``NestedNets.put``, ``ensure_resident_token_type_matches_place_type``).
 
-    A list can only come to rest in a scalar place through post-construction
-    mutation: the place's own construction validator (check_type_matches_tokens)
-    checks each token whole and already rejects it. These tests pin that the
-    sweep agrees with the construction validator rather than the deposit rule.
+    The place's own construction validator (check_type_matches_tokens) checks
+    each token whole, and a place's list is read-only afterwards. These tests pin
+    that the check where a token enters agrees with the construction validator
+    rather than the deposit rule.
     """
 
     def test_construction_validator_rejects_list_in_scalar_place(self):
         # Baseline: the direct path is already closed at place construction ...
         with pytest.raises(TypeError):
-            ListPlaceNode('Scalar', int, [[1, 2]])
+            Place('Scalar', int, [[1, 2]])
 
-    def test_graph_construction_revalidates_and_rejects(self):
-        # ... and again when a place is wrapped into an ExecutableGraph.
-        place = ListPlaceNode('Scalar', int)
-        place.tokens.append([1, 2])  # slips past the place's own validator
+    def test_nothing_slips_past_the_places_own_validator(self):
+        # ... and the place's list cannot be changed afterwards.
+        place = Place('Scalar', int)
         with pytest.raises(TypeError):
-            ExecutableGraphOperations.construct_graph([place])
+            place.tokens.append([1, 2])
+        assert place.tokens == []
 
-    def test_sweep_flags_list_mutated_into_built_graph(self):
-        # The reachable path: mutate a place already living in a built graph, so
-        # the pre-flight sweep at execute_graph time is the check that must fire.
-        graph = ExecutableGraphOperations.construct_graph([ListPlaceNode('Scalar', int)])
-        graph.place_named('Scalar').tokens.append([1, 2])
+    def test_a_put_into_a_built_net_refuses_a_list_at_a_scalar_place(self):
+        # The program's way in: a put, whose check must fire.
+        net = NetOperations.build([Place('Scalar', int)], exposed=True)
         with pytest.raises(TypeError):
-            ExecutableGraphCheck.ensure_all_token_types_match_place_types(graph)
+            NestedNets.put(net, 'Scalar', [[1, 2]])
+        assert net.place_named('Scalar').tokens == []
 
     def test_resident_check_treats_list_as_one_whole_token(self):
         # The unit under the sweep: a list resident in a scalar place is one
         # (mistyped) token, not a batch to validate element-wise.
-        place = ListPlaceNode('Scalar', int)
+        place = Place('Scalar', int)
         with pytest.raises(TypeError):
-            ExecutableGraphCheck.ensure_resident_token_type_matches_place_type([1, 2], place)
+            NetCheck.ensure_resident_token_type_matches_place_type([1, 2], place)
 
     def test_scalar_place_still_accepts_its_own_scalar_tokens(self):
-        # The fix must not reject legitimately-typed resident tokens.
-        place = ListPlaceNode('Scalar', int, [1, 2, 3])
-        graph = ExecutableGraphOperations.construct_graph([place])
-        ExecutableGraphCheck.ensure_all_token_types_match_place_types(graph)
+        # The fix must not reject legitimately-typed tokens.
+        net = NetOperations.build([Place('Scalar', int, [1, 2, 3])], exposed=True)
+        NestedNets.put(net, 'Scalar', [4])
+        assert net.place_named('Scalar').tokens == [1, 2, 3, 4]
 
     def test_list_typed_place_still_accepts_its_own_list_tokens(self):
-        # A list resting in a list-typed place is a valid whole token, unaffected.
-        place = ListPlaceNode('Lists', list[int], [[1, 2], []])
-        graph = ExecutableGraphOperations.construct_graph([place])
-        ExecutableGraphCheck.ensure_all_token_types_match_place_types(graph)
+        # A list put into a list-typed place is a valid whole token, unaffected.
+        net = NetOperations.build([Place('Lists', list[int], [[1, 2], []])], exposed=True)
+        NestedNets.put(net, 'Lists', [[3]])
+        assert net.place_named('Lists').tokens == [[1, 2], [], [3]]

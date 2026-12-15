@@ -1,16 +1,18 @@
-"""Nets as tokens (``NETS_AS_TOKENS.md``, Python track phase 1: R1 to R4, R7, R10).
+"""Nets as tokens.
 
 The transit example (``examples/tokens_as_nets/transit.py``) is the acceptance net. It runs
 its journey on its own: each vehicle's state is where its door tokens are in its cabin,
-``Doors Open`` or ``Doors Closed``, which the city's guards read, so plain stepping (the
-engine's own choice, the city first, since every place of vehicles states the stepping rule
-``"outer_first"``, then the cabins in place, token and net order) carries every passenger
-to ``Arrived`` with nothing held back. The story it tells from its seed is pinned here as
-``JOURNEY``. Paths are tuples of ``PathStep`` values, and a firing inside a cabin is told as
-an ``InnerFiring``.
+``Doors Open`` or ``Doors Closed``, which the city's guards read in the vehicle they are
+handed, so plain stepping (the engine's own choice, the city first, since every place of
+vehicles states the stepping rule ``"outer_first"``, then the cabins in place, token and
+net order) carries every passenger to ``Arrived`` with nothing held back. The story it
+tells from its seed is pinned here as ``JOURNEY``. Paths are tuples of ``PathStep``
+values, and a firing inside a cabin is told as an ``InnerFiring``.
 """
 
+from unittest.mock import ANY
 import asyncio
+from copy import deepcopy
 import random
 import sys
 from pathlib import Path
@@ -20,65 +22,79 @@ from pydantic import BaseModel
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from examples.tokens_as_nets import transit  # noqa: E402
 from examples.tokens_as_nets.transit import (  # noqa: E402
     PASSENGERS, WAITING, Vehicle, build_cabin, build_city, everyone_arrived, journey, step,
 )
+from petritype import Counts, FiringCounts, PassOn  # noqa: E402
 from petritype.core.events import (  # noqa: E402
-    Added, Failed, Fired, InnerFiring, Mutated, Nested, ParamChanged, PathStep, Removed,
+    Added, ArcToken, Failed, InnerFiring, Landed, Launched, LaunchedToken, Nested, ParamChanged, PathStep,
+    Removed,
 )
-from petritype.core.executable_graph_components import (  # noqa: E402
-    ArgumentEdgeToTransition,
-    ExecutableGraph,
-    ExecutableGraphCheck,
-    ExecutableGraphOperations,
-    FunctionTransitionNode,
-    ListPlaceNode,
+from petritype.core.net_components import (  # noqa: E402
+    Arcs,
+    Net,
+    NetCheck,
+    NetOperations,
+    Transition,
+    Place,
     NestedNets,
     NetParams,
-    ReturnedEdgeFromTransition,
     TransitionFailedError,
 )
-from petritype.runtime import ExecutionMode, Extend, RunContext, Runner, SetNetParam  # noqa: E402
+from petritype.core.filters import Guards  # noqa: E402
+from petritype.runtime import ExecutionMode, Extend, RunContext, Runner, SetParam  # noqa: E402
+from firing_helpers import fire_and_land
 
 
 def run(coroutine):
     return asyncio.run(coroutine)
 
 
-async def steps(graph: ExecutableGraph, count: int) -> list:
+async def steps(net: Net, count: int) -> list:
     """``count`` firings of the engine's own choosing; what each fired."""
-    return [await step(graph) for _ in range(count)]
+    return [await step(net) for _ in range(count)]
 
 
-async def until(graph: ExecutableGraph, name, budget: int = 100) -> list:
+async def until(net: Net, name, budget: int = 100) -> list:
     """Step until a firing that is ``name`` (a transition of the city's, or an
     ``InnerFiring``); what each fired, that one last."""
     fired = []
     while not fired or fired[-1] != name:
         assert len(fired) < budget, f"no {name} within {budget} firings: {fired}"
-        fired.append(await step(graph))
+        fired.append(await step(net))
     return fired
 
 
-def fireable(graph: ExecutableGraph) -> list[str]:
-    """The names of the transitions of ``graph`` itself that can fire now."""
-    place_nodes, incoming, _outgoing, read = ExecutableGraphOperations.maps(graph)
-    return [t.name for t in graph.transitions
-            if ExecutableGraphCheck.transition_is_fireable(t, graph, incoming, place_nodes, read)]
+def enabled(net: Net) -> list[str]:
+    """The names of the transitions of ``net`` itself that can fire now."""
+    place_nodes, incoming, read = NetOperations.maps(net)
+    return [t.name for t in net.transitions
+            if NetCheck.transition_is_enabled(t, net, incoming, place_nodes, read)]
 
 
-def tokens(graph: ExecutableGraph, place: str) -> list:
-    return list(graph.place_named(place).tokens)
+def tokens(net: Net, place: str) -> list:
+    return list(net.place_named(place).tokens)
 
 
 def firings(events) -> list[tuple[tuple[PathStep, ...], str]]:
-    """``(path, transition)`` for every firing in the log, outer ones with an empty path."""
+    """``(path, transition)`` for every firing in the log that landed, outer ones
+    with an empty path, in the order they landed. Each firing is told at both its
+    moments, ``Launched`` then ``Landed`` (or ``Failed``, which is not counted), by
+    the same net under the same id, path and transition, every one launched once
+    and ended once: checked here."""
+    in_flight: dict[tuple[int | None, int], tuple[tuple[PathStep, ...], str]] = {}
     out = []
     for event in events:
-        if isinstance(event, Fired):
-            out.append(((), event.transition))
-        elif isinstance(event, Nested) and isinstance(event.event, Fired):
-            out.append((event.path, event.event.transition))
+        path, net, told = (event.path, event.nested_id, event.event) if isinstance(event, Nested) else ((), None, event)
+        if isinstance(told, Launched):
+            assert (net, told.firing) not in in_flight, f"firing {told.firing} launched twice"
+            in_flight[(net, told.firing)] = (path, told.transition)
+        elif isinstance(told, (Landed, Failed)):
+            assert in_flight.pop((net, told.firing), None) == (path, told.transition), f"{told} was never launched"
+            if isinstance(told, Landed):
+                out.append((path, told.transition))
+    assert not in_flight, f"launched and never ended: {in_flight}"
     return out
 
 
@@ -133,15 +149,13 @@ def tick(x: int) -> int:
     return x + 1
 
 
-def build_counter(start: list[int], template: str = "Counter") -> ExecutableGraph:
+def build_counter(start: list[int], template: str = "Counter") -> Net:
     """``Low -Up-> High``: one firing per seed token. ``Low`` is a port, where the
-    program puts more when every net around the counter is declared open."""
-    return ExecutableGraphOperations.construct_graph([
-        ListPlaceNode("Low", int, start, port=True),
-        ArgumentEdgeToTransition("Low", "Up", "x"),
-        FunctionTransitionNode("Up", tick),
-        ReturnedEdgeFromTransition("Up", "High"),
-        ListPlaceNode("High", int),
+    program puts more when every net around the counter is declared exposed."""
+    return NetOperations.build([
+        Place("Low", int, start, port=True),
+        Transition("Up", tick, inputs=[Arcs.take("x", "Low")], outputs=[Arcs.output("high", "High")]),
+        Place("High", int),
     ], params={"limit": 10}, template=template)
 
 
@@ -149,31 +163,31 @@ class Box(BaseModel):
     """A token holding one named inner net."""
 
     label: str
-    inner: ExecutableGraph
+    inner: Net
 
-    def __petritype_nets__(self) -> dict[str, ExecutableGraph]:
+    def __petritype_nets__(self) -> dict[str, Net]:
         return {"counter": self.inner}
 
 
 class Crate(BaseModel):
     """A token holding two named inner nets."""
 
-    left: ExecutableGraph
-    right: ExecutableGraph
+    left: Net
+    right: Net
 
-    def __petritype_nets__(self) -> dict[str, ExecutableGraph]:
+    def __petritype_nets__(self) -> dict[str, Net]:
         return {"left": self.left, "right": self.right}
 
 
-def build_shelf(boxes: list[Box], stepping=None, record_events: bool = True, **options) -> ExecutableGraph:
+def build_shelf(boxes: list[Box], stepping=None, record_events: bool = True, **options) -> Net:
     """An outer net with nothing of its own to fire: ``Shelf`` holds boxes, under
     ``stepping`` (the default when ``None``)."""
-    return ExecutableGraphOperations.construct_graph([
-        ListPlaceNode("Shelf", Box, boxes, nested=True, stepping=stepping),
+    return NetOperations.build([
+        Place("Shelf", Box, boxes, nested=True, stepping=stepping),
     ], record_events=record_events, **options)
 
 
-# --- R1: declaring nested tokens ------------------------------------------------------------
+# --- declaring nested tokens ----------------------------------------------------------------
 
 
 class TestDeclaringNestedTokens:
@@ -184,89 +198,91 @@ class TestDeclaringNestedTokens:
         assert NestedNets.of(bus) == {"cabin": bus.cabin}
         assert bus.cabin.template == "Cabin"
 
-    def test_a_graph_is_its_own_unnamed_inner_net(self):
+    def test_a_net_is_its_own_unnamed_inner_net(self):
         inner = build_counter([1])
         assert NestedNets.of(inner) == {"": inner}
-        outer = ExecutableGraphOperations.construct_graph([
-            ListPlaceNode("Nets", ExecutableGraph, [inner], nested=True),
+        outer = NetOperations.build([
+            Place("Nets", Net, [inner], nested=True),
         ])
         assert [step for step, _inner in NestedNets.walk(outer)] == [PathStep("Nets", 1, "")]
 
     def test_a_token_without_the_protocol_is_refused_at_seed_time(self):
         with pytest.raises(TypeError, match="nested but its token cannot hold nets"):
-            ListPlaceNode("Shelf", int, [1], nested=True)
+            Place("Shelf", int, [1], nested=True)
 
     def test_a_token_without_the_protocol_is_refused_at_deposit_time(self):
-        graph = ExecutableGraphOperations.construct_graph([
-            ListPlaceNode("Seed", int, [1]),
-            ArgumentEdgeToTransition("Seed", "Make", "x"),
-            FunctionTransitionNode("Make", lambda x: object()),
-            ReturnedEdgeFromTransition("Make", "Shelf"),
-            ListPlaceNode("Shelf", object, nested=True),
+        def make(x: int) -> object:
+            return object()
+
+        net = NetOperations.build([
+            Place("Seed", int, [1]),
+            Transition(
+                "Make", make,
+                inputs=[Arcs.take("x", "Seed")],
+                outputs=[Arcs.output("shelf", "Shelf")],
+            ),
+            Place("Shelf", object, nested=True),
         ])
-        # A deposit that does not fit its place propagates as the original error
-        # (the engine's stage-3 contract), after recording the firing as Failed.
-        with pytest.raises(TypeError, match="cannot hold nets"):
-            run(ExecutableGraphOperations.execute_graph(graph))
-        assert tokens(graph, "Shelf") == []
+        # A deposit that does not fit its place fails the firing as it lands, the
+        # error its cause, after recording the firing as Failed.
+        with pytest.raises(TransitionFailedError, match="failed as it landed") as failed:
+            run(fire_and_land(net))
+        assert isinstance(failed.value.__cause__, TypeError) and "cannot hold nets" in str(failed.value.__cause__)
+        assert tokens(net, "Shelf") == [] and tokens(net, "Seed") == [1]
 
     def test_a_token_without_the_protocol_is_refused_by_extend(self):
-        graph = ExecutableGraphOperations.construct_graph([ListPlaceNode("Shelf", object, nested=True)])
-        ctx = RunContext(graph=graph, inbox=asyncio.Queue(), strict=True)
+        net = NetOperations.build([Place("Shelf", object, nested=True)])
+        ctx = RunContext(net=net, inbox=asyncio.Queue(), strict=True)
         ctx.inbox.put_nowait(Extend("Shelf", [object()]))
         with pytest.raises(ValueError, match="cannot hold nets"):
             Runner.drain_inbox(ctx)
-        assert tokens(graph, "Shelf") == []
+        assert tokens(net, "Shelf") == []
 
     def test_a_bad_protocol_result_is_refused(self):
         class Liar:
             def __petritype_nets__(self):
                 return {"n": 1}
-        with pytest.raises(TypeError, match="dict of str to ExecutableGraph"):
-            ListPlaceNode("Shelf", Liar, [Liar()], nested=True)
+        with pytest.raises(TypeError, match="dict of str to Net"):
+            Place("Shelf", Liar, [Liar()], nested=True)
 
     def test_a_stepping_rule_needs_a_place_that_holds_nets(self):
         with pytest.raises(ValueError, match="holds no nets, so it has no stepping rule"):
-            ListPlaceNode("Shelf", Box, stepping="passive")
-        assert ListPlaceNode("Shelf", Box).stepping is None
-        assert ListPlaceNode("Shelf", Box, nested=True).stepping == "inner_first", "the default"
+            Place("Shelf", Box, stepping="passive")
+        assert Place("Shelf", Box).stepping is None
+        assert Place("Shelf", Box, nested=True).stepping == "inner_first", "the default"
 
-    def test_every_graph_has_its_own_net_id(self):
+    def test_every_net_has_its_own_net_id(self):
         a, b = build_counter([]), build_counter([])
         assert a.net_id != b.net_id and a.net_id > 0
 
 
-# --- R2: running inner nets ------------------------------------------------------------------
+# --- running inner nets ----------------------------------------------------------------------
 
 
 class TestRunningInnerNets:
 
-    def test_execute_graph_runs_inner_nets_to_quiet(self):
+    def test_execute_net_runs_inner_nets_to_quiet(self):
         shelf = build_shelf([Box(label="a", inner=build_counter([1, 2])), Box(label="b", inner=build_counter([3]))])
-        _, fired = run(ExecutableGraphOperations.execute_graph(shelf, stop_after_n_firings=None))
+        fired = run(fire_and_land(shelf, times=None))
         assert fired == 3
         a, b = tokens(shelf, "Shelf")
         assert tokens(a.inner, "High") == [2, 3] and tokens(b.inner, "High") == [4]
-        assert a.inner.fired_counts == {"Up": 2} and a.inner.step_count == 2
-        # The outer net counts inner firings under their InnerFiring.
-        assert shelf.fired_counts == {
-            InnerFiring(at("Shelf", 1, "counter"), "Up"): 2, InnerFiring(at("Shelf", 2, "counter"), "Up"): 1,
-        }
-        assert shelf.step_count == 3
+        assert FiringCounts.by_transition(a.inner) == {"Up": Counts(reserved=2, launched=2, landed=2)}
+        assert FiringCounts.by_transition(b.inner) == {"Up": Counts(reserved=1, launched=1, landed=1)}
+        # Each firing is counted by the net it fired in, and by no net around it.
+        assert FiringCounts.of_net(shelf) == Counts()
 
     @pytest.mark.parametrize("stepping", ["outer_first", "inner_first"])
     def test_order_is_the_rule_s_then_place_token_net_order_repeated(self, stepping):
         crate = Crate(left=build_counter([1]), right=build_counter([2, 3]))
-        shelf = ExecutableGraphOperations.construct_graph([
-            ListPlaceNode("Seed", int, [0]),
-            ArgumentEdgeToTransition("Seed", "Own", "x"),
-            FunctionTransitionNode("Own", tick),
-            ReturnedEdgeFromTransition("Own", "Done"),
-            ListPlaceNode("Done", int),
-            ListPlaceNode("Shelf", Box, [Box(label="a", inner=build_counter([1, 2]))], nested=True, stepping=stepping),
-            ListPlaceNode("Crates", Crate, [crate], nested=True, stepping=stepping),
+        shelf = NetOperations.build([
+            Place("Seed", int, [0]),
+            Transition("Own", tick, inputs=[Arcs.take("x", "Seed")], outputs=[Arcs.output("done", "Done")]),
+            Place("Done", int),
+            Place("Shelf", Box, [Box(label="a", inner=build_counter([1, 2]))], nested=True, stepping=stepping),
+            Place("Crates", Crate, [crate], nested=True, stepping=stepping),
         ], record_events=True)
-        run(ExecutableGraphOperations.execute_graph(shelf, stop_after_n_firings=None))
+        run(fire_and_land(shelf, times=None))
         inside = [
             (at("Shelf", 2, "counter"), "Up"),
             (at("Shelf", 2, "counter"), "Up"),
@@ -279,49 +295,64 @@ class TestRunningInnerNets:
         # default: every inner net at rest before it.
         assert firings(shelf.drain_events()) == (own + inside if stepping == "outer_first" else inside + own)
 
-    def test_the_runner_counts_inner_firings_and_quiesces_on_them(self):
+    def test_the_runner_fires_inner_firings_and_quiesces_on_them(self):
         shelf = build_shelf([Box(label="a", inner=build_counter([1, 2]))])
-        summary = run(Runner.run(RunContext(graph=shelf)))
-        assert summary.quiesced and summary.n_fired == 2
-        assert summary.fired == {InnerFiring(at("Shelf", 1, "counter"), "Up"): 2}
+        summary = run(Runner.run(RunContext(net=shelf)))
+        assert summary.quiesced and summary.transition_counts == {}, "the firings are the inner net's"
+        assert summary.counts == Counts(reserved=2, launched=2, landed=2), "and the run's, which counts every depth"
+        assert FiringCounts.by_transition(tokens(shelf, "Shelf")[0].inner) == {"Up": Counts(reserved=2, launched=2, landed=2)}
 
     def test_the_runner_paces_inner_firings(self):
         shelf = build_shelf([Box(label="a", inner=build_counter([1, 2, 3]))])
-        ctx = RunContext(graph=shelf)
+        ctx = RunContext(net=shelf)
+        counter = tokens(shelf, "Shelf")[0].inner
         first = run(Runner.run(ctx, stop_after_n_firings=2))
-        assert not first.quiesced and first.n_fired == 2
+        assert not first.quiesced and first.counts == Counts(reserved=2, launched=2, landed=2), "what the limit counted"
+        assert FiringCounts.of_net(counter) == Counts(reserved=2, launched=2, landed=2)
         second = run(Runner.run(ctx))
-        assert second.quiesced and second.n_fired == 1
+        assert second.quiesced and second.counts == Counts(reserved=1, launched=1, landed=1)
+        assert FiringCounts.of_net(counter) == Counts(reserved=3, launched=3, landed=3)
+        assert FiringCounts.of_net(shelf) == Counts()
 
     def test_concurrent_mode_runs_inner_nets_too(self):
         shelf = build_shelf([Box(label="a", inner=build_counter([1, 2]))])
-        summary = run(Runner.run(RunContext(graph=shelf, mode=ExecutionMode.CONCURRENT)))
-        assert summary.quiesced and summary.n_fired == 2
+        summary = run(Runner.run(RunContext(net=shelf, mode=ExecutionMode.CONCURRENT)))
+        assert summary.quiesced and summary.counts == Counts(reserved=2, launched=2, landed=2)
+        assert summary.transition_counts == {} and FiringCounts.of_net(shelf) == Counts()
         assert tokens(tokens(shelf, "Shelf")[0].inner, "High") == [2, 3]
+        assert FiringCounts.by_transition(tokens(shelf, "Shelf")[0].inner) == {"Up": Counts(reserved=2, launched=2, landed=2)}
 
-    def test_a_passive_place_leaves_its_nets_unfired_until_a_body_steps_them(self):
-        async def open_box(box: Box) -> Box:
-            await ExecutableGraphOperations.execute_graph(box.inner, stop_after_n_firings=None)
+    def test_a_passive_place_leaves_its_nets_unfired_until_the_program_steps_them(self):
+        """A body steps no net it took, so a net in a passive place
+        fires only when the program steps it; ``Open`` then takes the box."""
+        def open_box(box: Box) -> Box:
             return box
 
-        shelf = ExecutableGraphOperations.construct_graph([
-            ListPlaceNode("Shelf", Box, [Box(label="a", inner=build_counter([1, 2]))], nested=True, stepping="passive"),
-            ArgumentEdgeToTransition("Shelf", "Open", "box"),
-            FunctionTransitionNode("Open", open_box, guard=lambda g: g.params["open"]),
-            ReturnedEdgeFromTransition("Open", "Opened"),
-            ListPlaceNode("Opened", Box, nested=True, stepping="passive"),
+        def opening(open: bool) -> bool:
+            return open
+
+        shelf = NetOperations.build([
+            Place("Shelf", Box, [Box(label="a", inner=build_counter([1, 2]))], nested=True, stepping="passive"),
+            Transition(
+                "Open", open_box, guard=Guards.function(opening),
+                inputs=[Arcs.take("box", "Shelf")],
+                outputs=[Arcs.output("opened", "Opened")],
+            ),
+            Place("Opened", Box, nested=True, stepping="passive"),
         ], params={"open": False}, record_events=True)
-        _, fired = run(ExecutableGraphOperations.execute_graph(shelf, stop_after_n_firings=None))
+        fired = run(fire_and_land(shelf, times=None))
         assert fired == 0
-        assert tokens(tokens(shelf, "Shelf")[0].inner, "High") == []
+        [box] = tokens(shelf, "Shelf")
+        assert tokens(box.inner, "High") == []
+        fired = run(fire_and_land(box.inner, times=None))
+        assert fired == 2 and tokens(box.inner, "High") == [2, 3]
         NetParams.set(shelf, "open", True)
-        _, fired = run(ExecutableGraphOperations.execute_graph(shelf, stop_after_n_firings=None))
+        fired = run(fire_and_land(shelf, times=None))
         assert fired == 1
-        box = tokens(shelf, "Opened")[0]
-        assert tokens(box.inner, "High") == [2, 3]
-        # The body's inner firings reached the outer log, under the box's path at the time.
+        assert tokens(shelf, "Opened")[0].inner is box.inner
+        # The program's inner firings reached the outer log, under the box's path at the time.
         assert firings(shelf.drain_events()) == [
-            (at("Opened", 2, "counter"), "Up"), (at("Opened", 2, "counter"), "Up"), ((), "Open"),
+            (at("Shelf", 1, "counter"), "Up"), (at("Shelf", 1, "counter"), "Up"), ((), "Open"),
         ]
 
     def test_the_bus_settles_its_passengers_closes_its_doors_and_only_then_departs(self):
@@ -337,22 +368,25 @@ class TestRunningInnerNets:
         )
         assert (tokens(bus.cabin, "Doors Open"), tokens(bus.cabin, "Doors Closed")) == ([], ["Front"])
         assert run(step(city)) == "Depart Depot"
-        assert bus.destination == "Central", "the next stop of the loop"
+        [departed] = tokens(city, "In Transit")
+        assert departed.destination == "Central", "the next stop of the loop"
+        assert departed is not bus and bus.destination is None, "a new token: the one taken is as it was"
+        assert departed.cabin is bus.cabin, "which carries the cabin on"
         assert (tokens(bus.cabin, "Doors Open"), tokens(bus.cabin, "Doors Closed")) == ([], ["Front"]), (
             "Depart leaves the cabin as it is"
         )
-        assert fireable(bus.cabin) == [], "nothing inside moves in transit: the doors are closed"
+        assert enabled(bus.cabin) == [], "nothing inside moves in transit: the doors are closed"
         assert run(step(city)) == "Arrive"
         assert tokens(city, "Central") == [bus] and bus.destination is None
-        # Arrive opened the doors itself, so Depart Central is not fireable and the cabin has its turn.
+        # Arrive opened the doors itself, so Depart Central is not enabled and the cabin has its turn.
         assert (tokens(bus.cabin, "Doors Open"), tokens(bus.cabin, "Doors Closed")) == (["Front"], [])
         assert tokens(bus.cabin, "Announcements") == ["Arrived at Central"]
-        assert fireable(city) == []
-        assert fireable(bus.cabin) == ["Go To Door", "Go To Door From Standing"]
+        assert enabled(city) == []
+        assert enabled(bus.cabin) == ["Go To Door", "Go To Door From Standing"]
         assert run(steps(city, 7))[-1] == InnerFiring(BUS_AT_CENTRAL, "Clear Announcement")
         assert tokens(city, "Arrived") == ["Ada", "Bram", "Cato"]
         assert tokens(bus.cabin, "Doors Open") == ["Front"] and tokens(bus.cabin, "Announcements") == []
-        assert fireable(city) == ["Board Central"], "a door open and no announcement: boarding again"
+        assert enabled(city) == ["Board Central"], "a door open and no announcement: boarding again"
 
     def test_the_ferry_closes_its_two_doors_one_a_firing_and_departs_once_both_are_closed(self):
         city = build_city()
@@ -360,7 +394,7 @@ class TestRunningInnerNets:
         assert (tokens(ferry.cabin, "Doors Open"), tokens(ferry.cabin, "Doors Closed")) == (["Bow", "Stern"], [])
         run(until(city, InnerFiring(FERRY_AT_HARBOUR, "Close Doors")))
         assert (tokens(ferry.cabin, "Doors Open"), tokens(ferry.cabin, "Doors Closed")) == (["Stern"], ["Bow"])
-        assert fireable(city) == [], "one door still open: the ferry does not depart"
+        assert enabled(city) == [], "one door still open: the ferry does not depart"
         assert run(step(city)) == InnerFiring(FERRY_AT_HARBOUR, "Close Doors")
         assert (tokens(ferry.cabin, "Doors Open"), tokens(ferry.cabin, "Doors Closed")) == ([], ["Bow", "Stern"])
         assert run(steps(city, 2)) == ["Depart Harbour", "Arrive"]
@@ -369,7 +403,7 @@ class TestRunningInnerNets:
         assert tokens(ferry.cabin, "Announcements") == ["Arrived at Airport"]
 
 
-# --- R3: reaching inside -------------------------------------------------------------------
+# --- reaching inside -----------------------------------------------------------------------
 
 
 class TestReachingInside:
@@ -386,7 +420,9 @@ class TestReachingInside:
         assert tokens(city, "Depot") == [] and tokens(city, "In Transit") == []
         assert (tokens(bus.cabin, "Doors Open"), tokens(bus.cabin, "Doors Closed")) == (["Front"], []), "stopped"
         ferry = tokens(city, "Harbour")[0]
-        assert ferry.cabin.fired_counts == {}, "the bus's cabin, first in place order, had the inner turns"
+        assert FiringCounts.of_net(ferry.cabin) == Counts(), (
+            "the bus's cabin, first in place order, had the inner turns"
+        )
         assert tokens(ferry.cabin, "Door") == ["Finn", "Gwen"]
 
     def test_a_body_receives_a_net_parameter_by_name(self):
@@ -407,35 +443,45 @@ class TestReachingInside:
             NetParams.set(city, "speed", 3)
         city.drain_events()
         NetParams.set(city, "destination", "Harbour")
-        assert city.drain_events() == [ParamChanged(None, "destination")]
+        assert city.drain_events() == [ParamChanged("destination")]
 
     def test_set_net_param_command(self):
         city = build_city()
-        ctx = RunContext(graph=city, inbox=asyncio.Queue(), strict=True)
-        ctx.inbox.put_nowait(SetNetParam("destination", "Harbour"))
+        ctx = RunContext(net=city, inbox=asyncio.Queue(), strict=True)
+        ctx.inbox.put_nowait(SetParam("destination", "Harbour"))
         assert Runner.drain_inbox(ctx) == 1
         assert city.params["destination"] == "Harbour"
-        ctx.inbox.put_nowait(SetNetParam("speed", 1))
+        ctx.inbox.put_nowait(SetParam("speed", 1))
         with pytest.raises(ValueError, match="declares no parameter"):
             Runner.drain_inbox(ctx)
 
-    def test_a_failing_board_leaves_the_passenger_on_the_platform(self):
-        def board_then_fail(passenger: str, vehicle: Vehicle) -> None:
+    def test_a_failing_board_leaves_the_passenger_on_the_platform_and_the_cabin_as_it_was(self, monkeypatch):
+        def board_then_fail(passenger: str, vehicle: Vehicle) -> PassOn[Vehicle]:
             NestedNets.put(vehicle.cabin, "Door", [passenger])
             raise RuntimeError("doors jammed")
 
-        city = build_city(restore_tokens_on_failure=True)
-        city.transition_named("Board Depot").function = board_then_fail
+        # The city built with this body for each Board, since a built transition cannot be changed.
+        monkeypatch.setattr(transit, "board", board_then_fail)
+        city = build_city()
+        depot = (tokens(city, "Depot"), list(city.place_named("Depot").token_ids))
+        bus = depot[0][0]
+        counter, door = bus.cabin.next_token_id, tokens(bus.cabin, "Door")
+        city.drain_events()
         with pytest.raises(TransitionFailedError) as caught:
             run(step(city))  # Board Depot, the first firing from the seed
-        assert caught.value.restored
+        assert caught.value.consumed["passenger"] == "Ada"
         assert tokens(city, "Platform@Depot") == ["Ada", "Bram", "Cato"]
-        # Conservation, not rollback: what the body did inside the cabin stays done.
-        bus = tokens(city, "Depot")[0]
-        assert tokens(bus.cabin, "Door") == ["Ada"]
-        events = city.drain_events()
-        assert isinstance(events[-1], Failed) and events[-1].restored
-        assert Nested(BUS_AT_DEPOT, bus.cabin.net_id, Added("Door", 2)) in events, "id 1 is the door token, Front"
+        assert (tokens(city, "Depot"), list(city.place_named("Depot").token_ids)) == depot
+        assert tokens(city, "Depot")[0] is bus, "the bus where it stood, under its id"
+        assert (tokens(bus.cabin, "Door"), bus.cabin.next_token_id) == (door, counter), "the put never landed"
+        assert city.drain_events() == [
+            Launched(1, "Board Depot", ANY, (
+                LaunchedToken("passenger", "Platform@Depot", 3, "take"), LaunchedToken("vehicle", "Depot", 1, "take"),
+            )),
+            Failed(1, "Board Depot", "body", "RuntimeError: doors jammed", (
+                ArcToken("passenger", "Platform@Depot", 3), ArcToken("vehicle", "Depot", 1),
+            )),
+        ], "nothing told inside the cabin"
 
     def test_put_and_take_check_types_and_record_events(self):
         cabin = build_cabin()
@@ -453,43 +499,46 @@ class TestReachingInside:
 
     @pytest.mark.parametrize("bad_count", [-1, -100, True, False, 1.5, "1"])
     def test_take_refuses_a_count_that_is_negative_or_not_an_int_and_takes_nothing(self, bad_count):
-        graph = ExecutableGraphOperations.construct_graph(
-            [ListPlaceNode("P", int, tokens=[1, 2, 3], port=True)]
+        net = NetOperations.build(
+            [Place("P", int, tokens=[1, 2, 3], port=True)]
         )
         with pytest.raises(ValueError):
-            NestedNets.take(graph, "P", count=bad_count)
-        assert graph.place_named("P").tokens == [1, 2, 3]
+            NestedNets.take(net, "P", count=bad_count)
+        assert net.place_named("P").tokens == [1, 2, 3]
 
     def test_take_of_zero_takes_nothing(self):
-        graph = ExecutableGraphOperations.construct_graph(
-            [ListPlaceNode("P", int, tokens=[1, 2], port=True)]
+        net = NetOperations.build(
+            [Place("P", int, tokens=[1, 2], port=True)]
         )
-        assert NestedNets.take(graph, "P", count=0) == []
-        assert graph.place_named("P").tokens == [1, 2]
+        assert NestedNets.take(net, "P", count=0) == []
+        assert net.place_named("P").tokens == [1, 2]
 
     def test_a_sink_transition_fires_and_deposits_nothing(self):
         seen = []
-        graph = ExecutableGraphOperations.construct_graph([
-            ListPlaceNode("In", int, [1, 2]),
-            ArgumentEdgeToTransition("In", "Drop", "x"),
-            FunctionTransitionNode("Drop", lambda x: seen.append(x)),
+        net = NetOperations.build([
+            Place("In", int, [1, 2]),
+            Transition("Drop", lambda x: seen.append(x), inputs=[Arcs.take("x", "In")]),
         ], record_events=True)
-        _, fired = run(ExecutableGraphOperations.execute_graph(graph, stop_after_n_firings=None))
-        assert fired == 2 and seen == [1, 2] and tokens(graph, "In") == []
-        assert [e.produced for e in graph.drain_events() if isinstance(e, Fired)] == [(), ()]
+        fired = run(fire_and_land(net, times=None))
+        assert fired == 2 and seen == [1, 2] and tokens(net, "In") == []
+        events = net.drain_events()
+        assert [(type(e), e.firing) for e in events] == [(Launched, 1), (Landed, 1), (Launched, 2), (Landed, 2)]
+        assert [e.tokens for e in events if isinstance(e, Launched)] == [
+            (LaunchedToken("x", "In", 1, "take"),), (LaunchedToken("x", "In", 2, "take"),),
+        ]
+        assert [e.produced for e in events if isinstance(e, Landed)] == [(), ()]
 
     def test_a_sink_transition_must_return_none(self):
-        graph = ExecutableGraphOperations.construct_graph([
-            ListPlaceNode("In", int, [1]),
-            ArgumentEdgeToTransition("In", "Drop", "x"),
-            FunctionTransitionNode("Drop", lambda x: x),
+        net = NetOperations.build([
+            Place("In", int, [1]),
+            Transition("Drop", lambda x: x, inputs=[Arcs.take("x", "In")]),
         ])
         with pytest.raises(TransitionFailedError) as caught:
-            run(ExecutableGraphOperations.execute_graph(graph))
+            run(fire_and_land(net))
         assert "must return None" in str(caught.value.__cause__)
 
 
-# --- R4 and R7: observability through the boundary -----------------------------------------
+# --- observability through the boundary ----------------------------------------------------
 
 
 class TestObservability:
@@ -498,15 +547,21 @@ class TestObservability:
         city = build_city()
         assert firings(run(journey(city))) == JOURNEY
 
-    def test_what_a_body_did_inside_comes_before_its_firing(self):
+    def test_what_a_body_did_inside_comes_between_its_launch_and_its_landing(self):
         city = build_city()
         assert run(step(city)) == "Board Depot"
         bus = tokens(city, "Depot")[0]
-        inside, mutated, fired = city.drain_events()
-        assert inside == Nested(BUS_AT_DEPOT, bus.cabin.net_id, Added("Door", 2))
-        assert mutated == Mutated("Depot", 1)
-        assert isinstance(fired, Fired)
-        assert (fired.transition, fired.consumed, fired.produced) == ("Board Depot", (("Platform@Depot", 3),), ())
+        launched, inside, landed = city.drain_events()
+        assert launched == Launched(1, "Board Depot", ANY, (
+            LaunchedToken("passenger", "Platform@Depot", 3, "take"), LaunchedToken("vehicle", "Depot", 1, "take"),
+        ))
+        assert inside == Nested(BUS_AT_DEPOT, bus.cabin.net_id, Added("Door", 2, firing=1)), (
+            "id 1 is the door token, Front; the write names the firing whose body made it"
+        )
+        assert isinstance(landed, Landed)
+        assert (landed.firing, landed.transition, landed.produced) == (
+            1, "Board Depot", (ArcToken("vehicle", "Depot", 1),),
+        ), "the bus passed on, under its id"
 
     def test_the_bus_keeps_its_nested_id_from_depot_to_central(self):
         """Nothing happens in the cabin in transit, and what ``Arrive`` does inside is
@@ -526,52 +581,60 @@ class TestObservability:
 
     def test_inner_events_are_wrapped_once_whatever_the_depth(self):
         inner = build_counter([1])
-        middle = ExecutableGraphOperations.construct_graph([
-            ListPlaceNode("Shelf", Box, [Box(label="m", inner=inner)], nested=True),
+        middle = NetOperations.build([
+            Place("Shelf", Box, [Box(label="m", inner=inner)], nested=True),
         ])
         outer = build_shelf([Box(label="o", inner=middle)])
-        run(ExecutableGraphOperations.execute_graph(outer, stop_after_n_firings=None))
+        run(fire_and_land(outer, times=None))
         two_down = (PathStep("Shelf", 1, "counter"), PathStep("Shelf", 1, "counter"))
-        assert outer.last_fired == InnerFiring(two_down, "Up")
+        assert (outer.last_landed, middle.last_landed, inner.last_landed) == (None, None, "Up"), (
+            "a firing inside is named by the net it landed in alone"
+        )
         events = outer.drain_events()
-        fired = [e for e in events if isinstance(e, Nested) and isinstance(e.event, Fired)]
-        assert len(fired) == 1
-        assert fired[0].path == two_down
-        assert fired[0].nested_id == inner.net_id
+        fired = [e for e in events if isinstance(e, Nested) and isinstance(e.event, (Launched, Landed, Failed))]
+        assert [(type(e.event), e.event.firing, e.event.transition) for e in fired] == [
+            (Launched, 1, "Up"), (Landed, 1, "Up"),
+        ], "one firing, told at both its moments"
+        assert [e.path for e in fired] == [two_down, two_down]
+        assert [e.nested_id for e in fired] == [inner.net_id, inner.net_id]
         assert not any(isinstance(e.event, Nested) for e in events if isinstance(e, Nested))
 
     def test_inner_events_are_kept_when_the_token_is_consumed(self):
-        """R7: the firing that drops a nested token drains its events first."""
+        """The firing that drops a nested token drains its events first."""
         def crush(box: Box) -> None:
             return None
 
+        def crushing(crush: bool) -> bool:
+            return crush
+
         # Outer first, so that the crush comes before the counter can count the 5;
-        # declared open, so that the program reaches the counter's port.
-        shelf = ExecutableGraphOperations.construct_graph([
-            ListPlaceNode("Shelf", Box, [Box(label="a", inner=build_counter([1]))], nested=True, stepping="outer_first"),
-            ArgumentEdgeToTransition("Shelf", "Crush", "box"),
-            FunctionTransitionNode("Crush", crush, guard=lambda g: g.params["crush"]),
-        ], params={"crush": False}, record_events=True, open=True)
+        # declared exposed, so that the program reaches the counter's port.
+        shelf = NetOperations.build([
+            Place("Shelf", Box, [Box(label="a", inner=build_counter([1]))], nested=True, stepping="outer_first"),
+            Transition("Crush", crush, guard=Guards.function(crushing), inputs=[Arcs.take("box", "Shelf")]),
+        ], params={"crush": False}, record_events=True, exposed=True)
         box = tokens(shelf, "Shelf")[0]
-        run(ExecutableGraphOperations.execute_graph(shelf, stop_after_n_firings=None))  # the inner Up fires
-        assert box.inner.fired_counts == {"Up": 1}
+        run(fire_and_land(shelf, times=None))  # the inner Up fires
+        assert FiringCounts.by_transition(box.inner) == {"Up": Counts(reserved=1, launched=1, landed=1)}
         NetParams.set(shelf, "crush", True)
         NestedNets.put(box.inner, "Low", [5])  # an undrained inner event right before the crush
-        run(ExecutableGraphOperations.execute_graph(shelf, stop_after_n_firings=None))
+        run(fire_and_land(shelf, times=None))
         assert tokens(shelf, "Shelf") == []
         events = shelf.drain_events()
         assert Nested(at("Shelf", 1, "counter"), box.inner.net_id, Added("Low", 3)) in events
-        assert [e.transition for e in events if isinstance(e, Fired)] == ["Crush"]
+        assert [(type(e), e.firing, e.transition) for e in events if isinstance(e, (Launched, Landed, Failed))] == [
+            (Launched, 1, "Crush"), (Landed, 1, "Crush"),
+        ]
 
     def test_inner_nets_record_exactly_when_the_outer_does(self):
         shelf = build_shelf([Box(label="a", inner=build_counter([1]))], record_events=False)
-        run(ExecutableGraphOperations.execute_graph(shelf, stop_after_n_firings=None))
+        run(fire_and_land(shelf, times=None))
         assert shelf.drain_events() == []
         box = tokens(shelf, "Shelf")[0]
         assert box.inner.record_events is False and box.inner.drain_events() == []
 
     def test_drain_events_gathers_what_inner_nets_recorded_on_their_own(self):
-        shelf = build_shelf([Box(label="a", inner=build_counter([]))], open=True)
+        shelf = build_shelf([Box(label="a", inner=build_counter([]))], exposed=True)
         box = tokens(shelf, "Shelf")[0]
         NestedNets.put(box.inner, "Low", [7])
         assert shelf.drain_events() == [Nested(at("Shelf", 1, "counter"), box.inner.net_id, Added("Low", 1))]
@@ -581,27 +644,44 @@ class TestObservability:
 # --- the journey: the transit city runs its own process ---------------------------------------
 
 
-def _policy(city: ExecutableGraph, policy: str) -> ExecutableGraph:
-    """Set a tie-break on the city and on every cabin: ``first_declared`` (the
-    default), ``last_declared``, ``round_robin``, or a seeded random choice (``random:<seed>``).
-    Whatever the policy, the city fires before its cabins (its places' rule, outer first)."""
-    if policy.startswith("random:"):
-        rng = random.Random(int(policy.split(":")[1]))
-        def choose(graph, candidates):
-            return rng.choice(candidates) if candidates else None
-    for graph in (city, *(inner for _step, inner in NestedNets.walk(city))):
-        if policy.startswith("random:"):
-            graph.transition_selector = choose
-        else:
-            graph.tie_break = policy
-    return city
+def _policy(policy: str) -> Net:
+    """The city of ``build_city``, it and every cabin built with a tie-break:
+    ``first_declared`` (the default), ``last_declared``, ``round_robin``, or,
+    ``random:<seed>``, one of the three for each net, chosen at random from the seed.
+    A net's tie-break and selector are fixed when it is built, so
+    each cabin is built again from its nodes with its own, and a choice at random at
+    each step is not to be had here. Whatever the policy, the city fires before its
+    cabins (its places' rule, outer first)."""
+    rng = random.Random(int(policy.split(":")[1])) if policy.startswith("random:") else None
+
+    def chosen() -> str:
+        return rng.choice(("first_declared", "last_declared", "round_robin")) if rng else policy
+
+    def rebuilt(net: Net) -> Net:
+        return NetOperations.build(
+            [*(deepcopy(place) for place in net.places), *net.transitions], tie_break=chosen(), params=dict(net.params), template=net.template,
+            exposed=net.exposed, record_events=net.record_events, real_time_limit=net.real_time_limit,
+        )
+
+    return NetOperations.build(
+        transit.city_nodes_and_arcs(
+            vehicles={
+                "Depot": [Vehicle(name="Bus 1", kind="Bus", cabin=rebuilt(build_cabin(seats=2)))],
+                "Harbour": [Vehicle(name="Ferry 1", kind="Ferry", cabin=rebuilt(transit.build_deck()))],
+            },
+            waiting={stop: list(queue) for stop, queue in WAITING.items()},
+        ),
+        params={"destination": None}, record_events=True, tie_break=chosen(),
+    )
 
 
 class TestTheJourney:
 
     @pytest.mark.parametrize("policy", ["first_declared", "last_declared", "round_robin", "random:1", "random:2", "random:3"])
     def test_plain_stepping_delivers_every_passenger_to_arrived(self, policy):
-        city = _policy(build_city(), policy)
+        city = _policy(policy)
+        if not policy.startswith("random:"):
+            assert {net.tie_break for net in (city, *(inner for _step, inner in NestedNets.walk(city)))} == {policy}
         events = run(journey(city, budget=100))
         assert everyone_arrived(city), f"{len(tokens(city, 'Arrived'))} arrived within the budget"
         assert sorted(tokens(city, "Arrived")) == sorted(PASSENGERS)
@@ -645,7 +725,7 @@ class TestSummary:
     def test_a_nested_token_is_summarised_by_its_fields_and_inner_counts(self):
         city = build_city()
         # Two passengers boarded by the city's own Board Depot, the cabin being inside
-        # the closed city, where the program puts nothing.
+        # the encapsulated city, where the program puts nothing.
         assert run(steps(city, 2)) == ["Board Depot", "Board Depot"]
         bus = tokens(city, "Depot")[0]
         # Three: the two passengers and the door token, Front.
@@ -659,28 +739,26 @@ class TestSummary:
         pytest.importorskip("rustworkx")
         from petritype.plotting.rustworkx_to_graphviz import NodeLabel
         city = build_city()
-        bus = tokens(city, "Depot")[0]
         label = NodeLabel.default_place(city.place_named("Depot"))
         assert label.splitlines()[2] == "Vehicle(name='Bus 1', kind='Bus', destination=None) \u2282 cabin: 1"
         assert NodeLabel.default_token_summariser("Ada") == "Ada"
-        assert NodeLabel.inner_nets(bus) == {"cabin": bus.cabin}
 
 
-# --- R10: depth two ---------------------------------------------------------------------
+# --- depth two --------------------------------------------------------------------------
 
 
 class Passenger(BaseModel):
     name: str
-    luggage: ExecutableGraph
+    luggage: Net
 
-    def __petritype_nets__(self) -> dict[str, ExecutableGraph]:
+    def __petritype_nets__(self) -> dict[str, Net]:
         return {"luggage": self.luggage}
 
 
 class Bus(BaseModel):
-    cabin: ExecutableGraph
+    cabin: Net
 
-    def __petritype_nets__(self) -> dict[str, ExecutableGraph]:
+    def __petritype_nets__(self) -> dict[str, Net]:
         return {"cabin": self.cabin}
 
 
@@ -691,26 +769,30 @@ def unpack(item: str) -> str:
 class TestDepthTwo:
 
     def build(self):
-        luggage = ExecutableGraphOperations.construct_graph([
-            ListPlaceNode("Packed", str, ["socks", "book"]),
-            ArgumentEdgeToTransition("Packed", "Unpack", "item"),
-            FunctionTransitionNode("Unpack", unpack),
-            ReturnedEdgeFromTransition("Unpack", "Unpacked"),
-            ListPlaceNode("Unpacked", str),
+        luggage = NetOperations.build([
+            Place("Packed", str, ["socks", "book"]),
+            Transition(
+                "Unpack", unpack,
+                inputs=[Arcs.take("item", "Packed")],
+                outputs=[Arcs.output("unpacked", "Unpacked")],
+            ),
+            Place("Unpacked", str),
         ])
-        cabin = ExecutableGraphOperations.construct_graph([
-            ListPlaceNode("Door", Passenger, [Passenger(name="Ada", luggage=luggage)], nested=True),
+        cabin = NetOperations.build([
+            Place("Door", Passenger, [Passenger(name="Ada", luggage=luggage)], nested=True),
         ])
-        return ExecutableGraphOperations.construct_graph([
-            ListPlaceNode("Station", Bus, [Bus(cabin=cabin)], nested=True),
+        return NetOperations.build([
+            Place("Station", Bus, [Bus(cabin=cabin)], nested=True),
         ], record_events=True), luggage
 
     def test_a_passenger_carrying_luggage_unpacks_two_levels_down(self):
         station, luggage = self.build()
-        _, fired = run(ExecutableGraphOperations.execute_graph(station, stop_after_n_firings=None))
+        fired = run(fire_and_land(station, times=None))
         assert fired == 2 and tokens(luggage, "Unpacked") == ["socks", "book"]
         two_down = (PathStep("Station", 1, "cabin"), PathStep("Door", 1, "luggage"))
-        assert station.fired_counts == {InnerFiring(two_down, "Unpack"): 2}
+        assert FiringCounts.by_transition(luggage) == {"Unpack": Counts(reserved=2, launched=2, landed=2)}
+        cabin = tokens(station, "Station")[0].cabin
+        assert FiringCounts.of_net(station) == Counts() and FiringCounts.of_net(cabin) == Counts()
         events = [e for e in station.drain_events() if isinstance(e, Nested)]
         assert {e.path for e in events} == {two_down}
         assert {e.nested_id for e in events} == {luggage.net_id}
