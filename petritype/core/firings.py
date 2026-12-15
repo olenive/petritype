@@ -785,6 +785,10 @@ class Flights:
             if Retries.tried_again(kind, firing_ids, Retries.tries_of(net, transition)):
                 wait_failure = Flights._try_failed(flight, failure, kind)
                 if wait_failure is None:
+                    if NetTimeDeadlines.passed(firing_ids):
+                        return Flights._end_between(
+                            flight, NetOperations._deadline_passed(transition, firing_ids, net),
+                        )
                     return flight.handle
                 failure = wait_failure  # the wait failed: the firing fails with its error
         # Out of flight before it is told landed or failed.
@@ -955,18 +959,24 @@ class Flights:
 
     @staticmethod
     def launch_due(
-        net: Net, capacity: Optional[ThreadCapacity] = None, *, ended: Optional[list[Firing]] = None,
+        net: Net,
+        capacity: Optional[ThreadCapacity] = None,
+        *,
+        ended: Optional[list[Firing]] = None,
+        launch: bool = True,
     ) -> list[_Flight]:
         """Launch each try of ``net`` that is due, what a call that lands does once it
         has landed and failed and before it chooses anything new (``Retries``): the
         earliest due first, then the lower firing id. A try waits, due, while its
         transition is switched off, while a function abandoned in its tree runs, while
-        the net is held still, and while its body does not fit ``capacity``, the cap in
-        force unless given. A firing whose deadline the clock reads fails as past it,
-        and one whose wait failed when a parameter changed fails with its error. An
-        inline try lands here, and one that fails with its next due at once is tried
-        again in the same call. Hands back the tries launched whose bodies run on;
-        when ``ended`` is given, appends every firing that ended here, in order."""
+        the net is held still (at a port, by a carrier's firing, or for a waiting
+        transition), when ``launch`` is false (a run on an outer net whose place is
+        passive), and while its body does not fit ``capacity``, the cap in force unless
+        given. A firing whose deadline the clock reads fails as past it, and one whose
+        wait failed when a parameter changed fails with its error. An inline try lands
+        here, and one that fails with its next due at once is tried again in the same
+        call. Hands back the tries launched whose bodies run on; when ``ended`` is
+        given, appends every firing that ended here, in order."""
         launched: list[_Flight] = []
         while True:
             between = Flights.between_tries(net)
@@ -990,18 +1000,30 @@ class Flights:
             )
             if not due:
                 return launched
-            if AbandonedFunctions.in_tree(net) or Firable.holding_it(net) is not None:
-                return launched
-            if capacity is None:
-                capacity = BodyThreads.of_net(net)
-            again = False
-            for _at, _firing, flight in due:
+            pending: list[tuple[int, int, _Flight]] = []
+            for entry in due:
+                flight = entry[2]
                 wait_failure = flight.firing_ids.wait_failure
                 if wait_failure is not None:
                     handle = Flights._end_between(flight, wait_failure)
                     if ended is not None:
                         ended.append(handle)
-                    continue
+                else:
+                    pending.append(entry)
+            if not pending:
+                return launched
+            if (
+                not launch
+                or AbandonedFunctions.in_tree(net)
+                or Firable.holding_it(net) is not None
+                or EncapsulatedNets.held_at_a_port(net) is not None
+                or HeldTokens.held_still(net) is not None
+            ):
+                return launched
+            if capacity is None:
+                capacity = BodyThreads.of_net(net)
+            again = False
+            for _at, _firing, flight in pending:
                 if not BodyThreads.fits_body(capacity, flight.transition):
                     continue
                 try:
@@ -1825,14 +1847,21 @@ class Launching:
         if flight.reserved:
             return flight.handle
         if not run_inside:
-            return Flights.land(flight) if Flights._at_once(flight) else flight.handle
+            if Flights._at_once(flight):
+                Flights.land(flight)
+                Flights.launch_due(inner, capacity)
+            return flight.handle
         try:
             await Flights.body_ended(flight)
         except asyncio.CancelledError:
             NestedNets.drain(inner)
             raise
         if land:
-            return Flights.land(flight)
+            at_once = Flights._at_once(flight)
+            Flights.land(flight)
+            if at_once:
+                Flights.launch_due(inner, capacity)
+            return flight.handle
         assert later is not None
         later.append(flight)
         return flight.handle

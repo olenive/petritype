@@ -380,3 +380,49 @@ async def test_the_holding_firings_arcs_and_body_work_at_the_port():
     assert unloading.outcome is not None and unloading.outcome.landed, unloading.outcome
     assert seen and cargo.place("Hold").tokens == [1, 2]
     assert level.place("Back").tokens == [cargo] and level.place("Bay").tokens == []
+
+
+@pytest.mark.asyncio
+async def test_a_reserved_port_hold_keeps_outer_waiting_for_launch_when_inner_is_enabled_or_timed():
+    import datetime
+    from petritype import Clock, RunContext, Runner, Timings
+
+    nine = datetime.datetime(2026, 12, 14, 9, 0, tzinfo=datetime.timezone.utc)
+    level = NetOperations.build(
+        [
+            Place("In", int, [1], port=True),
+            Place("Out", int, port=True),
+            Transition(
+                "Tick",
+                lambda x: x,
+                inputs=[Arcs.take("x", "In")],
+                outputs=[Arcs.output("y", "Out")],
+                inline=True,
+                timing=Timings.after(datetime.timedelta(seconds=5)),
+            ),
+        ],
+        exposed=True,
+    )
+    world = NetOperations.build(
+        [
+            Place("Door", int, [7]),
+            SubnetPlace("Level", level),
+            Transition(
+                "Enter",
+                lambda x: x,
+                inputs=[Arcs.take("x", "Door")],
+                outputs=[Arcs.output("y", Port("Level", "In"))],
+                inline=True,
+                waits_for_launch=True,
+            ),
+        ],
+        clock=Clock.simulated(nine, rate=0),
+        exposed=True,
+    )
+    hold = await NetOperations.fire(world, "Enter")
+    assert hold is not None and hold.reserved
+    assert await NetOperations.fire(world) is None
+    summary = await Runner.run(RunContext(world, strict=True))
+    assert not summary.quiesced
+    assert summary.waiting is not None and "waits for a launch" in summary.waiting
+    assert level.place("Out").tokens == []

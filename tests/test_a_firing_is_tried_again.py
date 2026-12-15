@@ -779,3 +779,488 @@ def test_the_transitions_box_draws_its_tries_and_its_switch_as_its_net_resolves_
     graph = RustworkxGraph.from_net(plain)
     label = SimpleGraphvizVisualization.flow_node_attr_fn(plain.transitions[0], failing=graph.attrs["failing"])["label"]
     assert "tries 2, waits 1s doubling" in label
+
+
+def test_a_due_try_does_not_launch_inside_a_port_held_subnet():
+    from petritype import Port, SubnetPlace
+
+    script = Script("fail", "charge")
+    inner = NetOperations.build(
+        [
+            Place("In", int, [7], port=True),
+            Place("Out", int, port=True),
+            Transition(
+                "Work",
+                script,
+                inputs=[Arcs.take("order", "In")],
+                outputs=[Arcs.output("out", "Out")],
+                inline=True,
+                tries=2,
+                wait_between_tries=Timings.after(SECOND),
+            ),
+        ],
+        exposed=True,
+    )
+    outer = NetOperations.build(
+        [
+            Place("Gate", int, [1]),
+            SubnetPlace("Sub", inner),
+            Transition(
+                "Hold",
+                lambda x: x,
+                inputs=[Arcs.take("x", "Gate")],
+                outputs=[Arcs.output("y", Port("Sub", "In"))],
+                inline=True,
+                waits_for_launch=True,
+            ),
+        ],
+        clock=Clock.simulated(NINE, rate=0),
+        exposed=True,
+    )
+
+    async def go():
+        inner_firing = await NetOperations.fire(inner, "Work")
+        assert inner_firing is not None and inner_firing.between_tries
+        hold = await NetOperations.fire(outer, "Hold")
+        assert hold is not None and hold.reserved
+
+        summary = await Runner.run(RunContext(outer, strict=True), until=NINE + 2 * SECOND)
+        assert not summary.quiesced
+        assert inner_firing.between_tries and len(script.handed) == 1
+        assert NetOperations.now(outer) == NINE + SECOND
+
+        # Direct catch_up on the held subnet also does not launch the retry.
+        assert await NetOperations.catch_up(inner) == []
+        assert inner_firing.between_tries and len(script.handed) == 1
+
+        # Once the port hold ends, the due retry launches and lands.
+        await NetOperations.launch(outer, firing=hold.id)
+        ended = await NetOperations.catch_up(inner)
+        assert ended == [inner_firing]
+        assert inner_firing.outcome is not None and inner_firing.outcome.landed
+        assert len(script.handed) == 2
+
+    asyncio.run(go())
+
+
+def test_a_due_try_does_not_launch_inside_a_carried_net_read_by_a_firing():
+    script = Script("fail", "charge")
+    inner = NetOperations.build(
+        [
+            Place("In", int, [7]),
+            Place("Out", int),
+            Transition(
+                "Work",
+                script,
+                inputs=[Arcs.take("order", "In")],
+                outputs=[Arcs.output("out", "Out")],
+                inline=True,
+                tries=2,
+                wait_between_tries=Timings.after(SECOND),
+            ),
+        ],
+        exposed=True,
+    )
+    outer = NetOperations.build(
+        [
+            Place("Carriers", Net, [inner], nested=True),
+            Place("Done", int),
+            Transition(
+                "Peek",
+                lambda c: 1,
+                inputs=[Arcs.read("c", "Carriers")],
+                outputs=[Arcs.output("out", "Done")],
+                inline=True,
+                waits_for_launch=True,
+            ),
+        ],
+        clock=Clock.simulated(NINE, rate=0),
+        exposed=True,
+    )
+
+    async def go():
+        inner_firing = await NetOperations.fire(inner, "Work")
+        assert inner_firing is not None and inner_firing.between_tries
+        peek = await NetOperations.fire(outer, "Peek")
+        assert peek is not None and peek.reserved
+
+        summary = await Runner.run(RunContext(outer, strict=True), until=NINE + 2 * SECOND)
+        assert not summary.quiesced
+        assert inner_firing.between_tries and len(script.handed) == 1
+        assert NetOperations.now(outer) == NINE + SECOND
+
+        await NetOperations.launch(outer, firing=peek.id)
+        ended = await NetOperations.catch_up(inner)
+        assert ended == [inner_firing]
+        assert inner_firing.outcome is not None and inner_firing.outcome.landed
+
+    asyncio.run(go())
+
+
+def test_a_run_does_not_launch_a_due_try_inside_a_passive_subnet_but_still_lands_deadlines():
+    from petritype import SubnetPlace
+
+    script = Script("fail", "charge")
+    inner = NetOperations.build(
+        [
+            Place("In", int, [7]),
+            Place("Out", int),
+            Transition(
+                "Work",
+                script,
+                inputs=[Arcs.take("order", "In")],
+                outputs=[Arcs.output("out", "Out")],
+                inline=True,
+                tries=2,
+                wait_between_tries=Timings.after(SECOND),
+            ),
+        ],
+        exposed=True,
+    )
+    outer = NetOperations.build(
+        [SubnetPlace("Sub", inner, stepping="passive")],
+        clock=Clock.simulated(NINE, rate=0),
+        exposed=True,
+    )
+
+    async def go():
+        inner_firing = await NetOperations.fire(inner, "Work")
+        assert inner_firing is not None and inner_firing.between_tries
+
+        summary = await Runner.run(RunContext(outer, strict=True), until=NINE + 2 * SECOND)
+        assert not summary.quiesced
+        assert inner_firing.between_tries and len(script.handed) == 1
+        assert NetOperations.now(outer) == NINE + SECOND
+
+        # The program itself may still catch up the passive subnet and launch its retry.
+        ended = await NetOperations.catch_up(inner)
+        assert ended == [inner_firing]
+        assert inner_firing.outcome is not None and inner_firing.outcome.landed
+
+    asyncio.run(go())
+
+    # A passed deadline inside a passive subnet still fails during a run on the outer net.
+    deadline_inner = NetOperations.build(
+        [
+            Place("In", int, [7]),
+            Place("Out", int),
+            Transition(
+                "Work",
+                Script("fail", "charge"),
+                inputs=[Arcs.take("order", "In")],
+                outputs=[Arcs.output("out", "Out")],
+                inline=True,
+                tries=2,
+                wait_between_tries=Timings.after(2 * SECOND),
+                net_time_deadline=Timings.after(SECOND),
+            ),
+        ],
+        exposed=True,
+    )
+    deadline_outer = NetOperations.build(
+        [SubnetPlace("Sub", deadline_inner, stepping="passive")],
+        clock=Clock.simulated(NINE, rate=0),
+        exposed=True,
+    )
+
+    async def go_deadline():
+        inner_firing = await NetOperations.fire(deadline_inner, "Work")
+        assert inner_firing is not None and inner_firing.between_tries
+        with pytest.raises(TransitionFailedError):
+            await Runner.run(RunContext(deadline_outer, strict=True), until=NINE + 2 * SECOND)
+        assert inner_firing.outcome is not None and inner_firing.outcome.kind == "deadline_passed"
+
+    asyncio.run(go_deadline())
+
+
+def test_a_try_past_both_real_time_limit_and_net_time_deadline_fails_as_deadline_passed():
+    # Top-level catch_up when both limits have passed on a threaded try.
+    source = ManualTime(NINE)
+    gate = Gate(source, 2 * SECOND)
+    net = till(
+        gate,
+        clock=Clock.simulated(NINE, rate=0, source=source),
+        inline=False,
+        tries=3,
+        wait_between_tries=Timings.after(500 * MILLISECOND),
+        real_time_limit=1.0,
+        net_time_deadline=Timings.after(3 * SECOND),
+    )
+
+    async def go_catch_up():
+        firing = await NetOperations.fire(net, "Charge")
+        assert firing is not None
+        assert gate.entered.acquire(timeout=5)
+        NetOperations.advance(net, to=NINE + 3 * SECOND)
+        ended = await NetOperations.catch_up(net)
+        assert ended == [firing]
+        assert firing.outcome is not None and firing.outcome.kind == "deadline_passed"
+        events = net.drain_events()
+        assert [type(e).__name__ for e in events if isinstance(e, (Launched, TryFailed, TryLaunched, Landed, Failed))] == [
+            "Launched", "TryFailed", "Failed",
+        ]
+        try_failed = next(e for e in events if isinstance(e, TryFailed))
+        assert try_failed.kind == "timed_out"
+        gate.open.set()
+        await NetOperations.until_returned(net)
+
+    asyncio.run(go_catch_up())
+
+
+def test_cancel_in_flight_fails_a_try_past_both_limits_as_deadline_passed():
+    source = ManualTime(NINE)
+    gate = Gate(source, 2 * SECOND)
+    net = till(
+        gate,
+        clock=Clock.simulated(NINE, rate=0, source=source),
+        inline=False,
+        tries=3,
+        wait_between_tries=Timings.after(500 * MILLISECOND),
+        real_time_limit=1.0,
+        net_time_deadline=Timings.after(3 * SECOND),
+    )
+
+    async def go_cancel():
+        firing = await NetOperations.fire(net, "Charge")
+        assert firing is not None
+        assert gate.entered.acquire(timeout=5)
+        NetOperations.advance(net, to=NINE + 3 * SECOND)
+        cancelled = await NetOperations.cancel_in_flight(net)
+        assert cancelled == []
+        assert firing.outcome is not None and firing.outcome.kind == "deadline_passed"
+        assert kinds(net) == ["Launched", "TryFailed", "Failed"]
+        gate.open.set()
+        await NetOperations.until_returned(net)
+
+    asyncio.run(go_cancel())
+
+
+def test_unnamed_fire_on_outer_net_does_not_strand_nested_firing_between_tries():
+    from petritype import SubnetPlace
+
+    source = ManualTime(NINE)
+
+    def slow_inner(order: int) -> int:
+        source.move_on(3 * SECOND)
+        return order
+
+    inner = NetOperations.build(
+        [
+            Place("In", int, [7]),
+            Place("Out", int),
+            Transition(
+                "Work",
+                slow_inner,
+                inputs=[Arcs.take("order", "In")],
+                outputs=[Arcs.output("out", "Out")],
+                inline=True,
+                tries=3,
+                wait_between_tries=Timings.after(500 * MILLISECOND),
+                real_time_limit=1.0,
+                net_time_deadline=Timings.after(3 * SECOND),
+            ),
+        ],
+        exposed=True,
+    )
+    outer = NetOperations.build(
+        [SubnetPlace("Sub", inner)],
+        clock=Clock.simulated(NINE, rate=1, source=source),
+        exposed=True,
+    )
+
+    async def go_nested():
+        firing = await NetOperations.fire(outer)
+        assert firing is not None
+        assert not firing.between_tries
+        assert firing.outcome is not None and firing.outcome.kind == "deadline_passed"
+        assert tokens(inner, "In") == [7]
+
+    asyncio.run(go_nested())
+
+    # Unnamed fire(outer) on an inline inner transition with wait after(0) tries again in the same call.
+    retry_inner = NetOperations.build(
+        [
+            Place("In", int, [7]),
+            Place("Out", int),
+            Transition(
+                "Work",
+                Script("fail", "charge"),
+                inputs=[Arcs.take("order", "In")],
+                outputs=[Arcs.output("out", "Out")],
+                inline=True,
+                tries=2,
+                wait_between_tries=Timings.after(datetime.timedelta(0)),
+            ),
+        ],
+        exposed=True,
+    )
+    retry_outer = NetOperations.build(
+        [SubnetPlace("Sub", retry_inner)],
+        clock=Clock.simulated(NINE, rate=0),
+        exposed=True,
+    )
+
+    async def go_retry_nested():
+        firing = await NetOperations.fire(retry_outer)
+        assert firing is not None
+        assert not firing.between_tries
+        assert firing.outcome is not None and firing.outcome.landed
+        assert tokens(retry_inner, "Out") == [7]
+
+    asyncio.run(go_retry_nested())
+
+
+def test_cancelling_between_tries_while_abandoned_try_runs_keeps_timed_out_reason_and_holds_token():
+    source = ManualTime(NINE)
+    gate = Gate(source, 2 * SECOND)
+    net = till(
+        gate,
+        orders=(7, 8),
+        clock=Clock.simulated(NINE, rate=0, source=source),
+        inline=False,
+        tries=3,
+        wait_between_tries=Timings.after(5 * SECOND),
+        real_time_limit=1.0,
+        auto_concurrency=2,
+    )
+
+    async def go():
+        firing = await NetOperations.fire(net, "Charge")
+        assert firing is not None
+        assert gate.entered.acquire(timeout=5)
+        assert await NetOperations.catch_up(net) == []
+        assert firing.between_tries
+
+        # Cancel from between_tries while try 1 is still running: token 7 returns, stays held, and
+        # the refusal explains it was abandoned when it ran out of time (not when cancelled).
+        cancelled = await NetOperations.cancel_in_flight(net)
+        assert cancelled == [firing]
+        assert tokens(net, "Orders") == [7, 8]
+        tid = net.place("Orders")._token_ids[0]
+        assert len(NetOperations.token_held_by(net, "Orders", tid)) == 1
+        with pytest.raises(HeldByBodyError, match="abandoned when it ran out of time"):
+            NestedNets.remove(net, "Orders", tid)
+
+        # Once try 1 returns, token 7 is free again and cached answers stay consistent.
+        gate.open.set()
+        await NetOperations.until_returned(net)
+        await NetOperations.catch_up(net)
+        assert NetOperations.token_held_by(net, "Orders", tid) == ()
+        assert NestedNets.remove(net, "Orders", tid) == 7
+
+    asyncio.run(go())
+
+
+def test_a_taken_carried_net_stays_held_while_between_tries_after_an_abandoned_try():
+    source = ManualTime(NINE)
+    gate = Gate(source, 2 * SECOND)
+    carrier = NetOperations.build([Place("Box", int, [1])], exposed=True)
+
+    def handle_carrier(box: Net, firing: FiringInfo) -> PassOn:
+        gate(1, firing)
+        return PassOn(box)
+
+    outer = NetOperations.build(
+        [
+            Place("Bay", Net, [carrier], nested=True),
+            Place("Done", Net, nested=True),
+            Transition(
+                "Ship",
+                handle_carrier,
+                inputs=[Arcs.take("box", "Bay")],
+                outputs=[Arcs.output("box", "Done", passes_on="box")],
+                inline=False,
+                tries=3,
+                wait_between_tries=Timings.after(5 * SECOND),
+                real_time_limit=1.0,
+            ),
+        ],
+        clock=Clock.simulated(NINE, rate=0, source=source),
+        exposed=True,
+    )
+
+    async def go():
+        firing = await NetOperations.fire(outer, "Ship")
+        assert firing is not None
+        assert gate.entered.acquire(timeout=5)
+        assert await NetOperations.catch_up(outer) == []
+        assert firing.between_tries
+
+        # While try 1 is still abandoned and the firing sits between tries, carrier is still held.
+        holders = NetOperations.net_held_by(carrier)
+        assert len(holders) == 1 and holders[0].firing == firing.id and holders[0].between_tries
+        with pytest.raises(HeldByBodyError):
+            NestedNets.put(carrier, "Box", [2])
+
+        # Once try 1 returns (still between tries), carrier remains held until the firing ends.
+        gate.open.set()
+        await NetOperations.until_returned(outer)
+        await NetOperations.catch_up(outer)
+        assert firing.between_tries
+        holders = NetOperations.net_held_by(carrier)
+        assert len(holders) == 1 and holders[0].firing == firing.id and holders[0].between_tries
+        with pytest.raises(HeldByBodyError):
+            NestedNets.put(carrier, "Box", [2])
+
+        await NetOperations.cancel_in_flight(outer)
+        assert NetOperations.net_held_by(carrier) == ()
+
+    asyncio.run(go())
+
+
+def test_cancel_in_flight_descends_into_subnet_and_carried_net_with_only_between_tries():
+    from petritype import SubnetPlace
+
+    sub = NetOperations.build(
+        [
+            Place("In", int, [1]),
+            Place("Out", int),
+            Transition(
+                "Work",
+                Script("fail"),
+                inputs=[Arcs.take("order", "In")],
+                outputs=[Arcs.output("out", "Out")],
+                inline=True,
+                tries=2,
+                wait_between_tries=Timings.after(SECOND),
+            ),
+        ],
+        exposed=True,
+    )
+    carried = NetOperations.build(
+        [
+            Place("In", int, [2]),
+            Place("Out", int),
+            Transition(
+                "Work",
+                Script("fail"),
+                inputs=[Arcs.take("order", "In")],
+                outputs=[Arcs.output("out", "Out")],
+                inline=True,
+                tries=2,
+                wait_between_tries=Timings.after(SECOND),
+            ),
+        ],
+        exposed=True,
+    )
+    outer = NetOperations.build(
+        [
+            SubnetPlace("Sub", sub),
+            Place("Bag", Net, [carried], nested=True),
+        ],
+        clock=Clock.simulated(NINE, rate=0),
+        exposed=True,
+    )
+
+    async def go():
+        f_sub = await NetOperations.fire(sub, "Work")
+        f_carried = await NetOperations.fire(carried, "Work")
+        assert f_sub is not None and f_sub.between_tries
+        assert f_carried is not None and f_carried.between_tries
+        cancelled = await NetOperations.cancel_in_flight(outer)
+        assert len(cancelled) == 2
+        assert f_sub.outcome is not None and f_sub.outcome.kind == "cancelled"
+        assert f_carried.outcome is not None and f_carried.outcome.kind == "cancelled"
+        assert tokens(sub, "In") == [1] and tokens(carried, "In") == [2]
+
+    asyncio.run(go())

@@ -5261,6 +5261,12 @@ class NetTimeDeadlines:
     @staticmethod
     def how(firing_ids: FiringTokenIds) -> str:
         """Why the engine let go of a firing whose function it abandoned, in words."""
+        abandoned = None if firing_ids.running is None else firing_ids.running.abandoned
+        if abandoned is not None:
+            kind = abandoned.kind
+            if kind == "timed_out":
+                return "it ran out of time"
+            return "its net-time deadline passed" if kind == "deadline_passed" else "it was cancelled"
         if firing_ids.timed_out:
             return "it ran out of time"
         return "its net-time deadline passed" if firing_ids.deadline_passed else "it was cancelled"
@@ -6369,6 +6375,11 @@ class HeldTokens:
             # A firing between tries holds what it reads as a reservation does, its last try's function gone.
             firing_ids.running = None
             firing_ids.ended = False
+        for flight in net._live.values():
+            firing_ids = flight.firing_ids
+            if firing_ids.next_try_ms is not None and firing_ids.running is not None and firing_ids.running.abandoned is record:
+                firing_ids.running = None
+                firing_ids.ended = False
         freed = [entry for entry in freed if entry[1].next_try_ms is None]
         net._reading[:] = [entry for entry in net._reading if all(entry is not each for each in freed)]
         for _transition, firing_ids in freed:
@@ -6438,7 +6449,7 @@ class HeldTokens:
         flight, as the engine keeps them; those it reads; and those its abandoned
         function keeps (``holds``), each found in its place."""
         values: list[Any] = []
-        if not firing_ids.ended:
+        if not firing_ids.ended or firing_ids.next_try_ms is not None:
             values.extend(token for tokens in firing_ids.taken.values() for token in tokens)
         for key, token_id in HeldTokens.holds(firing_ids):
             node = net.place(key)
@@ -6495,7 +6506,7 @@ class HeldTokens:
                     for transition, firing_ids in firings:
                         if firing_ids.firing is None:
                             continue
-                        took = not firing_ids.ended and any(
+                        took = (not firing_ids.ended or firing_ids.next_try_ms is not None) and any(
                             any(each is inner for each in Containment.carried(token))
                             for tokens in firing_ids.taken.values() for token in tokens
                         )
@@ -12257,6 +12268,23 @@ class NestedNets:
                     if transition.name in names:
                         held.setdefault(place, transition.name)
         return held
+
+    @staticmethod
+    def in_passive(net: Net, within: Net) -> bool:
+        """Whether ``net`` sits inside a ``"passive"`` place of ``within`` at any
+        depth, so that a run on ``within`` launches nothing in ``net``."""
+        inner, seen = net, {id(net)}
+        while inner is not within:
+            inside = inner._inside
+            outer = None if inside is None else _NETS_BY_ID.get(inside[0])
+            if inside is None or outer is None or id(outer) in seen:
+                return False
+            place = outer.place_named(inside[1])
+            if place is not None and NestedNets.holds_nets_in(place) and place.stepping == "passive":
+                return True
+            seen.add(id(outer))
+            inner = outer
+        return False
 
     @staticmethod
     def turns(

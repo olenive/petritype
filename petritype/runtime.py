@@ -1398,7 +1398,7 @@ def _launch_due(ctx: RunContext, net: Optional[Net] = None) -> int:
             continue
         before = {flight.handle.id: flight.firing_ids.try_number for flight in Flights.between_tries(each)}
         try:
-            Flights.launch_due(each, capacity)
+            Flights.launch_due(each, capacity, launch=not NestedNets.in_passive(each, ctx.net))
         finally:
             if each is not ctx.net:
                 NestedNets.drain(ctx.net)

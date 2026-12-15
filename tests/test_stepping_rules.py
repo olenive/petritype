@@ -622,3 +622,22 @@ class TestTheSetting:
             assert Place("Desk", Net, nested=True, stepping=name).stepping == name
         with pytest.raises(ValueError):
             Place("Desk", Net, nested=True, stepping="interleaved")
+
+    def test_changing_stepping_from_passive_invalidates_cached_quietness(self):
+        from petritype import SubnetPlace
+
+        inner = NetOperations.build(
+            [
+                Place("In", int, [1]),
+                Place("Out", int),
+                Transition("Work", lambda x: x, inputs=[Arcs.take("x", "In")], outputs=[Arcs.output("y", "Out")], inline=True),
+            ],
+            exposed=True,
+        )
+        outer = NetOperations.build([SubnetPlace("Sub", inner, stepping="passive")], exposed=True)
+        # First fire settles outer._quiet = True while Sub is passive.
+        assert run(NetOperations.fire(outer)) is None
+        outer.place_named("Sub").stepping = "inner_first"
+        fired = run(NetOperations.fire(outer))
+        assert fired is not None and fired.outcome is not None and fired.outcome.landed
+        assert inner.place("Out").tokens == [1]
