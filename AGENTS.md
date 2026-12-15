@@ -3,6 +3,7 @@
 - A change to behaviour or the public interface is agreed before it is built. When in doubt, the stricter rule.
 - Commit messages: a short plain subject and a concise bulleted body in plain English. No `Co-Authored-By` line or other attribution.
 - A `v*` tag publishes to PyPI.
+- Mind the disk. Rust build output and Linux containers run to hundreds of GB: check free space before heavy or parallel runs (`just housekeeping`), hold subagents to the same, and remove the containers, images, worktrees and scratch copies you made as soon as you are done.
 
 # Code
 - Functional style: stateless functions, grouped in namespace classes with no `self`, each decorated `@staticmethod` (outermost) so type checkers accept calls through the class. Minimise inheritance. Pydantic `BaseModel` for data.
