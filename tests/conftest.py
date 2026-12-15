@@ -1,4 +1,11 @@
-"""``pytest --check-kept-answers`` runs the suite with every net checking what it keeps
+"""Every test sees a system of ``SYSTEMS_NUMBER`` processors, whatever machine it runs
+on, so a run whose capacity in threads is left to the system's number
+(``BodyThreads.available``) has the same cap on every machine. A test of how that number
+is read from the machine is marked ``reads_the_systems_number`` and reads it as the
+library does. A runner started as a process of its own is not reached: a test that needs
+more than one body at once there states ``threads`` in its ``load``.
+
+``pytest --check-kept-answers`` runs the suite with every net checking what it keeps
 between calls (``NetOperations.check_kept_answers``): each net is switched to check as
 it is built, copied or unpickled, by a patch that lives in the tests alone. The tests
 that count how often a function is asked are excused (``counts_calls``), since the check
@@ -7,7 +14,13 @@ not hold (``reads_outside_its_token``), which the check finds."""
 
 import pytest
 
-from petritype.core.net_components import Net, NetOperations
+from petritype.core.cpu_quota import CpuQuota
+from petritype.core.net_components import BodyThreads, Net, NetOperations
+
+# More than any test that leaves the cap to the system has bodies on threads at once, so
+# each runs as it was written to, on a laptop and on a runner of 1 or 2 processors alike;
+# a test about what happens at the cap states its own.
+SYSTEMS_NUMBER = 8
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:
@@ -25,6 +38,18 @@ def pytest_configure(config: pytest.Config) -> None:
         "markers", "reads_outside_its_token: a key function of the test reads what its token does not hold, "
         "which the check finds",
     )
+    config.addinivalue_line(
+        "markers", "reads_the_systems_number: the test is about how a run's default cap in threads is read from "
+        "the machine, so it is not shown the fixed system every other test is",
+    )
+
+
+@pytest.fixture(autouse=True)
+def _a_system_of_fixed_size(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch):
+    if request.node.get_closest_marker("reads_the_systems_number") is None:
+        monkeypatch.setattr(BodyThreads, "_counted", staticmethod(lambda: SYSTEMS_NUMBER))
+        monkeypatch.setattr(CpuQuota, "of_this_process", staticmethod(lambda: None))
+    yield
 
 
 @pytest.fixture(autouse=True)

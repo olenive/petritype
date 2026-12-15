@@ -17,6 +17,7 @@ from petritype import (
     RunContext, Runner, Timings, Transition,
 )
 from petritype.core.net_components import NestedNets
+from firing_helpers import until
 
 UTC = datetime.timezone.utc
 NINE = datetime.datetime(2026, 12, 12, 9, 0, tzinfo=UTC)
@@ -24,7 +25,8 @@ SECOND = datetime.timedelta(seconds=1)
 
 
 async def turns(n: int = 50) -> None:
-    """``n`` turns of the event loop: what a run does in them needs no timer."""
+    """``n`` turns of the event loop: what a run does in them needs no timer, though a
+    body on a thread returns only once the system gives its thread a turn (``until``)."""
     for _ in range(n):
         await asyncio.sleep(0)
 
@@ -492,7 +494,8 @@ def test_a_run_waiting_on_a_clock_that_stands_still_looks_again_on_a_new_clock()
         sky.clear = True
         assert NetOperations.advance(net) == later + 30 * SECOND
         await turns()
-        assert sky.asked > asked and net.place("Seen").tokens == [1], "it wakes on the new clock"
+        assert sky.asked > asked and net.place("Sky").tokens == [], "it wakes on the new clock and launches Look"
+        await until(lambda: net.place("Seen").tokens == [1])
         assert ctx.stop is not None
         ctx.stop.set()
         await asyncio.wait_for(run, 5)
@@ -518,7 +521,8 @@ def test_a_run_waiting_on_a_clock_that_moves_wakes_on_a_new_clock_that_reads_ear
         sky.clear = True
         source.move_on(30 * SECOND)
         await turns()
-        assert net.place("Seen").tokens == [1], "it wakes at the instant on the new clock"
+        assert net.place("Sky").tokens == [], "it wakes at the instant on the new clock and launches Look"
+        await until(lambda: net.place("Seen").tokens == [1])
         assert ctx.stop is not None
         ctx.stop.set()
         await asyncio.wait_for(run, 5)

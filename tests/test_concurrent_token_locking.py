@@ -30,7 +30,7 @@ from petritype.core.net_components import (
 from petritype.core.filters import Filters, Guards
 from petritype.core.priorities import Selectors
 from petritype.runtime import ExecutionMode, Fire, RunContext, Runner, TooManyFiringsError
-from firing_helpers import fire_and_land, land_in_flight, run_one
+from firing_helpers import fire_and_land, land_in_flight, run_one, until
 
 
 @dataclass
@@ -1437,6 +1437,7 @@ async def test_every_arc_passes_over_a_carrier_whose_net_has_a_firing_in_flight_
     assert filed is not None
     await asyncio.wait_for(filing.wait(), timeout=1.0)
     run = asyncio.ensure_future(Runner.run(RunContext(net=outer, mode=mode)))
+    await until(lambda: bool(outer.place_named("Out").tokens and outer.place_named("Grabbed").tokens))
     for _ in range(20):
         await asyncio.sleep(0)
     assert not run.done(), "the run waits for File"
@@ -1565,6 +1566,7 @@ async def test_a_survey_that_passes_over_a_busy_post_is_enabled_wherever_it_can_
     filed = await NetOperations.fire(busy, "File")
     await asyncio.wait_for(filing.wait(), timeout=1.0)
     run = asyncio.ensure_future(Runner.run(RunContext(net=outer)))
+    await until(lambda: bool(outer.place_named("Out").tokens))
     for _ in range(20):
         await asyncio.sleep(0)
     assert outer.place_named("Out").tokens == [1] and not run.done(), "Count fired, and the run waits for File"

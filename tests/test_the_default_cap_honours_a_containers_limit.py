@@ -194,6 +194,7 @@ def counting(monkeypatch, processors: int) -> None:
     monkeypatch.setattr(os, "cpu_count", lambda: processors)
 
 
+@pytest.mark.reads_the_systems_number
 class TestTheDefaultCap:
 
     @pytest.mark.parametrize("found, cap", [(2, 2), (16, 16), (64, 16), (0, 1), (None, 16)],

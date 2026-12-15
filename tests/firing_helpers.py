@@ -6,7 +6,8 @@ these helpers raise a failure's ``TransitionFailedError``, so a test that expect
 landing fails when a firing fails, and one that expects a failure catches it."""
 
 import asyncio
-from typing import Optional, Union
+import time
+from typing import Callable, Optional, Union
 
 from petritype import Firing, InnerFiring, Net, NetOperations, RunContext, Runner
 
@@ -52,6 +53,17 @@ async def run_one(ctx: RunContext) -> int:
     how many launched, 0 or 1 when the input launches nothing. A firing that fails
     raises its ``TransitionFailedError``, as a run does."""
     return (await Runner.run(ctx, stop_after_n_firings=1)).counts.launched
+
+
+async def until(condition: Callable[[], bool], within: float = 5.0) -> None:
+    """Until ``condition`` holds; ``AssertionError`` if it has not within ``within``
+    seconds. For what waits on a body on a thread: it returns once the system gives its
+    thread a turn, which no number of turns of the event loop makes sure of."""
+    deadline = time.monotonic() + within
+    while not condition():
+        if time.monotonic() > deadline:
+            raise AssertionError("the condition never held")
+        await asyncio.sleep(0.001)
 
 
 async def land_in_flight(net: Net) -> list[Firing]:

@@ -43,6 +43,7 @@ from petritype.core.cpu_quota import CpuQuota
 from petritype.plotting.rustworkx_to_graphviz import NodeLabel
 from petritype.runner.translate import Topologies
 from tests.test_a_run_goes_by_rounds import RoundMarks
+from conftest import SYSTEMS_NUMBER
 
 construct = NetOperations.build
 
@@ -108,11 +109,19 @@ def work_net(body, tokens: int, *, per_thread: int = 1, **settings) -> Net:
 
 class TestTheCap:
 
+    @pytest.mark.reads_the_systems_number
     def test_a_run_has_the_systems_number_unless_the_program_states_another(self):
         net = work_net(keep, 1)
         assert RunContext(net=net).threads == BodyThreads.available() >= 1
         assert RunContext(net=net, threads=3).threads == 3
 
+    def test_every_other_test_sees_a_system_of_the_same_size_whatever_the_machine(self):
+        """The suite's own rule (``conftest``), so that a test that leaves the cap to the
+        system runs alike on a machine of 1 processor and of many."""
+        assert BodyThreads.available() == SYSTEMS_NUMBER
+        assert RunContext(net=work_net(keep, 1)).threads == SYSTEMS_NUMBER
+
+    @pytest.mark.reads_the_systems_number
     def test_the_systems_number_is_the_process_cpu_count_where_python_has_it(self, monkeypatch):
         monkeypatch.setattr(CpuQuota, "of_this_process", staticmethod(lambda: None))
         monkeypatch.setattr(os, "process_cpu_count", lambda: 6, raising=False)
@@ -122,6 +131,7 @@ class TestTheCap:
         monkeypatch.setattr(os, "process_cpu_count", lambda: None, raising=False)
         assert BodyThreads.available() == 1, "unknown is 1"
 
+    @pytest.mark.reads_the_systems_number
     def test_else_the_processors_the_process_may_run_on_else_the_cpu_count(self, monkeypatch):
         monkeypatch.setattr(CpuQuota, "of_this_process", staticmethod(lambda: None))
         monkeypatch.delattr(os, "process_cpu_count", raising=False)

@@ -604,11 +604,14 @@ class TestTheRunnerDrawingAndTopology:
             queue = list(out.launches)
             while queue and not any(line.get("method") == "landed" for line in lines):
                 wake = asyncio.ensure_future(queue.pop(0).coroutine)
-                for _turn in range(20):
-                    await asyncio.sleep(0)
-                if not wake.done():
-                    moved.append(asked["Clock"])  # the wake waits for the recheck
-                    source.move_on(RECHECK)
+                # With Clock in flight the wake is at its body's return, which comes once the
+                # body's thread has had a turn, however many turns the event loop has had.
+                if not any(line.get("method") == "launched" for line in lines):
+                    for _turn in range(20):
+                        await asyncio.sleep(0)
+                    if not wake.done():
+                        moved.append(asked["Clock"])  # the wake waits for the recheck
+                        source.move_on(RECHECK)
                 out = await owner.completed(await wake)
                 lines += out.lines
                 queue.extend(out.launches)

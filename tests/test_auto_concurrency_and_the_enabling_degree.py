@@ -7,6 +7,7 @@ change and a save keeps."""
 import asyncio
 import dataclasses
 import threading
+import time
 from dataclasses import dataclass
 from typing import Optional
 
@@ -310,6 +311,13 @@ class TestFiringsInFlight:
         assert FiringCounts.in_flight(net, "Work") == auto_concurrency
         assert net.place_named("Out").tokens == [], "nothing lands within the input step"
         hold.set()
+        # The loop is held until every body has returned, so the run's next round lands them
+        # all, in launch order. Let go at once, the run could land the second body, which
+        # returns first, before the system has given the first body's thread its turn.
+        deadline = time.monotonic() + 2.0
+        while any(flight.done is None for flight in net._live.values()):
+            assert time.monotonic() < deadline, "a body never returned"
+            time.sleep(0.001)
         await asyncio.wait_for(run, 2.0)
         assert net.place_named("Out").tokens == [1, 2][:auto_concurrency]
 
