@@ -845,8 +845,8 @@ subnet place `place` (§12.7).
 
 `{net, params, threads, clock}` names a net from `describe`, its factory
 parameters as a JSON object, its capacity in threads (§6.3), a whole number of
-1 or more, the system's number when left out, and the clock it and every net
-inside it go by: `{"kind": "real"}`, following the time of day, or
+1 or more, 16 when left out, and the clock it and every net inside it go
+by: `{"kind": "real"}`, following the time of day, or
 `{"kind": "simulated", "start": "<instant>", "rate"?: <number>}`, starting at
 `start` and running at `rate`, a finite number, 0 or more, 0 when absent (at 0
 it stands still, at 1 it runs with real time, at 60 an hour a minute); real
@@ -1792,8 +1792,7 @@ against the runner binary.
   `topology.controls` (§5.1) as the net declares it, labels included. It
   holds each `firing` as a number, unmasked, since both runtimes count
   firings alike (§7.1).
-- **Every load states `threads`**, so that the capacity in a state and in
-  `enabled` is the same on every machine. **A recording is exact**: no
+- **Every load states `threads`.** **A recording is exact**: no
   exchange's lines or their order depend on timing, so a `step` that launches
   several firings has inline bodies, or one body on a thread with `wait`. The
   harness follows each body to its landing before the next request, as a

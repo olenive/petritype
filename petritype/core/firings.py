@@ -42,9 +42,9 @@ waits through them on a clock that moves.
 never has more than the cap's worth of bodies on threads, whoever launched them. What is
 in use is a fact about the net, its bodies in flight on threads and those of every net
 inside it, each ``1 / per_thread``; each launching call is judged against the cap it
-states, ``threads``, or the system's number. A ``step`` launches what fits, an unnamed
-``fire`` passes over what does not fit, as a run does, and a named ``fire`` that does not
-fit is refused (``WaitingForThreadError``).
+states, ``threads``, or 16. A ``step`` launches what fits, an unnamed ``fire`` passes
+over what does not fit, as a run does, and a named ``fire`` that does not fit is refused
+(``WaitingForThreadError``).
 
 **Refusals.** A named ``fire`` that cannot launch is refused with the first of these that
 applies, and nothing changes: ``UnknownTransitionError``, ``FunctionStillRunningError``,
@@ -2005,8 +2005,9 @@ class Launching:
 
     @staticmethod
     def capacity(net: Net, threads: Optional[int]) -> ThreadCapacity:
-        """The capacity a launching call judges by: the cap it states, or the system's
-        number, kept on the net as the cap in force (``BodyThreads.of_net``)."""
+        """The capacity a launching call judges by: the cap it states, or 16
+        (``BodyThreads.available``), kept on the net as the cap in force
+        (``BodyThreads.of_net``)."""
         cap = BodyThreads.checked_cap(threads) if threads is not None else BodyThreads.available()
         net._threads = cap
         return BodyThreads.of_net(net, cap)

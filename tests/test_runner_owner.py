@@ -69,8 +69,7 @@ def assert_lines(expected: list, actual: list) -> None:
     assert masked(expected, actual), f"\nexpected: {expected}\nactual:   {actual}"
 
 
-# The capacity in threads every harness loads a net with, so that what a line says of
-# it is the same on every machine.
+# The capacity in threads every harness loads a net with.
 THREADS = 4
 
 

@@ -1,5 +1,5 @@
 """A concurrent run has a capacity in threads, its cap: ``threads``,
-the system's number unless the program states another, one number for the net and
+16 on every machine unless the program states another, one number for the net and
 every net inside it. Each body in flight on a thread uses ``1 / per_thread`` of it,
 counted exactly; an inline body and an async body use none. A run launches a firing
 only when its body can start now: one that would not fit waits for a thread, firable,
@@ -8,8 +8,6 @@ selector. A thread the system refuses while a body of the run is in flight is a 
 too, until a body returns; with none in flight the run stops
 (``test_a_launch_with_no_thread_is_refused.py``). A firing the program asks for itself
 is outside the cap. Until then a run started a thread for every body it launched.
-
-Every test here states ``threads``, so that none depends on the machine.
 """
 
 import asyncio
@@ -39,11 +37,9 @@ from petritype import (
     Transition,
     WaitingForThreadError,
 )
-from petritype.core.cpu_quota import CpuQuota
 from petritype.plotting.rustworkx_to_graphviz import NodeLabel
 from petritype.runner.translate import Topologies
 from tests.test_a_run_goes_by_rounds import RoundMarks
-from conftest import SYSTEMS_NUMBER
 
 construct = NetOperations.build
 
@@ -107,51 +103,76 @@ def work_net(body, tokens: int, *, per_thread: int = 1, **settings) -> Net:
 # --- the cap --------------------------------------------------------------------------------------
 
 
+def a_machine_of(monkeypatch: pytest.MonkeyPatch, processors: int) -> None:
+    """Python counts ``processors`` processors for the process, by every count it has."""
+    monkeypatch.setattr(os, "cpu_count", lambda: processors)
+    monkeypatch.setattr(os, "process_cpu_count", lambda: processors, raising=False)
+    monkeypatch.setattr(os, "sched_getaffinity", lambda pid: set(range(processors)), raising=False)
+
+
+# A machine of fewer processors than the default cap and one of more.
+MACHINES = pytest.mark.parametrize("processors", [1, 64], ids=["1 processor", "64 processors"])
+
+
 class TestTheCap:
 
-    @pytest.mark.reads_the_systems_number
-    def test_a_run_has_the_systems_number_unless_the_program_states_another(self):
+    @MACHINES
+    def test_it_is_16_whatever_the_machine_unless_the_program_states_another(self, monkeypatch, processors):
+        a_machine_of(monkeypatch, processors)
         net = work_net(keep, 1)
-        assert RunContext(net=net).threads == BodyThreads.available() >= 1
+        assert BodyThreads.available() == 16
+        assert RunContext(net=net).threads == 16
+        assert BodyThreads.of_net(net).cap == 16, "before any call has launched in the net"
         assert RunContext(net=net, threads=3).threads == 3
+        assert RunContext(net=net, threads=processors).threads == processors
 
-    def test_every_other_test_sees_a_system_of_the_same_size_whatever_the_machine(self):
-        """The suite's own rule (``conftest``), so that a test that leaves the cap to the
-        system runs alike on a machine of 1 processor and of many."""
-        assert BodyThreads.available() == SYSTEMS_NUMBER
-        assert RunContext(net=work_net(keep, 1)).threads == SYSTEMS_NUMBER
+    @MACHINES
+    @pytest.mark.asyncio
+    async def test_a_step_or_a_fire_has_16_whatever_the_machine_unless_it_states_another(
+        self, monkeypatch, processors,
+    ):
+        a_machine_of(monkeypatch, processors)
+        held = Held()
+        net = work_net(held.body(), 20)
+        firings = await NetOperations.step(net)
+        try:
+            assert len(firings) == 16
+            capacity = BodyThreads.of_net(net)
+            assert capacity.cap == 16 and BodyThreads.in_use(capacity) == 16
+            assert BodyThreads.waiting(net, capacity) == ["Work"] and len(net.place("In").tokens) == 4
+        finally:
+            held.release.set()
+        await NetOperations.wait(net, firings)
+        stated = await NetOperations.step(net, threads=2, wait=True)
+        assert len(stated) == 2 and BodyThreads.of_net(net).cap == 2, "the cap it states wins"
+        assert await NetOperations.fire(net, "Work", wait=True) is not None
+        assert BodyThreads.of_net(net).cap == 16, "left out again, it is 16"
 
-    @pytest.mark.reads_the_systems_number
-    def test_the_systems_number_is_the_process_cpu_count_where_python_has_it(self, monkeypatch):
-        monkeypatch.setattr(CpuQuota, "of_this_process", staticmethod(lambda: None))
-        monkeypatch.setattr(os, "process_cpu_count", lambda: 6, raising=False)
-        monkeypatch.setattr(os, "sched_getaffinity", lambda pid: {0, 1}, raising=False)
-        monkeypatch.setattr(os, "cpu_count", lambda: 8)
-        assert BodyThreads.available() == 6
-        monkeypatch.setattr(os, "process_cpu_count", lambda: None, raising=False)
-        assert BodyThreads.available() == 1, "unknown is 1"
-
-    @pytest.mark.reads_the_systems_number
-    def test_else_the_processors_the_process_may_run_on_else_the_cpu_count(self, monkeypatch):
-        monkeypatch.setattr(CpuQuota, "of_this_process", staticmethod(lambda: None))
-        monkeypatch.delattr(os, "process_cpu_count", raising=False)
-        monkeypatch.setattr(os, "sched_getaffinity", lambda pid: {0, 1, 2}, raising=False)
-        monkeypatch.setattr(os, "cpu_count", lambda: 8)
-        assert BodyThreads.available() == 3
-
-        def refused(pid):
-            raise OSError("no affinity here")
-        monkeypatch.setattr(os, "sched_getaffinity", refused)
-        assert BodyThreads.available() == 8
-        monkeypatch.delattr(os, "sched_getaffinity")
-        assert BodyThreads.available() == 8
-        monkeypatch.setattr(os, "cpu_count", lambda: None)
-        assert BodyThreads.available() == 1, "unknown is 1"
+    @MACHINES
+    @pytest.mark.asyncio
+    async def test_a_run_has_16_bodies_at_once_whatever_the_machine(self, monkeypatch, processors):
+        a_machine_of(monkeypatch, processors)
+        held = Held()
+        net = work_net(held.body(), 20)
+        ctx = RunContext(net=net, mode=ExecutionMode.CONCURRENT)
+        run = asyncio.ensure_future(Runner.run(ctx))
+        try:
+            await until(lambda: held.running == 16)
+            await settled()
+            assert held.running == 16 and len(net.place("In").tokens) == 4
+            assert ctx.capacity is not None and ctx.capacity.cap == 16
+        finally:
+            held.release.set()
+        summary = await asyncio.wait_for(run, 5)
+        assert summary.quiesced and held.most == 16
+        assert sorted(net.place("Out").tokens) == list(range(20))
 
     @pytest.mark.parametrize("threads", [0, -1, 2.5, 2.0, True, "2", None])
     def test_a_cap_that_is_no_whole_number_of_1_or_more_is_refused(self, threads):
-        with pytest.raises(ValueError, match=rf"a run's threads is {threads!r}; it is a whole number, at least 1"):
+        said = rf"a run's threads is {threads!r}; it is a whole number, at least 1"
+        with pytest.raises(ValueError, match=said) as refused:
             RunContext(net=work_net(keep, 1), threads=threads)  # type: ignore[arg-type]
+        assert str(refused.value).endswith("Left out, it is 16")
 
     def test_a_cap_assigned_later_is_refused_when_the_run_starts(self):
         net = work_net(keep, 1)

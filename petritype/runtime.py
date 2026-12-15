@@ -353,15 +353,15 @@ class RunContext:
                       or not.
     - ``strict``    — if True, a malformed command raises; otherwise it is dropped-and-logged.
                       A write an encapsulated net refuses raises either way (``EncapsulatedNetError``).
-    - ``threads``   — a concurrent run's capacity in threads, its cap:
-                      a whole number, at least 1, the system's number unless given
-                      (``BodyThreads.available``); 0, a negative, a number that is not
-                      whole, a boolean and text are refused. One number for the net and
-                      every net inside it. Each body in flight on a thread uses
-                      ``1 / per_thread`` of it (``Transition.per_thread``); an inline or
-                      async body uses none. A firing launches only when its body can start
-                      now, else its transition waits for a thread, its tokens in their
-                      places (``BodyThreads``). Each synchronous body that is not inline
+    - ``threads``   — a concurrent run's capacity in threads, its cap: a whole
+                      number, at least 1, 16 unless given (``BodyThreads.available``);
+                      0, a negative, a number that is not whole, a boolean and text
+                      are refused. One number for the net and every net inside it.
+                      Each body in flight on a thread uses ``1 / per_thread`` of it
+                      (``Transition.per_thread``); an inline or async body uses none.
+                      A firing launches only when its body can start now, else its
+                      transition waits for a thread, its tokens in their places
+                      (``BodyThreads``). Each synchronous body that is not inline
                       runs on a daemon thread of its own, had before the firing takes any
                       token; one the system refuses is a wait while a body of the run is
                       in flight, and with none ``ThreadUnavailableError``. A sequential run

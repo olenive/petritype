@@ -40,8 +40,7 @@ pytestmark = pytest.mark.asyncio
 NOW = datetime(2026, 11, 21, 9, 0, 0, tzinfo=timezone.utc)
 L1, L2 = [{"place": "Level 1"}], [{"place": "Level 2"}]
 construct = NetOperations.build
-# The capacity in threads every net is loaded with, so that what a line says of it is
-# the same on every machine.
+# The capacity in threads every net is loaded with.
 THREADS = 4
 # The gate the bodies of this file's nets wait at on their threads: open, but while a
 # test holds a body in flight (``held_fire``), so that it cannot return meanwhile.

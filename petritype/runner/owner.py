@@ -858,9 +858,9 @@ class Owner:
 
     async def _load(self, request_id: str, params: dict, out: Outgoing) -> None:
         """``load {net, params?, threads?, clock?}``: ``threads``, the capacity in threads every
-        launch on the net is judged by, a whole number of 1 or more, the system's
-        number when left out; ``clock``, the clock the net and every net inside it
-        go by, real when left out (§6.2, ``_clock``)."""
+        launch on the net is judged by, a whole number of 1 or more, 16 when left
+        out; ``clock``, the clock the net and every net inside it go by, real when
+        left out (§6.2, ``_clock``)."""
         if "net" not in params and any(key in params for key in ("module", "function", "factory_params")):
             module = _string(params, "module")
             function = _string(params, "function")
@@ -3784,7 +3784,7 @@ def _flag(params: dict, key: str) -> bool:
 
 def _threads(params: dict) -> int:
     """``load``'s ``threads``, the capacity in threads: a whole number of 1 or more,
-    the system's number when left out (``BodyThreads.available``); anything else is
+    16 when left out (``BodyThreads.available``); anything else is
     ``invalid_params``."""
     value = params.get("threads")
     if value is None:

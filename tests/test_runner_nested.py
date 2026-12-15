@@ -35,8 +35,7 @@ from petritype.runtime import ControlSpec, SetTokens  # noqa: E402
 pytestmark = pytest.mark.asyncio
 
 NOW = datetime(2026, 10, 9, 9, 0, 0, tzinfo=timezone.utc)
-# The capacity in threads a net is loaded with where a line tells it, so that the
-# line is the same on every machine.
+# The capacity in threads a net is loaded with where a line tells it.
 THREADS = 4
 
 

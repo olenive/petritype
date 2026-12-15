@@ -14,7 +14,8 @@ import threading
 
 import pytest
 
-from petritype import Arcs, BodyThreads, Guards, Net, NetOperations, Place, SubnetPlace, Transition, petri_net
+from petritype import Arcs, Guards, Net, NetOperations, Place, SubnetPlace, Transition, petri_net
+from tests.test_a_run_has_a_capacity_in_threads import MACHINES, a_machine_of
 from tests.test_runner_owner import (
     MS, THREADS, WHEN, Harness, assert_lines, back, capacity, fired, made, methods, note, result, took, told,
 )
@@ -274,14 +275,16 @@ async def test_load_takes_a_whole_number_of_threads_and_refuses_anything_else(th
     assert line["error"]["code"] == "invalid_params" and '"threads"' in line["error"]["message"]
 
 
-async def test_load_sets_the_capacity_reset_keeps_it_and_the_state_shows_it():
+@MACHINES
+async def test_load_sets_the_capacity_reset_keeps_it_and_the_state_shows_it(monkeypatch, processors):
+    a_machine_of(monkeypatch, processors)
     h = Harness(lane(Gate()))
     await h.loaded("lane", threads=3)
     assert result(await h.send("get_state"))["capacity"] == {"threads": 3, "in_use": []}
     await h.send("reset")
     assert result(await h.send("get_state"))["capacity"] == {"threads": 3, "in_use": []}
-    await h.send("load", {"net": "lane"})  # left out: the system's number
-    assert result(await h.send("get_state"))["capacity"]["threads"] == BodyThreads.available()
+    await h.send("load", {"net": "lane"})
+    assert result(await h.send("get_state"))["capacity"] == {"threads": 16, "in_use": []}, "left out, 16"
 
 
 async def test_a_transition_whose_body_does_not_fit_waits_for_a_thread_and_is_told_so():

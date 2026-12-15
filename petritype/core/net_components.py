@@ -25,14 +25,12 @@ import itertools
 import logging
 import math
 import numbers
-import os
 import queue
 import sys
 import threading
 import weakref
 
 from petritype.core.clock import EPOCH, LAST_WORDS, Clock, ClockState, ClockStates, RealTime, _LAST_MS, _instant, _length
-from petritype.core.cpu_quota import CpuQuota
 from petritype.core.data_structures import ArgumentName, PlaceNodeName
 from petritype.core.events import (
     Added, ArcToken, CarriedPlace, Event, Failed, FunctionReturned, InnerFiring, Landed, Launched, LaunchedToken, LaunchValue,
@@ -5806,14 +5804,14 @@ class BodyThreads:
 
     **The capacity in threads** applies to every way of launching:
     a run, a ``step``, a ``fire`` and a ``Fire`` command. Each call states a cap, a
-    number of threads (``ThreadCapacity``, ``RunContext.threads``, ``threads=``), the
-    system's number (``available``) unless the program states another. What is in use
-    is a fact about the net, whoever launched them: each body of a firing in flight on
-    a thread, in the net and in every net inside it, uses ``1 / per_thread`` of it
-    (``share``, ``bodies_in``) until it returns; an inline body and an async body use
-    none. A firing launches only when its body can start now (``fits``): one whose
-    body needs a thread only while the capacity in use plus its share is no more than
-    the cap, compared exactly, and a thread is had for it. A transition that would
+    number of threads (``ThreadCapacity``, ``RunContext.threads``, ``threads=``), 16
+    (``available``) unless the program states another. What is in use is a fact about
+    the net, whoever launched them: each body of a firing in flight on a thread, in the
+    net and in every net inside it, uses ``1 / per_thread`` of it (``share``,
+    ``bodies_in``) until it returns; an inline body and an async body use none. A firing
+    launches only when its body can start now (``fits``): one whose body needs a thread
+    only while the capacity in use plus its share is no more than the cap, compared
+    exactly, and a thread is had for it. A transition that would
     launch but for the capacity waits for a thread: it stays firable with its tokens in
     their places, holds lower transitions back and is not offered to the selector
     (``Firable.offer``); named by a ``fire``, it is refused (``WaitingForThreadError``).
@@ -5851,40 +5849,11 @@ class BodyThreads:
 
     @staticmethod
     def available() -> int:
-        """How many threads the system says can run in parallel, a run's cap unless
-        the program states another: ``os.process_cpu_count()`` where Python has it
-        (3.13 on), else how many processors the process may run on where the platform
-        tells it (``os.sched_getaffinity``), else ``os.cpu_count()``; 1 where none
-        is known. On Linux, the smaller of that and the CPU quota of the control group
-        the process is in, at least 1 (``CpuQuota``), as Rust's
-        ``available_parallelism`` gives it: a container limited to 2 processors on a
-        host of 16 gives 2."""
-        return BodyThreads._within_quota(BodyThreads._counted(), CpuQuota.of_this_process())
-
-    @staticmethod
-    def _within_quota(counted: int, quota: Optional[int]) -> int:
-        """``counted`` processors, no more than ``quota`` raised to at least 1, as
-        Rust does; ``counted`` itself where there is no quota."""
-        return counted if quota is None else min(counted, max(quota, 1))
-
-    @staticmethod
-    def _counted() -> int:
-        """How many processors the process may run on, as Python counts them, apart
-        from any quota (``available``); 1 where none is known."""
-        process_cpu_count = getattr(os, "process_cpu_count", None)
-        if process_cpu_count is not None:
-            counted = process_cpu_count()
-        else:
-            counted = None
-            affinity = getattr(os, "sched_getaffinity", None)
-            if affinity is not None:
-                try:
-                    counted = len(affinity(0))
-                except OSError:
-                    counted = None
-            if counted is None:
-                counted = os.cpu_count()
-        return counted if counted else 1
+        """A capacity in threads no call states: 16 on every machine, so that a net
+        behaves alike everywhere. Threads are not processors: a body that waits on a
+        file or the network needs no processor of its own. A program that wants
+        another number, the machine's processor count say, states it."""
+        return 16
 
     @staticmethod
     def checked_cap(threads: Any) -> int:
@@ -5894,7 +5863,7 @@ class BodyThreads:
         if isinstance(threads, bool) or not isinstance(threads, int) or threads < 1:
             raise ValueError(
                 f"a run's threads is {threads!r}; it is a whole number, at least 1: how many threads the run's "
-                f"bodies may use at once. Left out, it is the system's number, {BodyThreads.available()}"
+                f"bodies may use at once. Left out, it is {BodyThreads.available()}"
             )
         return threads
 
@@ -5974,7 +5943,7 @@ class BodyThreads:
     def of_net(net: "Net", cap: Optional[int] = None) -> ThreadCapacity:
         """``net``'s capacity in threads as a launching call judges by it, and as part
         two of step 7 reads it: ``cap``, or the cap in force at the last call that
-        launched in it (the system's number before any), the bodies in flight on threads
+        launched in it (16 before any, ``available``), the bodies in flight on threads
         in it and in the nets inside it (``bodies_in``), and whether the system refused
         a thread since a body last returned. A value: launches made with it count in it
         (``took``) and in the net."""
@@ -17842,11 +17811,11 @@ class NetOperations:
         engine abandoned still runs or the net is held still.
 
         ``threads`` is the capacity in threads the call is judged by (``BodyThreads``),
-        the system's number unless given: a body on a thread launches only while what
-        is in use in the net and the nets inside it, whoever launched them, leaves room
-        for it. A guard, a filter, a priority or a selector that fails raises as it is,
-        before anything launches. An observer that raises when told of the launch does
-        not stop it: the firing is in flight, and the observer's error is raised.
+        16 unless given: a body on a thread launches only while what is in use in the
+        net and the nets inside it, whoever launched them, leaves room for it. A guard,
+        a filter, a priority or a selector that fails raises as it is, before anything
+        launches. An observer that raises when told of the launch does not stop it: the
+        firing is in flight, and the observer's error is raised.
 
         A firing of a transition that waits for its launch is reserved, not launched
         (``Transition.waits_for_launch``): the handle says so (``Firing.reserved``), no

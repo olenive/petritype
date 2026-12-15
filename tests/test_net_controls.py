@@ -113,8 +113,7 @@ async def send_all(owner, requests):
     return out_lines
 
 
-# The capacity in threads every net here is loaded with, so that what a line says of it
-# is the same on every machine.
+# The capacity in threads every net here is loaded with.
 THREADS = 4
 
 
