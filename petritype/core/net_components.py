@@ -16832,7 +16832,7 @@ class NetOperations:
             at, where, transition, what, firing = due
             if at <= reading and (target is None or target > exact):
                 raise _Refusals.due_first(where, act, transition, ClockStates.instant(at), True, what, firing)
-            if target is not None and target > at:
+            if target is not None and target > exact and target > at:
                 raise _Refusals.due_first(where, act, transition, ClockStates.instant(at), False, what, firing)
         if target is None:
             if due is None:

@@ -538,8 +538,51 @@ def test_an_inline_try_runs_inside_the_call_that_finds_it_due():
         firing = await NetOperations.fire(net, "Charge")
         assert firing is not None and firing.between_tries and firing.outcome is None
         NetOperations.advance(net)
-        await NetOperations.catch_up(net)
+        ended = await NetOperations.catch_up(net)
+        assert ended == [firing]
         assert firing.outcome is not None and firing.outcome.landed, "landed before the call answered"
+
+    asyncio.run(go())
+
+
+def test_catch_up_hands_back_a_firing_between_tries_that_passes_its_deadline():
+    net = till(
+        Script("fail", "fail"),
+        tries=3,
+        wait_between_tries=Timings.after(100 * MILLISECOND),
+        net_time_deadline=Timings.after(MILLISECOND),
+    )
+
+    async def go():
+        firing = await NetOperations.fire(net, "Charge", wait=True)
+        assert firing is not None and firing.between_tries
+        NetOperations.advance(net, to=NINE + MILLISECOND)
+        ended = await NetOperations.catch_up(net)
+        assert ended == [firing]
+        assert firing.outcome is not None and not firing.outcome.landed and firing.outcome.kind == "deadline_passed"
+        assert tokens(net, "Orders") == [7]
+
+    asyncio.run(go())
+
+
+def test_catch_up_hands_back_a_firing_between_tries_whose_wait_failed():
+    from petritype import Parameter
+
+    net = till(
+        Script("fail"),
+        tries=3,
+        wait_between_tries=Timings.after(Parameter("wait")),
+        net={"params": {"wait": SECOND}},
+    )
+
+    async def go():
+        firing = await NetOperations.fire(net, "Charge")
+        assert firing is not None and firing.between_tries
+        NestedNets.set_param(net, "wait", -SECOND)
+        ended = await NetOperations.catch_up(net)
+        assert ended == [firing]
+        assert firing.outcome is not None and not firing.outcome.landed and firing.outcome.kind == "body"
+        assert tokens(net, "Orders") == [7]
 
     asyncio.run(go())
 

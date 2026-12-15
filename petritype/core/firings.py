@@ -734,13 +734,15 @@ class Flights:
     @staticmethod
     def _land_returned(net: Net) -> list[Firing]:
         """Land every firing of ``net`` whose body has come to something, in the order
-        launched (``land``), and hand back their handles."""
+        launched (``land``), and hand back the handles of those that ended."""
         ended: list[Firing] = []
         for flight in list(net._live.values()):
             Flights._check_loop(flight)
             if not flight.started or flight.done is None:
                 continue
-            ended.append(Flights.land(flight))
+            handle = Flights.land(flight)
+            if handle.ended:
+                ended.append(handle)
         return ended
 
     @staticmethod
@@ -952,7 +954,9 @@ class Flights:
         return Flights.land(flight)
 
     @staticmethod
-    def launch_due(net: Net, capacity: Optional[ThreadCapacity] = None) -> list[_Flight]:
+    def launch_due(
+        net: Net, capacity: Optional[ThreadCapacity] = None, *, ended: Optional[list[Firing]] = None,
+    ) -> list[_Flight]:
         """Launch each try of ``net`` that is due, what a call that lands does once it
         has landed and failed and before it chooses anything new (``Retries``): the
         earliest due first, then the lower firing id. A try waits, due, while its
@@ -961,7 +965,8 @@ class Flights:
         force unless given. A firing whose deadline the clock reads fails as past it,
         and one whose wait failed when a parameter changed fails with its error. An
         inline try lands here, and one that fails with its next due at once is tried
-        again in the same call. Hands back the tries launched whose bodies run on."""
+        again in the same call. Hands back the tries launched whose bodies run on;
+        when ``ended`` is given, appends every firing that ended here, in order."""
         launched: list[_Flight] = []
         while True:
             between = Flights.between_tries(net)
@@ -971,7 +976,11 @@ class Flights:
             for flight in between:
                 firing_ids = flight.firing_ids
                 if NetTimeDeadlines.passed(firing_ids):
-                    Flights._end_between(flight, NetOperations._deadline_passed(flight.transition, firing_ids, net))
+                    handle = Flights._end_between(
+                        flight, NetOperations._deadline_passed(flight.transition, firing_ids, net),
+                    )
+                    if ended is not None:
+                        ended.append(handle)
             due = sorted(
                 (
                     (at, flight.handle.id, flight) for flight in Flights.between_tries(net)
@@ -989,7 +998,9 @@ class Flights:
             for _at, _firing, flight in due:
                 wait_failure = flight.firing_ids.wait_failure
                 if wait_failure is not None:
-                    Flights._end_between(flight, wait_failure)
+                    handle = Flights._end_between(flight, wait_failure)
+                    if ended is not None:
+                        ended.append(handle)
                     continue
                 if not BodyThreads.fits_body(capacity, flight.transition):
                     continue
@@ -1001,7 +1012,9 @@ class Flights:
                     net._thread_refused = True
                     return launched
                 if Flights._at_once(flight):
-                    Flights.land(flight)
+                    handle = Flights.land(flight)
+                    if ended is not None and handle.ended:
+                        ended.append(handle)
                     again = again or flight.firing_ids.next_try_ms is not None
                 else:
                     launched.append(flight)
@@ -2141,7 +2154,7 @@ class Launching:
         EncapsulatedNets.ensure_not_driven(net, "a catch-up", landing=True)
         await Flights.notice(net)
         ended = Flights._land_returned(net)
-        Flights.launch_due(net)
+        Flights.launch_due(net, ended=ended)
         return ended
 
     @staticmethod

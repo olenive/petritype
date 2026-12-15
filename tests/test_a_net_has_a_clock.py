@@ -223,6 +223,37 @@ def test_advance_goes_to_an_instant_or_by_a_length_and_hands_back_the_reading():
     assert NetOperations.advance(net, by=datetime.timedelta(0)) == NINE + 2 * MINUTE
 
 
+def test_advance_by_nothing_or_to_the_reading_is_allowed_when_a_due_instant_is_earlier():
+    """When a due instant lies strictly before the clock's reading (e.g. a shortened
+    delay parameter), advancing by 0 or to the reading changes nothing and is allowed."""
+    from petritype import Parameter, Timings
+    from petritype.core.net_components import NestedNets
+
+    net = NetOperations.build(
+        [
+            Place("In", int, [1]),
+            Place("Out", int),
+            Transition(
+                "T",
+                lambda x: x,
+                timing=Timings.after(Parameter("delay")),
+                inputs=[Arcs.take("x", "In")],
+                outputs=[Arcs.output("out", "Out")],
+                inline=True,
+            ),
+        ],
+        params={"delay": datetime.timedelta(milliseconds=500)},
+        clock=Clock.simulated(NINE, rate=0),
+        exposed=True,
+    )
+    now = NetOperations.advance(net)
+    assert now == NINE + datetime.timedelta(milliseconds=500)
+    NestedNets.set_param(net, "delay", datetime.timedelta(0))
+    assert NetOperations.due(net, "T") == NINE
+    assert NetOperations.advance(net, by=datetime.timedelta(0)) == now
+    assert NetOperations.advance(net, to=now) == now
+
+
 def test_advance_is_refused_on_a_real_clock():
     with pytest.raises(ClockNotSimulatedError) as refused:
         NetOperations.advance(bare(Clock.real(ManualTime(NINE))), to=NINE + MINUTE)
