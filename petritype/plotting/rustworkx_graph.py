@@ -1,4 +1,5 @@
 import logging
+from collections import Counter
 from typing import Iterable, Optional, Sequence, Union
 
 from pydantic import BaseModel
@@ -22,13 +23,16 @@ logger = logging.getLogger(__name__)
 
 
 class RustworkxInputArcData(BaseModel):
-    """An input arc as an edge of a net's drawing: the transition it leads to, and
-    the arc as its transition declares it, which says how it is drawn."""
+    """An input arc as an edge of a net's drawing: the transition it leads to, the
+    arc as its transition declares it, which says how it is drawn, and whether
+    another input arc of its transition shares its place (``shares_its_place``),
+    so that its name is written at it."""
 
     model_config = {"frozen": True}
 
     transition: TransitionNodeName
     arc: InputArc
+    shares_its_place: bool = False
 
     @property
     def place(self) -> PlaceKey:
@@ -61,13 +65,16 @@ class RustworkxOutputArcData(BaseModel):
     """An output arc as an edge of a net's drawing: the transition it leads from,
     the arc as its transition declares it, and the input arc whose tokens it
     passes on (``passes_on``), as declared too, ``None`` for an arc that passes
-    nothing on. What that arc takes says whether a count of 1 is drawn."""
+    nothing on. What that arc takes says whether a count of 1 is drawn.
+    ``shares_its_place`` says another output arc of its transition goes into its
+    place, so that its name is written at it."""
 
     model_config = {"frozen": True}
 
     transition: TransitionNodeName
     arc: OutputArc
     passes_on_arc: Optional[InputArc]
+    shares_its_place: bool = False
 
     @property
     def place(self) -> PlaceKey:
@@ -112,20 +119,26 @@ class RustworkxGraph:
         outputs. An input arc with a reach is followed by its entries' arrows, in
         the order declared, each entry's arrow for what it puts before the one for
         what it removes: an entry puts unless it states a removal and no put
-        (``RustworkxReachArcData``)."""
+        (``RustworkxReachArcData``). An arc that shares its place with another arc
+        of its transition in the same direction says so (``shares_its_place``)."""
         out: list = []
         for transition in transitions:
             here = transition_names_to_indices[transition.name]
             inputs = {arc.name: arc for arc in transition.inputs}
+            ins = Counter(arc.place for arc in transition.inputs)
+            outs = Counter(arc.place for arc in transition.outputs)
             for arc in Arcs.in_order(transition):
                 if isinstance(arc, OutputArc):
                     passes_on_arc = inputs[arc.passes_on] if arc.passes_on is not None else None
                     out.append((here, place_names_to_indices[arc.place], RustworkxOutputArcData(
                         transition=transition.name, arc=arc, passes_on_arc=passes_on_arc,
+                        shares_its_place=outs[arc.place] > 1,
                     )))
                     continue
                 there = place_names_to_indices[arc.place]
-                out.append((there, here, RustworkxInputArcData(transition=transition.name, arc=arc)))
+                out.append((there, here, RustworkxInputArcData(
+                    transition=transition.name, arc=arc, shares_its_place=ins[arc.place] > 1,
+                )))
                 for entry in arc.reaches:
                     passes_on_arc = inputs[entry.passes_on] if entry.passes_on is not None else None
                     if entry.states_a_put() or not entry.states_a_removal():

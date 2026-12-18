@@ -475,8 +475,9 @@ class NodeLabel:
 
 class ArcMarks:
     """How an input arc that takes, reads or inhibits is drawn, as the viewer draws
-    it: no words on the arc but ``cancels reserved``, and one number at most, each
-    part of it saying one thing.
+    it: no words on the arc but ``cancels reserved`` and, where it shares its place
+    (below), its name, which the viewer does not write, and one number at most,
+    each part of it saying one thing.
 
     - The head, at the transition, says what the arc does: an arrowhead for an
       arc that takes or reads, a small hollow circle (``odot``) for an inhibitor
@@ -498,7 +499,9 @@ class ArcMarks:
       ``cancels reserved`` there too, on a line of its own above the number, as an
       output arc writes ``passes on``.
 
-    What the filter is, is the arc's ``tooltip``.
+    What the filter is, is the arc's ``tooltip``. An arc that shares its place
+    with another arc of its transition in the same direction has its name written
+    at it (``name_of``).
 
     An output arc is a plain black line whose head, at the place, says what it
     declares (``of_output``): nothing for one new token; how many otherwise
@@ -610,14 +613,22 @@ class ArcMarks:
         return attrs
 
     @staticmethod
+    def name_of(edge: Union[RustworkxInputArcData, RustworkxOutputArcData]) -> dict[str, str]:
+        """The arc's name as its ``label``, written at it, where it shares its place
+        with another arc of its transition in the same direction
+        (``shares_its_place``); nothing otherwise."""
+        return {"label": f'"{NodeLabel.quoted_text(edge.arc.name)}"'} if edge.shares_its_place else {}
+
+    @staticmethod
     def of_edge(edge: Any) -> dict[str, str]:
         """``of`` for an edge of a net's rustworkx graph that is an input arc, in its
         resting colours, ``of_output`` for an output arc and ``of_reach`` for a
-        reach entry's arrow."""
+        reach entry's arrow, each arc with its name where it shares its place
+        (``name_of``)."""
         if isinstance(edge, RustworkxInputArcData):
-            return ArcMarks.of(edge.arc)
+            return {**ArcMarks.of(edge.arc), **ArcMarks.name_of(edge)}
         if isinstance(edge, RustworkxOutputArcData):
-            return ArcMarks.of_output(edge.arc, edge.passes_on_arc)
+            return {**ArcMarks.of_output(edge.arc, edge.passes_on_arc), **ArcMarks.name_of(edge)}
         if isinstance(edge, RustworkxReachArcData):
             return ArcMarks.of_reach(edge)
         return {}
@@ -912,13 +923,14 @@ class RustworkxToGraphviz:
             if declared is not None:
                 # An inhibitor arc touches nothing, so it is never recoloured.
                 fired = declared.does != "inhibit" and should_be_magenta(arc)
-                return {**ArcMarks.of(declared, fired), **port}
+                return {**ArcMarks.of(declared, fired), **ArcMarks.name_of(arc), **port}
 
             if should_be_magenta(arc):
                 attrs = {'color': 'magenta', 'penwidth': '2'}
             else:
                 attrs = {'color': 'black', 'penwidth': '1'}
             attrs.update(ArcMarks.of_output(arc.arc, arc.passes_on_arc))
+            attrs.update(ArcMarks.name_of(arc))
             attrs.update(port)
             return attrs
 

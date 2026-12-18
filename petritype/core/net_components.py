@@ -4467,10 +4467,10 @@ class Net(BaseModel):
 
     @model_validator(mode="after")
     def check_output_arcs(self) -> "Net":
-        """A transition has at most one output arc to a place
-        (``NetCheck.ensure_one_output_arc_per_place``), checked
-        before what the outputs' places take (``check_arcs``)."""
-        NetCheck.ensure_one_output_arc_per_place(self)
+        """Output arcs of one transition share a place only where each carries
+        something else (``NetCheck.ensure_output_arcs_may_share_their_places``),
+        checked before what the outputs' places take (``check_arcs``)."""
+        NetCheck.ensure_output_arcs_may_share_their_places(self)
         return self
 
     @model_validator(mode="after")
@@ -4492,7 +4492,8 @@ class Net(BaseModel):
         (``NetCheck.ensure_read_fits_limits``); an output arc declares a most, no
         more than the capacity where it is a fixed number or as many as an arc that
         takes one, and follows no arc that takes all with a least above the capacity
-        (``NetCheck.ensure_room_can_be_reserved``). An inhibitor arc is
+        (``NetCheck.ensure_room_can_be_reserved``), and several into one place
+        no more than the capacity in all (``NetCheck.ensure_room_together_can_be_reserved``). An inhibitor arc is
         not judged, nor a minimum where there is no capacity. Each output's place
         fits what the body returns (``NetCheck.ensure_outputs_fit_results``), and so does what each
         output arc declares, where the return annotation tells
@@ -4542,6 +4543,7 @@ class Net(BaseModel):
             for arc in transition.outputs:
                 place = _arc_place(places_by_name, arc.place, "Output", transition.name)
                 NetCheck.ensure_room_can_be_reserved(arc, place, transition)
+            NetCheck.ensure_room_together_can_be_reserved(transition, places_by_name)
             NetCheck.ensure_what_is_passed_on_can_be_compared(transition)
             NetCheck.ensure_outputs_fit_results(transition, places_by_name)
             NetCheck.ensure_results_fit_output_counts(transition, places_by_name)
@@ -6782,7 +6784,7 @@ class Holding(BaseModel):
     """What a place holds now (``PlaceLimits.holding``): ``present``, the tokens in
     it, a token being read among them; ``out``, the tokens firings reserved or in
     flight took from it; ``coming``, the room those firings reserved in it beyond
-    their own tokens out, each for the most its output arc into the place may carry,
+    their own tokens out, each for the mosts its output arcs into the place may carry,
     0 in a place with no capacity, where no room is reserved; ``held``, what counts
     against the capacity, ``present + out + coming``; and ``room``, the capacity
     less ``held``, ``None`` for a place with no capacity. A frozen value."""
@@ -6801,8 +6803,8 @@ class HeldBack(BaseModel):
     the reason ``why_held_back`` words. ``limit``: ``"minimum"``, a place it takes
     from would keep fewer than its minimum, or ``"room"``, a place has no room for
     what the firing would reserve there. ``arc``: the transition's arc whose limit it
-    is, the input arc that takes from the place for a minimum, the output arc into
-    the place for room, and the input arc whose reach needs room for room in a place
+    is, the input arc that takes from the place for a minimum, the first declared of
+    the output arcs into the place for room, and the input arc whose reach needs room for room in a place
     of a net its token carries. ``place``: the place, named as the transition names
     it (a ``Port`` pair for a port), or a ``CarriedPlace`` in the net of the oldest
     token that arc would take. It carries no numbers: what the place holds is
@@ -6819,23 +6821,36 @@ class HeldBack(BaseModel):
 class _PlaceLimit:
     """A place with a limit that one transition's firings bear on (``_Limits``): the
     place, as the transition names it (``key``), the transition's arcs that take from
-    it and, for a place with a capacity, its output arc into it."""
+    it and, for a place with a capacity, its output arcs into it, as declared."""
 
     key: PlaceKey
     place: Place
     takes: tuple[InputArc, ...]
-    output: Optional[OutputArc]
+    outputs: tuple[OutputArc, ...]
+
+
+@dataclass(frozen=True)
+class _Fed:
+    """A place with a capacity, other than its own, that an arc that takes all feeds
+    through output arcs taking their number from it (``_TakeAll``): the place, how
+    many of the transition's output arcs into it take their number from the arc
+    (``along``), and the most its other output arcs into it carry (``beside``), an
+    arc of all they follow counted at its least."""
+
+    entry: _PlaceLimit
+    along: int
+    beside: int
 
 
 @dataclass(frozen=True)
 class _TakeAll:
     """An arc that takes all whose take a limit may hold back (``_Limits``): its own
     place, where that keeps a minimum, and the places with a capacity other than its
-    own that an output arc taking its number from it feeds."""
+    own that output arcs taking their number from it feed (``_Fed``)."""
 
     arc: InputArc
     own: Optional[_PlaceLimit]
-    fed: tuple[_PlaceLimit, ...]
+    fed: tuple[_Fed, ...]
 
 
 @dataclass(frozen=True)
@@ -6927,9 +6942,9 @@ class PlaceLimits:
 
     **What a place holds.** Against its capacity a place holds the tokens present, a
     token being read counted once; the tokens out, taken by a firing reserved or in
-    flight; and the tokens coming, the room such a firing reserved for the most its
-    output arc into the place may carry, beyond its own tokens out of the place, an
-    arc that takes its number from an input arc (``Arcs.as_many_as``, passing on)
+    flight; and the tokens coming, the room such a firing reserved for the sum of the
+    mosts its output arcs into the place may carry, beyond its own tokens out of the
+    place, an arc that takes its number from an input arc (``Arcs.as_many_as``, passing on)
     reading the number that arc took. So a firing that takes 2 from a place and
     may carry 3 back has 2 out and 1 coming there, what it holds is always ``out +
     coming``, and its tokens always fit back if it fails. A port is one place,
@@ -6937,12 +6952,13 @@ class PlaceLimits:
     tokens present only, every one, whatever an arc's filter accepts.
 
     **A transition is enabled only if its firing fits.** Each place with a capacity
-    that an output arc feeds has room for the arc's most, and each place it takes
+    that output arcs feed has room for the sum of their mosts, and each place it takes
     from keeps its minimum once everything the firing takes from it has left. An
     arc that takes all takes the oldest tokens its filter accepts, no more than the
     tokens present less its place's minimum and less what the arcs of a number take
-    there, nor than the room in each other place
-    an output arc taking its number from it feeds; with a declared least its
+    there, nor than the room in each other place output arcs taking their number
+    from it feed, beside what the transition's other output arcs carry there; with a
+    declared least its
     transition waits while it cannot take that many. The room is reserved, and the
     minimum judged, as the firing's tokens are taken, at its reservation or its
     launch, and held until it lands or fails. A transition a limit holds back is not
@@ -7067,7 +7083,7 @@ class PlaceLimits:
         if not entries and not reaching:
             return None
         made = {
-            key: _PlaceLimit(place_key, node, tuple(takes), outputs[0] if outputs else None)
+            key: _PlaceLimit(place_key, node, tuple(takes), tuple(outputs))
             for key, (place_key, node, takes, outputs) in entries.items()
         }
         takes_all: list[_TakeAll] = []
@@ -7076,19 +7092,41 @@ class PlaceLimits:
                 continue
             node = place_nodes.get(arc.place)
             own = made.get(id(node)) if isinstance(node, Place) and node.minimum else None
-            fed = tuple(
-                made[id(place_nodes[output.place])] for output in transition.outputs
+            feeding = {
+                id(place_nodes[output.place]): made[id(place_nodes[output.place])] for output in transition.outputs
                 if Arcs.counted_by(output) == arc.name and id(place_nodes.get(output.place)) in made
                 and place_nodes[output.place].capacity is not None and place_nodes[output.place] is not node
-            )
+            }
+            fed = tuple(PlaceLimits._fed(entry, arc, transition) for entry in feeding.values())
             if own is not None or fed:
                 takes_all.append(_TakeAll(arc, own, fed))
         order = {id(output): position for position, output in enumerate(transition.outputs)}
         fed_first = sorted(
             (entry for entry in made.values() if entry.place.capacity is not None),
-            key=lambda entry: order.get(id(entry.output), len(order)),
+            key=lambda entry: order.get(id(entry.outputs[0]), len(order)) if entry.outputs else len(order),
         )
         return _Limits(tuple(made.values()), tuple(fed_first), tuple(takes_all), reaching)
+
+    @staticmethod
+    def _fed(entry: _PlaceLimit, arc: InputArc, transition: Transition) -> _Fed:
+        """``entry``'s place as ``arc``, an arc of ``transition`` that takes all, feeds
+        it (``_Fed``)."""
+        inputs = {each.name: each for each in transition.inputs}
+        along, beside = 0, 0
+        for output in entry.outputs:
+            named = Arcs.counted_by(output)
+            if named == arc.name:
+                along += 1
+                continue
+            source = inputs.get(named) if named is not None else None
+            took: Optional[int] = None
+            if source is not None:
+                weight = Arcs.weight(source)
+                took = source.at_least if weight == "all" else weight
+            most = Arcs.allows(output, took)[1]
+            assert most is not None, "an arc of any number into a place with a capacity is refused at build"
+            beside += most
+        return _Fed(entry, along, beside)
 
     @staticmethod
     def _reaching_of(transition: Transition) -> tuple[_Reaching, ...]:
@@ -7311,10 +7349,12 @@ class PlaceLimits:
     ) -> dict[str, _Bound]:
         """The most each arc of ``limits`` that takes all may take now, by its name:
         the tokens present in its place less the place's minimum and less what the
-        transition's arcs of a number take there, and the room in each other place an
-        output arc taking its number from it feeds together with what the
-        transition's arcs of a number take from that place, the smallest; the minimum
-        named first where two are equal."""
+        transition's arcs of a number take there, and, for each other place output
+        arcs taking their number from it feed, the room there together with what the
+        transition's arcs of a number take from that place, less what its other
+        output arcs into it carry, shared among the arcs that follow it, the
+        smallest; the minimum named first where two are equal, and a place's room by
+        the first declared of the output arcs into it."""
         bounds: dict[str, _Bound] = {}
         for take_all in limits.takes_all:
             found: Optional[_Bound] = None
@@ -7325,10 +7365,11 @@ class PlaceLimits:
                     take_all.own.key, "minimum", take_all.arc.name,
                 )
             for fed in take_all.fed:
-                room = max(PlaceLimits._room(fed.place, aside, reserved), 0) + PlaceLimits._fixed(fed)
+                entry = fed.entry
+                room = max(PlaceLimits._room(entry.place, aside, reserved), 0) + PlaceLimits._fixed(entry)
+                room = max(room - fed.beside, 0) // fed.along
                 if found is None or room < found.most:
-                    assert fed.output is not None, "a place an output arc feeds has that arc"
-                    found = _Bound(room, fed.key, "room", fed.output.name)
+                    found = _Bound(room, entry.key, "room", entry.outputs[0].name)
             assert found is not None
             bounds[take_all.arc.name] = found
         return bounds
@@ -7348,15 +7389,17 @@ class PlaceLimits:
     @staticmethod
     def _coming(entry: _PlaceLimit, counts: Mapping[str, int], times: int = 1) -> int:
         """The room a firing that takes ``counts`` reserves in ``entry``'s place: the
-        most its output arc there may carry beyond the tokens it takes from that
-        place, 0 where it has no output arc there; for a batch firing of ``times``
-        times, its fixed most multiplied by ``times`` (``Arcs.allows``)."""
-        output = entry.output
-        if output is None:
+        sum of the mosts its output arcs there may carry beyond the tokens it takes
+        from that place, 0 where it has no output arc there; for a batch firing of
+        ``times`` times, each fixed most multiplied by ``times`` (``Arcs.allows``)."""
+        if not entry.outputs:
             return 0
-        named = Arcs.counted_by(output)
-        most = Arcs.allows(output, counts.get(named, 0) if named is not None else None, times=times)[1]
-        assert most is not None, "an arc of any number into a place with a capacity is refused at build"
+        most = 0
+        for output in entry.outputs:
+            named = Arcs.counted_by(output)
+            along = Arcs.allows(output, counts.get(named, 0) if named is not None else None, times=times)[1]
+            assert along is not None, "an arc of any number into a place with a capacity is refused at build"
+            most += along
         return max(most - PlaceLimits._took(entry, counts), 0)
 
     @staticmethod
@@ -7369,10 +7412,11 @@ class PlaceLimits:
     ) -> Optional[_Why]:
         """Why a firing that takes ``counts`` tokens along its arcs, by name, does not
         fit, or ``None`` when it does: a place it takes from would keep fewer than its
-        minimum, or a place with a capacity it produces into has no room for the most
-        its arc there may carry, beyond the tokens the firing takes from that place;
-        minimums first, each in the order the transition's arcs name the places. A
-        batch firing of ``times`` times is judged whole (``_coming``)."""
+        minimum, or a place with a capacity it produces into has no room for the sum
+        of the mosts its arcs there may carry, beyond the tokens the firing takes from
+        that place, named by the first declared of those arcs; minimums first, each in
+        the order the transition's arcs name the places. A batch firing of ``times``
+        times is judged whole (``_coming``)."""
         for entry in limits.places:
             minimum = entry.place.minimum
             took = PlaceLimits._took(entry, counts) if minimum else 0
@@ -7386,8 +7430,7 @@ class PlaceLimits:
             if needs > 0:
                 room = PlaceLimits._room(entry.place, aside, reserved)
                 if needs > room:
-                    assert entry.output is not None, "room is needed only where an output arc feeds the place"
-                    return _Why(entry.key, "room", entry.output.name, entry.place.capacity or 0, max(room, 0), needs)
+                    return _Why(entry.key, "room", entry.outputs[0].name, entry.place.capacity or 0, max(room, 0), needs)
         return None
 
     @staticmethod
@@ -13093,22 +13136,30 @@ class NetCheck:
         return f"{kind} {arc.name!r}"
 
     @staticmethod
-    def ensure_one_output_arc_per_place(net: Net) -> None:
-        """Raise ``ValueError`` for two output arcs from one transition to one
-        place, a port pair included, naming the transition and the place:
-        the two would land in one place what the drawing shows as two
-        arcs. Several input arcs of one transition on one place stay allowed: each
-        takes a token of its own."""
+    def ensure_output_arcs_may_share_their_places(net: Net) -> None:
+        """Raise ``ValueError`` for two output arcs of one transition into one place,
+        a port pair included, that both carry new tokens, or that both pass on one
+        input arc, naming the transition, the place and the two arcs: output arcs
+        share a place only where each carries something else, so that each token
+        lands along one arc."""
         for transition in net.transitions:
-            seen: set[PlaceKey] = set()
+            seen: dict[tuple[PlaceKey, Optional[str]], OutputArc] = {}
             for arc in transition.outputs:
-                if arc.place in seen:
+                first = seen.setdefault((arc.place, arc.passes_on), arc)
+                if first is arc:
+                    continue
+                if arc.passes_on is None:
                     raise ValueError(
-                        f"transition {transition.name!r} has two output arcs to {_named(arc.place)}; a transition "
-                        f"has at most one output arc to a place. To put several tokens there, declare one arc "
-                        f"with a count, count=2, or a range, at_least=0, at_most=2"
+                        f"transition {transition.name!r} has two output arcs to {_named(arc.place)} that carry new "
+                        f"tokens, {first.name!r} and {arc.name!r}; of one transition into one place at most one "
+                        f"output arc carries new tokens. To put several tokens there, declare one arc with a count, "
+                        f"count=2, or a range, at_least=0, at_most=2"
                     )
-                seen.add(arc.place)
+                raise ValueError(
+                    f"transition {transition.name!r} has two output arcs to {_named(arc.place)} that pass on input "
+                    f"arc {arc.passes_on!r}, {first.name!r} and {arc.name!r}; of one transition into one place at "
+                    f"most one output arc passes on each input arc. Declare one arc with passes_on={arc.passes_on!r}"
+                )
 
     @staticmethod
     def ensure_reaches_are_sound(net: Net) -> None:
@@ -13468,8 +13519,8 @@ class NetCheck:
     def ensure_outputs_fit_results(transition: Transition, places_by_name: dict) -> None:
         """``TypeError`` for what a body's return annotation shows it cannot give
         by type: an output arc whose place nothing it returns could land in, and
-        a value that fits more than one output place, since a
-        result given by type goes to exactly one (``ResultsByArc``). Each arm of a
+        a value that fits more than one output arc, since a
+        result given by type goes along exactly one (``ResultsByArc``). Each arm of a
         union is judged alone; an arm fits a place it lands at
         (``lands_by_annotation``) along its arc, so a ``T`` fits no place of
         ``list[T]``, and a ``list[T]`` none along an arc there of other than at
@@ -13505,7 +13556,7 @@ class NetCheck:
         arms = tuple(arm for arm in arms if arm is not type(None))
         by_type = tuple(arm for arm in arms if arm is not Results)
         none_lands = [
-            arc.place for arc, place in places
+            arc for arc, place in places
             if none_too and NetCheck.none_is_a_token_along(arc, place.type, transition.inputs, batch=transition.batch)
         ]
         several = {arc.name: not NetCheck.at_most_one_along(arc, transition.inputs, batch=transition.batch) for arc, _place in places}
@@ -13520,7 +13571,7 @@ class NetCheck:
                     )
         landing = [
             (arm, [
-                arc.place for arc, place in places
+                arc for arc, place in places
                 if arm is not Any and NetCheck.lands_by_annotation(arm, place.type, several[arc.name])
             ])
             for arm in by_type
@@ -13529,8 +13580,7 @@ class NetCheck:
             if len(fits) > 1:
                 raise TypeError(
                     f"transition {transition.name!r} returns {TypeNames.of(arm)} by type, which fits "
-                    f"more than one of its output places, {', '.join(_place_words(key) for key in fits)}; a result "
-                    f"given by type goes to exactly one. Name the arcs it goes along with Results(arc=value, ...)"
+                    f"{ResultsByArc.fits_words(fits)}. Name the arcs it goes along with Results(arc=value, ...)"
                 )
 
     @staticmethod
@@ -13683,6 +13733,45 @@ class NetCheck:
             f"place has a capacity of {place.capacity}, and a firing reserves room for the most its arc may carry "
             f"as it takes its tokens, so transition {transition.name!r} could never be enabled. {remedy}"
         )
+
+    @staticmethod
+    def ensure_room_together_can_be_reserved(transition: Transition, places_by_name: Mapping[str, Any]) -> None:
+        """``ValueError`` for output arcs of ``transition`` into one place with a
+        capacity, a port of a subnet place included, whose mosts no room could hold
+        together: a firing reserves room for their sum (``PlaceLimits``), each judged
+        as ``ensure_room_can_be_reserved`` judges one arc, one whose number follows an
+        input arc that takes all at that arc's least, so where the sum is above the
+        capacity its transition could never be enabled. A batch transition is judged
+        at its least (``Batches``)."""
+        inputs = {arc.name: arc for arc in transition.inputs}
+        least_times = Batches.least(transition)
+        into: dict[PlaceKey, list[OutputArc]] = {}
+        for arc in transition.outputs:
+            into.setdefault(arc.place, []).append(arc)
+        for key, arcs in into.items():
+            place = _arc_place(places_by_name, key, "Output", transition.name)
+            if len(arcs) < 2 or place.capacity is None:
+                continue
+            mosts: list[int] = []
+            for arc in arcs:
+                named = Arcs.counted_by(arc)
+                source = inputs.get(named) if named is not None else None
+                took: Optional[int] = None
+                if source is not None:
+                    weight = Arcs.weight(source)
+                    took = source.at_least if weight == "all" else weight * least_times
+                most = Arcs.allows(arc, took, times=least_times)[1]
+                mosts.append(0 if most is None else most)
+            if sum(mosts) <= place.capacity:
+                continue
+            at_least = f" at its least of {least_times} times" if least_times > 1 else ""
+            parts = " and ".join(f"{most} along {arc.name!r}" for arc, most in zip(arcs, mosts))
+            raise ValueError(
+                f"the output arcs of transition {transition.name!r} to {_named(key)} may carry {sum(mosts)} tokens in "
+                f"all{at_least}, {parts}, but its place has a capacity of {place.capacity}, and a firing reserves "
+                f"room for what its arcs there may carry as it takes its tokens, so transition {transition.name!r} "
+                f"could never be enabled. Declare fewer along the arcs, or a larger capacity"
+            )
 
     @staticmethod
     def _ensure_least_fits_room(arc: OutputArc, place: Place, transition: Transition, source: InputArc) -> None:
@@ -16466,8 +16555,8 @@ class ResultsByArc:
       whose output arcs allow none: ``None`` gives no arc a token, but one along
       which it is a token (``NetCheck.none_is_a_token_along``), where the body's
       return annotation must admit it (``ensure_none_agrees_with_annotation``);
-    - anything else is given by type, to the one output place where it lands
-      (``by_type``).
+    - anything else is given by type, along the one output arc whose place it
+      lands in (``by_type``).
 
     What cannot be turned fails the firing as it lands, with the tokens it took
     back in their places, and so does a result that gives an arc a number of
@@ -16573,6 +16662,22 @@ class ResultsByArc:
         )
 
     @staticmethod
+    def fits_words(arcs: Sequence[OutputArc]) -> str:
+        """The output arcs a result given by type fits, more than one, in words: by
+        their places, ``more than one of its output places, place 'A', place 'B';
+        a result given by type goes to exactly one``, or, where two of them share a
+        place, by the arcs, ``more than one of its output arcs, output arc 'a' to
+        place 'P', output arc 'b' to place 'P'; a result given by type goes along
+        exactly one``."""
+        if len({arc.place for arc in arcs}) == len(arcs):
+            return (
+                f"more than one of its output places, {', '.join(_place_words(arc.place) for arc in arcs)}; a result "
+                f"given by type goes to exactly one"
+            )
+        listed = ", ".join(f"output arc {arc.name!r} to {_place_words(arc.place)}" for arc in arcs)
+        return f"more than one of its output arcs, {listed}; a result given by type goes along exactly one"
+
+    @staticmethod
     def by_type(transition: Transition, value: Any, place_names_to_nodes: dict[PlaceNodeName, Place]) -> Results:
         """``value`` along the one output arc of ``transition`` whose place it lands
         in, judged by its disposition there along that arc
@@ -16612,9 +16717,8 @@ class ResultsByArc:
             ]
         if len(landing) > 1:
             raise ValueError(
-                f"the result of transition {transition.name!r}, of type {type(bare).__name__}, fits more than one "
-                f"of its output places, {', '.join(_place_words(arc.place) for arc in landing)}; a result given by "
-                f"type goes to exactly one. Name the arcs it goes along with Results(arc=value, ...)"
+                f"the result of transition {transition.name!r}, of type {type(bare).__name__}, fits "
+                f"{ResultsByArc.fits_words(landing)}. Name the arcs it goes along with Results(arc=value, ...)"
             )
         if landing:
             return Results(**{landing[0].name: value})

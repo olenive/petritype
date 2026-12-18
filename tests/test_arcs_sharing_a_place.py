@@ -5,6 +5,12 @@ The transition is enabled only when a binding that fits exists, a launch refuses
 without taking anything when none does, and a failed firing puts its tokens back
 in their order. Two reset arcs, or two survey arcs, on one place are refused when
 the net is built.
+
+Several output arcs of one transition into one place, each carrying something else
+(``arcs.md`` 21): their tokens arrive in the order declared, a token passed back to
+its own place in its old position, and the place needs room for the sum of their
+mosts (``places.md`` 8). Two arcs of new tokens, or two passing on one input arc,
+into one place are refused when the net is built.
 """
 
 import asyncio
@@ -13,7 +19,7 @@ from dataclasses import dataclass
 
 import pytest
 
-from petritype import EnablingDegrees, Guards, HeldBack, NotEnabledError, PlaceLimits, Results
+from petritype import EnablingDegrees, Guards, HeldBack, NotEnabledError, PassOn, PlaceLimits, Results
 from petritype.core.filters import Filters
 from petritype.core.net_components import (
     Arcs,
@@ -254,9 +260,9 @@ def same(a: int) -> int:
 
 
 @pytest.mark.parametrize("body", [same, pair_of], ids=["by type", "by arc name"])
-def test_two_output_arcs_from_one_transition_to_one_place_are_refused_at_construction(body):
-    """Refused before what the places take is checked: the two would
-    land in one place what the drawing shows as two arcs."""
+def test_two_output_arcs_of_new_tokens_into_one_place_are_refused_at_construction(body):
+    """Refused before what the places take is checked: one arc with a count or a
+    range says the same."""
     with pytest.raises(ValueError, match="transition 'T' has two output arcs to 'Out'") as refused:
         NetOperations.build([
             Place("In", int, [1]), Place("Out", int),
@@ -627,3 +633,332 @@ def test_the_search_goes_back_to_an_arc_that_took_the_one_token_a_reset_arc_left
     ])
     fire(net, "T")
     assert net.place_named("Seen").tokens == ["1 [3] [2]"]
+
+
+# --- output arcs sharing a place (stage 2) ----------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Dancer:
+    name: str
+    lady: bool
+
+
+def dance(lady: Dancer, gentleman: Dancer) -> Results:
+    return Results(lady_back=PassOn(lady), gentleman_back=PassOn(gentleman))
+
+
+def ballroom(body=dance, **transition: object) -> Net:
+    """``Ballroom`` of [Ann, Bob, Cy, Dee]; ``Dance`` takes a lady and a gentleman and
+    passes both back."""
+    return NetOperations.build([
+        Place("Ballroom", Dancer, [Dancer("Ann", True), Dancer("Bob", False), Dancer("Cy", True), Dancer("Dee", False)]),
+        Transition(
+            "Dance", body,
+            inputs=[
+                Arcs.take("lady", "Ballroom", filter=Filters.function(lambda d: d.lady, name="lady")),
+                Arcs.take("gentleman", "Ballroom", filter=Filters.function(lambda d: not d.lady, name="gentleman")),
+            ],
+            outputs=[
+                Arcs.output("lady_back", "Ballroom", passes_on="lady"),
+                Arcs.output("gentleman_back", "Ballroom", passes_on="gentleman"),
+            ],
+            **transition,
+        ),
+    ])
+
+
+def test_dance_passes_a_lady_and_a_gentleman_back_each_in_its_old_position_with_its_id():
+    net = ballroom()
+    place = net.place_named("Ballroom")
+    ids = place.token_ids
+    fire(net, "Dance")
+    assert [dancer.name for dancer in place.tokens] == ["Ann", "Bob", "Cy", "Dee"]
+    assert place.token_ids == ids
+
+
+def test_a_distribution_function_names_the_output_arcs_that_share_a_place():
+    """It answers by arc name, so it needs nothing new to route into one place."""
+    def pair(lady: Dancer, gentleman: Dancer) -> tuple:
+        return lady, gentleman
+
+    def routed(both: tuple) -> Results:
+        lady, gentleman = both
+        return Results(lady_back=PassOn(lady), gentleman_back=PassOn(gentleman))
+
+    net = ballroom(pair, output_distribution_function=routed)
+    ids = net.place_named("Ballroom").token_ids
+    fire(net, "Dance")
+    assert [dancer.name for dancer in net.place_named("Ballroom").tokens] == ["Ann", "Bob", "Cy", "Dee"]
+    assert net.place_named("Ballroom").token_ids == ids
+
+
+def test_hire_passes_a_worker_back_and_puts_a_new_trainee_into_the_pool():
+    def hire(worker: str) -> Results:
+        return Results(back=PassOn(worker), trainee="trainee")
+
+    net = NetOperations.build([
+        Place("Pool", str, ["w1", "w2"]),
+        Transition("Hire", hire, inputs=[Arcs.take("worker", "Pool")],
+                   outputs=[Arcs.output("back", "Pool", passes_on="worker"), Arcs.output("trainee", "Pool")]),
+    ])
+    place = net.place_named("Pool")
+    w1, w2 = place.token_ids
+    fire(net, "Hire")
+    assert place.tokens == ["w1", "w2", "trainee"]
+    assert place.token_ids[:2] == (w1, w2) and place.token_ids[2] not in (w1, w2)
+
+
+@pytest.mark.parametrize("outputs, said", [
+    ([Arcs.output("a", "Out"), Arcs.output("b", "Out", at_least=0, at_most=2)],
+     "transition 'T' has two output arcs to 'Out' that carry new tokens, 'a' and 'b'; of one transition into one "
+     "place at most one output arc carries new tokens"),
+    ([Arcs.output("a", "Out", passes_on="x"), Arcs.output("b", "Out", passes_on="x", at_least=0)],
+     "transition 'T' has two output arcs to 'Out' that pass on input arc 'x', 'a' and 'b'; of one transition into "
+     "one place at most one output arc passes on each input arc. Declare one arc with passes_on='x'"),
+], ids=["two of new tokens", "two passing on one input arc"])
+def test_two_output_arcs_into_one_place_that_carry_the_same_thing_are_refused_when_built(outputs, said):
+    def body(x: list[int]) -> Results:
+        return Results()
+
+    with pytest.raises(ValueError, match=re.escape(said)):
+        NetOperations.build([
+            Place("In", int, [1, 2]), Place("Out", int),
+            Transition("T", body, inputs=[Arcs.take("x", "In", list_of=2)], outputs=outputs),
+        ])
+
+
+def test_output_arcs_passing_on_two_input_arcs_and_new_tokens_share_a_place():
+    def body(x: int, y: int) -> Results:
+        return Results(a=PassOn(x), b=PassOn(y), c=[7, 8])
+
+    net = NetOperations.build([
+        Place("In", int, [1]), Place("Also", int, [2]), Place("Out", int, [0]),
+        Transition("T", body, inputs=[Arcs.take("x", "In"), Arcs.take("y", "Also")], outputs=[
+            Arcs.output("a", "Out", passes_on="x"), Arcs.output("b", "Out", passes_on="y"),
+            Arcs.output("c", "Out", count=2),
+        ]),
+    ])
+    fire(net, "T")
+    assert net.place_named("Out").tokens == [0, 1, 2, 7, 8]
+
+
+def room_for(capacity: int) -> Net:
+    """``P`` of [1, 2] with ``capacity``; ``T`` takes one, passes it back and puts
+    a new token beside it."""
+    def body(x: int) -> Results:
+        return Results(back=PassOn(x), new=9)
+
+    return NetOperations.build([
+        Place("P", int, [1, 2], capacity=capacity),
+        Transition("T", body, inputs=[Arcs.take("x", "P")],
+                   outputs=[Arcs.output("back", "P", passes_on="x"), Arcs.output("new", "P")]),
+    ])
+
+
+def test_output_arcs_into_one_place_need_room_for_the_sum_of_their_mosts_less_what_the_firing_takes():
+    """Room for 2 less the 1 taken: there is none at capacity 2, so it is not
+    enabled, and the refusal names the place, its capacity and the first arc."""
+    net = room_for(2)
+    assert not EnablingDegrees.of(net, net.transition_named("T"), NetOperations.maps(net)).enabled
+    assert PlaceLimits.held_back(net, "T") == HeldBack(limit="room", arc="back", place="P")
+    with pytest.raises(NotEnabledError, match=re.escape("no room in place 'P': it has room for 0 and the firing needs 1")):
+        asyncio.run(NetOperations.fire(net, "T"))
+    assert net.place_named("P").tokens == [1, 2]
+
+    roomy = room_for(3)
+    fire(roomy, "T")
+    assert roomy.place_named("P").tokens == [1, 2, 9]
+
+
+def test_the_room_a_firing_reserves_is_the_sum_over_its_output_arcs_into_a_place():
+    def body(x: int) -> Results:
+        return Results(a=[x, x], b=[x])
+
+    net = NetOperations.build([
+        Place("In", int, [1, 2]), Place("Out", int, capacity=5),
+        Transition("T", body, inputs=[Arcs.take("x", "In")], outputs=[
+            Arcs.output("a", "Out", passes_on="x", at_least=0, at_most=1), Arcs.output("b", "Out", count=2),
+        ], waits_for_launch=True),
+    ])
+    firing = asyncio.run(NetOperations.fire(net, "T"))
+    assert firing is not None and firing.reserved
+    assert PlaceLimits.holding(net, "Out").room == 2
+
+
+@pytest.mark.parametrize("outputs, said", [
+    ([Arcs.output("a", "Out", count=2), Arcs.output("b", "Out", passes_on="x")],
+     "the output arcs of transition 'T' to 'Out' may carry 3 tokens in all, 2 along 'a' and 1 along 'b', but its "
+     "place has a capacity of 2"),
+    ([Arcs.output("a", "Out", passes_on="r"), Arcs.output("b", "Out", count=Arcs.as_many_as("r"))],
+     "the output arcs of transition 'T' to 'Out' may carry 4 tokens in all, 2 along 'a' and 2 along 'b'"),
+], ids=["fixed numbers", "as many as an arc that takes all at its least"])
+def test_output_arcs_into_one_place_whose_mosts_no_room_could_hold_together_are_refused_when_built(outputs, said):
+    def body(x: int, r: list[int]) -> Results:
+        return Results()
+
+    with pytest.raises(ValueError, match=re.escape(said)):
+        NetOperations.build([
+            Place("In", int), Place("All", int), Place("Out", int, capacity=2),
+            Transition("T", body, inputs=[Arcs.take("x", "In"), Arcs.take("r", "All", list_of="all", at_least=2)],
+                       outputs=outputs),
+        ])
+
+
+def test_a_reset_arc_feeding_a_place_along_two_output_arcs_takes_what_fits_beside_the_others():
+    """Room for 5 beside 1 token passed on: the reset takes 2, each passed on and
+    copied."""
+    def body(r: list[int], x: int) -> Results:
+        return Results(a=[PassOn(each) for each in r], b=PassOn(x), c=list(r))
+
+    net = NetOperations.build([
+        Place("All", int, [1, 2, 3, 4]), Place("In", int, [0]), Place("Out", int, capacity=5),
+        Transition("T", body, inputs=[Arcs.take("r", "All", list_of="all"), Arcs.take("x", "In")], outputs=[
+            Arcs.output("a", "Out", passes_on="r"), Arcs.output("b", "Out", passes_on="x"),
+            Arcs.output("c", "Out", count=Arcs.as_many_as("r")),
+        ]),
+    ])
+    fire(net, "T")
+    assert net.place_named("All").tokens == [3, 4]
+    assert net.place_named("Out").tokens == [1, 2, 0, 1, 2]
+
+
+def two_into_one(body) -> list:
+    return [
+        Place("In", int, [1]), Place("Out", int),
+        Transition("T", body, inputs=[Arcs.take("x", "In")],
+                   outputs=[Arcs.output("a", "Out"), Arcs.output("b", "Out", passes_on="x")]),
+    ]
+
+
+def test_a_result_by_type_that_fits_two_output_arcs_into_one_place_is_refused_naming_the_arcs():
+    def typed(x: int) -> int:
+        return x
+
+    def untyped(x: int):
+        return x
+
+    def named(x: int) -> Results:
+        return Results(a=5, b=PassOn(x))
+
+    with pytest.raises(TypeError, match=re.escape(
+        "transition 'T' returns int by type, which fits more than one of its output arcs, output arc 'a' to "
+        "place 'Out', output arc 'b' to place 'Out'; a result given by type goes along exactly one"
+    )):
+        NetOperations.build(two_into_one(typed))
+    net = NetOperations.build(two_into_one(untyped), exposed=True)
+    with pytest.raises(TransitionFailedError) as failed:
+        asyncio.run(fire_and_land(net))
+    assert "fits more than one of its output arcs, output arc 'a' to place 'Out', output arc 'b' to place 'Out'" in str(
+        failed.value.__cause__)
+    assert net.place_named("In").tokens == [1] and net.place_named("Out").tokens == []
+    by_name = NetOperations.build(two_into_one(named))
+    fire(by_name, "T")
+    assert by_name.place_named("Out").tokens == [5, 1]
+
+
+@pytest.mark.parametrize("passes_first, landed", [(True, [1, 2]), (False, [2, 1])])
+def test_tokens_into_one_place_arrive_in_the_order_the_arcs_are_declared(passes_first, landed):
+    def body(x: int) -> Results:
+        return Results(on=PassOn(x), new=2)
+
+    on, new = Arcs.output("on", "P", passes_on="x"), Arcs.output("new", "P")
+    net = NetOperations.build([
+        Place("Q", int, [1]), Place("P", int),
+        Transition("T", body, inputs=[Arcs.take("x", "Q")], outputs=[on, new] if passes_first else [new, on]),
+    ])
+    fire(net, "T")
+    assert net.place_named("P").tokens == landed
+
+
+# --- the drawing ----------------------------------------------------------------------------------------
+
+
+def drawn_arcs(net: Net) -> dict[str, dict[str, str]]:
+    """Each arc of ``net``'s drawing by name, its Graphviz attributes as the drawing
+    of a living net and the plain drawing give them, which agree here."""
+    from petritype.plotting.rustworkx_graph import RustworkxGraph
+    from petritype.plotting.rustworkx_to_graphviz import ArcMarks, RustworkxToGraphviz
+
+    _nodes, living = RustworkxToGraphviz.activation_coloured_attr_functions(net)
+    found = {}
+    for _source, _target, data in RustworkxGraph.from_net(net).weighted_edge_list():
+        plain = ArcMarks.of_edge(data)
+        assert {key: value for key, value in living(data).items() if key in plain} == plain
+        found[data.arc.name] = plain
+    return found
+
+
+def test_the_drawing_of_dance_writes_the_name_of_each_arc_that_shares_its_place():
+    labels = {name: attrs.get("label") for name, attrs in drawn_arcs(ballroom()).items()}
+    assert labels == {
+        "lady": '"lady"', "gentleman": '"gentleman"', "lady_back": '"lady_back"', "gentleman_back": '"gentleman_back"',
+    }
+
+
+def test_an_arc_is_named_only_beside_another_of_its_transition_in_the_same_direction():
+    def body(x: int, y: int) -> Results:
+        return Results(a=x, b=PassOn(y))
+
+    net = NetOperations.build([
+        Place("P", int, [1, 2]), Place("Q", int),
+        Transition("T", body, inputs=[Arcs.take("x", "P"), Arcs.take("y", "Q")],
+                   outputs=[Arcs.output("a", "Q"), Arcs.output("b", "P", passes_on="y")]),
+        Transition("U", same, inputs=[Arcs.take("a", "P")], outputs=[Arcs.output("out", "Q")]),
+    ])
+    assert all("label" not in attrs for attrs in drawn_arcs(net).values())
+
+
+def test_the_drawing_of_a_net_in_which_no_arcs_share_a_place_is_unchanged():
+    """Byte for byte the drawing made before arcs were named."""
+    from petritype.plotting.rustworkx_graph import RustworkxGraph
+    from petritype.plotting.rustworkx_to_graphviz import ArcMarks, RustworkxToGraphviz
+
+    def sort(order: int, seen: int, rest: list[int], looked: list[int]) -> Results:
+        return Results(kept=PassOn(order), note=str(seen))
+
+    net = NetOperations.build([
+        Place("Orders", int, [1, 2]), Place("Stock", int, [3]), Place("Bin", int, [4]), Place("Shelf", int, [5]),
+        Place("Stop", int), Place("Done", int), Place("Notes", str),
+        Transition(
+            "Sort", sort,
+            inputs=[
+                Arcs.take("order", "Orders", filter=Filters.function(lambda n: n > 0, name="positive")),
+                Arcs.read("seen", "Stock"), Arcs.take("rest", "Bin", list_of="all"),
+                Arcs.read("looked", "Shelf", list_of="all", at_least=1), Arcs.inhibit("stop", "Stop"),
+            ],
+            outputs=[Arcs.output("kept", "Done", passes_on="order"), Arcs.output("note", "Notes")],
+        ),
+    ])
+    graph = RustworkxGraph.from_net(net)
+    nodes, arcs = RustworkxToGraphviz.activation_coloured_attr_functions(net)
+    living = RustworkxToGraphviz.dot_source(graph, nodes, arcs)
+    assert living.split("\n0 -> 7")[1:] == ['''\
+ [color=black, penwidth=1, style=dashed, tooltip="positive"];
+1 -> 7 [arrowhead=normal, color=dimgray, penwidth=1, style=dotted];
+2 -> 7 [arrowtail=obox, color=black, dir=both, penwidth=1];
+3 -> 7 [arrowhead=normal, arrowtail=box, color=dimgray, dir=both, penwidth=1, style=dotted];
+4 -> 7 [arrowhead=odot, color=dimgray, penwidth=1, style=dotted];
+7 -> 5 [color=black, headlabel="passes on order", penwidth=1];
+7 -> 6 [color=black, penwidth=1];
+}
+''']
+    assert RustworkxToGraphviz.dot_source(graph, None, ArcMarks.of_edge) == '''\
+digraph {
+0 ;
+1 ;
+2 ;
+3 ;
+4 ;
+5 ;
+6 ;
+7 ;
+0 -> 7 [color=black, penwidth=1, style=dashed, tooltip="positive"];
+1 -> 7 [arrowhead=normal, color=dimgray, penwidth=1, style=dotted];
+2 -> 7 [arrowtail=obox, color=black, dir=both, penwidth=1];
+3 -> 7 [arrowhead=normal, arrowtail=box, color=dimgray, dir=both, penwidth=1, style=dotted];
+4 -> 7 [arrowhead=odot, color=dimgray, penwidth=1, style=dotted];
+7 -> 5 [headlabel="passes on order"];
+7 -> 6 ;
+}
+'''
