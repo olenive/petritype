@@ -9,6 +9,7 @@ JSON form and the drawing of a guard are ``tests/test_guards.py``."""
 from unittest.mock import ANY
 import asyncio
 from dataclasses import dataclass, replace
+from typing import Any
 
 import pytest
 
@@ -648,24 +649,24 @@ class TestTheBuildRefuses:
             match="pairs arc 'unit' by key 'rank', which port 'Yard' of 'Depot' does not declare",
         )
 
-    def test_another_arc_on_the_place_of_either_arc_of_the_pair(self):
-        refused(
-            sending(Arcs.take("order", "Orders"), Arcs.take("again", "Orders"), Arcs.take("unit", "Units")),
-            match="the guard of transition 'Send' pairs arc 'order' on 'Orders', which input arc 'again' takes or "
-                  "reads too; an arc same_key pairs is the one arc of its transition on its place, but for inhibitor "
-                  "arcs",
-        )
-        refused(
-            sending(Arcs.take("order", "Orders"), Arcs.take("unit", "Units"), Arcs.take("other", "Units")),
-            match="the guard of transition 'Send' pairs arc 'unit' on 'Units', which input arc 'other' takes or reads "
-                  "too",
-        )
+    @pytest.mark.parametrize("second, shared", [
+        (Arcs.take("again", "Orders"), "Orders"), (Arcs.read("again", "Orders"), "Orders"),
+        (Arcs.take("again", "Units"), "Units"),
+    ])
+    def test_another_arc_may_share_the_place_of_either_arc_of_the_pair(self, second, shared):
+        """The other arc is given the oldest token the pair left there."""
+        def body(order: Order, unit: Unit, again: Any) -> str:
+            return f"{order.unit} {unit.name} {getattr(again, 'unit', None) or again.name}"
 
-    def test_an_arc_that_may_not_share_is_refused_before_the_pairing_is_asked(self):
-        refused(
-            sending(Arcs.take("order", "Orders"), Arcs.read("again", "Orders"), Arcs.take("unit", "Units")),
-            match="transition 'Send' has input arc 'order' and read arc 'again' on 'Orders'",
+        net = build(
+            Transition(
+                "Send", body, guard=BY_ORDER, inputs=[Arcs.take("order", "Orders"), Arcs.take("unit", "Units"), second],
+                outputs=[Arcs.output("seen", "Seen")],
+            ),
+            units=[Unit("Ada"), Unit("Ben")], orders=[Order("Ben"), Order("Ada")], places=[Place("Seen", str)],
         )
+        assert fire(net) == 1
+        assert net.place_named("Seen").tokens == ["Ben Ben Ada"]
 
     def test_two_arcs_on_one_place_build_when_neither_is_paired(self):
         build(

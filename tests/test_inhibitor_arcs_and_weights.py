@@ -205,19 +205,24 @@ class TestSharingAPlace:
             ])
             assert enabled(net, "T"), second
 
-    def test_every_other_rule_about_two_arcs_on_one_place_stays(self):
-        def body(call: str, unit: str, again: str) -> None:
-            return None
+    @pytest.mark.parametrize("count, fires", [(2, False), (3, True)])
+    def test_it_counts_the_tokens_a_read_and_a_take_on_its_place_would_have(self, count, fires):
+        """A read arc and an arc that take share its place, each with a token of
+        its own, and it counts both before the firing."""
+        def body(call: str, unit: str, again: str) -> str:
+            return f"{unit} {again}"
 
-        with pytest.raises(ValueError, match="transition 'T' has read arc 'unit' and input arc 'again' on 'Units'; "
-                                             "only arcs that take a number of tokens share a place"):
-            NetOperations.build([
-                Place("Calls", str), Place("Units", str),
-                Transition("T", body, inputs=[
-                    Arcs.take("call", "Calls"), Arcs.read("unit", "Units"), Arcs.take("again", "Units"),
-                    Arcs.inhibit("crowd", "Units"),
-                ]),
-            ])
+        net = NetOperations.build([
+            Place("Calls", str, ["c"]), Place("Units", str, ["u1", "u2"]), Place("Out", str),
+            Transition("T", body, inputs=[
+                Arcs.take("call", "Calls"), Arcs.read("unit", "Units"), Arcs.take("again", "Units"),
+                Arcs.inhibit("crowd", "Units", count=count),
+            ], outputs=[Arcs.output("out", "Out")]),
+        ])
+        assert enabled(net, "T") is fires
+        if fires:
+            assert fire_all(net) == 1
+            assert net.place_named("Out").tokens == ["u1 u2"] and net.place_named("Units").tokens == ["u1"]
 
     def test_it_shares_a_place_with_either_arc_same_key_pairs(self):
         def pair(order: Order, plate: Order) -> str:
@@ -723,16 +728,19 @@ class TestLeasts:
         assert HeldTokens.by_place(net, places) == {id(places["Crates"]): {first}}
         assert later not in HeldTokens.by_place(net, places)[id(places["Crates"])]
 
-    def test_a_filtered_reset_arc_beside_a_take_on_one_place_is_refused(self):
-        """A filter does not let a reset arc share its place: it would take every
-        token it accepts, each a token the take may want."""
+    @pytest.mark.parametrize("reset_first", [False, True])
+    def test_a_filtered_reset_arc_beside_a_take_on_one_place_takes_what_the_take_left(self, reset_first):
+        """Whatever the order declared, the take chooses first."""
         def body(first: str, small: list[str]) -> str:
             return f"{first} then {stack(small)}"
 
-        with pytest.raises(ValueError, match="transition 'Clear' has input arc 'first' and reset arc 'small' on "
-                                             "'Crates'"):
-            yard(Arcs.take("first", "Crates"), Arcs.take("small", "Crates", list_of="all",
-                                                         filter=Filters.equal("size", "small")), body=body)
+        first = Arcs.take("first", "Crates")
+        small = Arcs.take("small", "Crates", list_of="all", filter=Filters.equal("size", "small"))
+        net = yard(*((small, first) if reset_first else (first, small)), body=body,
+                   crates=["small 1", "large 2", "small 3"])
+        assert fire_all(net, 1) == 1
+        assert net.place_named("Log").tokens == ["small 1 then small 3"]
+        assert net.place_named("Crates").tokens == ["large 2"]
 
     def test_a_reset_arc_with_a_least_moves_tokens_for_sure(self):
         built = yard(Arcs.take("crates", "Crates", list_of="all", at_least=2))

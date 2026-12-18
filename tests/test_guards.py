@@ -377,12 +377,24 @@ class TestSameKeyRefusals:
     @pytest.mark.parametrize("inputs, why", [
         ([Arcs.take("parcel", "Parcels")], "the transition has no input arc 'van'"),
         ([Arcs.take("parcel", "Parcels"), Arcs.inhibit("van", "Vans")], "an inhibitor arc hands none"),
-        ([Arcs.take("parcel", "Parcels"), Arcs.take("van", "Vans"), Arcs.take("spare", "Vans")],
-         "which input arc 'spare' takes or reads too"),
     ])
     def test_the_arcs_it_pairs(self, inputs, why):
         with pytest.raises(ValueError, match=re.escape(why)):
             pair_net(SAME_ZONE, *inputs)
+
+    def test_an_arc_it_pairs_may_share_its_place(self):
+        """The spare van is the oldest the paired van left."""
+        net = NetOperations.build([
+            Place("Parcels", Parcel, [HEAVY], keys=("zone",)),
+            Place("Vans", Van, [SMALL, BIG, Van(name="spare", room=1, zone=2)], keys=("zone",)),
+            Place("Loaded", str),
+            Transition(
+                "Load", lambda parcel, van, spare: f"{van.name} and {spare.name}", guard=SAME_ZONE,
+                inputs=[Arcs.take("parcel", "Parcels"), Arcs.take("van", "Vans"), Arcs.take("spare", "Vans")],
+                outputs=[Arcs.output("loaded", "Loaded")],
+            ),
+        ])
+        assert fire_all(net) == 1 and tokens(net, "Loaded") == ["big and small"]
 
     @pytest.mark.parametrize("van, why", [
         (Arcs.take("van", "Vans", list_of=2), "which declares list_of=2"),

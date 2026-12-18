@@ -4486,8 +4486,8 @@ class Net(BaseModel):
         limit no firing could ever meet is refused, judged against a place with a
         capacity: an arc that takes a fixed number, or all with a least, needs no
         more than the capacity less the minimum (``NetCheck.ensure_take_fits_limits``),
-        and so do the fixed numbers several arcs take from one place together
-        (``NetCheck.ensure_takes_together_fit_limits``); an arc that reads a fixed
+        and several arcs on one place need what they take and the larger of the
+        minimum and what they read (``NetCheck.ensure_takes_together_fit_limits``); an arc that reads a fixed
         number, or all with a least, needs no more than the capacity
         (``NetCheck.ensure_read_fits_limits``); an output arc declares a most, no
         more than the capacity where it is a fixed number or as many as an arc that
@@ -4550,8 +4550,7 @@ class Net(BaseModel):
 
     @model_validator(mode="after")
     def check_shared_places(self) -> "Net":
-        """Two input arcs of one transition share a place only when each takes a
-        number of tokens or one is an inhibitor arc
+        """Of one transition on one place at most one reset arc and one survey arc
         (``NetCheck.ensure_arcs_may_share_their_places``)."""
         NetCheck.ensure_arcs_may_share_their_places(self)
         return self
@@ -7310,8 +7309,9 @@ class PlaceLimits:
         reserved: Optional[Mapping[int, int]] = None,
     ) -> dict[str, _Bound]:
         """The most each arc of ``limits`` that takes all may take now, by its name:
-        the tokens present in its place less the place's minimum, and the room in each
-        other place an output arc taking its number from it feeds together with what the
+        the tokens present in its place less the place's minimum and less what the
+        transition's arcs of a number take there, and the room in each other place an
+        output arc taking its number from it feeds together with what the
         transition's arcs of a number take from that place, the smallest; the minimum
         named first where two are equal."""
         bounds: dict[str, _Bound] = {}
@@ -7320,18 +7320,23 @@ class PlaceLimits:
             if take_all.own is not None:
                 own = take_all.own.place
                 found = _Bound(
-                    max(PlaceLimits._present(own, aside) - own.minimum, 0), take_all.own.key, "minimum",
-                    take_all.arc.name,
+                    max(PlaceLimits._present(own, aside) - own.minimum - PlaceLimits._fixed(take_all.own), 0),
+                    take_all.own.key, "minimum", take_all.arc.name,
                 )
             for fed in take_all.fed:
-                fixed = sum(weight for arc in fed.takes if isinstance(weight := Arcs.weight(arc), int))
-                room = max(PlaceLimits._room(fed.place, aside, reserved), 0) + fixed
+                room = max(PlaceLimits._room(fed.place, aside, reserved), 0) + PlaceLimits._fixed(fed)
                 if found is None or room < found.most:
                     assert fed.output is not None, "a place an output arc feeds has that arc"
                     found = _Bound(room, fed.key, "room", fed.output.name)
             assert found is not None
             bounds[take_all.arc.name] = found
         return bounds
+
+    @staticmethod
+    def _fixed(entry: _PlaceLimit) -> int:
+        """How many tokens the transition's arcs of a number take from ``entry``'s
+        place in one firing."""
+        return sum(weight for arc in entry.takes if isinstance(weight := Arcs.weight(arc), int))
 
     @staticmethod
     def _took(entry: _PlaceLimit, counts: Mapping[str, int]) -> int:
@@ -7483,10 +7488,12 @@ class PlaceLimits:
             if bound.limit == "room":
                 why = _Why(bound.place, "room", bound.arc, 0, bound.most, full, bound.net)
             else:
+                # Counted with what the firing's arcs of a number take there.
                 own = place_nodes[arc.place]
-                why = _Why(bound.place, "minimum", bound.arc, own.minimum, PlaceLimits._present(own), full)
+                fixed = next((PlaceLimits._fixed(entry) for entry in limits.places if entry.place is own), 0)
+                why = _Why(bound.place, "minimum", bound.arc, own.minimum, PlaceLimits._present(own), full + fixed)
             if bound.most < arc.at_least:
-                return dataclasses.replace(why, needs=arc.at_least)
+                return dataclasses.replace(why, needs=why.needs - full + arc.at_least)
             cut = cut or why
         why = PlaceLimits._held_back(limits, counts)
         if why is not None:
@@ -7818,7 +7825,9 @@ class Batches:
     ``batch_at_most``: so it counts tokens, filters, the guard, tokens in use, each
     place's minimum and the room at each output place, and not auto-concurrency. A
     read arc reads once: every later time is a binding with the tokens the first
-    time read. An inhibitor arc is judged once, at the firing's first moment. A
+    time read, which no later time takes. An arc that reads all reads what is left
+    after the last time, its ``at_least`` judged each time and so bounding
+    ``times``. An inhibitor arc is judged once, at the firing's first moment. A
     batch transition whose ``times`` would be below its ``batch_at_least`` is not
     enabled, in every sense, and a refusal to fire it names the place and the limit
     where a limit stopped the count (``PlaceLimits.why_held_back``). ``times`` is
@@ -7903,8 +7912,8 @@ class Batches:
         takes them: the search made again, each time with the tokens of the times
         before set aside and their room reserved, the read arcs given the tokens
         the first time read, until none is found or the most is reached; each arc's
-        indices are those of the first time, then the second's, and ``times`` how
-        many. With ``explain``, beside it, why a limit stopped the count, where one did
+        indices are those of the first time, then the second's, an arc that reads
+        all given those of the last, and ``times`` how many. With ``explain``, beside it, why a limit stopped the count, where one did
         (``PlaceLimits._held_back``), told for the whole firing at its least: what the
         place has before it and what its least times need there; ``None`` otherwise. ``limited=False`` leaves the
         places' limits out, as ``bind_stage_1`` does, counting the tokens alone."""
@@ -7957,7 +7966,10 @@ class Batches:
                 )
                 for position, item in enumerate(first.incoming)
             ),
-            reads=first.reads,
+            # A read arc reads the first time's tokens, an arc that reads all what the last time left.
+            reads=tuple(
+                found[-1].reads[position] if item.takes_every else item for position, item in enumerate(first.reads)
+            ),
             times=len(found),
         ), why
 
@@ -12857,8 +12869,7 @@ class NetCheck:
           that declares no list of 1 but a read arc of one token paired with one
           that does, ``_ensure_batch_pairs``), or a key its
           arc's place does not declare; or keys of two kinds, or a key with a
-          fraction, which is compared by order only; or two arcs on one place, or an
-          arc whose place another arc of the transition takes or reads;
+          fraction, which is compared by order only;
         - an arc is paired by ``same_key`` on one arc and pairs another, a chain, or
           is paired on two arcs: the arc declared later of a pair is looked up by
           the earlier arc's token, so it has one such arc and pairs none.
@@ -12915,17 +12926,6 @@ class NetCheck:
                         f"{sides[1].key!r} of arc {second.name!r}, {_KIND_WORDS[kinds[1]]}; keys of two kinds are "
                         f"never equal"
                     )
-                for arc in (first, second):
-                    sharing = [
-                        other for other in transition.inputs
-                        if other.place == arc.place and other is not arc and other.does != "inhibit"
-                    ]
-                    if sharing:
-                        raise ValueError(
-                            f"{said} pairs arc {arc.name!r} on {_named(arc.place)}, which "
-                            f"{NetCheck.arc_words(sharing[0])} takes or reads too; an arc same_key pairs is the one "
-                            f"arc of its transition on its place, but for inhibitor arcs"
-                        )
                 early, late = sorted((first, second), key=lambda arc: order[arc.name])
                 source = looked_up.setdefault(late.name, early.name)
                 if source != early.name:
@@ -13048,42 +13048,29 @@ class NetCheck:
 
     @staticmethod
     def ensure_arcs_may_share_their_places(net: Net) -> None:
-        """Raise ``ValueError`` for two input arcs of one transition on one place
-        unless each takes a number of tokens, naming the transition, the place and
-        the two arcs. Arcs that take a number share a place, a token an earlier arc
-        chose being no candidate for a later one. Any other arc would be handed a
-        token another arc of the same firing may take: a reset or survey arc every
-        token, a read arc one it leaves where it lies. An inhibitor arc, which
-        neither takes nor holds, may share its place with any arc. A place the
-        transition produces into is no input, and may be the place it reads.
-        Reported for the place of the first arc, in declaration order, that shares
-        a place with an arc that may not, naming the first such arc there."""
+        """Raise ``ValueError`` for two reset arcs, or two survey arcs, of one
+        transition on one place, naming the transition, the place and the two arcs.
+        Any other input arcs share a place, each with tokens of its own: the arcs of
+        a number choose first, then the reset arc takes what they left, then the
+        survey arc reads what is left (``Bindings``), so two of one kind would
+        each claim the rest. Reported for the first such arc in declaration order
+        and the next of its kind on its place."""
         for transition in net.transitions:
-            arcs = [arc for arc in transition.inputs if arc.does != "inhibit"]
-            on_place: dict[PlaceKey, list[InputArc]] = {}
-            for arc in arcs:
-                on_place.setdefault(arc.place, []).append(arc)
-            for arc in arcs:
-                sharing = on_place[arc.place]
-                alone = next((each for each in sharing if not NetCheck.takes_a_number(each)), None)
-                if len(sharing) < 2 or alone is None:
+            on_place: dict[tuple[PlaceKey, str], list[InputArc]] = {}
+            for arc in transition.inputs:
+                if arc.does != "inhibit" and arc.list_of == "all":
+                    on_place.setdefault((arc.place, arc.does), []).append(arc)
+            for (place, _does), sharing in on_place.items():
+                if len(sharing) < 2:
                     continue
-                other = next(each for each in sharing if each is not alone)
-                first, second = (alone, other) if sharing.index(alone) < sharing.index(other) else (other, alone)
+                first, second = sharing[:2]
                 raise ValueError(
                     f"transition {transition.name!r} has {NetCheck.arc_words(first)} and "
-                    f"{NetCheck.arc_words(second)} on {_named(arc.place)}; only arcs that take a number of tokens "
-                    f"share a place, each taking its own, and inhibitor arcs, which take none. Take a number "
-                    f"through each arc, take or read every token through one arc of list_of=\"all\", or split the "
-                    f"work between two transitions"
+                    f"{NetCheck.arc_words(second)} on {_named(place)}; of one transition on one place at most "
+                    f"one arc takes all and one reads all, since each is given all its filter accepts that the "
+                    f"arcs before it left. Join the two into one arc whose filter accepts what both would, or split "
+                    f"the work between two transitions"
                 )
-
-    @staticmethod
-    def takes_a_number(arc: InputArc) -> bool:
-        """Whether an input arc takes a number of tokens, rather than every one,
-        or reads, or inhibits: the one kind of arc that shares its place with
-        another that is no inhibitor arc."""
-        return arc.does == "take" and arc.list_of != "all"
 
     @staticmethod
     def arc_words(arc: InputArc) -> str:
@@ -13760,30 +13747,55 @@ class NetCheck:
 
     @staticmethod
     def ensure_takes_together_fit_limits(transition: Transition, places_by_name: dict) -> None:
-        """``ValueError`` for several arcs of ``transition`` that take fixed numbers of
-        tokens from one place with a capacity, c, and a minimum, m, a port of a subnet
-        place included, whose numbers add up to n, where n + m is above c: a firing
-        needs n + m tokens present, so its transition could never be enabled. Each arc
-        alone is judged first (``ensure_take_fits_limits``). A batch transition is
-        judged at its least, n multiplied by it (``Batches``)."""
+        """``ValueError`` for several arcs of ``transition`` on one place with a
+        capacity, c, and a minimum, m, a port of a subnet place included: those that
+        take fixed numbers, or all with ``at_least``, n in all, and those that read
+        fixed numbers, or all with ``at_least``, r in all, where n plus the larger of
+        m and r is above c. A firing needs that many present, the tokens it reads
+        being among those it leaves, so its transition could never be enabled. Each
+        arc alone is judged first (``ensure_take_fits_limits``,
+        ``ensure_read_fits_limits``). A batch transition is judged at its least, n
+        multiplied by it (``Batches``); a read arc reads once."""
         by_place: dict[PlaceKey, list[InputArc]] = {}
         for arc in transition.inputs:
-            if arc.does == "take" and arc.list_of != "all":
+            if arc.does != "inhibit" and (Arcs.weight(arc) != "all" or arc.at_least):
                 by_place.setdefault(arc.place, []).append(arc)
+        least = Batches.least(transition)  # a batch transition is judged at its least (``Batches``)
         for key, arcs in by_place.items():
             place = _arc_place(places_by_name, key, "Input", transition.name)
             if len(arcs) < 2 or place.capacity is None:
                 continue
-            counts = [number for number in map(Arcs.weight, arcs) if isinstance(number, int)]
-            names = [repr(arc.name) for arc in arcs]
-            least = Batches.least(transition)  # a batch transition is judged at its least (``Batches``)
-            times = f" each time, {sum(counts) * least} at its least of {least} times" if least > 1 else ""
+            numbers = [arc.at_least if (weight := Arcs.weight(arc)) == "all" else weight for arc in arcs]
+            taken = sum(number for arc, number in zip(arcs, numbers) if arc.does == "take")
+            read = sum(number for arc, number in zip(arcs, numbers) if arc.does == "read")
+            if all(arc.does == "take" and arc.list_of != "all" for arc in arcs):
+                names = [repr(arc.name) for arc in arcs]
+                times = f" each time, {taken * least} at its least of {least} times" if least > 1 else ""
+                said = (
+                    f"input arcs {', '.join(names[:-1])} and {names[-1]} from {_place_words(key)} to transition "
+                    f"{transition.name!r} take {taken} tokens together, "
+                    f"{', '.join(str(number) for number in numbers[:-1])} and {numbers[-1]}{times}"
+                )
+            else:
+                parts = [NetCheck._needs_words(arc, number) for arc, number in zip(arcs, numbers)]
+                times = f", {taken * least} taken at its least of {least} times" if least > 1 and taken else ""
+                said = (
+                    f"{', '.join(parts[:-1])} and {parts[-1]} from {_place_words(key)} to transition "
+                    f"{transition.name!r}{times}"
+                )
+            needs, keeps = (taken * least + read, 0) if read >= place.minimum else (taken * least, place.minimum)
             NetCheck._ensure_could_be_present(
-                f"input arcs {', '.join(names[:-1])} and {names[-1]} from {_place_words(key)} to transition "
-                f"{transition.name!r} take {sum(counts)} tokens together, "
-                f"{', '.join(str(count) for count in counts[:-1])} and {counts[-1]}{times}",
-                transition, place, sum(counts) * least, place.minimum, "Take fewer", their=True,
+                said, transition, place, needs, keeps, "Take or read fewer" if read else "Take fewer", their=True,
             )
+
+    @staticmethod
+    def _needs_words(arc: InputArc, number: int) -> str:
+        """What an input arc needs of its place, for a message: ``input arc 'k'
+        takes 1 token``, ``survey arc 's' reads all with at_least=2``."""
+        verb = "takes" if arc.does == "take" else "reads"
+        if Arcs.weight(arc) == "all":
+            return f"{NetCheck.arc_words(arc)} {verb} all with at_least={number}"
+        return f"{NetCheck.arc_words(arc)} {verb} {number} token{'' if number == 1 else 's'}"
 
     @staticmethod
     def _ensure_could_be_present(
@@ -14917,11 +14929,14 @@ class _Node:
     no room for what the arc's reach declares (``_ReachRoom``), and ``only``, where
     given, every token but those at its indices: the one token a reaching arc is
     given, or the tokens a read arc of a batch firing read the first time
-    (``Batches``); ``None`` where neither bears."""
+    (``Batches``); ``None`` where neither bears. ``fits`` is asked of the whole
+    choice once this arc is chosen, where the places' limits depend on the tokens
+    chosen (``Bindings._search``). ``blocking`` is what last held an arc that takes
+    all back: the tokens of its set in use, none where it was given too few."""
 
     __slots__ = (
         "arc", "place", "accepted", "sharers", "transition", "source", "keys", "checks", "lookup", "read", "busy",
-        "reserved", "gone", "bound", "left", "room", "only",
+        "reserved", "gone", "bound", "left", "room", "only", "fits", "blocking", "accepted_set",
     )
 
     def __init__(
@@ -14950,6 +14965,9 @@ class _Node:
         self.left = 0
         self.room = room
         self.only = only
+        self.fits: Optional[Callable[[dict[int, Sequence[int]]], bool]] = None
+        self.blocking: tuple[int, ...] = ()
+        self.accepted_set: Optional[set[int]] = None
 
     def passes_over(self, index: int) -> bool:
         """Whether this arc passes over the token at ``index``: one set aside
@@ -14982,12 +15000,13 @@ class _Node:
         In a search for a launch an arc passes over the tokens ``in_use`` names: a
         survey leaves them out of its set, and an arc that takes all offers nothing
         while one of its set is in use, so that its place keeps none of them once it
-        has fired. A token set aside (``gone``) is in no arc's set."""
+        has fired, telling them in ``blocking``. A token set aside (``gone``) is in
+        no arc's set."""
         arc = self.arc
         if self.source is not None:
             if paired is not None:
                 for index in self._looked_up().get(paired, ()):
-                    if not self.passes_over(index):
+                    if index not in taken and not self.passes_over(index):
                         yield (index,)
             return
         number = Arcs.weight(arc)
@@ -14998,10 +15017,14 @@ class _Node:
             return
         filter = self.accepted.filter
         gone = self.gone
+        self.blocking, self.left = (), 0
         if filter is None:
             every: Sequence[int] = (
-                _EveryIndex(len(self.place._tokens)) if gone is None
-                else tuple(index for index in range(len(self.place._tokens)) if index not in gone)
+                _EveryIndex(len(self.place._tokens)) if gone is None and not taken
+                else tuple(
+                    index for index in range(len(self.place._tokens))
+                    if index not in taken and (gone is None or index not in gone)
+                )
             )
         elif filter.over is not None:
             from petritype.core.keys import Filtering  # the module imports this one
@@ -15030,7 +15053,8 @@ class _Node:
             every = _EveryIndex(self.bound) if isinstance(every, _EveryIndex) else tuple(every[:self.bound])
         if self.read is not None or self.busy:
             if arc.does == "take":
-                if any(self.in_use(index) for index in every):
+                self.blocking = tuple(index for index in every if self.in_use(index))
+                if self.blocking:
                     return
             else:
                 every = tuple(index for index in every if not self.in_use(index))
@@ -15063,15 +15087,66 @@ class _Node:
             return [tokens[index] for index in indices]
         return tokens[indices[0]]
 
-    def blocked_by(self, chosen: dict[int, Sequence[int]]) -> set[int]:
-        """The arcs before this one, by position, whose choice took a token this
-        arc's filter accepts: once its candidates are spent, they are why, with the
-        arc its token is paired with."""
+    def blocked_by(self, chosen: dict[int, Sequence[int]], group: Sequence["_Node"], tried: bool) -> set[int]:
+        """The arcs before this one, by position in ``group``, whose other choices
+        might give it a candidate that could do once its candidates are spent,
+        ``tried`` saying whether it had any, with the arc its token is paired
+        with: the search goes back no further than the latest of them.
+
+        Where it had one, an arc that shares its place and took a token its filter
+        accepts, or, for an arc that takes or reads all, given what the arcs before
+        it left, one that could take such a token. Where it had none, an arc that
+        took a token this one could be given while it could have taken one this
+        one cannot, so leaving it one more; where a token in use held back an arc
+        that takes all, an arc that could take that token, or, where a limit cut
+        the take short, one that took a token its filter accepts. Every arc that
+        shares its place where one before it takes or reads all, or its filter is
+        over all; and, where its token is paired, every one that took a token its
+        filter accepts."""
         why = {self.source} if self.source is not None else set()
         if not self.sharers:
             return why
-        accepted = set(self.accepted.every())
-        return why | {position for position in self.sharers if accepted.intersection(chosen[position])}
+        filter = self.accepted.filter
+        if (filter is not None and filter.over is not None) or any(
+            Arcs.weight(group[position].arc) == "all" for position in self.sharers
+        ):
+            return why | set(self.sharers)
+        accepted = self._accepted()
+        if self.source is not None or (tried and Arcs.weight(self.arc) != "all"):
+            return why | {position for position in self.sharers if accepted.intersection(chosen[position])}
+        if tried:
+            return why | {
+                position for position in self.sharers
+                if accepted.intersection(chosen[position]) or any(group[position].could_take(index) for index in accepted)
+            }
+        if self.blocking:
+            return why | {
+                position for position in self.sharers
+                if any(group[position].could_take(index) for index in self.blocking)
+                or (self.left and accepted.intersection(chosen[position]))
+            }
+        return why | {
+            position for position in self.sharers
+            if any(self.could_take(index) for index in chosen[position]) and group[position].could_leave(self)
+        }
+
+    def _accepted(self) -> set[int]:
+        """The indices of every token this arc's filter accepts, worked out once."""
+        if self.accepted_set is None:
+            self.accepted_set = set(self.accepted.every())
+        return self.accepted_set
+
+    def could_take(self, index: int) -> bool:
+        """Whether this arc could be given the token at ``index`` as other arcs
+        choose: its filter accepts it and it does not pass it over."""
+        return index in self._accepted() and not self.passes_over(index)
+
+    def could_leave(self, other: "_Node") -> bool:
+        """Whether this arc could choose a token that ``other`` could not be given,
+        so leaving ``other`` one it could."""
+        return any(
+            not self.passes_over(index) and not other.could_take(index) for index in self.accepted.every()
+        )
 
 
 def _paired_values(place: Place, index: int, token: Any, keys: list[str], keys_of: Any) -> Optional[tuple]:
@@ -15101,10 +15176,15 @@ class Bindings:
     is offered only the tokens whose key equals the earlier arc's token's, looked
     up. Only the arcs whose choices bear on each other are searched together: arcs
     that share a place, that one guard names, or that ``same_key`` pairs. Every
-    other arc takes its first candidate, as it would without the search, and a part
-    of the search whose arcs have no filter and no guard takes each arc's first
-    candidate too, since its tokens are alike to every arc. There is no cap on the
-    search.
+    other arc takes its first candidate, as it would without the search, and so
+    does each arc of a part whose arcs are all of a number, with no filter, no
+    guard, no pairing and the same tokens passed over, since its tokens are alike
+    to every arc. There is no cap on the search.
+
+    On a place several arcs share, the arcs of a number choose first, in
+    declaration order; then a reset arc is given every token its filter accepts
+    that none of them chose, and then a survey arc every such token left, whatever
+    the order declared (``_order``).
 
     Given ``held``, the tokens firings in flight read (``HeldTokens``), the search is
     for a firing that can launch now: an arc that takes passes over those tokens,
@@ -15112,11 +15192,9 @@ class Bindings:
     whose net, at any depth, has a firing in flight, and an arc that takes one whose
     net has a firing reserved, unless it passes on every token it takes
     (``_Node.in_use``). Without it, it says
-    whether the transition is enabled, such tokens still being in their places. Only
-    arcs that take a number share a place, so the tokens they pass over are alike to
-    every arc of a part. Given ``aside``, the indices of tokens set aside for firings
-    counted before (``EnablingDegrees``), every arc passes over those as if they had
-    left."""
+    whether the transition is enabled, such tokens still being in their places.
+    Given ``aside``, the indices of tokens set aside for firings counted before
+    (``EnablingDegrees``), every arc passes over those as if they had left."""
 
     @staticmethod
     def search(
@@ -15141,10 +15219,10 @@ class Bindings:
         With ``limits`` the binding fits the places' limits (``PlaceLimits``): an arc
         that takes all takes no more than its ``bounds`` allow, the oldest first,
         writing into ``left`` how many it left behind, by its name; and a firing that
-        would leave a place below its minimum or find no room is no binding.
-        ``reserved`` is what firings counted before hold, as ``aside`` is. Which
-        tokens the arcs choose bears on no limit, since an arc that takes all shares
-        its place with no other arc that takes: the first binding fits or none does.
+        would leave a place below its minimum or find no room is no binding: the
+        search goes back where the limits refuse a choice, so the binding is the
+        first that fits. ``reserved`` is what firings counted before hold, as
+        ``aside`` is.
 
         An arc whose reach declares a most passes over a token whose nets have no
         room for it, and one whose reach removes at least 1 a token whose nets lack
@@ -15164,20 +15242,20 @@ class Bindings:
                 reaching.arc.name: _ReachRoom(reaching, place_names_to_nodes[reaching.arc.place], room=False)
                 for reaching in removing if reaching.removes
             }
+        fits: Optional[Callable[[Mapping[str, Sequence[int]]], bool]] = None
+        if limits is not None:
+            def fits(chosen: Mapping[str, Sequence[int]]) -> bool:
+                counts = {name: len(indices) for name, indices in chosen.items()}
+                return PlaceLimits._held_back(limits, counts, aside, reserved) is None
+
         if limits is not None and any(reaching.follows for reaching in limits.reaching):
-            chosen = Bindings._search_following(
+            return Bindings._search_following(
                 transition, place_names_to_nodes, params, held, aside, limits, reserved, bounds, left, rooms, only,
+                fits,
             )
-        else:
-            chosen = Bindings._search(transition, place_names_to_nodes, params, held, aside, bounds, left, rooms, only)
-        if chosen is None or limits is None:
-            return chosen
-        counts = {name: len(indices) for name, indices in chosen.items()}
-        if PlaceLimits._held_back(limits, counts, aside, reserved) is not None:
-            if left is not None:
-                left.clear()
-            return None
-        return chosen
+        return Bindings._search(
+            transition, place_names_to_nodes, params, held, aside, bounds, left, rooms, only, fits,
+        )
 
     @staticmethod
     def _search_following(
@@ -15192,13 +15270,14 @@ class Bindings:
         left: Optional[dict[str, int]],
         rooms: Mapping[str, _ReachRoom],
         given: Optional[Mapping[str, AbstractSet[int]]] = None,
+        fits: Optional[Callable[[Mapping[str, Sequence[int]]], bool]] = None,
     ) -> Optional[dict[ArgumentName, Sequence[int]]]:
         """``_search`` where a reach entry's number follows an arc that takes all:
         each reaching arc that has such an entry, which takes one token, is given
         each token in turn, oldest first, and the arc it follows is bound by the
         room in that token's nets (``PlaceLimits._follow_bounds``) as well as by
-        ``bounds``; the first binding found is the binding, and ``bounds`` is
-        updated with the bounds it was found under."""
+        ``bounds``; the first binding found that ``fits`` is the binding, and
+        ``bounds`` is updated with the bounds it was found under."""
         following = [reaching for reaching in limits.reaching if reaching.follows]
 
         def attempt(
@@ -15208,7 +15287,7 @@ class Bindings:
                 if left is not None:
                     left.clear()
                 found = Bindings._search(
-                    transition, place_names_to_nodes, params, held, aside, now, left, rooms, only,
+                    transition, place_names_to_nodes, params, held, aside, now, left, rooms, only, fits,
                 )
                 if found is not None and bounds is not None:
                     bounds.update(now)
@@ -15243,15 +15322,24 @@ class Bindings:
         left: Optional[dict[str, int]],
         rooms: Optional[Mapping[str, _ReachRoom]] = None,
         only: Optional[Mapping[str, AbstractSet[int]]] = None,
+        fits: Optional[Callable[[Mapping[str, Sequence[int]]], bool]] = None,
     ) -> Optional[dict[ArgumentName, Sequence[int]]]:
-        """``search`` before the limits are judged; ``rooms`` the reaching arcs'
-        ``_ReachRoom`` and ``only`` the tokens an arc is given, by its name."""
+        """``search`` with ``fits``, the places' limits as a question of the whole
+        choice, where given; ``rooms`` the reaching arcs' ``_ReachRoom`` and
+        ``only`` the tokens an arc is given, by its name.
+
+        The limits bear on which tokens are chosen only where an arc that takes all
+        shares its place with an arc of a number, whose choice says how many it
+        gets. The parts of the search with such a place are searched last, as one,
+        ``fits`` asked as their last arc is chosen; with none, ``fits`` is asked
+        once, of the binding found."""
         guard = transition.guard
         arcs = [arc for arc in transition.inputs if arc.does != "inhibit"]
         if guard is None and len({arc.place for arc in arcs}) == len(arcs):
-            return Bindings._each_first(
+            alone = Bindings._each_first(
                 transition, arcs, place_names_to_nodes, params, held, aside, bounds, left, rooms, only,
             )
+            return Bindings._fitting(alone, fits, left)
         whole: frozenset[str] = frozenset()  # ``PassingOn.whole``, worked out where an arc needs it
         if held is not None and any(
             arc.does == "take" and not arc.cancels_reserved and place_names_to_nodes[arc.place].nested for arc in arcs
@@ -15306,12 +15394,33 @@ class Bindings:
         groups: dict[int, list[int]] = {}
         for position in range(len(nodes)):
             groups.setdefault(root(position), []).append(position)
-        chosen: dict[ArgumentName, Sequence[int]] = {}
+        parts: list[list[int]] = []
+        varying: list[int] = []
         for positions in groups.values():
+            ordered = Bindings._order(nodes, positions)
+            if fits is not None and any(
+                Arcs.weight(nodes[position].arc) == "all"
+                and any(Arcs.weight(nodes[other].arc) != "all" for other in on_place[nodes[position].arc.place])
+                for position in ordered
+            ):
+                varying.extend(ordered)
+            else:
+                parts.append(ordered)
+        if varying:
+            parts.append(varying)
+        chosen: dict[ArgumentName, Sequence[int]] = {}
+        for positions in parts:
             local = {position: at for at, position in enumerate(positions)}
             group = [nodes[position] for position in positions]
             for at, node in enumerate(group):
-                node.sharers = tuple(local[other] for other in on_place[node.arc.place] if other < positions[at])
+                node.sharers = tuple(local[other] for other in on_place[node.arc.place] if local[other] < at)
+            if positions is varying:
+                assert fits is not None
+
+                def whole(picked: dict[int, Sequence[int]], group: list[_Node] = group) -> bool:
+                    return fits({**chosen, **{group[at].arc.name: indices for at, indices in picked.items()}})
+
+                group[-1].fits = whole
             for early, early_key, late, late_key in pairs:
                 if late in local:
                     group[local[late]].source = local[early]
@@ -15328,7 +15437,43 @@ class Bindings:
                 chosen[node.arc.name] = indices
                 if left is not None and node.left:
                     left[node.arc.name] = node.left
-        return chosen
+        return chosen if varying else Bindings._fitting(chosen, fits, left)
+
+    @staticmethod
+    def _fitting(
+        chosen: Optional[dict[ArgumentName, Sequence[int]]],
+        fits: Optional[Callable[[Mapping[str, Sequence[int]]], bool]],
+        left: Optional[dict[str, int]],
+    ) -> Optional[dict[ArgumentName, Sequence[int]]]:
+        """``chosen`` where it fits the places' limits (``fits``), else ``None``,
+        with nothing left behind."""
+        if chosen is None or fits is None or fits(chosen):
+            return chosen
+        if left is not None:
+            left.clear()
+        return None
+
+    @staticmethod
+    def _order(nodes: Sequence[_Node], positions: Sequence[int]) -> list[int]:
+        """``positions`` of ``nodes`` in the order the search chooses them: as
+        declared, but that on a place several arcs share an arc that takes all comes
+        after every arc of a number there, and an arc that reads all after those and
+        after the arc that takes all, so that each is given what the arcs before it
+        left (``arcs.md`` 10)."""
+
+        def place_in_order(position: int) -> tuple[int, int, int]:
+            arc = nodes[position].arc
+            if Arcs.weight(arc) != "all":
+                return (position, 0, position)
+            after = [
+                other for other in positions
+                if nodes[other].arc.place == arc.place and other != position and (
+                    Arcs.weight(nodes[other].arc) != "all" or (arc.does == "read" and nodes[other].arc.does == "take")
+                )
+            ]
+            return (max([position, *after]), 1 if arc.does == "take" else 2, position)
+
+        return sorted(positions, key=place_in_order)
 
     @staticmethod
     def _each_first(
@@ -15420,12 +15565,17 @@ class Bindings:
     @staticmethod
     def _search_group(transition: Transition, group: list[_Node], params: Mapping[str, Any]) -> Optional[list[Sequence[int]]]:
         """The first choice for the arcs of ``group``, in order, or ``None``. With
-        arcs that have no filter, no guard and no pairing, each arc's first
-        candidate; otherwise the search, going back to the latest earlier arc that
-        bears on the one that found no candidate."""
-        alike = all(
-            node.accepted.filter is None and node.source is None and not node.checks for node in group
-        ) or (len(group) == 1 and not group[0].checks)
+        arcs of a number that have no filter, no guard and no pairing, and pass over
+        the same tokens, each arc's first candidate; otherwise the search, going
+        back to the latest earlier arc that bears on the one that found no
+        candidate, or that the limits refused (``_Node.fits``)."""
+        first_node = group[0]
+        alike = (len(group) == 1 and not first_node.checks and first_node.fits is None) or all(
+            node.accepted.filter is None and node.source is None and not node.checks and node.fits is None
+            and node.room is None and node.only is None and Arcs.weight(node.arc) != "all"
+            and node.read is first_node.read and node.reserved == first_node.reserved
+            for node in group
+        )
         chosen: dict[int, Sequence[int]] = {}
 
         def taken_before(at: int) -> set[int]:
@@ -15461,7 +15611,9 @@ class Bindings:
                 return None
             node = group[at]
             why: set[int] = set()
+            had = False
             for candidate in node.candidates(taken_before(at), paired(at)):
+                had = True
                 chosen[at] = candidate
                 refused = next(
                     (asked for part, asked in node.checks if not Bindings._passes(transition, part, chosen, group, params)),
@@ -15469,6 +15621,9 @@ class Bindings:
                 )
                 if refused is not None:
                     why.update(refused)
+                    continue
+                if node.fits is not None and not node.fits(chosen):
+                    why.update(range(at))
                     continue
                 below = tried(at + 1)
                 if below is None:
@@ -15478,7 +15633,7 @@ class Bindings:
                     return below
                 why |= below
             chosen.pop(at, None)
-            why |= node.blocked_by(chosen)
+            why |= node.blocked_by(chosen, group, had)
             why.discard(at)
             return why
 
@@ -17239,7 +17394,7 @@ class NetOperations:
         for item in binding.incoming:
             place = item.place
             pid = id(place)
-            # An arc of "all" shares its place with no arc that takes.
+            # An arc of "all" given every token: no other arc of the firing chose one there.
             tokens = place._tokens
             whole_take = item.takes_every and len(item.indices) == len(tokens)
             if whole_take:
@@ -17269,8 +17424,8 @@ class NetOperations:
         # The tokens, and their ids, of every arc that leaves its tokens and is bound
         # to a list of indices (one token, a weight's, or those a filter accepts),
         # by original index before removing consumed tokens. An arc of "all" bound to
-        # every token of its place (``_EveryIndex``) is handed them all, from a place no
-        # arc takes from; one that a launch bound passing over some is listed.
+        # every token of its place (``_EveryIndex``), no other arc of the firing having
+        # chosen one there, is handed them all; one bound passing over some is listed.
         listed_reads: dict[int, tuple[list, list[int]]] = {}
         for idx_pos, item in enumerate(binding.reads):
             if not isinstance(item.indices, _EveryIndex):

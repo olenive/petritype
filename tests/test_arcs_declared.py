@@ -388,15 +388,18 @@ class TestAnAnnotatedPlace:
 
 class TestTheEngineReadsWhatAnArcDeclares:
 
-    def test_an_arc_that_leaves_its_token_shares_no_place_with_one_that_takes(self):
-        """The engine binds the arcs that take before those that leave their tokens;
-        since the two never share a place, which token each is handed does not
-        depend on that order, whichever is declared first."""
+    @pytest.mark.parametrize("read_first", [True, False])
+    def test_an_arc_that_leaves_its_token_shares_a_place_with_one_that_takes(self, read_first):
+        """Each has a token of its own, chosen in declaration order: the read token
+        stays where it was."""
         def body(view: int, x: int) -> int:
-            return x
+            return x * 10 + view
 
-        with pytest.raises(ValueError, match="transition 'T' has read arc 'view' and input arc 'x' on 'In'"):
-            net(Arcs.read("view", "In"), Arcs.take("x", "In"), body=body, outputs=[Arcs.output("out", "Out")])
+        view, take = Arcs.read("view", "In"), Arcs.take("x", "In")
+        built = net(*((view, take) if read_first else (take, view)), body=body, outputs=[Arcs.output("out", "Out")])
+        asyncio.run(fire_and_land(built, times=1))
+        assert built.place_named("Out").tokens == ([21] if read_first else [12])
+        assert built.place_named("In").tokens == ([1] if read_first else [2])
 
     @pytest.mark.parametrize("arc, needs", [
         (Arcs.take("x", "In"), True), (Arcs.take("x", "In", list_of="all", at_least=1), True),

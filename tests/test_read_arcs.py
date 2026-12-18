@@ -477,38 +477,49 @@ class TestPorts:
 # --- what the build refuses ------------------------------------------------------------------------------
 
 
+class TestAnotherArcOnItsPlace:
+
+    @pytest.mark.parametrize("other, seen, left", [
+        ("take", "Ada and Ben", ["Ada", "Cy"]),
+        ("read", "Ada and Ben", ["Ada", "Ben", "Cy"]),
+        ("survey", "Ada and Ben, Cy", ["Ada", "Ben", "Cy"]),
+    ])
+    def test_each_has_tokens_of_its_own(self, other, seen, left):
+        def body(order: Order, unit: Unit, again: Unit) -> str:
+            return f"{unit.name} and {again.name}"
+
+        def every(order: Order, unit: Unit, again: list[Unit]) -> str:
+            return f"{unit.name} and {', '.join(each.name for each in again)}"
+
+        second = {
+            "take": Arcs.take("again", "Units"), "read": Arcs.read("again", "Units"),
+            "survey": Arcs.read("again", "Units", list_of="all"),
+        }[other]
+        net = build(
+            Transition(
+                "Look", every if other == "survey" else body,
+                inputs=[Arcs.take("order", "Orders"), Arcs.read("unit", "Units"), second],
+                outputs=[Arcs.output("seen", "Seen")],
+            ),
+            units=[Unit("Ada"), Unit("Ben"), Unit("Cy")], orders=[Order("Ada")],
+        )
+        assert fire(net) == 1
+        assert tokens(net, "Seen") == [seen]
+        assert [unit.name for unit in tokens(net, "Units")] == left
+
+
 class TestTheBuildRefuses:
 
-    @pytest.mark.parametrize("other", ["take", "read", "survey"])
-    def test_another_input_arc_on_a_read_arcs_place(self, other):
-        def body(order: Order, unit: Unit, again) -> None:
-            pass
-
-        def every(order: Order, unit: Unit, again: list[Unit]) -> None:
-            pass
-
-        second, said = {
-            "take": (Arcs.take("again", "Units"), "input arc 'again'"),
-            "read": (Arcs.read("again", "Units"), "read arc 'again'"),
-            "survey": (Arcs.read("again", "Units", list_of="all"), "survey arc 'again'"),
-        }[other]
-        with pytest.raises(ValueError, match=f"transition 'Look' has read arc 'unit' and {said} on 'Units'; only "
-                                             f"arcs that take a number of tokens share a place"):
-            build(
-                Transition(
-                    "Look", every if other == "survey" else body,
-                    inputs=[Arcs.take("order", "Orders"), Arcs.read("unit", "Units"), second],
-                ),
-            )
-
-    def test_a_port_is_named_by_its_pair(self):
+    def test_two_survey_arcs_on_a_port_named_by_its_pair(self):
         yard = Port("Depot", "Yard")
-        def body(order: Unit, units: list[Unit]) -> None:
+        def body(units: list[Unit], again: list[Unit]) -> None:
             pass
 
-        with pytest.raises(ValueError, match="has input arc 'order' and survey arc 'units' on port 'Yard' of 'Depot'"):
+        with pytest.raises(ValueError, match="has survey arc 'units' and survey arc 'again' on port 'Yard' of 'Depot'"):
             build(
-                Transition("Count", body, inputs=[Arcs.take("order", yard), Arcs.read("units", yard, list_of="all")]),
+                Transition("Count", body, inputs=[
+                    Arcs.read("units", yard, list_of="all"), Arcs.read("again", yard, list_of="all"),
+                ]),
                 places=[depot("Yard", Unit, [], UNIT_KEYS)],
             )
 
