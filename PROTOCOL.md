@@ -1039,8 +1039,8 @@ request when it arrives.
   A body on a thread that has begun cannot be stopped, and is abandoned
   while it runs on, what it returns going nowhere; an async body is stopped,
   and abandoned only while its code may still run; one that has not begun
-  never runs; an inline body, and an async body that blocks its executor's
-  thread, are checked when they return. A `failed` whose function runs on
+  never runs; an inline body, and an async body that blocks the thread the
+  net is called on, are checked when they return. A `failed` whose function runs on
   says so, `"abandoned": true`; a `timed_out`, `deadline_passed` or
   `cancelled` without it left nothing running. While an abandoned function runs, its firing is listed in its
   net's state under `abandoned` (§5), with why and since when, every token it
