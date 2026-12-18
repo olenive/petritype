@@ -6651,14 +6651,17 @@ class HeldTokens:
         passes over none. A token an arc that takes would take and a firing in flight
         reads, or a token whose net, at any depth, has a firing in flight, or, for an
         arc that takes, does not pass on every token it takes and does not cancel what
-        is reserved, one reserved (``_Node.passes_over``)."""
+        is reserved, one reserved (``_Node.passes_over``). An arc that takes all with
+        a filter over all is judged by every token the binding's other arcs leave
+        in its place (``looked_at``)."""
         whole: Optional[frozenset[str]] = None  # ``PassingOn.whole``, worked out where an arc needs it
         for item in (*binding.incoming, *binding.reads):
             place, ids = item.place, item.place._token_ids
             takes = item.arc.does == "take"
+            indices = HeldTokens.looked_at(item, binding)
             if takes:
                 held = HeldTokens.reader(
-                    net, item.arc.place, [ids[index] for index in item.indices if index < len(ids)],
+                    net, item.arc.place, [ids[index] for index in indices if index < len(ids)],
                 )
                 if held is not None:
                     transition, firing_ids, side = held
@@ -6674,7 +6677,7 @@ class HeldTokens:
                 if whole is None:
                     whole = PassingOn.whole(transition)
                 reserved = item.arc.name not in whole
-            for index in item.indices:
+            for index in indices:
                 found = Containment.busy_firing(place.tokens[index], reserved)
                 if found is None:
                     continue
@@ -6697,6 +6700,21 @@ class HeldTokens:
         return None
 
     @staticmethod
+    def looked_at(item: Union["BoundIncoming", "BoundRead"], binding: "Stage1Binding") -> Sequence[int]:
+        """The tokens of ``item``'s place, by index, whose use bears on its arc in
+        ``binding``: those it chose, or, for an arc that takes all with a filter
+        over all, which cannot be asked of a token it is not handed, every token the
+        binding's other arcs on its place leave (``_Node.candidates``)."""
+        arc = item.arc
+        if arc.does != "take" or arc.list_of != "all" or arc.filter is None or arc.filter.over is None:
+            return item.indices
+        chosen = {
+            index for other in (*binding.incoming, *binding.reads)
+            if other is not item and other.place is item.place for index in other.indices
+        }
+        return [index for index in range(len(item.place._tokens)) if index not in chosen]
+
+    @staticmethod
     def busy_holder(transition: "Transition", binding: "Stage1Binding") -> str:
         """The transition of the firing that makes a token ``binding`` chooses a busy
         carrier to its arc (``in_use``), in flight, or reserved for an arc that takes,
@@ -6711,7 +6729,7 @@ class HeldTokens:
                 if whole is None:
                     whole = PassingOn.whole(transition)
                 reserved = item.arc.name not in whole
-            for index in item.indices:
+            for index in HeldTokens.looked_at(item, binding):
                 found = Containment.busy_firing(item.place.tokens[index], reserved)
                 if found is not None:
                     return found[2]
@@ -15096,7 +15114,9 @@ class _Node:
         In a search for a launch an arc passes over the tokens ``in_use`` names: a
         survey leaves them out of its set, and an arc that takes all offers nothing
         while one of its set is in use, so that its place keeps none of them once it
-        has fired, telling them in ``blocking``. A token set aside (``gone``) is in
+        has fired, telling them in ``blocking``. A filter over all is handed no
+        token in use, so an arc that takes all with one offers nothing while any
+        token the arcs before it left is in use. A token set aside (``gone``) is in
         no arc's set."""
         arc = self.arc
         if self.source is not None:
@@ -15125,12 +15145,18 @@ class _Node:
         elif filter.over is not None:
             from petritype.core.keys import Filtering  # the module imports this one
 
-            # A survey passes over a token before its filter sees the list.
             free = [
                 index for index in range(len(self.place._tokens))
                 if index not in taken and (gone is None or index not in gone)
-                and not (arc.does != "take" and self.busy and self.in_use(index))
             ]
+            if self.read is not None or self.busy:
+                # The filter is handed no token in use: a survey passes over one, and a
+                # reset arc waits for it, since its filter cannot be asked of it.
+                in_use = [index for index in free if self.in_use(index)]
+                if in_use and arc.does == "take":
+                    self.blocking = tuple(in_use)
+                    return
+                free = [index for index in free if index not in in_use]
             chosen = Filtering.choose(
                 filter, [self.place._tokens[index] for index in free],
                 f"input arc {arc.name!r} of transition {self.transition!r}",

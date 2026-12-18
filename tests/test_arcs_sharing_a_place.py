@@ -19,7 +19,9 @@ from dataclasses import dataclass
 
 import pytest
 
-from petritype import EnablingDegrees, Guards, HeldBack, NotEnabledError, PassOn, PlaceLimits, Results
+from petritype import (
+    EnablingDegrees, Guards, HeldBack, NotEnabledError, PassOn, PlaceLimits, Results, TokensBeingReadError,
+)
 from petritype.core.filters import Filters
 from petritype.core.net_components import (
     Arcs,
@@ -869,6 +871,58 @@ def test_tokens_into_one_place_arrive_in_the_order_the_arcs_are_declared(passes_
     ])
     fire(net, "T")
     assert net.place_named("P").tokens == landed
+
+
+# --- a reset arc's filter over all and the tokens in use ----------------------------------------------
+
+
+ODD = Filters.over_all(lambda tokens: [n for n in tokens if n % 2], name="odd")
+TWO = Filters.function(lambda n: n == 2, name="two")
+
+
+def held_while_read(inputs: list[InputArc], body) -> Net:
+    """``P`` of [1, 2, 3, 5], token 2 read by a reserved firing of ``Hold``, and ``T``
+    with ``inputs`` on ``P``."""
+    def look(two: int) -> None:
+        return None
+
+    net = NetOperations.build([
+        Place("P", int, [1, 2, 3, 5]), Place("Seen", str),
+        Transition("Hold", look, inputs=[Arcs.read("two", "P", filter=TWO)], waits_for_launch=True),
+        Transition("T", body, inputs=inputs, outputs=[Arcs.output("out", "Seen")]),
+    ])
+    held = asyncio.run(NetOperations.fire(net, "Hold"))
+    assert held is not None and held.reserved
+    return net
+
+
+@pytest.mark.parametrize("beside", [False, True], ids=["alone", "beside a take"])
+def test_a_reset_arc_whose_filter_is_over_all_waits_while_a_token_it_is_not_handed_is_in_use(beside):
+    """Its filter is handed no token in use and so cannot say it would not take
+    token 2, which it would refuse: the transition waits for it to be free."""
+    def alone(rest: list[int]) -> str:
+        return f"{rest}"
+
+    def body(one: int, rest: list[int]) -> str:
+        return f"{one} {rest}"
+
+    reset = Arcs.take("rest", "P", list_of="all", filter=ODD)
+    net = held_while_read([Arcs.take("one", "P"), reset] if beside else [reset], body if beside else alone)
+    found = EnablingDegrees.of(net, net.transition_named("T"), NetOperations.maps(net))
+    assert found.enabled and found.waiting_for_free_token
+    with pytest.raises(TokensBeingReadError, match="firing 1 of transition 'Hold' reads a token it would take"):
+        asyncio.run(NetOperations.fire(net, "T"))
+
+
+def test_a_reset_arc_whose_filter_is_over_all_fires_where_another_arc_reads_the_token_in_use():
+    def body(seen: int, rest: list[int]) -> str:
+        return f"{seen} {rest}"
+
+    net = held_while_read(
+        [Arcs.read("seen", "P", filter=TWO), Arcs.take("rest", "P", list_of="all", filter=ODD)], body,
+    )
+    fire(net, "T")
+    assert net.place_named("Seen").tokens == ["2 [1, 3, 5]"]
 
 
 # --- the drawing ----------------------------------------------------------------------------------------
