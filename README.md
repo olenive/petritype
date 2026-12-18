@@ -282,7 +282,7 @@ An input arc declares what it does (`take`, `read` or `inhibit`), how many (one 
 
 A `filter` makes an arc **keyed**: it takes, reads or counts only the tokens the filter keeps, the oldest first ([token keys](#token-keys-and-queries)); on an arc of `"all"` the least counts those, and the arc takes or holds only them. Input arcs of one transition may share a place, each with tokens of its own: the arcs of a number choose first, then a reset arc, then a survey arc, whatever the order declared; two reset arcs, or two survey arcs, on one place are refused when the net is built. An inhibitor arc counts every token in its place, those the firing would take or read included, but not one out with a firing in flight.
 
-An output arc carries one token for each firing unless it declares otherwise: `count=n`, exactly n; `at_least` and `at_most`, a range for a body that decides how many, the least 0 unless given and the most a number or `"any"`; and `passes_on`, the input arc whose tokens it passes on, as many as that arc took unless a count or a range says otherwise. In place of a number, `Arcs.as_many_as("parcels")` is as many as that input arc took, so a body that splits what it took declares it. Output arcs of one transition may share a place where each carries something else, one of new tokens and one passing on each input arc; their tokens arrive in the order declared:
+An output arc carries one token for each firing unless it declares otherwise: `count=n`, exactly n; `at_least` and `at_most`, a range for a body that decides how many, the least 0 unless given and the most a number or `"any"`; and `passes_on`, the input arc whose tokens it passes on, as many as that arc took unless a count or a range says otherwise. In place of a number, `Arcs.as_many_as("parcels")` is as many as that input arc took, so a body that splits what it took declares it:
 
 ```python
 Transition("Dispatch Truck", dispatch_truck,
@@ -300,6 +300,8 @@ Transition("Dispatch Truck", dispatch_truck,
 | `Arcs.output(..., count=Arcs.as_many_as("parcels"))` | as many as `parcels` took | `as many as parcels` |
 | `Arcs.output(..., passes_on="parcels")` | every token `parcels` took, passed on | `passes on parcels` |
 | `Arcs.output(..., passes_on="parcels", at_least=0)` | some of them, passed on | `passes on parcels`, `0..as many as parcels` |
+
+Output arcs of one transition may share a place where each carries something else, one of new tokens and one passing on each input arc; their tokens arrive in the order declared, and the drawing writes each arc's name.
 
 What an arc declares is checked when its net is built, the body's return annotation included where it tells: `T` or `PassOn[T]` says one token, `Optional[T]` none or one, `list[T]` at a place of `T` several, and `PassOn` passed on. A firing that produces a number its arc does not allow fails as it lands, its tokens put back, naming the transition and the arc. `Arcs.allows(arc, took)` gives the least and the most an arc allows.
 
