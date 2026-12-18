@@ -68,10 +68,10 @@ from pydantic import BaseModel, ConfigDict
 
 from petritype.core.clock import ClockState, ClockStates, RealTime
 from petritype.core.events import ArcToken, InnerFiring, LaunchValue, PathStep, TryFailed, TryLaunched
+from petritype.core.async_functions import AsyncFunctions
 from petritype.core.net_components import (
     _ACTIVE_FIRING_IDS,
     AbandonedFunctions,
-    AsyncBodies,
     BodyThreads,
     CarrierBusyError,
     Containment,
@@ -399,7 +399,7 @@ class Flights:
     def _ensure_loop(transition: Transition) -> None:
         """Refuse with ``RuntimeError`` the launch of an async body while no event loop
         runs: its body is a task on the loop running at its launch."""
-        if not AsyncBodies.is_async(transition.function):
+        if not AsyncFunctions.is_async(transition.function):
             return
         try:
             asyncio.get_running_loop()
@@ -563,7 +563,7 @@ class Flights:
         Flights._look_again(net)
         active = _ACTIVE_FIRING_IDS.set(firing_ids)
         try:
-            if AsyncBodies.is_async(transition.function):
+            if AsyncFunctions.is_async(transition.function):
                 loop = asyncio.get_running_loop()
                 flight.loop = loop
                 task = loop.create_task(Flights._async_body(running, firing_ids, transition, kwargs))

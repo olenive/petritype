@@ -34,6 +34,8 @@ from typing import Any, Callable, Iterable, Iterator, Literal, NamedTuple, Optio
 
 from pydantic import BaseModel, ConfigDict, PrivateAttr, model_validator
 
+from petritype.core.async_functions import AsyncFunctions
+
 
 __all__ = ["ArcKey", "Filter", "FilterJson", "Filters", "Guard", "GuardJson", "Guards", "KeyValue", "Parameter"]
 
@@ -238,7 +240,7 @@ def _named(call: Any, name: Optional[str], made_by: str, timing: bool = False) -
     standard timing's."""
     if not callable(call):
         raise TypeError(f"{made_by} takes a function, not {type(call).__name__}")
-    if inspect.iscoroutinefunction(call) or inspect.isasyncgenfunction(call):
+    if AsyncFunctions.is_async(call) or AsyncFunctions.is_async_generator(call):
         raise TypeError(f"{made_by} takes a function that answers at once; an async function cannot answer it")
     if name is None:
         own = getattr(call, "__name__", None)

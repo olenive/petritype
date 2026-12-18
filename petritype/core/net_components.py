@@ -20,7 +20,6 @@ from pydantic import (
 from pydantic_core import core_schema
 import asyncio
 import builtins
-import functools
 import inspect
 import itertools
 import logging
@@ -31,6 +30,7 @@ import sys
 import threading
 import weakref
 
+from petritype.core.async_functions import AsyncFunctions
 from petritype.core.clock import EPOCH, LAST_WORDS, Clock, ClockState, ClockStates, RealTime, _LAST_MS, _instant, _length
 from petritype.core.data_structures import ArgumentName, PlaceNodeName
 from petritype.core.events import (
@@ -3397,14 +3397,14 @@ class Transition(PositionalArgsBaseModel):
         """An async body runs on the event loop and cannot be declared inline:
         only a synchronous body is run on a thread or inline. A body that runs on
         no thread declares no ``per_thread`` but 1. An async generator function is
-        no body (``AsyncBodies``)."""
-        if AsyncBodies.is_async_generator(self.function):
+        no body (``AsyncFunctions``)."""
+        if AsyncFunctions.is_async_generator(self.function):
             raise ValueError(
                 f"transition {self.name!r} has the body {TypeNames.callable_name(self.function)!r}, an async "
                 f"generator function, which gives a value at each step of its iteration; a body gives its one "
                 f"result as it returns. Write it as a coroutine function, async def without yield, that returns it"
             )
-        if self.inline and AsyncBodies.is_async(self.function):
+        if self.inline and AsyncFunctions.is_async(self.function):
             raise ValueError(
                 f"transition {self.name!r} declares its body inline, but the body is async: an async body runs on "
                 f"the event loop, where its limit can be kept, and cannot be declared inline"
@@ -5778,35 +5778,6 @@ class _Running:
             future.set_result(None)
 
 
-class AsyncBodies:
-    """Whether a transition's body is async, run as a task of the event loop running at
-    its launch: a coroutine function, or a callable object whose ``__call__`` is one,
-    as its class answers for it, either of them also within any nesting of
-    ``functools.partial``. A body that is an async generator function, itself or
-    through ``__call__``, within partials or not, is refused when its transition is
-    built."""
-
-    @staticmethod
-    def is_async(function: Callable) -> bool:
-        """Whether a call of ``function`` gives a coroutine to run, not a value."""
-        wrapped = AsyncBodies._within_partials(function)
-        return inspect.iscoroutinefunction(wrapped) or inspect.iscoroutinefunction(type(wrapped).__call__)
-
-    @staticmethod
-    def is_async_generator(function: Callable) -> bool:
-        """Whether a call of ``function`` gives an async generator."""
-        wrapped = AsyncBodies._within_partials(function)
-        return inspect.isasyncgenfunction(wrapped) or inspect.isasyncgenfunction(type(wrapped).__call__)
-
-    @staticmethod
-    def _within_partials(function: Callable) -> Callable:
-        """What ``function`` calls once every ``functools.partial`` around it is
-        looked through."""
-        while isinstance(function, functools.partial):
-            function = function.func
-        return function
-
-
 class _BodyThread:
     """A thread had for one body before its firing takes any token (``BodyThreads``),
     waiting on ``slot`` for the body, or for ``None`` when there is none.
@@ -5868,7 +5839,7 @@ class BodyThreads:
     def needs_one(transition: "Transition") -> bool:
         """Whether ``transition``'s body runs on a thread: a synchronous body whose
         transition is not declared inline."""
-        return not transition.inline and not AsyncBodies.is_async(transition.function)
+        return not transition.inline and not AsyncFunctions.is_async(transition.function)
 
     @staticmethod
     def make_sure(
@@ -11039,7 +11010,11 @@ class Questions:
         ``"filter"``, ``"selector"``, ``"distribution"``, ``"control"``) that belongs to
         ``owner``, a transition's or a place's name, a filter's or a control's label, and
         return its answer. A refusal the
-        function met and caught is raised when it returns."""
+        function met and caught is raised when it returns. An answer that is an
+        awaitable, from an async function hidden behind a synchronous wrapper, is an
+        error of the function, ``TypeError``, its coroutine closed: never an answer. An
+        output distribution function's is judged as its firing lands
+        (``ResultsByArc.distributed``)."""
         asked = _Asked(kind, owner, _ASKED.get())
         token = _ASKED.set(asked)
         try:
@@ -11048,7 +11023,29 @@ class Questions:
             _ASKED.reset(token)
         if asked.refusal is not None:
             raise asked.refusal
+        if kind != "distribution":
+            hidden = AsyncFunctions.hidden(answer)
+            if hidden is not None:
+                raise TypeError(
+                    f"{Questions.whose(kind, owner)} answered with {hidden}. It answers at once and cannot be async: "
+                    f"give it a plain function that returns its answer"
+                )
         return answer
+
+    @staticmethod
+    def whose(kind: str, owner: Optional[str]) -> str:
+        """The function asked a question of ``kind`` for ``owner``, in words."""
+        if kind in ("guard", "priority", "timing"):
+            return f"the {kind} of transition {owner!r}"
+        if kind == "deadline":
+            return f"the net-time deadline of transition {owner!r}"
+        if kind == "wait":
+            return f"the wait between tries of transition {owner!r}"
+        if kind == "keys":
+            return f"a key function of place {owner!r}"
+        if kind == "control":
+            return f"the function of control {owner!r}"
+        return f"the {kind} {owner!r}" if owner is not None else f"the {kind}"
 
     @staticmethod
     def ensure_none_asked(net: "Net", act: str) -> None:
@@ -13282,7 +13279,7 @@ class NetCheck:
             "an output distribution function is handed what the body returned and nothing else, as its one "
             "argument, by position: have the body return what the routing needs"
         )
-        if AsyncBodies.is_async(function) or AsyncBodies.is_async_generator(function):
+        if AsyncFunctions.is_async(function) or AsyncFunctions.is_async_generator(function):
             raise TypeError(
                 f"{said} is async: an output distribution function answers at once, and an async function cannot "
                 f"answer it. Await what the routing needs in the body, and have the body return it"
@@ -16270,6 +16267,16 @@ class BodyWrites:
                         firing_ids.write_events.append((write.net, Added(write.place, token_id, firing_ids.firing)))
 
 
+@dataclass(frozen=True)
+class _HiddenAwaitable:
+    """What stands for the result of a synchronous body, or the answer of its output
+    distribution function, that was an awaitable (``AsyncFunctions.hidden``), the
+    coroutine closed: ``words`` say what happened and what to do, and the firing fails
+    with them as it lands (``ResultsByArc.of``)."""
+
+    words: str
+
+
 class ResultsByArc:
     """Functions that turn what a body returned into its result by output arc name
     (``Results``), the one form landing reads:
@@ -16307,16 +16314,37 @@ class ResultsByArc:
         it is asked through ``Questions.ask``, so that a change is refused with
         ``ReadOnlyError`` and a reading with ``NotCarriedError``
         (``EncapsulatedNets.ensure_body_may_read``), and its firing fails also when
-        it caught the refusal. What it answers is judged as the firing lands (``of``)."""
+        it caught the refusal. What it answers is judged as the firing lands (``of``).
+
+        A body that ran as a synchronous function and returned an awaitable, an async
+        function hidden behind a synchronous wrapper, is handed to no distribution
+        function: its coroutine is closed, and the firing fails as it lands, saying so;
+        so does one whose distribution function answered with an awaitable."""
+        if not AsyncFunctions.is_async(transition.function):
+            hidden = AsyncFunctions.hidden(returned)
+            if hidden is not None:
+                return _HiddenAwaitable(
+                    f"the body of transition {transition.name!r} returned {hidden}. Give the transition the async "
+                    f"function itself, which runs as a task of the event loop"
+                )
         distribution = transition.output_distribution_function
         if distribution is None:
             return returned
-        return Questions.ask("distribution", transition.name, distribution, returned)
+        answer = Questions.ask("distribution", transition.name, distribution, returned)
+        hidden = AsyncFunctions.hidden(answer)
+        if hidden is not None:
+            return _HiddenAwaitable(
+                f"the output distribution function of transition {transition.name!r} answered with {hidden}. It "
+                f"answers at once and cannot be async: give it a plain function that returns Results"
+            )
+        return answer
 
     @staticmethod
     def of(transition: Transition, result: Any, place_names_to_nodes: dict[PlaceNodeName, Place]) -> Results:
         """``result``, what ``transition``'s body returned, by output arc name; for a
         transition with an output distribution function, its answer (``distributed``)."""
+        if isinstance(result, _HiddenAwaitable):
+            raise TypeError(result.words)
         if transition.output_distribution_function is not None:
             if not isinstance(result, Results):
                 raise TypeError(
@@ -16454,7 +16482,7 @@ class NetOperations:
 
         An observer only reads: Python cannot keep it from changing what it is handed,
         and nothing guards against it. It is a plain function, called and not awaited:
-        a coroutine function is refused with ``TypeError``. One that raises never
+        an async function is refused with ``TypeError`` (``AsyncFunctions``). One that raises never
         disturbs the change it was told of: the change is finished whole, the record
         holds the event and every other observer is called for it. By
         default the net then carries on: the failure is logged at error level each time,
@@ -16465,10 +16493,10 @@ class NetOperations:
         EncapsulatedNets.ensure_body_may_read(net, "observing its events")
         if not callable(observer):
             raise TypeError(f"an observer is a function, called with the event, the way down and the net; got {observer!r}")
-        if inspect.iscoroutinefunction(observer):
+        if AsyncFunctions.is_async(observer) or AsyncFunctions.is_async_generator(observer):
             raise TypeError(
                 f"an observer is called within the change it is told of and is not awaited, so it is a plain "
-                f"function, not the coroutine function {getattr(observer, '__name__', observer)!r}"
+                f"function, not the async function {TypeNames.callable_name(observer)!r}"
             )
         observation = Observation(observer, bool(inside), bool(stop_on_failure))
         net._observers = [*net._observers, observation]

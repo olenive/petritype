@@ -48,7 +48,8 @@ from petritype import (
     TryFailed,
     TryLaunched,
 )
-from petritype.core.net_components import AbandonedFunctions, AsyncBodies
+from petritype.core.async_functions import AsyncFunctions
+from petritype.core.net_components import AbandonedFunctions
 from firing_helpers import until
 
 NINE = datetime.datetime(2026, 12, 18, 9, tzinfo=datetime.timezone.utc)
@@ -180,9 +181,9 @@ class TestItsForm:
             def __call__(self, x: int) -> int:
                 return x
 
-        assert AsyncBodies.is_async(Courier()) and AsyncBodies.is_async(coroutine_function(Courier()))
-        assert not AsyncBodies.is_async(Plain()) and not AsyncBodies.is_async(lambda x: x)
-        assert not AsyncBodies.is_async_generator(Courier())
+        assert AsyncFunctions.is_async(Courier()) and AsyncFunctions.is_async(coroutine_function(Courier()))
+        assert not AsyncFunctions.is_async(Plain()) and not AsyncFunctions.is_async(lambda x: x)
+        assert not AsyncFunctions.is_async_generator(Courier())
 
     @pytest.mark.parametrize("body", [pages, Pages()], ids=["itself", "through __call__"])
     def test_an_async_generator_function_is_refused_when_the_net_is_built_saying_why(self, body):
@@ -194,16 +195,16 @@ class TestItsForm:
             "an async generator function, which gives a value at each step of its iteration; a body gives its one "
             "result as it returns. Write it as a coroutine function, async def without yield, that returns it"
         ) in message
-        assert AsyncBodies.is_async_generator(body) and not AsyncBodies.is_async(body)
+        assert AsyncFunctions.is_async_generator(body) and not AsyncFunctions.is_async(body)
 
     @pytest.mark.parametrize("body", list(WITHIN_PARTIALS.values()), ids=list(WITHIN_PARTIALS))
     def test_one_within_partials_is_judged_as_what_it_wraps(self, body):
-        assert AsyncBodies.is_async(body) and not AsyncBodies.is_async_generator(body)
-        assert not AsyncBodies.is_async(functools.partial(lambda x, by: x + by, by=1))
+        assert AsyncFunctions.is_async(body) and not AsyncFunctions.is_async_generator(body)
+        assert not AsyncFunctions.is_async(functools.partial(lambda x, by: x + by, by=1))
 
     @pytest.mark.parametrize("body", list(GENERATORS_WITHIN_PARTIALS.values()), ids=list(GENERATORS_WITHIN_PARTIALS))
     def test_an_async_generator_within_partials_is_refused_when_the_net_is_built(self, body):
-        assert AsyncBodies.is_async_generator(body) and not AsyncBodies.is_async(body)
+        assert AsyncFunctions.is_async_generator(body) and not AsyncFunctions.is_async(body)
         with pytest.raises(ValueError, match="an async generator function, which gives a value at each step"):
             lane(body)
 

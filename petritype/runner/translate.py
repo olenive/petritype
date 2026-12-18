@@ -25,9 +25,10 @@ from pydantic import BaseModel
 from petritype.core import serialisation as _serialisation
 from petritype.core.clock import EPOCH
 from petritype.core.events import LaunchValue, PathStep, PlaceKey, Port
+from petritype.core.async_functions import AsyncFunctions
 from petritype.core.net_components import (
-    Arcs, AsManyAs, AsyncBodies, ExternalState, Net, NestedNets, OutputArc, Place, RealTimeLimits, Reach, Retries,
-    SubnetPlace, Transition, _Refusals,
+    Arcs, AsManyAs, ExternalState, Net, NestedNets, OutputArc, Place, RealTimeLimits, Reach, Retries, SubnetPlace,
+    Transition, _Refusals,
 )
 from petritype.core.filters import STANDARD, Filter, FilterJson, GuardJson, Parameter
 from petritype.core.priorities import Priority
@@ -690,11 +691,11 @@ class Topologies:
     @staticmethod
     def runs(transition: Transition) -> Literal["thread", "inline", "async"]:
         """How ``transition``'s body runs, as the topology says: ``"inline"`` on the
-        engine's own thread, ``"async"`` as a task of the event loop (``AsyncBodies``), and
+        engine's own thread, ``"async"`` as a task of the event loop (``AsyncFunctions``), and
         ``"thread"`` on a thread of its own."""
         if transition.inline:
             return "inline"
-        return "async" if AsyncBodies.is_async(transition.function) else "thread"
+        return "async" if AsyncFunctions.is_async(transition.function) else "thread"
 
     @staticmethod
     def place(place: Place, port: bool = False, group: Optional[str] = None) -> wire.TopologyPlace:
