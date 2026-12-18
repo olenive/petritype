@@ -559,3 +559,56 @@ def test_the_search_goes_back_where_a_limit_refuses_what_the_arcs_chose():
     ])
     fire(net, "T")
     assert net.place_named("P").tokens == [2, 1, 3]
+
+
+def test_the_search_goes_back_to_an_arc_that_took_the_one_token_a_later_arc_accepts():
+    def body(any_one: int, the_one: int) -> str:
+        return f"{any_one} {the_one}"
+
+    net = NetOperations.build([
+        Place("P", int, [1, 2]), Place("Seen", str),
+        Transition("T", body, inputs=[
+            Arcs.take("any_one", "P"), Arcs.take("the_one", "P", filter=Filters.function(lambda n: n == 1, name="one")),
+        ], outputs=[Arcs.output("seen", "Seen")]),
+    ])
+    fire(net, "T")
+    assert net.place_named("Seen").tokens == ["2 1"]
+
+
+def test_the_search_goes_back_to_a_read_arc_that_could_read_the_token_in_use_a_reset_arc_would_take():
+    """Token 2 is read by a reserved firing, so the reset arc may not take it; the
+    read arc reads it instead, and the reset arc takes the others."""
+    def look(two: int) -> None:
+        return None
+
+    def body(seen: int, rest: list[int]) -> str:
+        return f"{seen} {rest}"
+
+    net = NetOperations.build([
+        Place("P", int, [1, 2, 3]), Place("Seen", str),
+        Transition("Hold", look, inputs=[Arcs.read("two", "P", filter=Filters.function(lambda n: n == 2, name="two"))],
+                   waits_for_launch=True),
+        Transition("T", body, inputs=[Arcs.read("seen", "P"), Arcs.take("rest", "P", list_of="all")],
+                   outputs=[Arcs.output("out", "Seen")]),
+    ])
+    held = asyncio.run(NetOperations.fire(net, "Hold"))
+    assert held is not None and held.reserved
+    fire(net, "T")
+    assert net.place_named("Seen").tokens == ["2 [1, 3]"]
+
+
+def test_the_search_goes_back_where_the_guard_refuses_what_a_survey_arc_is_left():
+    def body(one: int, rest: list[int]) -> str:
+        return f"{one} {rest}"
+
+    def small(rest: list[int]) -> bool:
+        return sum(rest) <= 4
+
+    net = NetOperations.build([
+        Place("P", int, [1, 2, 3]), Place("Seen", str),
+        Transition("T", body, guard=Guards.function(small),
+                   inputs=[Arcs.take("one", "P"), Arcs.read("rest", "P", list_of="all")],
+                   outputs=[Arcs.output("seen", "Seen")]),
+    ])
+    fire(net, "T")
+    assert net.place_named("Seen").tokens == ["2 [1, 3]"]
