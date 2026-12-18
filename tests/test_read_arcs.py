@@ -703,7 +703,7 @@ class TestTolerantReading:
         raw = {
             "places": [{"name": "Units", "type_name": "Unit", "serializable": True,
                         "keys": [{"name": "rank", "kind": "whole", "optional": True}]}],
-            "transitions": [{"name": "Rally", "inline": False, "waits_for_launch": False, "real_time_limit": 300.0,
+            "transitions": [{"name": "Rally", "runs": "thread", "waits_for_launch": False, "real_time_limit": 300.0,
                              "auto_concurrency": 1, "per_thread": 1, "priority": 0.0, "tries": 1,
                              "switched_off_when_failed": False}],
             "arcs": [

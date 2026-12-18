@@ -13,6 +13,7 @@ masked.
 """
 
 import asyncio
+import json
 import re
 import threading
 from datetime import datetime, timedelta, timezone
@@ -420,7 +421,7 @@ async def test_describe_lists_decorated_nets_with_their_params():
     h = Harness(chain, needs)
     [line] = await h.send("describe")
     result = line["result"]
-    assert result["protocol_version"] == 3 and result["runtime"] == "python"
+    assert result["protocol_version"] == 4 and result["runtime"] == "python"
     assert isinstance(result["runtime_version"], str)
     assert result["nets"] == [
         {"name": "chain", "description": "Doubles numbers", "mode": "manual", "params": [
@@ -522,7 +523,7 @@ async def test_get_state_shape():
     await h.loaded("chain")
     [line] = await h.send("get_state")
     assert line["result"] == {
-        "protocol_version": 3,
+        "protocol_version": 4,
         "runtime": "python",
         "net": "chain",
         "generation": 1,
@@ -536,7 +537,7 @@ async def test_get_state_shape():
             ],
             "transitions": [{"name": "Double", "detail": {
                 "function_name": "double", "signature": "(x: int) -> int", "docstring": "Double a number.",
-            }, "inline": False, "waits_for_launch": False, "real_time_limit": 300.0, "auto_concurrency": 1,
+            }, "runs": "thread", "waits_for_launch": False, "real_time_limit": 300.0, "auto_concurrency": 1,
                 "per_thread": 1, "priority": 0.0, "tries": 1, "switched_off_when_failed": False}],
             "arcs": [
                 {"name": "x", "place": "Input", "transition": "Double", "direction": "in", "does": "take"},
@@ -1668,6 +1669,49 @@ async def test_an_async_body_fires_on_the_loop():
     assert methods(lines) == ["launched", "enabled", "landed", "result"]
     assert "capacity" not in lines[1]["params"]
     assert lines[2]["params"]["produced"] == [made("out", "Out", "2", "4")]
+
+
+class Halver:
+    """A callable object whose ``__call__`` is a coroutine function: an async body."""
+
+    async def __call__(self, x: int) -> int:
+        return await halve(x)
+
+
+def thirds(x: int) -> int:
+    return x // 3
+
+
+@petri_net(name="three-ways")
+def three_ways():
+    return NetOperations.build([
+        Place("In", int, [8]),
+        Transition("On A Thread", thirds, inputs=[Arcs.take("x", "In")], outputs=[Arcs.output("out", "Out")]),
+        Transition("Inline", thirds, inputs=[Arcs.take("x", "In")], outputs=[Arcs.output("out", "Out")], inline=True),
+        Transition("Coroutine", halve, inputs=[Arcs.take("x", "In")], outputs=[Arcs.output("out", "Out")]),
+        Transition("Callable", Halver(), inputs=[Arcs.take("x", "In")], outputs=[Arcs.output("out", "Out")]),
+        Place("Out", int),
+    ])
+
+
+async def test_the_topology_says_how_each_body_runs_and_no_message_says_inline():
+    """``runs`` (PROTOCOL.md §5.1, version 4) in place of ``inline``: ``"thread"``,
+    ``"inline"`` or ``"async"``, a callable object whose ``__call__`` is a coroutine
+    function among the async ones."""
+    h = Harness(three_ways)
+    described = await h.send("describe")
+    loaded = await h.loaded("three-ways")
+    [state] = await h.send("get_state")
+    transitions = state["result"]["topology"]["transitions"]
+    assert [(t["name"], t["runs"]) for t in transitions] == [
+        ("On A Thread", "thread"), ("Inline", "inline"), ("Coroutine", "async"), ("Callable", "async"),
+    ]
+    assert state["result"]["protocol_version"] == described[0]["result"]["protocol_version"] == 4
+    fired = await h.send("fire", {"transition": "Callable", "wait": True})
+    assert methods(fired) == ["launched", "enabled", "landed", "result"]
+    assert "capacity" not in fired[1]["params"], "an async launch changes no capacity"
+    every = json.dumps([described, loaded, state, fired])
+    assert '"inline":' not in every
 
 
 # --- an example from examples/ ---------------------------------------------------------------

@@ -1,7 +1,7 @@
 # The petritype net protocol
 
-Status: **protocol version 3**, since 2026-12-01; §10 says how it differs
-from version 2 and where the earlier texts are, and `CHANGELOG.md` how it
+Status: **protocol version 4**, since 2026-12-18; §10 says how it differs
+from version 3 and where the earlier texts are, and `CHANGELOG.md` how it
 came to be. Both runners implement it, the Rust one (`petritype-runner`, in
 `../petritype-rs`) and the Python one (`python -m petritype.runner`,
 `DESIGN_RUNNER.md`), and both replay the shared transcripts of §11; the Bevy
@@ -211,7 +211,7 @@ response.
 
 ```json
 {
-  "protocol_version": 3,
+  "protocol_version": 4,
   "runtime": "python",
   "net": "parcel-distribution",
   "generation": 1,
@@ -221,7 +221,7 @@ response.
   "topology": {
     "places": [{"name": "Receiving", "type_name": "Parcel", "serializable": true}],
     "transitions": [{"name": "Sort", "detail": {"signature": "(parcel: Parcel) -> Sorted"},
-                     "inline": false, "waits_for_launch": false, "real_time_limit": 300.0,
+                     "runs": "thread", "waits_for_launch": false, "real_time_limit": 300.0,
                      "auto_concurrency": 1, "per_thread": 1, "priority": 0.0}],
     "arcs": [
       {"name": "parcel", "place": "Receiving", "transition": "Sort", "direction": "in", "does": "take"},
@@ -330,8 +330,9 @@ once per generation and lays it out.
   one, in a filter's shape (§13.5): `{"function": "same_key", "arcs":
   [{"arc", "key"}, {"arc", "key"}]}`, `{"function": "all_of", "guards":
   [...]}`, or a designer's guard by its name alone, `{"function": "fits"}`,
-  what it reads not listed. `inline`, whether its body runs on the engine's
-  own thread rather than one of its own; `waits_for_launch`, whether a firing
+  what it reads not listed. `runs`, how its body runs: `"thread"`, on a
+  thread of its own; `"inline"`, on the engine's own thread; or `"async"`, as
+  a task of the runtime's executor (§6.3); `waits_for_launch`, whether a firing
   chosen for it is reserved and waits for a `launch` (§6.3); `real_time_limit`,
   the seconds of real time one of its firings may take, its own or its net's (§6.3);
   `auto_concurrency`, the most of its firings that may be in flight at once, a
@@ -814,7 +815,7 @@ subnet place `place` (§12.7).
 
 ```json
 {
-  "protocol_version": 3,
+  "protocol_version": 4,
   "runtime": "rust",
   "runtime_version": "0.4.0",
   "nets": [
@@ -950,10 +951,10 @@ request when it arrives.
   an inline or async body none. A transition whose body does not fit waits
   for a thread (§5.2): `step` and the net's choice pass over it, a named
   `fire` is refused. Every launch is judged against it: `fire`, `step`, a
-  press and a run. The Python runner runs every synchronous body on a thread
-  of its own unless its transition is `inline` (§5.1), and an async one on its
-  event loop; an inline body holds the runner, which reads no request until
-  it lands.
+  press and a run, and the launch of an async body changes no `capacity`.
+  Each body runs as its transition's `runs` says (§5.1): the Python runner
+  runs an async one as a task of its event loop. An inline body holds the
+  runner, which reads no request until it lands.
 - **The runner lands a firing when its body returns**, woken by the return
   itself, and writes `landed` or `failed`, then `enabled`. No polling: it
   wakes for a request, a body's return, the earliest real-time limit or
@@ -1035,12 +1036,13 @@ request when it arrives.
   `deadline_at` fails alike, of kind `deadline_passed`, at the net's next look;
   where one look finds both passed, `timed_out` is told, and a deadline at the
   launch fails the firing there, its body never started.
-  An async body is cancelled; a body on a thread that has begun cannot be
-  stopped, and is abandoned while it runs on, what it returns going nowhere;
-  one that has not begun never runs; an inline body is checked when it
-  returns. A `failed` whose function runs on says so,
-  `"abandoned": true`; a `timed_out`, `deadline_passed` or `cancelled` without it left nothing
-  running. While an abandoned function runs, its firing is listed in its
+  A body on a thread that has begun cannot be stopped, and is abandoned
+  while it runs on, what it returns going nowhere; an async body is stopped,
+  and abandoned only while its code may still run; one that has not begun
+  never runs; an inline body, and an async body that blocks its executor's
+  thread, are checked when they return. A `failed` whose function runs on
+  says so, `"abandoned": true`; a `timed_out`, `deadline_passed` or
+  `cancelled` without it left nothing running. While an abandoned function runs, its firing is listed in its
   net's state under `abandoned` (§5), with why and since when, every token it
   was handed, read or taken and put back, is in use and names it in
   `held_by` (§5.3), and every launch is refused `function_still_running`,
@@ -1464,16 +1466,23 @@ enforces that by its own means (§13.4).
 
 ## 10. Versioning
 
-- `protocol_version` is an integer. **Version 3** is this document, since
-  2026-12-01. **Version 2** is this document as it stood before that day,
-  which is the text at the tag `v0.6.0`
-  (<https://github.com/olenive/petritype/blob/v0.6.0/PROTOCOL.md>), and
+- `protocol_version` is an integer. **Version 4** is this document, since
+  2026-12-18. **Version 3** is this document as it stood before that day,
+  the text at the tag `v0.7.0`
+  (<https://github.com/olenive/petritype/blob/v0.7.0/PROTOCOL.md>);
+  **version 2** as it stood before 2026-12-01, the text at the tag `v0.6.0`
+  (<https://github.com/olenive/petritype/blob/v0.6.0/PROTOCOL.md>); and
   **version 1** as it stood before 2026-11-21, the text at the tag `v0.3.1`
   (<https://github.com/olenive/petritype/blob/v0.3.1/PROTOCOL.md>).
   **Version 0** is, retroactively, petritype-server's worker contract as it
   stood on 2026-10-03 (`petritype_server/worker/net_ipc.py` and
   `net_runner.py`); its differences from version 1 are tabulated in the
   server's design doc.
+- Version 4 differs from version 3 in one point: a topology's transition
+  carries `runs`, `"thread"`, `"inline"` or `"async"`, in place of `inline`,
+  so that a reader can tell an async body, which runs as a task of the
+  runtime's executor and uses no thread (§5.1, §6.3). No message carries
+  `inline`. A reader of version 4 does not read version 3.
 - Version 3 differs from version 2 in these points. Most are names, each
   now the Petri net literature's term or plain words:
   - `edges` and `edge`, as keys and values, are `arcs` and `arc`
@@ -1733,7 +1742,7 @@ against the runner binary.
   "params": {},
   "exchanges": [
     {"send": {"method": "describe", "params": {}},
-     "expect": [{"id": "1", "result": {"protocol_version": 3, "runtime": "<label>", "..." : "..."}}]},
+     "expect": [{"id": "1", "result": {"protocol_version": 4, "runtime": "<label>", "..." : "..."}}]},
     {"send": {"method": "load", "params": {"net": "parcel-distribution", "threads": 4}},
      "expect": ["..."]},
     {"send": {"method": "fire", "params": {"wait": true}},
@@ -2280,7 +2289,7 @@ at whatever depth, and the loaded net is the one the process loaded.
               {"name": "Level 3", "type_name": "Level", "subnet": true, "stepping": "inner_first",
                "ports": [{"name": "Lobby", "type_name": "Hero", "serializable": true},
                          {"name": "Exit Hall", "type_name": "Hero", "serializable": true}]}],
-   "transitions": [{"name": "Enter", "inline": false, "real_time_limit": 300.0, "auto_concurrency": 1,
+   "transitions": [{"name": "Enter", "runs": "thread", "real_time_limit": 300.0, "auto_concurrency": 1,
                     "per_thread": 1, "priority": 0.0}],
    "arcs": [{"name": "hero", "place": "Door", "transition": "Enter", "direction": "in", "does": "take"},
             {"name": "hero", "place": "Level 3", "port": "Lobby", "transition": "Enter", "direction": "out"}],

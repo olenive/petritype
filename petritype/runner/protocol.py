@@ -38,7 +38,7 @@ from petritype.core.filters import FilterJson, GuardJson
 from petritype.core.timings import TAKES
 
 
-PROTOCOL_VERSION = 3
+PROTOCOL_VERSION = 4
 RUNTIME = "python"
 
 
@@ -342,7 +342,9 @@ class TopologyTransition(Tolerant):
     """``group`` on a transition in a group, and ``guard`` on one with a guard (§5.1).
     ``guard`` is kept as the JSON it came as: a guard with no ``function``, or whose
     members do not fit its function, refuses the transition, and a designer's guard is
-    kept by its name (§13.2). ``inline`` and ``real_time_limit``, how its body runs and
+    kept by its name (§13.2). ``runs``, how its body runs, on a thread of its own
+    (``"thread"``), on the engine's own thread (``"inline"``) or as a task of the
+    runtime's executor (``"async"``), ``real_time_limit``,
     the seconds of real time a firing may take, ``waits_for_launch``, whether a firing
     chosen is reserved until a launch, ``auto_concurrency``, the most of its
     firings in flight at once, ``per_thread``, how many of its bodies are counted for
@@ -363,7 +365,7 @@ class TopologyTransition(Tolerant):
     detail: Optional[dict[str, Any]] = None
     group: Optional[str] = None
     guard: Optional[dict[str, Any]] = None
-    inline: bool
+    runs: Literal["thread", "inline", "async"]
     waits_for_launch: bool
     real_time_limit: float
     auto_concurrency: int

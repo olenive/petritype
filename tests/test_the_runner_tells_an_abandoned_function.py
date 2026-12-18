@@ -1,5 +1,5 @@
 """The protocol runner and a firing's real-time limit. Its
-topology shows each transition's ``inline`` and ``real_time_limit``. A firing that
+topology shows how each transition's body ``runs`` and its ``real_time_limit``. A firing that
 runs out of time is told ``failed`` of kind ``timed_out``, and its function, still
 running on its thread, is abandoned: the net's state lists it under ``abandoned``,
 ``fire``, ``step``, ``start`` and a ``press`` that fires are refused
@@ -121,8 +121,8 @@ def told(lines: list[dict]) -> list[dict]:
 async def test_the_topology_shows_how_each_body_runs_and_its_limit(runner):
     [line] = await runner.send("get_state")
     transitions = line["result"]["topology"]["transitions"]
-    assert [(t["name"], t["inline"], t["real_time_limit"]) for t in transitions] == [
-        ("Dry", False, LIMIT), ("Note", True, 7.0),
+    assert [(t["name"], t["runs"], t["real_time_limit"]) for t in transitions] == [
+        ("Dry", "thread", LIMIT), ("Note", "inline", 7.0),
     ]
     assert line["result"]["abandoned"] == []
 

@@ -85,7 +85,7 @@ async def test_the_topology_says_which_transitions_wait_for_their_launch_after_i
     approve_entry, ship_entry = topology["transitions"]
     assert (approve_entry["waits_for_launch"], ship_entry["waits_for_launch"]) == (True, False)
     keys = list(approve_entry)
-    assert keys.index("waits_for_launch") == keys.index("inline") + 1
+    assert keys.index("waits_for_launch") == keys.index("runs") + 1
     assert [control["action"] for control in topology["controls"]] == ["launch", "launch", "fire", "launch"]
 
 

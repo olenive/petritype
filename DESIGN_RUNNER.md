@@ -5,7 +5,7 @@ over the net protocol, newline-delimited JSON on stdin and stdout, so that any h
 or viewer can run a Python net by spawning a process. The protocol itself is
 [`PROTOCOL.md`](PROTOCOL.md)
 (<https://github.com/olenive/petritype/blob/main/PROTOCOL.md>); the runner speaks
-version 3 and replays the shared transcripts of §11. What changed
+version 4 and replays the shared transcripts of §11. What changed
 in each release is in `CHANGELOG.md`.
 
 This note says where the runner lives in the code and records the decisions behind

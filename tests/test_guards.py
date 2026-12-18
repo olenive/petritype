@@ -538,7 +538,7 @@ class TestTheTopologyAndTheDrawing:
 
         from petritype.runner import protocol as wire
 
-        load = {"name": "Load", "inline": False, "waits_for_launch": False, "real_time_limit": 300.0,
+        load = {"name": "Load", "runs": "thread", "waits_for_launch": False, "real_time_limit": 300.0,
                 "auto_concurrency": 1, "per_thread": 1, "priority": 0.0, "tries": 1, "switched_off_when_failed": False}
         read = wire.TopologyTransition.model_validate({**load, "guard": {"function": "fits"}})
         assert read.guard == {"function": "fits"}

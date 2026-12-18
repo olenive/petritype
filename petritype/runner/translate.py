@@ -18,7 +18,7 @@ import types
 import typing
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import Any, Callable, Mapping, Optional, Union
+from typing import Any, Callable, Literal, Mapping, Optional, Union
 
 from pydantic import BaseModel
 
@@ -26,8 +26,8 @@ from petritype.core import serialisation as _serialisation
 from petritype.core.clock import EPOCH
 from petritype.core.events import LaunchValue, PathStep, PlaceKey, Port
 from petritype.core.net_components import (
-    Arcs, AsManyAs, ExternalState, Net, NestedNets, OutputArc, Place, RealTimeLimits, Reach, Retries, SubnetPlace,
-    Transition, _Refusals,
+    Arcs, AsManyAs, AsyncBodies, ExternalState, Net, NestedNets, OutputArc, Place, RealTimeLimits, Reach, Retries,
+    SubnetPlace, Transition, _Refusals,
 )
 from petritype.core.filters import STANDARD, Filter, FilterJson, GuardJson, Parameter
 from petritype.core.priorities import Priority
@@ -688,6 +688,15 @@ class Topologies:
         topology.controls = controls or None
 
     @staticmethod
+    def runs(transition: Transition) -> Literal["thread", "inline", "async"]:
+        """How ``transition``'s body runs, as the topology says: ``"inline"`` on the
+        engine's own thread, ``"async"`` as a task of the event loop (``AsyncBodies``), and
+        ``"thread"`` on a thread of its own."""
+        if transition.inline:
+            return "inline"
+        return "async" if AsyncBodies.is_async(transition.function) else "thread"
+
+    @staticmethod
     def place(place: Place, port: bool = False, group: Optional[str] = None) -> wire.TopologyPlace:
         """One place as the topology lists it, with its keys and their kinds in
         declared order, ``optional`` on a key that may be absent; ``capacity`` where it
@@ -869,7 +878,7 @@ class Topologies:
                 wire.TopologyTransition(
                     name=transition.name, detail=Details.of(transition.function), group=transition.group,
                     guard=GuardJson.write(transition.guard) if transition.guard is not None else None,
-                    inline=transition.inline, waits_for_launch=transition.waits_for_launch,
+                    runs=Topologies.runs(transition), waits_for_launch=transition.waits_for_launch,
                     real_time_limit=RealTimeLimits.of(net, transition),
                     auto_concurrency=transition.auto_concurrency, per_thread=transition.per_thread,
                     priority=transition.priority.function if isinstance(transition.priority, Priority)

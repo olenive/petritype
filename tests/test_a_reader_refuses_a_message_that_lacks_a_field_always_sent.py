@@ -10,7 +10,7 @@ from petritype.runner import protocol as wire
 
 
 def transition() -> dict:
-    return {"name": "Sort", "inline": False, "waits_for_launch": False, "real_time_limit": 300.0,
+    return {"name": "Sort", "runs": "thread", "waits_for_launch": False, "real_time_limit": 300.0,
             "auto_concurrency": 1, "per_thread": 1, "priority": 0.0, "tries": 1, "switched_off_when_failed": False}
 
 
@@ -61,13 +61,13 @@ def clock_changed() -> dict:
 
 
 def state() -> dict:
-    return {"protocol_version": 3, "runtime": "rust", "net": "parcels", "generation": 1, "marking_version": 4,
+    return {"protocol_version": 4, "runtime": "rust", "net": "parcels", "generation": 1, "marking_version": 4,
             "running": False, "clock": clock(), "topology": topology(), "transitions": {"Sort": transition_state()},
             "marking": {"places": {}}, "progress": progress(), "abandoned": [], "capacity": capacity()}
 
 
 def describe() -> dict:
-    return {"protocol_version": 3, "runtime": "rust", "runtime_version": "0.4.0",
+    return {"protocol_version": 4, "runtime": "rust", "runtime_version": "0.4.0",
             "nets": [{"name": "parcels", "params": []}]}
 
 
@@ -126,7 +126,7 @@ def longest() -> dict:
 # Each message a reader reads, and the fields the protocol always sends in it.
 ALWAYS_SENT = {
     "a topology's transition": (
-        wire.TopologyTransition, transition, ["name", "inline", "waits_for_launch", "real_time_limit",
+        wire.TopologyTransition, transition, ["name", "runs", "waits_for_launch", "real_time_limit",
                                               "auto_concurrency", "per_thread", "priority", "tries",
                                               "switched_off_when_failed"],
     ),
@@ -189,15 +189,15 @@ def test_a_message_without_a_field_always_sent_is_refused_naming_it(what, field)
     model, make, _fields = ALWAYS_SENT[what]
     with pytest.raises(ValidationError) as refused:
         model.model_validate(lacking(make(), field))
-    assert f"{model.__name__} lacks '{field}', which version 3 of the protocol always sends" in str(refused.value)
+    assert f"{model.__name__} lacks '{field}', which version 4 of the protocol always sends" in str(refused.value)
 
 
 def test_each_field_missing_is_named():
-    with pytest.raises(ValidationError, match="TopologyTransition lacks 'inline', 'priority', which version 3"):
-        wire.TopologyTransition.model_validate(lacking(lacking(transition(), "inline"), "priority"))
+    with pytest.raises(ValidationError, match="TopologyTransition lacks 'runs', 'priority', which version 4"):
+        wire.TopologyTransition.model_validate(lacking(lacking(transition(), "runs"), "priority"))
 
 
-@pytest.mark.parametrize("field", ["priority", "per_thread", "inline"])
+@pytest.mark.parametrize("field", ["priority", "per_thread", "runs"])
 def test_a_topology_whose_transition_lacks_one_is_refused_where_it_lies(field):
     message = topology()
     message["transitions"] = [lacking(transition(), field)]
@@ -307,6 +307,19 @@ def test_what_else_is_wrong_is_said_beside_a_field_missing():
     with pytest.raises(ValidationError) as refused:
         wire.EnablingEntry.model_validate({"enabling_degree": "many", "firable": True})
     said = str(refused.value)
-    assert ("EnablingEntry lacks 'waiting_for_free_token', 'waiting_for_thread', which version 3 of the protocol "
+    assert ("EnablingEntry lacks 'waiting_for_free_token', 'waiting_for_thread', which version 4 of the protocol "
             "always sends") in said
     assert "; and enabling_degree: Input should be a valid integer" in said
+
+
+def test_a_transition_of_version_3_with_inline_and_no_runs_is_refused_naming_runs():
+    version_3 = {**lacking(transition(), "runs"), "inline": False}
+    with pytest.raises(ValidationError, match="TopologyTransition lacks 'runs', which version 4 of the protocol"):
+        wire.TopologyTransition.model_validate(version_3)
+
+
+@pytest.mark.parametrize("runs", ["thread", "inline", "async"])
+def test_runs_is_one_of_three_words(runs):
+    assert wire.TopologyTransition.model_validate({**transition(), "runs": runs}).runs == runs
+    with pytest.raises(ValidationError, match="runs"):
+        wire.TopologyTransition.model_validate({**transition(), "runs": runs.upper()})

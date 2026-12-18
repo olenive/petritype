@@ -847,7 +847,7 @@ class TestTolerantReading:
                 {"name": "Hangar", "type_name": "Hangar", "subnet": True, "stepping": "inner_first",
                  "ports": [{"name": "Bay", "type_name": "Unit", "serializable": True, "depth": 2}], "doors": 2},
             ],
-            "transitions": [{"name": "Hand Over", "inline": False, "waits_for_launch": False, "real_time_limit": 300.0,
+            "transitions": [{"name": "Hand Over", "runs": "thread", "waits_for_launch": False, "real_time_limit": 300.0,
                              "auto_concurrency": 1, "per_thread": 1, "priority": 0.0, "cost": 1, "tries": 1,
                              "switched_off_when_failed": False}],
             "arcs": [

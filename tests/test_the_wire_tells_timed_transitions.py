@@ -178,7 +178,7 @@ async def test_a_reader_keeps_a_designers_timing_by_its_name_and_a_standard_one_
 
 
 def _transition(**more) -> dict:
-    return {"name": "Tick", "inline": False, "waits_for_launch": False, "real_time_limit": 300.0,
+    return {"name": "Tick", "runs": "thread", "waits_for_launch": False, "real_time_limit": 300.0,
             "auto_concurrency": 1, "per_thread": 1, "priority": 0.0, "tries": 1,
             "switched_off_when_failed": False, **more}
 

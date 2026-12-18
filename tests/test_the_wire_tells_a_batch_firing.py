@@ -187,7 +187,7 @@ async def test_times_is_on_a_batch_firing_alone_and_not_on_another_in_flight_bes
 
 def a_transition(**fields) -> dict:
     return {
-        "name": "Throw", "inline": False, "waits_for_launch": False, "real_time_limit": 300.0,
+        "name": "Throw", "runs": "thread", "waits_for_launch": False, "real_time_limit": 300.0,
         "auto_concurrency": 1, "per_thread": 1, "priority": 0.0, "tries": 1, "switched_off_when_failed": False,
         **fields,
     }
