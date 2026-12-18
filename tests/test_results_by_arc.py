@@ -271,15 +271,18 @@ class TestByType:
     def test_a_value_that_fits_more_than_one_place_fails_the_firing(self, how):
         net = shop(giving("a word"), receipts=str, kind=Any, order="Kite")
         fails_as_it_lands(
-            net, "the result of transition 'Price', of type str, fits more than one of its output places, place "
-                 "'Priced', place 'Receipts'; a result given by type goes to exactly one. Name the arcs it goes along "
-                 "with Results(arc=value, ...)", how,
+            net, "the result of transition 'Price', of type str, fits more than one of its output arcs, output arc "
+                 "'priced' to place 'Priced', output arc 'receipts' to place 'Receipts'; a result given by type goes "
+                 "along exactly one. Name the arcs it goes along with Results(arc=value, ...)", how,
         )
 
     @pytest.mark.parametrize("receipts", PLACES_OF_LISTS)
     def test_a_list_that_fits_a_place_of_lists_and_a_place_of_its_elements_fails_the_firing(self, receipts):
         net = shop(giving(["a", "b"]), kind=str, receipts=receipts, order="Kite")
-        fails_as_it_lands(net, "fits more than one of its output places, place 'Priced', place 'Receipts'")
+        fails_as_it_lands(
+            net, "fits more than one of its output arcs, output arc 'priced' to place 'Priced', output arc 'receipts' "
+                 "to place 'Receipts'",
+        )
 
     @pytest.mark.parametrize("receipts", PLACES_OF_LISTS)
     def test_an_empty_list_lands_where_it_is_one_token(self, receipts):
@@ -323,7 +326,8 @@ class TestByType:
                 ]),
             ])
         message = str(refused.value)
-        assert "transition 'Price' returns" in message and "place 'Priced', place 'Receipts'" in message
+        assert "transition 'Price' returns" in message
+        assert "output arc 'priced' to place 'Priced', output arc 'receipts' to place 'Receipts'" in message
         assert "Name the arcs it goes along with Results(arc=value, ...)" in message
 
     @pytest.mark.parametrize("annotation, places", [

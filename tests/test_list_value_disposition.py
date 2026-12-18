@@ -423,7 +423,7 @@ class TestEmptyListByType:
         with pytest.raises(TransitionFailedError) as excinfo:
             await fire_and_land(net, times=1)
         assert isinstance(excinfo.value.__cause__, ValueError)
-        assert "fits more than one of its output places" in str(excinfo.value.__cause__)
+        assert "fits more than one of its output arcs" in str(excinfo.value.__cause__)
         assert "Results(arc=value, ...)" in str(excinfo.value.__cause__)
 
     @pytest.mark.asyncio

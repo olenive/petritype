@@ -454,7 +454,7 @@ class TestABodysTypeThatDoesNotFitItsArc:
             return parcel.id
 
         with pytest.raises(TypeError, match="transition 'Ship' returns int by type, which fits more than one of its "
-                                            "output places, place 'A', place 'B'"):
+                                            "output arcs, output arc 'a' to place 'A', output arc 'b' to place 'B'"):
             NetOperations.build([
                 Place("Dock", Parcel, parcels(4)), Place("A", int), Place("B", Optional[int]),
                 Transition("Ship", number, inputs=[Arcs.take("parcel", "Dock")], outputs=[

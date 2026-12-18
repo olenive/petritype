@@ -219,8 +219,9 @@ LANDING = {
                                                "ZeroDivisionError: no key for 5"),
     "a key of another kind": (TypeError, "key 'k' of a token in 'B' is str; the key is declared a whole number"),
     "a token that carries no net": (TypeError, "is nested but its token cannot hold nets"),
-    "one value that fits two places": (ValueError, "fits more than one of its output places, place 'A', place 'B'; "
-                                                   "a result given by type goes to exactly one. Name the arcs"),
+    "one value that fits two places": (ValueError, "fits more than one of its output arcs, output arc 'a' to place "
+                                                   "'A', output arc 'b' to place 'B'; a result given by type goes "
+                                                   "along exactly one. Name the arcs"),
     "a name that is no arc": (ValueError, "the result names 'c', which is not an output arc of its transition; its "
                                           "output arcs are 'a', 'b'"),
     "a dict from a distribution function": (TypeError, "answered with dict; it answers by output arc name: return "

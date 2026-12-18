@@ -234,8 +234,9 @@ class TestABareNone:
             ]),
         ])
         fails_as_it_lands(
-            net, "the result of transition 'Poll', of type NoneType, fits more than one of its output places, "
-                 "place 'A', place 'B'; a result given by type goes to exactly one", how,
+            net, "the result of transition 'Poll', of type NoneType, fits more than one of its output arcs, "
+                 "output arc 'a' to place 'A', output arc 'b' to place 'B'; a result given by type goes along "
+                 "exactly one", how,
         )
 
 
@@ -491,9 +492,9 @@ class TestTheBuildChecks:
                 ]),
             ])
         assert str(refusal.value) == (
-            "transition 'Poll' returns None by type, which fits more than one of its output places, place 'A', "
-            "place 'B'; a result given by type goes to exactly one. Name the arcs it goes along with "
-            "Results(arc=value, ...)"
+            "transition 'Poll' returns None by type, which fits more than one of its output arcs, output arc 'a' "
+            "to place 'A', output arc 'b' to place 'B'; a result given by type goes along exactly one. Name the "
+            "arcs it goes along with Results(arc=value, ...)"
         )
 
     def test_a_none_that_is_a_token_along_one_arc_builds(self):

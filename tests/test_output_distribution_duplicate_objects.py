@@ -189,5 +189,5 @@ def test_concurrent_mode_refuses_one_value_that_fits_two_places_by_type():
     ctx = RunContext(net=net, mode=ExecutionMode.CONCURRENT)
     with pytest.raises(TransitionFailedError) as raised:
         asyncio.run(Runner.run_to_completion(ctx))
-    assert "fits more than one of its output places" in str(raised.value.__cause__)
+    assert "fits more than one of its output arcs" in str(raised.value.__cause__)
     assert net.place_named("In").tokens == [[1, 2]] and net.place_named("OutA").tokens == []

@@ -16695,17 +16695,10 @@ class ResultsByArc:
 
     @staticmethod
     def fits_words(arcs: Sequence[OutputArc]) -> str:
-        """The output arcs a result given by type fits, more than one, in words: by
-        their places, ``more than one of its output places, place 'A', place 'B';
-        a result given by type goes to exactly one``, or, where two of them share a
-        place, by the arcs, ``more than one of its output arcs, output arc 'a' to
-        place 'P', output arc 'b' to place 'P'; a result given by type goes along
-        exactly one``."""
-        if len({arc.place for arc in arcs}) == len(arcs):
-            return (
-                f"more than one of its output places, {', '.join(_place_words(arc.place) for arc in arcs)}; a result "
-                f"given by type goes to exactly one"
-            )
+        """The output arcs a result given by type fits, more than one, in words, each
+        by its name and place: ``more than one of its output arcs, output arc 'a'
+        to place 'A', output arc 'b' to place 'B'; a result given by type goes
+        along exactly one``."""
         listed = ", ".join(f"output arc {arc.name!r} to {_place_words(arc.place)}" for arc in arcs)
         return f"more than one of its output arcs, {listed}; a result given by type goes along exactly one"
 

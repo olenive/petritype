@@ -199,7 +199,7 @@ class TestByType:
         fire(net)
         assert net.place("Ids").tokens == [100] and net.place("Batches").tokens == []
         ambiguous = packed(a_body([100], "type"), ("Ids", int, {"at_least": 0, "at_most": "any"}))
-        assert "fits more than one of its output places" in fails_as_it_lands(ambiguous)
+        assert "fits more than one of its output arcs" in fails_as_it_lands(ambiguous)
 
     def test_an_empty_list_lands_where_a_list_is_one_token(self):
         net = packed(a_body([], "type"), ("Singles", list[int], {}), at_least=0, at_most=3)
@@ -215,8 +215,8 @@ class TestByType:
         net = packed(a_body([[1], [2]], "type"), ("Nested", list[list[int]], {}), at_least=0, at_most=3)
         message = fails_as_it_lands(net)
         assert message.startswith(
-            "the result of transition 'Pack', of type list, fits more than one of its output places, place "
-            "'Batches', place 'Nested'"
+            "the result of transition 'Pack', of type list, fits more than one of its output arcs, output arc "
+            "'batches' to place 'Batches', output arc 'nested' to place 'Nested'"
         )
 
 
@@ -412,7 +412,7 @@ class TestTheBuild:
     def test_a_list_of_lists_that_fits_two_arcs_is_refused(self):
         message = refused(list[list[int]], ("Nested", list[list[int]], {}), count=2)
         assert message.startswith(
-            "transition 'Pack' returns list[list[int]] by type, which fits more than one of its output places"
+            "transition 'Pack' returns list[list[int]] by type, which fits more than one of its output arcs"
         )
 
     def test_every_other_check_of_an_arc_s_number_applies(self):
