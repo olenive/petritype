@@ -6912,13 +6912,17 @@ class _Bound:
     """The most an arc that takes all may take now (``PlaceLimits._bounds``), and the
     place whose limit sets it, by which limit, and by which arc of the transition
     (``HeldBack.arc``); ``net`` names the net of a carried place (``CarriedPlace``)
-    as a refusal does, ``None`` for a place of the net's own."""
+    as a refusal does, ``None`` for a place of the net's own. ``shared``, for room
+    in a place the arc feeds beside other output arcs, is the room there with what
+    the arcs of a number take from it, how many output arcs there follow the arc,
+    and what the others carry, so a refusal counts the whole place."""
 
     most: int
     place: Union[PlaceKey, CarriedPlace]
     limit: Literal["minimum", "room"]
     arc: str
     net: Optional[str] = None
+    shared: Optional[tuple[int, int, int]] = None
 
 
 @dataclass(frozen=True)
@@ -7385,9 +7389,10 @@ class PlaceLimits:
             for fed in take_all.fed:
                 entry = fed.entry
                 room = max(PlaceLimits._room(entry.place, aside, reserved), 0) + PlaceLimits._fixed(entry)
-                room = max(room - fed.beside, 0) // fed.along
-                if found is None or room < found.most:
-                    found = _Bound(room, entry.key, "room", entry.outputs[0].name)
+                share = max(room - fed.beside, 0) // fed.along
+                if found is None or share < found.most:
+                    shared = (room, fed.along, fed.beside) if (fed.along, fed.beside) != (1, 0) else None
+                    found = _Bound(share, entry.key, "room", entry.outputs[0].name, shared=shared)
             assert found is not None
             bounds[take_all.arc.name] = found
         return bounds
@@ -7547,7 +7552,13 @@ class PlaceLimits:
             if full <= bound.most:
                 continue
             counts[arc.name] = bound.most
-            if bound.limit == "room":
+            if bound.limit == "room" and bound.shared is not None:
+                # Counted with what the place's other output arcs carry.
+                room, along, beside = bound.shared
+                why = _Why(bound.place, "room", bound.arc, 0, room, full * along + beside, bound.net)
+                if bound.most < arc.at_least:
+                    return dataclasses.replace(why, needs=arc.at_least * along + beside)
+            elif bound.limit == "room":
                 why = _Why(bound.place, "room", bound.arc, 0, bound.most, full, bound.net)
             else:
                 # Counted with what the firing's arcs of a number take there.

@@ -825,6 +825,24 @@ def test_a_reset_arc_feeding_a_place_along_two_output_arcs_takes_what_fits_besid
     assert net.place_named("Out").tokens == [1, 2, 0, 1, 2]
 
 
+def test_a_reset_arc_held_back_by_its_share_of_a_place_is_told_with_the_whole_place():
+    """Room for 5 in ``Out``: the reset arc's least of 3, passed on and copied
+    beside 1 token passed on, needs 7 there."""
+    def body(r: list[int], x: int) -> Results:
+        return Results(a=[PassOn(each) for each in r], b=PassOn(x), c=list(r))
+
+    net = NetOperations.build([
+        Place("All", int, [1, 2, 3, 4]), Place("In", int, [0]), Place("Out", int, [9, 9], capacity=7),
+        Transition("T", body, inputs=[Arcs.take("r", "All", list_of="all", at_least=3), Arcs.take("x", "In")], outputs=[
+            Arcs.output("a", "Out", passes_on="r"), Arcs.output("b", "Out", passes_on="x"),
+            Arcs.output("c", "Out", count=Arcs.as_many_as("r")),
+        ]),
+    ])
+    assert PlaceLimits.held_back(net, "T") == HeldBack(limit="room", arc="a", place="Out")
+    with pytest.raises(NotEnabledError, match=re.escape("no room in place 'Out': it has room for 5 and the firing needs 7")):
+        asyncio.run(NetOperations.fire(net, "T"))
+
+
 def two_into_one(body) -> list:
     return [
         Place("In", int, [1]), Place("Out", int),
