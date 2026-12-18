@@ -6940,7 +6940,8 @@ class PlaceLimits:
     that an output arc feeds has room for the arc's most, and each place it takes
     from keeps its minimum once everything the firing takes from it has left. An
     arc that takes all takes the oldest tokens its filter accepts, no more than the
-    tokens present less its place's minimum, nor than the room in each other place
+    tokens present less its place's minimum and less what the arcs of a number take
+    there, nor than the room in each other place
     an output arc taking its number from it feeds; with a declared least its
     transition waits while it cannot take that many. The room is reserved, and the
     minimum judged, as the firing's tokens are taken, at its reservation or its
@@ -17253,8 +17254,9 @@ class NetOperations:
         token as a filter does (``Bindings.search``). ``reserved`` is what firings counted before hold in each
         place with a capacity, by its ``id`` (``EnablingDegrees``).
 
-        An arc of ``list_of="all"`` with no filter is given every token of its place
-        as one ``_EveryIndex``, whose length is known without listing them: the
+        An arc of ``list_of="all"`` with no filter, where no other arc chose a token
+        of its place, is given every token there as one ``_EveryIndex``, whose
+        length is known without listing them: the
         check of whether a transition is enabled, which asks only whether there is
         a binding, costs no time in proportion to a place's tokens, and a firing or
         the protocol runner lists them when it reads them. One with a filter is
