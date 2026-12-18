@@ -107,7 +107,7 @@ of an arc and of a body. These rules say which types say what;
     arc, a batch firing); a parameter's clone; and its firing. A loan
     moved out of the future keeps its token in use until it is dropped.
 17. A stopped async body's future is dropped (`firing.md` 18): at once
-    if it is waiting, else as soon as the step it is in returns, and is
+    if it is waiting, else as soon as the step it is in returns, the body
     abandoned until then. None of its code runs after that but its
     `Drop`.
 18. Where the net's executor runs work only on the calling thread, a
