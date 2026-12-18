@@ -15225,8 +15225,9 @@ class _Node:
         it left, one that could take such a token. Where it had none, an arc that
         took a token this one could be given while it could have taken one this
         one cannot, so leaving it one more; where a token in use held back an arc
-        that takes all, an arc that could take that token, or, where a limit cut
-        the take short, one that took a token its filter accepts. A survey arc
+        that takes all, an arc that could take that token, or, where a limit
+        bounds the take, one that took a token its filter accepts, which could
+        leave it an older token in place of the one in use. A survey arc
         given too few beside a reset arc that no limit cuts short is left the tokens
         the reset arc's filter refuses, and is judged so. Every arc that shares its
         place where one before it takes or reads all, or its filter is over all;
@@ -15267,7 +15268,7 @@ class _Node:
             return why | {
                 position for position in self.sharers
                 if any(group[position].could_take(index) for index in self.blocking)
-                or (self.left and accepted.intersection(chosen[position]))
+                or (self.bound is not None and accepted.intersection(chosen[position]))
             }
         return why | {
             position for position in self.sharers

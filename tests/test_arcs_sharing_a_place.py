@@ -622,6 +622,30 @@ def test_the_search_goes_back_where_the_guard_refuses_what_a_survey_arc_is_left(
     assert net.place_named("Seen").tokens == ["2 [1, 3]"]
 
 
+def test_the_search_goes_back_to_an_arc_whose_token_would_spare_a_reset_arc_the_token_in_use():
+    """Minimum 1 bounds the reset arc to the oldest even token left. Token 2 is in
+    use: with ``b`` = 0 or ``a`` = 0 the reset arc's one token is 2, so the search
+    goes back until ``b`` = 4 and ``a`` = 1 leave it 0."""
+    def look(two: int) -> None:
+        return None
+
+    def body(b: int, a: int, r: list[int]) -> str:
+        return f"{b} {a} {r}"
+
+    even = Filters.function(lambda n: n % 2 == 0, name="even")
+    net = NetOperations.build([
+        Place("P", int, [0, 2, 1, 4], minimum=1), Place("Seen", str),
+        Transition("Hold", look, inputs=[Arcs.read("two", "P", filter=TWO)], waits_for_launch=True),
+        Transition("T", body, inputs=[
+            Arcs.take("b", "P", filter=even), Arcs.take("a", "P"), Arcs.take("r", "P", list_of="all", filter=even),
+        ], outputs=[Arcs.output("seen", "Seen")]),
+    ])
+    held = asyncio.run(NetOperations.fire(net, "Hold"))
+    assert held is not None and held.reserved
+    fire(net, "T")
+    assert net.place_named("Seen").tokens == ["4 1 [0]"]
+
+
 def test_the_search_goes_back_to_an_arc_that_took_the_one_token_a_reset_arc_left_a_survey_arc():
     def body(one: int, odd: list[int], rest: list[int]) -> str:
         return f"{one} {odd} {rest}"
