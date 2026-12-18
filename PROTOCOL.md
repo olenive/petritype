@@ -680,7 +680,7 @@ once per generation and lays it out.
   place's limit alone keeps it from being enabled (switched on, below its
   `auto_concurrency`): `{limit, arc, place, port?, nested_id?}`, `limit`
   `"minimum"` with `arc` the input arc that takes from the place, or
-  `"room"` with `arc` the output arc into it, or the input arc whose reach
+  `"room"` with `arc` the first declared of the output arcs into it, or the input arc whose reach
   names it in a carried net, that net the one of the oldest token the arc
   would take. Where several limits hold it back, the first in the library's
   order: minimums, then room, each in arc order. No numbers: the marking and
