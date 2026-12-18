@@ -105,9 +105,9 @@ Drawn: `waits for launch` in the transition's box.
     a thread still running is abandoned, its result and its writes
     refused, and an async body is stopped (rule 18). A body that has not
     begun when its firing ends never runs, and nothing is abandoned. An
-    inline body, and an async body that blocks its executor's thread,
-    cannot be cut off: each fails as timed out when it returns late, its
-    result refused.
+    inline body, and an async body that blocks the thread the net is
+    called on, cannot be cut off: each fails as timed out when it returns
+    late, its result refused.
 18. When a firing ends with its async body unfinished, past its
     real-time limit or its deadline (`time.md` 17) or cancelled, the call
     that notices stops the body; no timer of the library's own does
