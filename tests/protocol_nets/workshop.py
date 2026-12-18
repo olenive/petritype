@@ -9,7 +9,8 @@ holds the net until it returns; a pot packed while the workshop runs, whose
 reserved firing a cancel ends without stopping the run and whose launch, for a
 cracked pot, fails and stops it; and a pot polished, tried again after its first
 coat fails, which lands, and a cracked one whose last try fails, switching
-``Polish`` off while the workshop runs on.
+``Polish`` off while the workshop runs on; and a pot shipped by an async body, which
+lands, and a lost one, whose body is stopped at its limit, nothing abandoned.
 
 Its names, places, transitions, template and seed match its Rust twin's (PROTOCOL.md §11), so that both
 runners replay ``tests/protocol/12_failures.json``. ``Bench`` and ``Shelf``
@@ -30,7 +31,11 @@ rest, reserves it and leaves the launch to the host. ``Polish`` takes a pot from
 between them the library's, doubling from one second, and is switched off when a
 firing of it fails. Its body fails the first coat of every pot it has not polished
 before, so a whole pot lands at its second try, and fails every coat of a cracked
-pot, so a cracked pot fails at its second try. The transcript loads the workshop again
+pot, so a cracked pot fails at its second try. ``Ship`` takes a pot from ``Crate`` and
+passes it on to ``Sent``; its body is async, a task of the runner's event loop that takes
+no thread, so its launch changes no capacity. It passes a pot on at once, and for one whose
+text begins with ``"Lost"`` it awaits a van that never comes, far past its real-time limit
+(below). The transcript loads the workshop again
 on a simulated clock that stands still to show it, so that ``advance`` alone brings
 the next try due. ``Dry`` and ``Mould`` are
 declared first, so each is the one a step chooses once its place has a pot. Every place starts empty;
@@ -49,17 +54,22 @@ depend on how fast the machine is. ``Dry``'s body, once begun, moves that source
 ``DRYING`` seconds, past its ``real_time_limit`` of ``DRY_LIMIT`` seconds: its firing
 has run out of time while the body runs, and the body is abandoned. The body then cools
 for ``COOLING`` seconds of the machine's time, so that it still runs while the host
-asks for the state and fires again, and returns. So no body can find its limit passed
-before it begins, and no limit but ``Dry``'s is ever reached.
+asks for the state and fires again, and returns. ``Ship``'s body, for a lost pot, sets a
+timer outside its own task that moves the source on by ``LOST_FOR`` seconds, past its
+``real_time_limit`` of ``SHIP_LIMIT``, ``LOST_AFTER`` seconds of the machine's time later,
+and then awaits what never comes: by then it waits, so the call that notices its limit
+passed stops it at once, and nothing is abandoned. So no body can find its limit passed
+before it begins, and no limit but ``Dry``'s and ``Ship``'s is ever reached.
 
 The kiln's net is stamped with the template name ``Kiln`` by
 ``build(template=...)`` and not registered by that name: nothing in the protocol
 rebuilds a subnet by its template's name (§12.5).
 """
 
+import asyncio
 import datetime
 import time
-from typing import Callable
+from typing import Awaitable, Callable
 
 from petritype import Clock, ManualTime, PassOn, Results, petri_net
 from petritype.core.events import Port
@@ -81,6 +91,11 @@ DRYING = 0.55
 DRY_LIMIT = 0.05
 # How long, in seconds of the machine's time, a dried pot cools in its abandoned body.
 COOLING = 1.0
+# The most real time a firing of ``Ship`` may take, in seconds; how long, in seconds of the
+# machine's time, a lost pot's body waits before the workshop's real time moves on; and how far.
+SHIP_LIMIT = 0.05
+LOST_AFTER = 0.25
+LOST_FOR = 0.55
 
 
 class Cracked(Exception):
@@ -132,6 +147,20 @@ def polishing() -> Callable[[str], PassOn[str]]:
     return polish
 
 
+def shipping(source: ManualTime) -> Callable[[str], Awaitable[PassOn[str]]]:
+    """``Ship``'s body, on the workshop's source of real time."""
+
+    async def ship(pot: str) -> PassOn[str]:
+        """A pot passed on at once; a lost one awaits a van that never comes, while a
+        timer outside its task moves real time on past its limit."""
+        if pot.startswith("Lost"):
+            asyncio.get_running_loop().call_later(LOST_AFTER, source.move_on, datetime.timedelta(seconds=LOST_FOR))
+            await asyncio.Event().wait()
+        return PassOn(pot)
+
+    return ship
+
+
 def kiln() -> Net:
     """The ``Kiln`` template: one place, ``Hatch``, its port, and no transition.
     No parameters, no tokens."""
@@ -155,6 +184,7 @@ def workshop() -> Net:
         Place("Rack", str),
         Place("Crate", str),
         Place("Rough", str),
+        Place("Sent", str),
         Transition(
             "Dry", drying(source), inputs=[Arcs.take("pot", "Rack")], outputs=[Arcs.output("pot", "Shelf", passes_on="pot")],
             real_time_limit=DRY_LIMIT, per_thread=10,
@@ -176,5 +206,9 @@ def workshop() -> Net:
             "Polish", polishing(), inputs=[Arcs.take("pot", "Rough")],
             outputs=[Arcs.output("pot", "Shelf", passes_on="pot")], inline=True, tries=2,
             switched_off_when_failed=True,
+        ),
+        Transition(
+            "Ship", shipping(source), inputs=[Arcs.take("pot", "Crate")],
+            outputs=[Arcs.output("pot", "Sent", passes_on="pot")], real_time_limit=SHIP_LIMIT,
         ),
     ], exposed=True, clock=Clock.real(source))
