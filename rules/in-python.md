@@ -149,11 +149,11 @@ library reads each, and when it checks; `in-rust.md` is its twin.
 ## An async body
 
 21. A body is async when it is a coroutine function, or a callable
-    object whose `__call__` is one; one that is an async generator
-    function, itself or through `__call__`, is refused when the net is
-    built. Its executor (`firing.md` 14) is the event loop running at its
-    launch, and a launch with none running is refused. Every wait is
-    awaited, so the loop runs the body meanwhile.
+    object whose `__call__` is one, alone or within any nesting of
+    `functools.partial`; an async generator function, in any of these
+    ways, is refused when the net is built. Its executor (`firing.md` 14) is the
+    event loop running at its launch, and a launch with none running is
+    refused. Every wait is awaited, so the loop runs the body meanwhile.
 22. A stopped async body (`firing.md` 18) has its task cancelled and,
     where the call that notices runs on the task's loop, given one turn
     of it. One whose task has not ended after that turn, having caught

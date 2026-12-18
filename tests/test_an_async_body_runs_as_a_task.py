@@ -18,6 +18,7 @@ test moves, so nothing depends on how fast the machine is."""
 
 import asyncio
 import datetime
+import functools
 import threading
 from typing import Any, Callable
 
@@ -123,6 +124,23 @@ async def pages(x: int):
     yield x
 
 
+class Adder:
+    """A callable object whose ``__call__`` is a coroutine function taking a constant
+    ``by`` beside its token: given within a ``functools.partial``."""
+
+    def __init__(self) -> None:
+        self.seen: list[tuple[threading.Thread, asyncio.Task | None]] = []
+
+    async def __call__(self, x: int, by: int) -> int:
+        self.seen.append((threading.current_thread(), asyncio.current_task()))
+        await asyncio.sleep(0)
+        return x + by
+
+
+async def add(x: int, by: int) -> int:
+    return x + by
+
+
 def lane(body, *, tokens=(1,), clock: Clock | None = None, net: dict | None = None, **transition) -> Net:
     """``In -(Work)-> Out`` with ``tokens`` in ``In``; ``net`` holds the net's own settings."""
     return NetOperations.build([
@@ -142,6 +160,18 @@ def cause_of(firing) -> BaseException | None:
     """The cause of a failed firing's ``TransitionFailedError``."""
     error = firing.outcome.error if firing is not None and firing.outcome is not None else None
     return None if error is None else error.__cause__
+
+
+WITHIN_PARTIALS = {
+    "a partial of a coroutine function": functools.partial(add, by=1),
+    "a partial of a callable object": functools.partial(Adder(), by=1),
+    "partials within partials of a callable object": functools.partial(functools.partial(Adder(), by=1)),
+}
+GENERATORS_WITHIN_PARTIALS = {
+    "a partial of an async generator function": functools.partial(pages),
+    "a partial of an async generator object": functools.partial(Pages()),
+    "partials within partials of an async generator object": functools.partial(functools.partial(Pages())),
+}
 
 
 class TestItsForm:
@@ -165,6 +195,35 @@ class TestItsForm:
             "result as it returns. Write it as a coroutine function, async def without yield, that returns it"
         ) in message
         assert AsyncBodies.is_async_generator(body) and not AsyncBodies.is_async(body)
+
+    @pytest.mark.parametrize("body", list(WITHIN_PARTIALS.values()), ids=list(WITHIN_PARTIALS))
+    def test_one_within_partials_is_judged_as_what_it_wraps(self, body):
+        assert AsyncBodies.is_async(body) and not AsyncBodies.is_async_generator(body)
+        assert not AsyncBodies.is_async(functools.partial(lambda x, by: x + by, by=1))
+
+    @pytest.mark.parametrize("body", list(GENERATORS_WITHIN_PARTIALS.values()), ids=list(GENERATORS_WITHIN_PARTIALS))
+    def test_an_async_generator_within_partials_is_refused_when_the_net_is_built(self, body):
+        assert AsyncBodies.is_async_generator(body) and not AsyncBodies.is_async(body)
+        with pytest.raises(ValueError, match="an async generator function, which gives a value at each step"):
+            lane(body)
+
+    def test_a_partial_of_a_callable_object_whose_call_is_a_coroutine_function_runs_as_a_task_and_lands(self):
+        adder = Adder()
+        net = lane(functools.partial(adder, by=2))
+
+        async def go():
+            firing = await NetOperations.fire(net, "Work", wait=True)
+            return firing, threading.current_thread(), asyncio.current_task()
+
+        firing, loop_thread, caller = asyncio.run(go())
+        assert firing is not None and firing.outcome is not None and firing.outcome.landed
+        [(thread, task)] = adder.seen
+        assert thread is loop_thread and task is not None and task is not caller
+        assert net.place("Out").tokens == [3]
+
+    def test_a_partial_of_a_callable_object_whose_call_is_a_coroutine_function_takes_no_share_of_a_thread(self):
+        with pytest.raises(ValueError, match="declares per_thread=2, but its body runs async, on the event loop"):
+            lane(functools.partial(Adder(), by=2), per_thread=2)
 
 
 @pytest.mark.parametrize("form", FORMS)

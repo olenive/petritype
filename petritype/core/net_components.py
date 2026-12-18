@@ -20,6 +20,7 @@ from pydantic import (
 from pydantic_core import core_schema
 import asyncio
 import builtins
+import functools
 import inspect
 import itertools
 import logging
@@ -5780,18 +5781,30 @@ class _Running:
 class AsyncBodies:
     """Whether a transition's body is async, run as a task of the event loop running at
     its launch: a coroutine function, or a callable object whose ``__call__`` is one,
-    as its class answers for it. A body that is an async generator function, itself or
-    through ``__call__``, is refused when its transition is built."""
+    as its class answers for it, either of them also within any nesting of
+    ``functools.partial``. A body that is an async generator function, itself or
+    through ``__call__``, within partials or not, is refused when its transition is
+    built."""
 
     @staticmethod
     def is_async(function: Callable) -> bool:
         """Whether a call of ``function`` gives a coroutine to run, not a value."""
-        return inspect.iscoroutinefunction(function) or inspect.iscoroutinefunction(type(function).__call__)
+        wrapped = AsyncBodies._within_partials(function)
+        return inspect.iscoroutinefunction(wrapped) or inspect.iscoroutinefunction(type(wrapped).__call__)
 
     @staticmethod
     def is_async_generator(function: Callable) -> bool:
         """Whether a call of ``function`` gives an async generator."""
-        return inspect.isasyncgenfunction(function) or inspect.isasyncgenfunction(type(function).__call__)
+        wrapped = AsyncBodies._within_partials(function)
+        return inspect.isasyncgenfunction(wrapped) or inspect.isasyncgenfunction(type(wrapped).__call__)
+
+    @staticmethod
+    def _within_partials(function: Callable) -> Callable:
+        """What ``function`` calls once every ``functools.partial`` around it is
+        looked through."""
+        while isinstance(function, functools.partial):
+            function = function.func
+        return function
 
 
 class _BodyThread:
