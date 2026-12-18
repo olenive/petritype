@@ -13135,12 +13135,6 @@ class NetCheck:
                 )
 
     @staticmethod
-    def takes_a_number(arc: InputArc) -> bool:
-        """Whether an input arc takes a number of tokens, rather than every one,
-        or reads, or inhibits."""
-        return arc.does == "take" and arc.list_of != "all"
-
-    @staticmethod
     def arc_words(arc: InputArc) -> str:
         """An input arc for a message, by the literature's name for what it does
         and its own: ``reset arc 'orders'``, ``read arc 'unit'``; ``input arc
