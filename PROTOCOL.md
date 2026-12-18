@@ -459,11 +459,13 @@ once per generation and lays it out.
   nested id, and `launched.tokens` lists the tokens read with `does:
   "read"` (§7.1). An inhibitor arc counts every token in its place, those
   its own firing would take or read included, but no token out with a
-  firing in flight; it holds nothing, and no notification names it. Two
-  input arcs of one transition share a place only when each takes a
-  number, a token one chose being no candidate for the other (§5.2), or
-  when one is an inhibitor arc; both runners refuse any other pair when the
-  net is built. A body leaves what it reads as it is: the Rust core lends
+  firing in flight; it holds nothing, and no notification names it. Input
+  arcs of one transition may share a place, each with tokens of its own: the
+  arcs of a number choose by the search (§5.2), then a reset arc takes every
+  token its filter accepts that none of them chose and that may leave, then
+  a survey arc reads every such token left, whatever the order declared;
+  both runners refuse two reset arcs, or two survey arcs, of one transition
+  on one place when the net is built. A body leaves what it reads as it is: the Rust core lends
   the tokens read-only, and the Python library hands the body a token
   itself only when its type is frozen and a copy otherwise, so a change to
   the copy never reaches the place (a value in a `Shared`, handed as
@@ -598,7 +600,8 @@ once per generation and lays it out.
   `auto_concurrency`, fewer than each inhibitor arc's
   count in its place (§5.1), and a binding exists: a choice of tokens for
   every other input arc that the arcs' filters and the guard accept. Both
-  runners search for it the same way: arcs in declaration order, each arc's
+  runners search for it the same way: arcs in declaration order, but for
+  arcs of `"all"` on a place another arc shares (§5.1), each arc's
   candidates oldest first (for a weight its sets of that many in order of
   age, the oldest set first, then the next in lexicographic order of
   arrival; for `"all"` the one set of every token its filter keeps, which
@@ -2848,8 +2851,7 @@ asked is not promised. On the wire (§5.1):
   `same_key` that names an arc the transition does not have, an inhibitor arc,
   an arc of a `count` other than `1`, or a key its arc's place
   does not declare; keys of two kinds, or a key that is a number with a
-  fraction; an arc whose place another arc of the transition, other than an
-  inhibitor arc, takes or reads; an arc paired on two arcs; and a chain, an
+  fraction; an arc paired on two arcs; and a chain, an
   arc paired on one arc and pairing another. Several arcs may be paired with
   one, and two keys may pair one couple through `all_of`.
 - `all_of` joins one guard or more, all of which must pass; a `same_key`

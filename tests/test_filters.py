@@ -293,8 +293,7 @@ class TestADesignersFilter:
 class TestAFilterOverAll:
 
     def test_is_handed_the_tokens_oldest_first_and_the_body_its_choice_oldest_first(self):
-        """Its arc takes every token it returns, so it shares its place with no
-        other arc that takes: it is handed every token there."""
+        """Its arc, alone on its place, is handed every token there."""
         handed: list[list[str]] = []
 
         def heaviest_two_lightest_first(parcels: list[Parcel]) -> list[Parcel]:

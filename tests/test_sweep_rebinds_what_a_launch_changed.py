@@ -124,7 +124,7 @@ KINDS = ("a", "b", "c")
 KEYS = {"kind": Key(lambda token: token.kind, kind=str), "n": Key(lambda token: token.n % 3, kind=int)}
 ONE_TOKEN = ("take", "take with a filter", "read", "read with a filter")
 MANY_TOKENS = ("take all, at least 1", "reset", "survey, at least 1", "survey")
-SHARE = ("take", "take with a filter")  # the arcs that take a number, which may share a place
+SHARE = ("take", "take with a filter")  # the arcs these nets let share a place
 PAIRED = ("paired take", "paired read")  # arcs ``same_key`` pairs with an earlier arc
 PAIRABLE = ("take", "take with a filter", "read", "read with a filter")  # the earlier arcs it may pair
 SELECTORS = ("none", "none", "none", "none", "middle", "last", "decline", "reverse", "by_parameter", "not_offered")
@@ -155,9 +155,9 @@ def _arc(label: str, place: str, argument: str, where: Optional[Filter]):
 
 def _inputs(rng: random.Random, places: list[str]) -> tuple[list[tuple[str, str, Optional[Filter]]], list[Guard]]:
     """One to three input arcs, as (label, place, filter), that a built net accepts, and
-    the ``same_key`` guards that pair them: only arcs that take a number share a place,
-    a paired arc's place and that of the arc it is paired with have no other arc of the
-    transition, and each arc is in one pair at most."""
+    the ``same_key`` guards that pair them: here only arcs that take a number share a
+    place, a paired arc's place and that of the arc it is paired with have no other arc
+    of the transition, and each arc is in one pair at most."""
     chosen: list[tuple[str, str, Optional[Filter]]] = []
     pairs: list[Guard] = []
     alone: set[str] = set()  # places no further arc of the transition may name
