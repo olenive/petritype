@@ -68,7 +68,8 @@ def test_the_error_codes_are_the_closed_set():
         "unknown_method", "invalid_params", "not_loaded", "unknown_net", "load_failed",
         "unknown_place", "unknown_transition", "unknown_token", "unknown_control", "not_serializable",
         "invalid_token", "encapsulated_net", "held_by_firing", "place_full", "below_minimum", "function_still_running", "net_held", "not_enabled", "outranked",
-        "tokens_being_read", "carrier_busy", "waiting_for_thread", "thread_unavailable", "not_reserved",
+        "tokens_being_read", "carrier_busy", "waiting_for_thread", "thread_unavailable", "no_spawner",
+        "wait_would_block", "not_reserved",
         "clock_not_simulated", "due_first", "not_due", "net_function_failed", "unsupported", "internal",
     }
 

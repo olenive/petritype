@@ -143,6 +143,8 @@ without parsing `message`:
 | `tokens_being_read`, `carrier_busy` | a `fire` or press of a transition that waits for a free token: one a firing reads, or one carrying a net with a firing in flight, or reserved to an arc that does not pass on every token it takes or cancel what is reserved (§5.2); `tokens_being_read` also a press's command that removes or replaces a token a firing reads, and `carrier_busy` one that would send away a token whose net has a firing reserved or in flight, at any depth (§6.6) |
 | `waiting_for_thread` | a `fire` or press of a transition whose body does not fit the capacity in threads (§6.3) |
 | `thread_unavailable` | the system refused a thread, nothing being in flight (§6.3) |
+| `no_spawner` | a launch of an async body that no executor takes: the runtime was handed none, or its executor refused the task; nothing was taken (§6.3) |
+| `wait_would_block` | a request that would wait for an async body whose executor runs tasks only on the runtime's own thread, a `fire`, `step` or `launch` with `wait` among them; nothing changes (§6.3) |
 | `not_reserved` | a `launch` or a `cancel`, or a press of a launch or cancel control, when nothing is reserved for the transition, the firing named is not reserved, or the transition does not wait for its launch (§6.3) |
 | `clock_not_simulated` | `advance` or `set_clock_rate` on a real clock (§6.3) |
 | `due_first` | `advance` on a clock that stands still while something due has not happened, or past the next time something is due; `message` names what, its net and the instant (§6.3) |
@@ -921,7 +923,8 @@ request when it arrives.
   firing is not reserved, or the transition does not wait for its launch;
   `not_enabled` while the firing's transition is switched off, its `message`
   saying so and that the firing stays reserved (switched on, it launches as
-  if nothing had happened); `waiting_for_thread`; `thread_unavailable`.
+  if nothing had happened); `waiting_for_thread`; `thread_unavailable`;
+  `no_spawner`; with `wait`, `wait_would_block`.
   **`cancel {transition | firing, path?, nested_id?}`** names a reservation as
   `launch` does and fails it as cancelled, switched on or off: told `failed`
   with `kind: "cancelled"` and its `put_back`, its room freed, counted
@@ -940,7 +943,10 @@ request when it arrives.
   instant it is due; `outranked`;
   `tokens_being_read` or `carrier_busy`; `waiting_for_thread`. Then
   `thread_unavailable`, when the system refused a thread with nothing in
-  flight, and `net_function_failed`, when a guard, filter, priority, timing or
+  flight; `no_spawner`, when no executor takes an async body's task;
+  `wait_would_block`, when a request with `wait` would wait for an async body
+  whose executor runs tasks only on the runtime's own thread; and
+  `net_function_failed`, when a guard, filter, priority, timing or
   selector, or a copy of a token, raised before any launch. An unnamed `fire`
   and a `step` are refused only for what stops the whole net. A refusal
   changes nothing.
@@ -953,7 +959,12 @@ request when it arrives.
   `fire` is refused. Every launch is judged against it: `fire`, `step`, a
   press and a run, and the launch of an async body changes no `capacity`.
   Each body runs as its transition's `runs` says (§5.1): the Python runner
-  runs an async one as a task of its event loop. An inline body holds the
+  runs an async one as a task of its event loop, the Rust runner on the
+  executor its host hands it. A runtime whose executor is its own event loop,
+  as the Python runner's is, never sends `no_spawner` or `wait_would_block`.
+  In a started net either is a refusal of the run's own choice, and stops it
+  as any does: `execution_stopped`, reason `transition_failed`, the Rust
+  runner's `error_type` `"error"`. An inline body holds the
   runner, which reads no request until it lands.
 - **The runner lands a firing when its body returns**, woken by the return
   itself, and writes `landed` or `failed`, then `enabled`. No polling: it

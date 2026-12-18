@@ -75,6 +75,8 @@ class ErrorCode(StrEnum):
     CARRIER_BUSY = "carrier_busy"
     WAITING_FOR_THREAD = "waiting_for_thread"
     THREAD_UNAVAILABLE = "thread_unavailable"
+    NO_SPAWNER = "no_spawner"
+    WAIT_WOULD_BLOCK = "wait_would_block"
     # A ``launch`` or a ``cancel`` naming nothing reserved, a firing not reserved, or a
     # transition that does not wait for its launch (§3, §6.3).
     NOT_RESERVED = "not_reserved"
