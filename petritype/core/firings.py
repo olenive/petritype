@@ -61,7 +61,6 @@ import contextvars
 import datetime
 import functools
 import math
-import inspect
 from dataclasses import dataclass
 from typing import Any, Callable, Literal, Optional, Sequence
 
@@ -72,6 +71,7 @@ from petritype.core.events import ArcToken, InnerFiring, LaunchValue, PathStep, 
 from petritype.core.net_components import (
     _ACTIVE_FIRING_IDS,
     AbandonedFunctions,
+    AsyncBodies,
     BodyThreads,
     CarrierBusyError,
     Containment,
@@ -399,7 +399,7 @@ class Flights:
     def _ensure_loop(transition: Transition) -> None:
         """Refuse with ``RuntimeError`` the launch of an async body while no event loop
         runs: its body is a task on the loop running at its launch."""
-        if not inspect.iscoroutinefunction(transition.function):
+        if not AsyncBodies.is_async(transition.function):
             return
         try:
             asyncio.get_running_loop()
@@ -563,7 +563,7 @@ class Flights:
         Flights._look_again(net)
         active = _ACTIVE_FIRING_IDS.set(firing_ids)
         try:
-            if inspect.iscoroutinefunction(transition.function):
+            if AsyncBodies.is_async(transition.function):
                 loop = asyncio.get_running_loop()
                 flight.loop = loop
                 task = loop.create_task(Flights._async_body(running, firing_ids, transition, kwargs))

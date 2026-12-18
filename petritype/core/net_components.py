@@ -3395,8 +3395,15 @@ class Transition(PositionalArgsBaseModel):
     def check_how_it_runs(self) -> "Transition":
         """An async body runs on the event loop and cannot be declared inline:
         only a synchronous body is run on a thread or inline. A body that runs on
-        no thread declares no ``per_thread`` but 1."""
-        if self.inline and inspect.iscoroutinefunction(self.function):
+        no thread declares no ``per_thread`` but 1. An async generator function is
+        no body (``AsyncBodies``)."""
+        if AsyncBodies.is_async_generator(self.function):
+            raise ValueError(
+                f"transition {self.name!r} has the body {TypeNames.callable_name(self.function)!r}, an async "
+                f"generator function, which gives a value at each step of its iteration; a body gives its one "
+                f"result as it returns. Write it as a coroutine function, async def without yield, that returns it"
+            )
+        if self.inline and AsyncBodies.is_async(self.function):
             raise ValueError(
                 f"transition {self.name!r} declares its body inline, but the body is async: an async body runs on "
                 f"the event loop, where its limit can be kept, and cannot be declared inline"
@@ -5770,6 +5777,23 @@ class _Running:
             future.set_result(None)
 
 
+class AsyncBodies:
+    """Whether a transition's body is async, run as a task of the event loop running at
+    its launch: a coroutine function, or a callable object whose ``__call__`` is one,
+    as its class answers for it. A body that is an async generator function, itself or
+    through ``__call__``, is refused when its transition is built."""
+
+    @staticmethod
+    def is_async(function: Callable) -> bool:
+        """Whether a call of ``function`` gives a coroutine to run, not a value."""
+        return inspect.iscoroutinefunction(function) or inspect.iscoroutinefunction(type(function).__call__)
+
+    @staticmethod
+    def is_async_generator(function: Callable) -> bool:
+        """Whether a call of ``function`` gives an async generator."""
+        return inspect.isasyncgenfunction(function) or inspect.isasyncgenfunction(type(function).__call__)
+
+
 class _BodyThread:
     """A thread had for one body before its firing takes any token (``BodyThreads``),
     waiting on ``slot`` for the body, or for ``None`` when there is none.
@@ -5831,7 +5855,7 @@ class BodyThreads:
     def needs_one(transition: "Transition") -> bool:
         """Whether ``transition``'s body runs on a thread: a synchronous body whose
         transition is not declared inline."""
-        return not transition.inline and not inspect.iscoroutinefunction(transition.function)
+        return not transition.inline and not AsyncBodies.is_async(transition.function)
 
     @staticmethod
     def make_sure(
@@ -13245,8 +13269,7 @@ class NetCheck:
             "an output distribution function is handed what the body returned and nothing else, as its one "
             "argument, by position: have the body return what the routing needs"
         )
-        called = type(function).__call__  # a callable object answers through its class
-        if any(inspect.iscoroutinefunction(one) or inspect.isasyncgenfunction(one) for one in (function, called)):
+        if AsyncBodies.is_async(function) or AsyncBodies.is_async_generator(function):
             raise TypeError(
                 f"{said} is async: an output distribution function answers at once, and an async function cannot "
                 f"answer it. Await what the routing needs in the body, and have the body return it"

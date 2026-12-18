@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **A change that can alter how a program behaves: a callable object whose `__call__` is a coroutine function is an async body**, as a coroutine function is: it runs as a task of the event loop running at its launch, uses no thread and none of the capacity in threads, and is refused when declared inline or given a `per_thread` other than 1. It ran on a thread, its result the coroutine its call gave, never run. A body that is an async generator function, itself or through `__call__`, is refused when the transition is built, where it ran on a thread, its result the generator (`rules/in-python.md` 21).
+
 ## 0.7.0, 2026-12-15
 
 The [`v0.7.0` tag](https://github.com/olenive/petritype/tree/v0.7.0). A minor version, since most changes can break a working program: each entry marked as such says what the program changes, and why. The protocol becomes version 3, and a reader of version 3 does not read version 2 (PROTOCOL.md §10). Every shared transcript is recorded again.

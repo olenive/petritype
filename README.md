@@ -110,7 +110,7 @@ All library-specific exceptions (`TransitionFailedError`, `EncapsulatedNetError`
 
 ### Async execution
 
-Transition functions can be `async`, and run on the event loop. A synchronous body runs on a thread of its own, so it never blocks the loop, unless its transition declares `Transition(..., inline=True)`, which runs it on the engine's own thread; an async body cannot be declared inline.
+Transition functions can be `async`, a coroutine function or a callable object whose `__call__` is one, and run as a task of the event loop running at their launch; an async generator function is refused. A synchronous body runs on a thread of its own, so it never blocks the loop, unless its transition declares `Transition(..., inline=True)`, which runs it on the engine's own thread; an async body cannot be declared inline.
 
 ```python
 async def fetch(url: str) -> str:
