@@ -754,7 +754,7 @@ def _batch_case(draw: st.DrawFn) -> dict[str, Any]:
     flt_b = draw(optional_standard_filter(allow_params=True)) if use_b else None
     flt_r = draw(optional_standard_filter(allow_params=True)) if use_r else None
 
-    # Optional same_key on batch (firing.md 32: only when weight_a == 1)
+    # Optional same_key on batch (firing.md 34: only when weight_a == 1)
     same_key_target: Optional[str] = None
     same_key_name: Optional[str] = None
     if weight_a == 1 and (use_b or use_r) and draw(st.booleans()):

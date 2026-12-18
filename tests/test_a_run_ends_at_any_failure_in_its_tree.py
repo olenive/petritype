@@ -1,4 +1,4 @@
-"""A run ends at any failure in its tree (``firing.md`` 4 and 20, PROTOCOL.md §6.3).
+"""A run ends at any failure in its tree (``firing.md`` 4 and 22, PROTOCOL.md §6.3).
 
 While a run goes, a firing that fails in its net or in a net inside it, at any depth,
 ends it with that failure as its error, whoever launched the firing and whoever landed

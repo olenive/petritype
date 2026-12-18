@@ -8,7 +8,7 @@ inhibitor arcs, and net parameters, verifying:
 - Capacity and minimum invariants (``places.md`` 1-18).
 - Atomicity of every refused operation (``from-outside.md`` 2, ``firing.md`` 3).
 - Exact rollback of failed firings (token ids and arrival order) and count
-  invariants (``firing.md`` 7, 19, 24).
+  invariants (``firing.md`` 7, 21, 26).
 - Equivalence of ``duplicate(net)`` and ``restore(save(net))`` at any state,
   including with reservations or firings between tries (``from-outside.md`` 10-15).
 """
