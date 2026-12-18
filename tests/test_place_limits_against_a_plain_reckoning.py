@@ -2,18 +2,19 @@
 nets with capacities and minimums (``PlaceLimits``).
 
 The reckoning, kept here, works out what each place holds from the firings reserved
-or in flight themselves, the tokens each took and the most each of its output arcs
-may carry beyond those, never from what the engine keeps; and whether each
-transition is enabled by trying every choice of tokens for its arcs against the
+or in flight themselves, the tokens each took and read and the most its output arcs
+into each place may carry together beyond those, never from what the engine keeps;
+and whether each transition is enabled by trying every choice of tokens for its arcs
+of a number, then giving a reset arc and a survey arc what is left, against the
 arcs, the guard and the limits, as the rules state them. A net drawn with a limit
-no firing could ever meet must be refused when it is built, and no other net for
-that, and is drawn again. On nets built from a fixed seed, after each of a run of
-random acts (firings by name, reservations and their launches, cancellations, and
-puts and takes from outside), the engine and the reckoning must agree on what each
-place holds, on the room each firing reserved, on which transitions are enabled,
-on how many tokens an arc that takes all takes, and, for a transition with no
-guard and its arcs on places of their own, on the enabling degree; a write from
-outside is refused exactly where the reckoning says it breaks a limit; and no
+no firing could ever meet, or with arcs of one transition that may not share a
+place, must be refused when it is built, and no other net for that, and is drawn
+again. On nets built from a fixed seed, after each of a run of random acts (firings
+by name, reservations and their launches, cancellations, and puts and takes from
+outside), the engine and the reckoning must agree on what each place holds, on the
+room each firing reserved, on which transitions are enabled, on the tokens the
+binding a launch would take hands each arc, and on the enabling degree; a write
+from outside is refused exactly where the reckoning says it breaks a limit; and no
 place ever holds more than its capacity, nor, once it has reached its minimum,
 fewer."""
 
@@ -49,8 +50,9 @@ FILTERS: dict[str, Callable[[int], bool]] = {"even": even, "small": small}
 @dataclass
 class Spec:
     """What the reckoning knows of one transition: each input arc as (name, kind,
-    place, count, at_least, filter name), each output arc as built, its guard's arc and
-    bound, its auto-concurrency."""
+    place, count, at_least, filter name), the kind "take" or "read" and the count a
+    number or "all", each output arc as built, its guard's arc and bound, its
+    auto-concurrency."""
 
     name: str
     inputs: list[tuple[str, str, str, Any, int, Optional[str]]] = field(default_factory=list)
@@ -108,69 +110,115 @@ def _guard(spec: Spec) -> Any:
     return Guards.function(fits, name=f"{spec.name}_fits")
 
 
+def _declared_most(spec: Spec, arc: Any) -> int:
+    """The most an output arc of ``spec`` may carry, as the build judges it and as a
+    reset arc's share counts the other output arcs (``places.md`` 11, 15): a fixed
+    number, as many as an input arc that takes a fixed number, or, following an arc
+    that takes all, that arc's least."""
+    named = Arcs.counted_by(arc)
+    if named is None:
+        most = Arcs.allows(arc)[1]
+    else:
+        count, at_least = next((count, at_least) for name, _k, _p, count, at_least, _f in spec.inputs if name == named)
+        most = Arcs.allows(arc, at_least if count == "all" else count)[1]
+    assert most is not None
+    return most
+
+
 def never_met(places: list[Place], specs: dict[str, Spec]) -> Optional[str]:
     """A limit no firing of ``specs`` could ever meet, in words, or ``None``, judged
-    against a place with a capacity: the tokens a firing needs present there, above
-    the capacity. An arc that takes needs its fixed number, or the least of its take
-    of all, and the place's minimum besides; the arcs of one transition that take
-    fixed numbers from one place need their sum and the minimum; an arc that reads
-    needs its number, or its least. An output arc needs room for its exact count or
-    most, a fixed number or as many as an input arc that takes a fixed number, or, as
-    many as one that takes all, for that arc's least."""
+    against a place with a capacity (``places.md`` 15): the arcs of one transition
+    that take fixed numbers there, or all with a least, n in all, and those that read
+    fixed numbers there, or all with a least, r in all, where n plus the larger of the
+    minimum and r is above the capacity, a firing needing that many present; or the
+    mosts of its output arcs into the place above the capacity in all, each a fixed
+    number, as many as an input arc that takes a fixed number, or, following one that
+    takes all, that arc's least."""
     by_name = {place.name: place for place in places}
     for spec in specs.values():
         taken: dict[str, int] = {}
-        for name, kind, place, count, at_least, _f in spec.inputs:
-            capacity = by_name[place].capacity
-            needs = at_least if count == "all" else count
-            keeps = by_name[place].minimum if kind == "take" else 0
-            if capacity is not None and needs + keeps > capacity:
-                return f"{spec.name}'s {name} {kind}s {count}, at least {at_least}, from {place}"
-            if kind == "take" and count != "all":
-                taken[place] = taken.get(place, 0) + count
-        for place, count in taken.items():
-            capacity = by_name[place].capacity
-            if capacity is not None and count + by_name[place].minimum > capacity:
-                return f"{spec.name} takes {count} from {place} by several arcs"
-        took = {
-            name: at_least if count == "all" else count
-            for name, kind, _p, count, at_least, _f in spec.inputs if kind == "take"
-        }
+        read: dict[str, int] = {}
+        for _name, kind, place, count, at_least, _f in spec.inputs:
+            into = taken if kind == "take" else read
+            into[place] = into.get(place, 0) + (at_least if count == "all" else count)
+        for place in {*taken, *read}:
+            node = by_name[place]
+            needs = taken.get(place, 0) + max(node.minimum, read.get(place, 0))
+            if node.capacity is not None and needs > node.capacity:
+                return f"{spec.name} takes {taken.get(place, 0)} from {place} and reads {read.get(place, 0)}"
+        mosts: dict[str, int] = {}
         for arc in spec.outputs:
-            capacity = by_name[arc.place].capacity
-            named = Arcs.counted_by(arc)
-            fixed = Arcs.allows(arc)[1] if named is None else took.get(named)
-            if capacity is not None and fixed is not None and fixed > capacity:
-                return f"{spec.name}'s {arc.name} carries {fixed} into {arc.place}"
+            mosts[arc.place] = mosts.get(arc.place, 0) + _declared_most(spec, arc)
+        for place, most in mosts.items():
+            capacity = by_name[place].capacity
+            if capacity is not None and most > capacity:
+                return f"{spec.name}'s output arcs carry {most} into {place}"
     return None
 
 
-def _net(seed: int) -> tuple[Optional[tuple[Net, dict[str, Spec]]], int]:
-    """A random small net with limits, or ``None`` where the builder refuses it, and
-    how many nets were drawn before it with a limit no firing could ever meet
-    (``never_met``), each of which the builder must refuse, and no other for that."""
-    refused = 0
+def refused_pairs(specs: dict[str, Spec]) -> list[tuple[str, str]]:
+    """Each two arcs of one transition that may not share a place, in words, and what
+    the builder's refusal says: two reset arcs, or two survey arcs, on one place
+    (``arcs.md`` 10); two output arcs into one place that both carry new tokens, or
+    both pass on one input arc (``arcs.md`` 22)."""
+    found: list[tuple[str, str]] = []
+    for spec in specs.values():
+        every: set[tuple[str, str]] = set()
+        for _name, kind, place, count, _l, _f in spec.inputs:
+            if count == "all" and (kind, place) in every:
+                found.append((f"{spec.name} has two arcs that {kind} all from {place}", "one arc takes all and one reads all"))
+            if count == "all":
+                every.add((kind, place))
+        carried: set[tuple[str, Optional[str]]] = set()
+        for arc in spec.outputs:
+            if (arc.place, arc.passes_on) in carried and arc.passes_on is None:
+                found.append((f"{spec.name} has two output arcs of new tokens into {arc.place}", "carries new tokens"))
+            elif (arc.place, arc.passes_on) in carried:
+                found.append((f"{spec.name} passes {arc.passes_on} on twice into {arc.place}", "passes on each input arc"))
+            carried.add((arc.place, arc.passes_on))
+    return found
+
+
+def _net(seed: int) -> tuple[Optional[tuple[Net, dict[str, Spec]]], int, int]:
+    """A random small net with limits, or ``None`` where the builder refuses it; how
+    many nets were drawn before it with a limit no firing could ever meet
+    (``never_met``), and how many with arcs that may not share a place
+    (``refused_pairs``), each of which the builder must refuse, and no other for that."""
+    refused = paired = 0
     for attempt in itertools.count():
+        where = f"net {seed}.{attempt}"
         rng = random.Random(seed if attempt == 0 else f"{seed}.{attempt}")
         places, specs, transitions = _draw(rng)
         never = never_met(places, specs)
+        pairs = refused_pairs(specs)
         try:
             net = NetOperations.build([*places, *transitions], exposed=True)
         except (ValueError, TypeError) as error:
+            said = str(error)
+            if pairs:  # refused for one of the pairs, or, where it has one too, for a limit never met
+                assert any(refusal in said for _w, refusal in pairs) or never is not None and "could never be enabled" in said, (
+                    f"{where}: {pairs}, refused: {error}"
+                )
+                paired += 1
+                continue
             if never is not None:
-                assert "could never be enabled" in str(error), f"net {seed}.{attempt}: {never}, refused: {error}"
+                assert "could never be enabled" in said, f"{where}: {never}, refused: {error}"
                 refused += 1
                 continue
-            assert "could never be enabled" not in str(error), f"net {seed}.{attempt} refused: {error}"
-            return None, refused
-        assert never is None, f"net {seed}.{attempt} built though {never}"
-        return (net, specs), refused
+            assert "could never be enabled" not in said, f"{where} refused: {error}"
+            return None, refused, paired
+        assert not pairs, f"{where} built though {pairs}"
+        assert never is None, f"{where} built though {never}"
+        return (net, specs), refused, paired
     raise AssertionError("unreachable")
 
 
 def _draw(rng: random.Random) -> tuple[list[Place], dict[str, Spec], list[Transition]]:
     """The places, the specs of the transitions with input arcs, and those
-    transitions, of a random small net with limits."""
+    transitions, of a random small net with limits. Any input arcs of a transition
+    may share a place, a second reset arc or survey arc there now and then; its
+    output arcs may share a place where each carries something else, and now and
+    then two of new tokens, or two passing on one input arc, do."""
     names = [f"P{i}" for i in range(rng.randint(3, 4))]
     places = []
     for name in names:
@@ -184,13 +232,12 @@ def _draw(rng: random.Random) -> tuple[list[Place], dict[str, Spec], list[Transi
     transitions = []
     for t in range(rng.randint(2, 4)):
         spec = Spec(f"T{t}", auto=rng.choice((1, 1, 2)))
-        used: dict[str, str] = {}
-        for i in range(rng.randint(1, 2)):
-            kind = rng.choice(("take", "take", "take2", "all", "all_least", "read"))
+        for i in range(rng.randint(1, 3)):
+            kind = rng.choice(("take", "take", "take2", "all", "all_least", "read", "read", "survey"))
             place = rng.choice(names)
-            if place in used and not (used[place] in ("take", "take2") and kind in ("take", "take2")):
-                continue
-            used[place] = kind
+            every = "read" if kind == "survey" else "take" if kind in ("all", "all_least") else None
+            if any((k, p, c) == (every, place, "all") for _n, k, p, c, _l, _f in spec.inputs) and rng.random() < 0.85:
+                continue  # a second reset arc or survey arc on one place, refused, only now and then
             filter = rng.choice((None, None, "even", "small"))
             arc = f"a{i}"
             if kind == "take":
@@ -201,17 +248,49 @@ def _draw(rng: random.Random) -> tuple[list[Place], dict[str, Spec], list[Transi
                 spec.inputs.append((arc, "take", place, "all", 0, filter))
             elif kind == "all_least":
                 spec.inputs.append((arc, "take", place, "all", rng.randint(1, 3), filter))
+            elif kind == "survey":
+                spec.inputs.append((arc, "read", place, "all", rng.choice((0, 0, 1, 2)), filter))
             else:
                 spec.inputs.append((arc, "read", place, 1, 0, filter))
-        takes = [name for name, kind, _p, _c, _l, _f in spec.inputs if kind == "take"]
-        out_places = rng.sample(names, rng.randint(0, 2))
-        passed: set[str] = set()  # a token taken once is passed on along one arc
-        for j, place in enumerate(out_places):
-            choice = rng.choice(("plain", "plain", "two", "range", "as_many", "most_as_many", "passes_on"))
+        takes = {name: place for name, kind, place, _c, _l, _f in spec.inputs if kind == "take"}
+        resets = [name for name, _k, _p, count, _l, _f in spec.inputs if count == "all" and name in takes]
+        passed: dict[str, str] = {}  # a token taken once is passed on along one arc: into which place
+        fed: set[str] = set()  # places an output arc of new tokens enters
+        if resets and rng.random() < 0.4:  # two arcs into one place, one or both following a reset arc
+            reset, place = rng.choice(resets), rng.choice(names)
+            others = [name for name in takes if name != reset]
+            pattern = rng.choice(("twice", "twice", "beside new", "beside passed")[:4 if others else 3])
+            source = rng.choice(others) if pattern == "beside passed" else reset
+            if pattern == "beside new":
+                new = Arcs.output("s0", place, count=rng.choice((1, 2)))
+            elif rng.random() < 0.5:
+                new = Arcs.output("s0", place, count=Arcs.as_many_as(reset))
+            else:
+                new = Arcs.output("s0", place, at_least=0, at_most=Arcs.as_many_as(reset))
+            spec.outputs += rng.sample([new, Arcs.output("s1", place, passes_on=source)], 2)
+            passed[source] = place
+            fed.add(place)
+        for j in range(rng.randint(0, 3)):
+            choice = rng.choice(("plain", "plain", "two", "range", "as_many", "most_as_many", "passes_on", "passes_on"))
             name = f"o{j}"
             unpassed = [take for take in takes if take not in passed]
             if choice in ("as_many", "most_as_many") and not takes or choice == "passes_on" and not unpassed:
                 choice = "plain"
+            if choice == "passes_on":
+                source = rng.choice(unpassed)
+                if passed and rng.random() < 0.05:  # a second arc passing one input arc on into its place: refused
+                    source = rng.choice(list(passed))
+                    place = passed[source]
+                else:  # back into its own place, beside an arc that follows it or another, or anywhere
+                    beside = [arc.place for arc in spec.outputs if Arcs.counted_by(arc) == source]
+                    place = rng.choice([takes[source], *beside * 3, *(arc.place for arc in spec.outputs), *names])
+                passed.setdefault(source, place)
+                spec.outputs.append(Arcs.output(name, place, passes_on=source))
+                continue
+            place = rng.choice([*(arc.place for arc in spec.outputs), *names])
+            if place in fed and rng.random() < 0.9:
+                place = rng.choice([other for other in names if other not in fed] or names)
+            fed.add(place)  # a second arc of new tokens into one place, refused, only now and then
             if choice == "plain":
                 arc = Arcs.output(name, place)
             elif choice == "two":
@@ -219,12 +298,9 @@ def _draw(rng: random.Random) -> tuple[list[Place], dict[str, Spec], list[Transi
             elif choice == "range":
                 arc = Arcs.output(name, place, at_least=0, at_most=rng.randint(1, 2))
             elif choice == "as_many":
-                arc = Arcs.output(name, place, count=Arcs.as_many_as(rng.choice(takes)))
-            elif choice == "most_as_many":
-                arc = Arcs.output(name, place, at_least=0, at_most=Arcs.as_many_as(rng.choice(takes)))
+                arc = Arcs.output(name, place, count=Arcs.as_many_as(rng.choice(list(takes))))
             else:
-                passed.add(source := rng.choice(unpassed))
-                arc = Arcs.output(name, place, passes_on=source)
+                arc = Arcs.output(name, place, at_least=0, at_most=Arcs.as_many_as(rng.choice(list(takes))))
             spec.outputs.append(arc)
         if spec.inputs and rng.random() < 0.3:
             spec.guard = (rng.choice([name for name, *_rest in spec.inputs]), rng.randint(2, 8))
@@ -258,12 +334,21 @@ def _most(arc: Any, took: dict[str, int]) -> int:
     return most
 
 
+def _mosts(outputs: list[Any], took: dict[str, int]) -> dict[str, int]:
+    """The sum of the mosts of ``outputs`` into each place, as many as an input arc
+    read as what it took (``places.md`` 8)."""
+    found: dict[str, int] = {}
+    for arc in outputs:
+        found[arc.place] = found.get(arc.place, 0) + _most(arc, took)
+    return found
+
+
 def firings(net: Net) -> tuple[dict[str, tuple[int, int]], dict[int, tuple[tuple[str, int], ...]]]:
     """What each place holds, worked out from the firings reserved or in flight, as
-    (out, coming): coming, only in a place with a capacity, is the most each firing's
-    output arc into it may carry beyond the tokens that firing took from it. And the
-    room each of those firings reserved, by its id: that room by place, in the order
-    of its output arcs, where it is more than none."""
+    (out, coming): coming, only in a place with a capacity, is the sum of the mosts
+    of each firing's output arcs into it beyond the tokens that firing took from it.
+    And the room each of those firings reserved, by its id: that room by place, in
+    the order of its output arcs, where it is more than none."""
     found = {place.name: [0, 0] for place in net.places}
     rooms: dict[int, tuple[tuple[str, int], ...]] = {}
     for firing, flight in list(net._live.items()):
@@ -272,17 +357,29 @@ def firings(net: Net) -> tuple[dict[str, tuple[int, int]], dict[int, tuple[tuple
         out: dict[str, int] = {}
         for name, (key, _ids) in firing_ids.consumed.items():
             out[key] = out.get(key, 0) + took[name]
-        coming: dict[str, int] = {}
-        for arc in flight.transition.outputs:
-            if net.place(arc.place).capacity is not None:
-                coming[arc.place] = max(_most(arc, took) - out.get(arc.place, 0), 0)
+        coming = {
+            place: max(most - out.get(place, 0), 0)
+            for place, most in _mosts(flight.transition.outputs, took).items()
+            if net.place(place).capacity is not None
+        }
         for place in set(out) | set(coming):
             found[place][0] += out.get(place, 0)
             found[place][1] += coming.get(place, 0)
         rooms[firing] = tuple(
-            (arc.place, coming[arc.place]) for arc in flight.transition.outputs if coming.get(arc.place, 0)
+            (place, coming[place]) for place in dict.fromkeys(arc.place for arc in flight.transition.outputs)
+            if coming.get(place, 0)
         )
     return {name: (entry[0], entry[1]) for name, entry in found.items()}, rooms
+
+
+def in_use(net: Net) -> dict[str, set[int]]:
+    """The tokens in use to an arc that takes, by place, as indices: those a firing
+    reserved or in flight reads (``enabling.md`` 8)."""
+    found: dict[str, set[int]] = {}
+    for flight in list(net._live.values()):
+        for key, token_id in flight.firing_ids.read:
+            found.setdefault(key, set()).add(net.place(key).token_ids.index(token_id))
+    return found
 
 
 def held(net: Net) -> dict[str, tuple[int, int]]:
@@ -290,45 +387,66 @@ def held(net: Net) -> dict[str, tuple[int, int]]:
     return firings(net)[0]
 
 
-def room(net: Net, place: str, holds: dict[str, tuple[int, int]]) -> Optional[int]:
-    node = net.place(place)
-    if node.capacity is None:
-        return None
-    return node.capacity - len(node.tokens) - sum(holds[place])
+def _taken_by_numbers(spec: Spec) -> dict[str, int]:
+    """What the arcs of ``spec`` that take a fixed number take from each place."""
+    found: dict[str, int] = {}
+    for _name, kind, place, count, _l, _f in spec.inputs:
+        if kind == "take" and count != "all":
+            found[place] = found.get(place, 0) + count
+    return found
 
 
-def reckon(net: Net, spec: Spec, holds: dict[str, tuple[int, int]]) -> Optional[dict[str, int]]:
-    """How many tokens each input arc takes in a firing of ``spec`` that fits, or
-    ``None`` when no choice of tokens does: every choice tried."""
-    counts = FiringCounts.of_transition(net, spec.name)
-    if counts.unended >= spec.auto:
-        return None
-    outputs_by_counted: dict[str, list[Any]] = {}
-    for arc in spec.outputs:
-        named = Arcs.counted_by(arc)
-        if named is not None:
-            outputs_by_counted.setdefault(named, []).append(arc)
+def _share(spec: Spec, name: str, place: str, present: int, minimum: int, room_in: Callable[[str], Optional[int]]) -> Optional[int]:
+    """The most reset arc ``name`` of ``spec`` on ``place`` may take (``places.md``
+    11), ``None`` for no bound: the tokens present less the minimum and less what the
+    arcs of a number take there; and, for each other place with a capacity fed by
+    output arcs that follow it, the room there plus what the arcs of a number take
+    from it, less the mosts of the other output arcs into it, shared among the arcs
+    that follow it."""
+    numbers = _taken_by_numbers(spec)
+    found = [max(present - minimum - numbers.get(place, 0), 0)]
+    for fed in dict.fromkeys(arc.place for arc in spec.outputs if Arcs.counted_by(arc) == name):
+        room = room_in(fed)
+        if fed == place or room is None:  # an output arc back into its own place sets no bound
+            continue
+        following = [arc for arc in spec.outputs if arc.place == fed and Arcs.counted_by(arc) == name]
+        others = sum(_declared_most(spec, arc) for arc in spec.outputs if arc.place == fed and arc not in following)
+        found.append(max((room + numbers.get(fed, 0) - others) // len(following), 0))
+    return min(found)
 
-    def accepted(place: str, filter: Optional[str], used: set[int]) -> list[int]:
+
+def reckon(
+    net: Net, spec: Spec, holds: dict[str, tuple[int, int]], use: Optional[dict[str, set[int]]] = None,
+    aside: Optional[dict[str, set[int]]] = None, coming: Optional[dict[str, int]] = None,
+) -> Optional[dict[str, tuple[int, ...]]]:
+    """The tokens each input arc of ``spec`` is handed, as indices, in the first
+    choice of tokens that fits, or ``None`` when none does: the arcs of a number in
+    declaration order, each trying every choice of the tokens its filter accepts that
+    no earlier arc chose, oldest first, an arc that takes passing over those in
+    ``use``; then each reset arc what its filter accepts of the rest that may leave
+    (``_share``), no choice where one of those is in ``use``, and each survey arc what
+    is left (``arcs.md`` 10, ``enabling.md`` 1-3); then the limits and the guard
+    (``places.md`` 8, 9). ``aside`` is what firings counted before take, by place, and
+    ``coming`` the room they hold beyond that."""
+    use, aside, coming = use or {}, aside or {}, coming or {}
+    numbers = [arc for arc in spec.inputs if arc[3] != "all"]
+    every = sorted((arc for arc in spec.inputs if arc[3] == "all"), key=lambda arc: arc[1] == "read")
+
+    def present(place: str) -> list[int]:
+        return [index for index in range(len(net.place(place).tokens)) if index not in aside.get(place, ())]
+
+    def accepted(place: str, filter: Optional[str], chosen: set[int]) -> list[int]:
         tokens = net.place(place).tokens
         return [
-            index for index, token in enumerate(tokens)
-            if index not in used and (filter is None or FILTERS[filter](token))
+            index for index in present(place)
+            if index not in chosen and (filter is None or FILTERS[filter](tokens[index]))
         ]
 
-    def bound(name: str, place: str) -> Optional[int]:
+    def room_in(place: str) -> Optional[int]:
         node = net.place(place)
-        found: list[int] = []
-        if node.minimum:
-            found.append(max(len(node.tokens) - node.minimum, 0))
-        for arc in outputs_by_counted.get(name, ()):
-            if arc.place != place and net.place(arc.place).capacity is not None:
-                fixed = sum(
-                    count for _n, kind, other, count, _l, _f in spec.inputs
-                    if kind == "take" and other == arc.place and count != "all"
-                )
-                found.append(max(room(net, arc.place, holds) or 0, 0) + fixed)
-        return min(found) if found else None
+        if node.capacity is None:
+            return None
+        return node.capacity - len(node.tokens) - sum(holds[place]) - coming.get(place, 0)
 
     def fits(choice: dict[str, tuple[int, ...]]) -> bool:
         took = {name: len(indices) for name, indices in choice.items()}
@@ -337,39 +455,47 @@ def reckon(net: Net, spec: Spec, holds: dict[str, tuple[int, int]]) -> Optional[
             if kind == "take":
                 taken[place] = taken.get(place, 0) + took[name]
         for place, number in taken.items():
-            node = net.place(place)
-            if number and node.minimum and len(node.tokens) - number < node.minimum:
+            minimum = net.place(place).minimum
+            if number and minimum and len(present(place)) - number < minimum:
                 return False
-        for arc in spec.outputs:
-            node = net.place(arc.place)
-            if node.capacity is None:
-                continue
-            needs = _most(arc, took) - taken.get(arc.place, 0)
-            left = room(net, arc.place, holds)
-            assert left is not None
-            if needs > 0 and needs > left:
+        for place, most in _mosts(spec.outputs, took).items():
+            left = room_in(place)
+            needs = most - taken.get(place, 0)
+            if left is not None and needs > 0 and needs > left:
                 return False
         if spec.guard is not None:
-            arc, most = spec.guard
+            arc, bound = spec.guard
             place = next(place for name, _k, place, *_rest in spec.inputs if name == arc)
             tokens = net.place(place).tokens
-            if sum(tokens[index] for index in choice[arc]) > most:
+            if sum(tokens[index] for index in choice[arc]) > bound:
                 return False
         return True
 
-    def tries(at: int, choice: dict[str, tuple[int, ...]], used: dict[str, set[int]]) -> Optional[dict[str, int]]:
-        if at == len(spec.inputs):
-            return {name: len(indices) for name, indices in choice.items()} if fits(choice) else None
-        name, kind, place, count, at_least, filter = spec.inputs[at]
-        free = accepted(place, filter, used.get(place, set()))
-        if count == "all":
-            most = bound(name, place) if kind == "take" else None
-            chosen = free if most is None else free[:most]
-            options = [tuple(chosen)] if len(chosen) >= at_least else []
-        else:
-            options = list(itertools.combinations(free, count))
-        for option in options:
-            within = {**used, place: used.get(place, set()) | (set(option) if kind == "take" else set())}
+    def rest(choice: dict[str, tuple[int, ...]], chosen: dict[str, set[int]]) -> Optional[dict[str, tuple[int, ...]]]:
+        choice, chosen = dict(choice), {place: set(indices) for place, indices in chosen.items()}
+        for name, kind, place, _c, at_least, filter in every:
+            free = accepted(place, filter, chosen.get(place, set()))
+            if kind == "take":
+                most = _share(spec, name, place, len(present(place)), net.place(place).minimum, room_in)
+                free = free if most is None else free[:most]
+                if any(index in use.get(place, ()) for index in free):
+                    return None
+            if len(free) < at_least:
+                return None
+            choice[name] = tuple(free)
+            chosen.setdefault(place, set()).update(free)
+        return {name: choice[name] for name, *_rest in spec.inputs} if fits(choice) else None
+
+    def tries(at: int, choice: dict[str, tuple[int, ...]], chosen: dict[str, set[int]]) -> Optional[dict[str, tuple[int, ...]]]:
+        if at == len(numbers):
+            return rest(choice, chosen)
+        name, kind, place, count, _least, filter = numbers[at]
+        free = [
+            index for index in accepted(place, filter, chosen.get(place, set()))
+            if kind == "read" or index not in use.get(place, ())
+        ]
+        for option in itertools.combinations(free, count):
+            within = {**chosen, place: chosen.get(place, set()) | set(option)}
             found = tries(at + 1, {**choice, name: option}, within)
             if found is not None:
                 return found
@@ -378,65 +504,29 @@ def reckon(net: Net, spec: Spec, holds: dict[str, tuple[int, int]]) -> Optional[
     return tries(0, {}, {})
 
 
-def reckon_degree(net: Net, spec: Spec, holds: dict[str, tuple[int, int]]) -> int:
-    """The enabling degree of a transition with no guard and its arcs on places of
-    their own: firings counted one after another, each taking the oldest tokens its
-    arcs accept that are left and holding what it holds, while auto-concurrency allows."""
-    present = {place.name: list(range(len(place.tokens))) for place in net.places}
-    extra = {place.name: 0 for place in net.places}
+def reckon_degree(net: Net, spec: Spec, holds: dict[str, tuple[int, int]], use: dict[str, set[int]]) -> int:
+    """The enabling degree (``enabling.md`` 7): firings counted one after another
+    while auto-concurrency allows, each the first choice that fits with the tokens in
+    ``use`` passed over, setting aside what it takes, holding what it reads in use to
+    an arc that takes, and holding the room it reserves."""
     allowed = spec.auto - FiringCounts.of_transition(net, spec.name).unended
+    use = {place: set(indices) for place, indices in use.items()}
+    aside: dict[str, set[int]] = {}
+    coming: dict[str, int] = {}
     degree = 0
     while degree < allowed:
-        took: dict[str, int] = {}
-        chosen: dict[str, list[int]] = {}
-        for name, kind, place, count, at_least, filter in spec.inputs:
-            tokens = net.place(place).tokens
-            free = [index for index in present[place] if filter is None or FILTERS[filter](tokens[index])]
-            if count == "all":
-                most: Optional[int] = None
-                node = net.place(place)
-                limits = []
-                if kind == "take" and node.minimum:
-                    limits.append(max(len(present[place]) - node.minimum, 0))
-                if kind == "take":
-                    for arc in spec.outputs:
-                        if Arcs.counted_by(arc) == name and arc.place != place and net.place(arc.place).capacity is not None:
-                            cap = net.place(arc.place).capacity
-                            assert cap is not None
-                            limits.append(max(cap - len(present[arc.place]) - sum(holds[arc.place]) - extra[arc.place], 0))
-                most = min(limits) if limits else None
-                pick = free if most is None else free[:most]
-                if len(pick) < at_least:
-                    return degree
-            else:
-                if len(free) < count:
-                    return degree
-                pick = free[:count]
-            chosen[name] = pick if kind == "take" else []
-            took[name] = len(pick)
+        found = reckon(net, spec, holds, use, aside, coming)
+        if found is None:
+            break
+        took = {name: len(indices) for name, indices in found.items()}
         taken: dict[str, int] = {}
         for name, kind, place, *_rest in spec.inputs:
+            (aside if kind == "take" else use).setdefault(place, set()).update(found[name])
             if kind == "take":
                 taken[place] = taken.get(place, 0) + took[name]
-        for place, number in taken.items():
-            node = net.place(place)
-            if number and node.minimum and len(present[place]) - number < node.minimum:
-                return degree
-        coming: dict[str, int] = {}
-        for arc in spec.outputs:
-            node = net.place(arc.place)
-            if node.capacity is None:
-                continue
-            coming[arc.place] = max(_most(arc, took) - taken.get(arc.place, 0), 0)
-            left = node.capacity - len(present[arc.place]) - sum(holds[arc.place]) - extra[arc.place]
-            if coming[arc.place] and coming[arc.place] > left:
-                return degree
-        for name, pick in chosen.items():
-            place = next(place for each, _k, place, *_rest in spec.inputs if each == name)
-            present[place] = [index for index in present[place] if index not in pick]
-        for place in set(taken) | set(coming):
+        for place, most in _mosts(spec.outputs, took).items():
             if net.place(place).capacity is not None:
-                extra[place] += taken.get(place, 0) + coming.get(place, 0)
+                coming[place] = coming.get(place, 0) + max(most - taken.get(place, 0), 0)
         degree += 1
     return degree
 
@@ -444,7 +534,7 @@ def reckon_degree(net: Net, spec: Spec, holds: dict[str, tuple[int, int]]) -> in
 # --- the comparison ----------------------------------------------------------------------
 
 
-def _compare(net: Net, specs: dict[str, Spec], seed: int, step: int) -> dict[str, Optional[dict[str, int]]]:
+def _compare(net: Net, specs: dict[str, Spec], seed: int, step: int) -> dict[str, Optional[dict[str, tuple[int, ...]]]]:
     holds, rooms = firings(net)
     where = f"net {seed}, after act {step}"
     for place in net.places:
@@ -461,36 +551,44 @@ def _compare(net: Net, specs: dict[str, Spec], seed: int, step: int) -> dict[str
         for firing in (*NetOperations.firings_in_flight(net), *NetOperations.firings_reserved(net))
     }
     assert told == rooms, f"{where}: the room each firing reserved"
-    found: dict[str, Optional[dict[str, int]]] = {}
+    found: dict[str, Optional[dict[str, tuple[int, ...]]]] = {}
     standing = EnablingDegrees.of_net(net)
+    use = in_use(net)
     for name, spec in specs.items():
-        reckoned = reckon(net, spec, holds)
+        free = FiringCounts.of_transition(net, name).unended < spec.auto
+        reckoned = reckon(net, spec, holds) if free else None
         found[name] = reckoned
         assert standing[name].enabled == (reckoned is not None), f"{where}: {name} enabled"
         if reckoned is None:
             continue
+        degree = reckon_degree(net, spec, holds, use)
+        assert standing[name].enabling_degree == degree, f"{where}: {name}'s degree"
         transition = net.transition_named(name)
         assert transition is not None
-        binding, _launchable = EnablingDegrees.oldest(net, transition)
-        assert binding is not None
-        for item in binding.incoming:
-            if item.arc.list_of == "all":
-                assert len(item.indices) == reckoned[item.arc.name], f"{where}: {name}'s take of all"
-        alone = len({place for _n, _k, place, *_rest in spec.inputs}) == len(spec.inputs)
-        if spec.guard is None and alone and standing[name].enabling_degree:
-            assert standing[name].enabling_degree == reckon_degree(net, spec, holds), f"{where}: {name}'s degree"
+        binding, launchable = EnablingDegrees.oldest(net, transition)
+        assert binding is not None and launchable == (degree > 0), f"{where}: {name} launchable"
+        # The binding a launch would take, or, waiting for a free token, the oldest counting those in use.
+        expected = reckon(net, spec, holds, use) if launchable else reckoned
+        assert expected is not None
+        handed = {item.arc.name: tuple(item.indices) for item in (*binding.incoming, *binding.reads)}
+        assert handed == expected, f"{where}: the tokens {name}'s binding hands each arc"
     return found
 
 
 async def _acts(net: Net, specs: dict[str, Spec], seed: int) -> tuple[int, int]:
     """Twenty random acts on ``net``, the engine and the reckoning compared before each
-    and after the last; how many acts were made and how many transitions found enabled."""
+    and after the last; how many acts were made and how many transitions found enabled.
+    Output arcs that share a place may double what a place with no capacity holds at
+    each firing, so the acts stop once a place holds more than a dozen tokens, which
+    every choice of them would make slow to try."""
     rng = random.Random(10_000 + seed)
     reached = {place.name: len(place.tokens) >= place.minimum for place in net.places}
     acts = enabled = 0
     for step in range(20):
         found = _compare(net, specs, seed, step)
         enabled += sum(1 for each in found.values() if each is not None)
+        if max(len(place.tokens) for place in net.places) > 12:
+            return acts, enabled
         for place in net.places:
             if reached[place.name]:
                 assert len(place.tokens) >= place.minimum, f"net {seed}: {place.name} below its minimum"
@@ -548,22 +646,30 @@ async def _acts(net: Net, specs: dict[str, Spec], seed: int) -> tuple[int, int]:
 @pytest.mark.parametrize("block", range(4))
 def test_the_engine_reads_the_limits_as_the_plain_reckoning_does(block: int):
     """Two hundred random nets, fifty for each block, of three or four places, each with a capacity or none and a
-    minimum of 0 to 2, and two to four transitions: arcs that take one or two tokens,
-    sharing a place now and then, arcs that take all with a least or none, read arcs,
-    filters, guards, auto-concurrency 1 or 2, transitions that wait for their launch;
-    output arcs of one token, two, a range from none, as many as an input arc took as a
-    count or a most, and passing on. A net drawn with a limit no firing could ever meet
-    is refused and drawn again. Twenty acts each."""
-    built = refused = acts = enabled = 0
+    minimum of 0 to 2, and two to four transitions: arcs that take one or two tokens
+    or all with a least or none, read arcs and survey arcs, any of them sharing a place
+    now and then, filters, guards, auto-concurrency 1 or 2, transitions that wait for
+    their launch; output arcs of one token, two, a range from none, as many as an
+    input arc took as a count or a most, and passing on, sharing a place now and then
+    where each carries something else. A net drawn with a limit no firing could ever
+    meet, or with arcs that may not share a place, is refused and drawn again. Twenty
+    acts each."""
+    built = refused = paired = acts = enabled = shared_in = shared_out = 0
     for seed in range(block * 50, block * 50 + 50):
-        made, never = _net(seed)
+        made, never, pairs = _net(seed)
         refused += never
+        paired += pairs
         if made is None:
             continue
         built += 1
+        for spec in made[1].values():
+            shared_in += len({place for _n, _k, place, *_rest in spec.inputs}) < len(spec.inputs)
+            shared_out += len({arc.place for arc in spec.outputs}) < len(spec.outputs)
         made_acts, made_enabled = asyncio.run(_acts(*made, seed))
         acts += made_acts
         enabled += made_enabled
     assert built >= 40, "the nets are built"
     assert refused >= 5, "nets with a limit no firing could ever meet are drawn, and refused"
+    assert paired >= 2, "nets with arcs that may not share a place are drawn, and refused"
+    assert shared_in >= 15 and shared_out >= 15, "input arcs share places, and output arcs do"
     assert acts >= 300 and enabled >= 300, "the nets do something"

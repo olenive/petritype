@@ -21,7 +21,7 @@ from typing import Optional
 
 import pytest
 
-from petritype import runtime
+from petritype import PassOn, Results, runtime
 from petritype.core.net_components import (
     Key,
     Arcs,
@@ -124,7 +124,8 @@ KINDS = ("a", "b", "c")
 KEYS = {"kind": Key(lambda token: token.kind, kind=str), "n": Key(lambda token: token.n % 3, kind=int)}
 ONE_TOKEN = ("take", "take with a filter", "read", "read with a filter")
 MANY_TOKENS = ("take all, at least 1", "reset", "survey, at least 1", "survey")
-SHARE = ("take", "take with a filter")  # the arcs these nets let share a place
+EVERY = {"take all, at least 1": "reset", "reset": "reset", "survey, at least 1": "survey", "survey": "survey"}
+TAKES = ("take", "take with a filter", "paired take", "take all, at least 1", "reset")  # the arcs that take
 PAIRED = ("paired take", "paired read")  # arcs ``same_key`` pairs with an earlier arc
 PAIRABLE = ("take", "take with a filter", "read", "read with a filter")  # the earlier arcs it may pair
 SELECTORS = ("none", "none", "none", "none", "middle", "last", "decline", "reverse", "by_parameter", "not_offered")
@@ -155,14 +156,13 @@ def _arc(label: str, place: str, argument: str, where: Optional[Filter]):
 
 def _inputs(rng: random.Random, places: list[str]) -> tuple[list[tuple[str, str, Optional[Filter]]], list[Guard]]:
     """One to three input arcs, as (label, place, filter), that a built net accepts, and
-    the ``same_key`` guards that pair them: here only arcs that take a number share a
-    place, a paired arc's place and that of the arc it is paired with have no other arc
-    of the transition, and each arc is in one pair at most."""
+    the ``same_key`` guards that pair them: any arcs share a place, but for two reset
+    arcs or two survey arcs, a paired arc often on the place of the arc it is paired
+    with, and each arc is in one pair at most."""
     chosen: list[tuple[str, str, Optional[Filter]]] = []
     pairs: list[Guard] = []
-    alone: set[str] = set()  # places no further arc of the transition may name
-    paired: set[str] = set()  # places of a pair's arcs, which pair no other arc
-    used: dict[str, int] = {}
+    paired: set[int] = set()  # the arcs in a pair
+    every: set[tuple[str, str]] = set()  # a reset arc's or a survey arc's kind and place
     for _ in range(rng.randint(1, 3)):
         roll = rng.random()
         if not chosen and roll < 0.85:  # mostly a transition that consumes
@@ -172,30 +172,39 @@ def _inputs(rng: random.Random, places: list[str]) -> tuple[list[tuple[str, str,
         else:
             label = rng.choice(ONE_TOKEN + MANY_TOKENS)
         if label in PAIRED:
-            sources = [i for i, (k, p, _where) in enumerate(chosen) if k in PAIRABLE and used[p] == 1 and p not in paired]
-            free = [p for p in places if p not in used]
-            if not sources or not free:
+            sources = [i for i, (k, _p, _where) in enumerate(chosen) if k in PAIRABLE and i not in paired]
+            if not sources:
                 continue
             source = rng.choice(sources)
-            place = rng.choice(free)
+            place = rng.choice([chosen[source][1], *places])
             key = rng.choice(("kind", "n"))
             pairs.append(Guards.same_key((f"a{source}", key), (f"a{len(chosen)}", key)))
             where = Filters.equal("kind", rng.choice(KINDS)) if rng.random() < 0.3 else None
+            paired.update((source, len(chosen)))
             chosen.append((label, place, where))
-            alone.update((chosen[source][1], place))
-            paired.update((chosen[source][1], place))
-            used[place] = 1
             continue
-        options = [p for p in places if p not in alone and (label in SHARE or p not in used)]
+        options = [p for p in [*(p for _k, p, _w in chosen), *places] if (EVERY.get(label), p) not in every]
         if not options:
             continue
-        place = rng.choice(options)
+        place = rng.choice(options)  # an earlier arc's place drawn often, so that the arcs share it
+        if label in EVERY:
+            every.add((EVERY[label], place))
         where = _filter(rng) if label in ("take with a filter", "read with a filter") else None
         chosen.append((label, place, where))
-        used[place] = used.get(place, 0) + 1
-        if label not in SHARE:
-            alone.add(place)
     return chosen, pairs
+
+
+def _outputs(rng: random.Random, places: list[str], inputs: list, output: bool) -> list:
+    """The output arcs: the body's result into a place where it has one, and, now and
+    then, an arc passing on what an arc that takes took, often into the place of the
+    result or into the place the tokens came from, so that two or more output arcs of
+    the transition share a place, each carrying something else."""
+    arcs = [Arcs.output("result", rng.choice(places))] if output else []
+    for i, (label, place, _where) in enumerate(inputs):
+        if label in TAKES and rng.random() < 0.35:
+            into = rng.choice([place, *(arc.place for arc in arcs), *places])
+            arcs.append(Arcs.output(f"passes_a{i}", into, passes_on=f"a{i}"))
+    return arcs
 
 
 def _guard(rng: random.Random, name: str, labels: list[str]) -> Guard:
@@ -221,21 +230,33 @@ def _guard(rng: random.Random, name: str, labels: list[str]) -> Guard:
     return Guards.function(fits, name=f"{name}_fits")
 
 
-def _body(name: str, labels: list[str], log: list, asynchronous: bool, output: bool, threaded: bool = False):
+def _body(
+    name: str, labels: list[str], log: list, asynchronous: bool, output: bool, threaded: bool = False,
+    passes: tuple[str, ...] = (),
+):
     """A body of arguments a0, a1, ... annotated as the arcs want, that logs its run,
     unless it runs on a thread beside others, and returns a token made from its inputs
-    if it has an output place, else None."""
+    if it has an output place, else None; by arc name, beside what the arguments in
+    ``passes`` took passed on along ``passes_`` and the argument's name, where it
+    passes any on."""
     arguments = [f"a{i}" for i in range(len(labels))]
     lists = {f"a{i}" for i, label in enumerate(labels) if label in MANY_TOKENS}
 
-    def result(given: dict) -> tuple[Optional[Tok], int]:
+    def result(given: dict) -> tuple[Optional[Tok | Results], int]:
         total = 0
         for argument, value in given.items():
             tokens = value if argument in lists else [value]
             total += len(tokens) + sum(token.n for token in tokens)
         if not threaded:
             log.append(("body", name, total))
-        return (Tok(KINDS[total % 3], total % 5) if output else None), total % 3
+        made = Tok(KINDS[total % 3], total % 5) if output else None
+        if not passes:
+            return made, total % 3
+        passed = {
+            f"passes_{argument}": [PassOn(token) for token in (given[argument] if argument in lists else [given[argument]])]
+            for argument in passes
+        }
+        return Results(**({"result": made} if output else {}), **passed), total % 3
 
     async def run_async(**given):
         made, pause = result(given)
@@ -258,7 +279,7 @@ def _body(name: str, labels: list[str], log: list, asynchronous: bool, output: b
     body = scope["body"]
     body.__annotations__ = {
         **{argument: list[Tok] if argument in lists else Tok for argument in arguments},
-        "return": Tok if output else None,
+        "return": Results if passes else Tok if output else None,
     }
     return body
 
@@ -326,6 +347,8 @@ def _net(seed: int, asynchronous: bool, log: list, threaded: bool = False) -> tu
     # Drawn apart, so that the nets are those drawn before auto-concurrency, each
     # transition's raised above 1 one time in three.
     concurrency = random.Random(-1 - seed)
+    # Drawn apart too, so that the nets are those drawn before output arcs that pass on.
+    passing = random.Random(-2000 - seed)
     for name in names:
         inputs, parts = _inputs(rng, places)
         labels = [label for label, _place, _where in inputs]
@@ -336,11 +359,13 @@ def _net(seed: int, asynchronous: bool, log: list, threaded: bool = False) -> tu
         if inputs and rng.random() < 0.4:
             priority = _priority(rng, name, labels)
         output = rng.random() < 0.8
-        body = _body(name, labels, log, asynchronous, output, threaded)
+        outputs = _outputs(passing, places, inputs, output)
+        passes = tuple(arc.passes_on for arc in outputs if arc.passes_on is not None)
+        body = _body(name, labels, log, asynchronous, output, threaded, passes)
         nodes.append(Transition(
             name, body, guard=guard, priority=priority,
             inputs=[_arc(label, place, f"a{i}", where) for i, (label, place, where) in enumerate(inputs)],
-            outputs=[Arcs.output("result", rng.choice(places))] if output else [],
+            outputs=outputs,
             # Inline, so that the order the bodies run in is the order they were launched.
             inline=not asynchronous and not threaded,
             auto_concurrency=concurrency.choice((1, 1, 2, 3)),
@@ -460,9 +485,11 @@ def _run(seed: int, asynchronous: bool, reference: bool, monkeypatch, threaded: 
     ids=["synchronous", "asynchronous", "on threads"],
 )
 def test_the_sweep_does_what_binding_everything_again_did(asynchronous, threaded, monkeypatch):
-    """Sixty random nets: shared places, takes of one token and of all with a least,
-    reset arcs, read arcs, survey arcs with a least or without, arcs with a filter and
-    arcs paired by ``same_key``, priorities that are numbers or functions of the
+    """Sixty random nets: takes of one token and of all with a least, reset arcs, read
+    arcs, survey arcs with a least or without, arcs with a filter and arcs paired by
+    ``same_key``, any of them sharing a place but two reset arcs or two survey arcs;
+    output arcs passing on what an arc took, beside the result in its place or back
+    into the place the tokens came from; priorities that are numbers or functions of the
     transition's own arcs and of a parameter, guards of the transition's own arcs and
     of a parameter, every tie-break, net selectors (one that reorders the list it is
     handed, one that asks for a parameter, one that declines, one that answers a name it
