@@ -15100,17 +15100,34 @@ class _Node:
         took a token this one could be given while it could have taken one this
         one cannot, so leaving it one more; where a token in use held back an arc
         that takes all, an arc that could take that token, or, where a limit cut
-        the take short, one that took a token its filter accepts. Every arc that
-        shares its place where one before it takes or reads all, or its filter is
-        over all; and, where its token is paired, every one that took a token its
-        filter accepts."""
+        the take short, one that took a token its filter accepts. A survey arc
+        given too few beside a reset arc that no limit cuts short is left the tokens
+        the reset arc's filter refuses, and is judged so. Every arc that shares its
+        place where one before it takes or reads all, or its filter is over all;
+        and, where its token is paired, every one that took a token its filter
+        accepts."""
         why = {self.source} if self.source is not None else set()
         if not self.sharers:
             return why
         filter = self.accepted.filter
-        if (filter is not None and filter.over is not None) or any(
-            Arcs.weight(group[position].arc) == "all" for position in self.sharers
+        before = [group[position] for position in self.sharers if Arcs.weight(group[position].arc) == "all"]
+        reset = before[0] if len(before) == 1 and before[0].arc.does == "take" else None
+        if (
+            reset is not None and not tried and Arcs.weight(self.arc) == "all" and (filter is None or filter.over is None)
+            and reset.bound is None and reset.room is None and reset.only is None
+            and (reset.accepted.filter is None or reset.accepted.filter.over is None)
         ):
+            taken_by_reset = reset._accepted()
+
+            def left_to_it(index: int) -> bool:
+                return self.could_take(index) and index not in taken_by_reset
+
+            return why | {
+                position for position in self.sharers
+                if group[position] is not reset and any(left_to_it(index) for index in chosen[position])
+                and group[position].could_leave(left_to_it)
+            }
+        if (filter is not None and filter.over is not None) or before:
             return why | set(self.sharers)
         accepted = self._accepted()
         if self.source is not None or (tried and Arcs.weight(self.arc) != "all"):
@@ -15128,7 +15145,7 @@ class _Node:
             }
         return why | {
             position for position in self.sharers
-            if any(self.could_take(index) for index in chosen[position]) and group[position].could_leave(self)
+            if any(self.could_take(index) for index in chosen[position]) and group[position].could_leave(self.could_take)
         }
 
     def _accepted(self) -> set[int]:
@@ -15142,12 +15159,10 @@ class _Node:
         choose: its filter accepts it and it does not pass it over."""
         return index in self._accepted() and not self.passes_over(index)
 
-    def could_leave(self, other: "_Node") -> bool:
-        """Whether this arc could choose a token that ``other`` could not be given,
-        so leaving ``other`` one it could."""
-        return any(
-            not self.passes_over(index) and not other.could_take(index) for index in self.accepted.every()
-        )
+    def could_leave(self, usable: Callable[[int], bool]) -> bool:
+        """Whether this arc could choose a token that is not ``usable`` to another,
+        so leaving that one a token it could use."""
+        return any(not self.passes_over(index) and not usable(index) for index in self.accepted.every())
 
 
 def _paired_values(place: Place, index: int, token: Any, keys: list[str], keys_of: Any) -> Optional[tuple]:

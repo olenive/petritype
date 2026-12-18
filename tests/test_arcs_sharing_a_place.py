@@ -612,3 +612,18 @@ def test_the_search_goes_back_where_the_guard_refuses_what_a_survey_arc_is_left(
     ])
     fire(net, "T")
     assert net.place_named("Seen").tokens == ["2 [1, 3]"]
+
+
+def test_the_search_goes_back_to_an_arc_that_took_the_one_token_a_reset_arc_left_a_survey_arc():
+    def body(one: int, odd: list[int], rest: list[int]) -> str:
+        return f"{one} {odd} {rest}"
+
+    net = NetOperations.build([
+        Place("P", int, [2, 1, 3]), Place("Seen", str),
+        Transition("T", body, inputs=[
+            Arcs.take("one", "P"), Arcs.take("odd", "P", list_of="all", filter=Filters.function(
+                lambda n: n % 2 == 1, name="odd")), Arcs.read("rest", "P", list_of="all", at_least=1),
+        ], outputs=[Arcs.output("seen", "Seen")]),
+    ])
+    fire(net, "T")
+    assert net.place_named("Seen").tokens == ["1 [3] [2]"]
