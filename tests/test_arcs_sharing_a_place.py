@@ -1005,6 +1005,60 @@ def test_an_arc_is_named_only_beside_another_of_its_transition_in_the_same_direc
     assert all("label" not in attrs for attrs in drawn_arcs(net).values())
 
 
+def test_an_inhibitor_arc_is_neither_named_nor_counted_in_the_drawing():
+    """A take and a read on one place are named; the two inhibitor arcs there are
+    not, and do not make the take on ``Q`` beside them named either."""
+    def body(x: int, y: int, z: int) -> int:
+        return x
+
+    net = NetOperations.build([
+        Place("P", int, [1, 2]), Place("Q", int, [3]), Place("Out", int),
+        Transition(
+            "T", body,
+            inputs=[
+                Arcs.take("x", "P"), Arcs.read("y", "P"), Arcs.inhibit("stop", "P", count=3),
+                Arcs.take("z", "Q"), Arcs.inhibit("full", "Q", count=2), Arcs.inhibit("fuller", "Q", count=3),
+            ],
+            outputs=[Arcs.output("out", "Out")],
+        ),
+    ])
+    labels = {name: attrs.get("label") for name, attrs in drawn_arcs(net).items()}
+    assert labels == {
+        "x": '"x"', "y": '"y"', "stop": None, "z": None, "full": None, "fuller": None, "out": None,
+    }
+
+
+def test_the_drawing_of_a_take_beside_an_inhibitor_arc_on_one_place_is_unchanged():
+    """Byte for byte the drawing made before arcs were named."""
+    from petritype.plotting.rustworkx_graph import RustworkxGraph
+    from petritype.plotting.rustworkx_to_graphviz import ArcMarks, RustworkxToGraphviz
+
+    net = NetOperations.build([
+        Place("P", int, [1, 2]), Place("Q", int),
+        Transition("T", same, inputs=[Arcs.take("a", "P"), Arcs.inhibit("stop", "P", count=3)],
+                   outputs=[Arcs.output("out", "Q")]),
+    ])
+    graph = RustworkxGraph.from_net(net)
+    nodes, arcs = RustworkxToGraphviz.activation_coloured_attr_functions(net)
+    assert RustworkxToGraphviz.dot_source(graph, nodes, arcs).split("\n0 -> 2")[1:] == [
+        " [color=black, penwidth=1];",
+        ''' [arrowhead=odot, color=dimgray, penwidth=1, style=dotted, taillabel=3];
+2 -> 1 [color=black, penwidth=1];
+}
+''',
+    ]
+    assert RustworkxToGraphviz.dot_source(graph, None, ArcMarks.of_edge) == '''\
+digraph {
+0 ;
+1 ;
+2 ;
+0 -> 2 [color=black, penwidth=1];
+0 -> 2 [arrowhead=odot, color=dimgray, penwidth=1, style=dotted, taillabel=3];
+2 -> 1 ;
+}
+'''
+
+
 def test_the_drawing_of_a_net_in_which_no_arcs_share_a_place_is_unchanged():
     """Byte for byte the drawing made before arcs were named."""
     from petritype.plotting.rustworkx_graph import RustworkxGraph

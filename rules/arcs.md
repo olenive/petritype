@@ -66,8 +66,9 @@ for all, hollow for a least of 0 and filled for more, a least above 1
 written in or beside it. An arc that cancels what is reserved writes
 `cancels reserved` there, on a line above any number. An arc that takes
 is a solid line, dashed where it has a filter; a read or inhibitor arc
-with no filter is dotted grey. An arc that shares its place with another
-arc of its transition in the same direction has its name written at it.
+with no filter is dotted grey. An arc that takes or reads has its name
+written at it where another arc of its transition takes or reads at its
+place; an inhibitor arc is neither named nor counted.
 
 ## Filters
 
@@ -154,5 +155,5 @@ number, `3`, `as many as parcels`, `0..1`, `2..12`, `1..any` or
 `0..as many as parcels`. An arc that passes on writes `passes on parcels`
 on a line above, and leaves the number out where it is the default: as
 many as that arc took, or 1 where that arc takes a fixed 1. An arc that
-shares its place with another arc of its transition in the same
-direction has its name written at it.
+shares its place with another output arc of its transition has its name
+written at it.

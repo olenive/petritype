@@ -499,9 +499,10 @@ class ArcMarks:
       ``cancels reserved`` there too, on a line of its own above the number, as an
       output arc writes ``passes on``.
 
-    What the filter is, is the arc's ``tooltip``. An arc that shares its place
-    with another arc of its transition in the same direction has its name written
-    at it (``name_of``).
+    What the filter is, is the arc's ``tooltip``. An arc that takes or reads and
+    shares its place with another arc of its transition that takes or reads has
+    its name written at it (``name_of``), as has an output arc that shares its
+    place with another output arc of its transition.
 
     An output arc is a plain black line whose head, at the place, says what it
     declares (``of_output``): nothing for one new token; how many otherwise
@@ -615,8 +616,8 @@ class ArcMarks:
     @staticmethod
     def name_of(edge: Union[RustworkxInputArcData, RustworkxOutputArcData]) -> dict[str, str]:
         """The arc's name as its ``label``, written at it, where it shares its place
-        with another arc of its transition in the same direction
-        (``shares_its_place``); nothing otherwise."""
+        with another arc of its transition as ``shares_its_place`` says; nothing
+        otherwise."""
         return {"label": f'"{NodeLabel.quoted_text(edge.arc.name)}"'} if edge.shares_its_place else {}
 
     @staticmethod

@@ -24,9 +24,9 @@ logger = logging.getLogger(__name__)
 
 class RustworkxInputArcData(BaseModel):
     """An input arc as an edge of a net's drawing: the transition it leads to, the
-    arc as its transition declares it, which says how it is drawn, and whether
-    another input arc of its transition shares its place (``shares_its_place``),
-    so that its name is written at it."""
+    arc as its transition declares it, which says how it is drawn, and whether it
+    takes or reads and shares its place with another arc of its transition that
+    takes or reads (``shares_its_place``), so that its name is written at it."""
 
     model_config = {"frozen": True}
 
@@ -119,13 +119,16 @@ class RustworkxGraph:
         outputs. An input arc with a reach is followed by its entries' arrows, in
         the order declared, each entry's arrow for what it puts before the one for
         what it removes: an entry puts unless it states a removal and no put
-        (``RustworkxReachArcData``). An arc that shares its place with another arc
-        of its transition in the same direction says so (``shares_its_place``)."""
+        (``RustworkxReachArcData``). An arc that takes or reads and shares its place
+        with another arc of its transition that takes or reads says so
+        (``shares_its_place``), as does an output arc that shares its place with
+        another output arc of its transition; an inhibitor arc is neither counted
+        nor named."""
         out: list = []
         for transition in transitions:
             here = transition_names_to_indices[transition.name]
             inputs = {arc.name: arc for arc in transition.inputs}
-            ins = Counter(arc.place for arc in transition.inputs)
+            ins = Counter(arc.place for arc in transition.inputs if arc.does != "inhibit")
             outs = Counter(arc.place for arc in transition.outputs)
             for arc in Arcs.in_order(transition):
                 if isinstance(arc, OutputArc):
@@ -137,7 +140,7 @@ class RustworkxGraph:
                     continue
                 there = place_names_to_indices[arc.place]
                 out.append((there, here, RustworkxInputArcData(
-                    transition=transition.name, arc=arc, shares_its_place=ins[arc.place] > 1,
+                    transition=transition.name, arc=arc, shares_its_place=arc.does != "inhibit" and ins[arc.place] > 1,
                 )))
                 for entry in arc.reaches:
                     passes_on_arc = inputs[entry.passes_on] if entry.passes_on is not None else None
