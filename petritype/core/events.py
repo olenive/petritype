@@ -261,10 +261,11 @@ class Failed:
     others, as the arc that took it names it; a token it read never left. Nothing
     it would have produced is anywhere. ``error`` names the original exception
     (``"TypeName: message"``). A firing that failed again before it ended, a write
-    refused to its function and then the function's own failure say, is told by the
-    first: it sets ``kind``, and ``error`` goes on with the later, ``"<first>; then
-    its transition function failed: <later>"``, or its placement function failed,
-    or its result could not be placed.
+    refused to its function, or its limit passed, and then the function's own failure
+    say, is told by the first, whenever the net looked: it sets ``kind``, and ``error``
+    goes on with the later, ``"<first>; then its transition function failed:
+    <later>"``, ``<first>`` less a full stop that ends it, or its placement function
+    failed, or its result could not be placed.
 
     When that exception was a refusal that names a net (``EncapsulatedNetError``,
     ``UndeclaredReachError``, ``HeldByFiringError``, ``ReadOnlyError``), the library keeps it on the event too,

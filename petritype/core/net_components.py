@@ -18314,12 +18314,11 @@ class NetOperations:
         tokens_kwargs: dict[ArgumentName, Any],
         net_params: Optional[Mapping[str, Any]] = None,
         firing_ids: Optional[FiringTokenIds] = None,
-        net: Optional[Net] = None,
     ) -> Any:
         """Call a body declared inline, here, on the caller's own thread, as it
-        launches (``Flights.start``), and check its limits as it returns: a firing that
-        ends past its real-time limit fails, timed out, and one that ends as the clock
-        reads its net-time deadline or later fails past it, its result refused. ``net_params`` (the
+        launches (``Flights.start``); its firing lands at once, its limits judged as any
+        function's are, by the readings taken as it returned (``Flights._land``).
+        ``net_params`` (the
         net's ``params``) are passed to a body that declares a parameter of the same
         name that neither an arc nor the transition's own constants supply; a body with
         an argument named ``firing`` is handed its ``FiringInfo``. Its placement
@@ -18328,20 +18327,7 @@ class NetOperations:
         merged_kwargs = NetOperations._handed(transition, tokens_kwargs, net_params, firing_ids)
         active_token = _ACTIVE_FIRING_IDS.set(firing_ids) if firing_ids is not None else None
         try:
-            try:
-                result = ResultsByArc.placed(transition, transition.function(**merged_kwargs))
-            except Exception as error:
-                cause = error.error if isinstance(error, _FunctionFailed) else error
-                if firing_ids is not None and RealTimeLimits.past(firing_ids):
-                    raise NetOperations._timed_out(transition, firing_ids, net) from cause
-                if firing_ids is not None and NetTimeDeadlines.passed(firing_ids):
-                    raise NetOperations._deadline_passed(transition, firing_ids, net) from cause
-                raise
-            if firing_ids is not None and RealTimeLimits.past(firing_ids):
-                raise NetOperations._timed_out(transition, firing_ids, net)
-            if firing_ids is not None and NetTimeDeadlines.passed(firing_ids):
-                raise NetOperations._deadline_passed(transition, firing_ids, net)
-            return result
+            return ResultsByArc.placed(transition, transition.function(**merged_kwargs))
         finally:
             if active_token is not None:
                 _ACTIVE_FIRING_IDS.reset(active_token)

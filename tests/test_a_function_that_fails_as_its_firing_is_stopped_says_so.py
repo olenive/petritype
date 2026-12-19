@@ -9,8 +9,15 @@ raises after a call has found its firing out of time, or has set out to cancel i
 before the call abandons it, which is then not abandoned, so no ``FunctionReturned``
 could tell its error.
 
+A function that ends past its real-time limit, or as the clock reads its net-time
+deadline or later, and that raises, or whose placement function raises, is told alike
+whenever a call looks: by the limit, its own failure after it and the limit error's
+cause, as when the call looks first. One that returns well past it is told by the limit
+alone, as before.
+
 Each function is gated on events: an async one waits until the library stops it, and
-one on a thread is let go between the call's look and its abandonment."""
+one on a thread is let go between the call's look and its abandonment. Time passes only
+when a source moved by hand is moved."""
 
 import asyncio
 import datetime
@@ -21,7 +28,8 @@ from typing import Optional
 import pytest
 
 from petritype import (
-    Arcs, Clock, Failed, FunctionReturned, ManualTime, Net, NetOperations, Place, Placement, Transition,
+    Arcs, Clock, DeadlinePassedError, Failed, Firing, FunctionReturned, ManualTime, Net, NetOperations, Place,
+    Placement, TimedOutError, Timings, Transition, TryFailed,
 )
 from petritype.core.firings import Flights
 from petritype.core.net_components import AbandonedFunctions
@@ -29,7 +37,14 @@ from petritype.core.net_components import AbandonedFunctions
 NINE = datetime.datetime(2026, 12, 12, 9, tzinfo=datetime.timezone.utc)
 LIMIT = 0.03
 PAST_THE_LIMIT = datetime.timedelta(seconds=1)
+MINUTE = datetime.timedelta(minutes=1)
 LOGGERS = ("petritype.core.firings", "petritype.core.net_components")
+LIMITS = {"timed_out": TimedOutError, "deadline_passed": DeadlinePassedError}
+LATE = {
+    "raises": "its transition function failed: Cracked: Teapot cracked as it cooled",
+    "places": "its placement function failed: Cracked: no room on the shelf for Teapot",
+    "returns": None,
+}
 
 
 class Cracked(Exception):
@@ -81,9 +96,11 @@ class Kiln:
 
     async def stopped(self, how: str) -> Failed:
         """Fire ``Dry`` and, once its function has begun, end its firing as ``how``
-        says, out of time or cancelled; its ``Failed``, with nothing abandoned."""
+        says, out of time or cancelled; its ``Failed``, with nothing abandoned. The
+        firing is kept (``firing``)."""
         firing = await NetOperations.fire(self.net, "Dry")
         assert firing is not None
+        self.firing = firing
         assert await asyncio.to_thread(self.entered.wait, 5), "the function never began"
         if how == "timed_out":
             self.source.move_on(PAST_THE_LIMIT)
@@ -106,6 +123,14 @@ def words(error: BaseException) -> str:
     return f"{type(error).__name__}: {error}"
 
 
+def cause_of(firing: Firing) -> BaseException:
+    """The error the firing failed with: the cause of its outcome's ``TransitionFailedError``."""
+    assert firing.outcome is not None and firing.outcome.error is not None
+    cause = firing.outcome.error.__cause__
+    assert cause is not None
+    return cause
+
+
 def warnings_of(caplog: pytest.LogCaptureFixture) -> list[logging.LogRecord]:
     return [record for record in caplog.records if record.name in LOGGERS and record.levelno >= logging.WARNING]
 
@@ -124,6 +149,11 @@ def test_an_async_function_that_raises_as_it_is_stopped_is_told_after_the_stop(
         failed = await kiln.stopped(how)
         assert failed.kind == how, "the kind told as before"
         assert failed.error.endswith(f"; then {then}")
+        stop = cause_of(kiln.firing)
+        if how == "timed_out":
+            assert isinstance(stop.__cause__, Cracked), "the limit error's cause, as for one that ended past it"
+        else:
+            assert stop.__cause__ is None
         [logged] = warnings_of(caplog)
         error = then.split(": ", 1)[1]
         assert logged.getMessage() == (
@@ -209,3 +239,159 @@ def test_a_function_on_a_thread_that_raises_as_its_cancel_is_made_is_told_after_
         "Teapot cracked as it cooled"
     )
     assert warnings_of(caplog) == []
+
+
+class Cooling:
+    """``Rack -(Dry)-> Shelf``, one teapot on the rack, ``Dry`` run as ``runs`` says,
+    ``"thread"``, ``"async"`` or ``"inline"``, with ``tries``, and its function ending
+    past ``limit``: its real-time limit, 0.03 s on a real-time clock, or its net-time
+    deadline, five minutes on a simulated clock, both read from ``source``, moved by
+    hand. The function ends as ``ends`` says: ``"raises"``; ``"places"``, its placement
+    function raising; or ``"returns"``. On a thread it says it has begun and waits for
+    ``open`` while the test moves the time on; inline or async it moves the time on
+    itself as it ends."""
+
+    def __init__(self, runs: str, limit: str, ends: str, tries: int = 1) -> None:
+        self.runs, self.ends = runs, ends
+        self.source = ManualTime(NINE)
+        self.past = PAST_THE_LIMIT if limit == "timed_out" else 6 * MINUTE
+        self.entered, self.open = threading.Event(), threading.Event()
+        self.threads: list[threading.Thread] = []
+        limits: dict = {"real_time_limit": LIMIT} if limit == "timed_out" else {
+            "real_time_limit": 600, "net_time_deadline": Timings.after(5 * MINUTE),
+        }
+        if tries > 1:
+            limits.update(tries=tries, wait_between_tries=Timings.after(datetime.timedelta(0)))
+        self.net: Net = NetOperations.build([
+            Place("Rack", str, ["Teapot"]), Place("Shelf", str),
+            Transition(
+                "Dry", self.cool_async if runs == "async" else self.cool, inline=runs == "inline",
+                placement_function=self.place if ends == "places" else None,
+                inputs=[Arcs.take("pot", "Rack")], outputs=[Arcs.output("pot", "Shelf")], **limits,
+            ),
+        ], record_events=True, exposed=True, clock=(
+            Clock.real(self.source) if limit == "timed_out" else Clock.simulated(NINE, rate=1, source=self.source)
+        ))
+
+    def cool(self, pot: str) -> str:
+        if self.runs == "thread":
+            self.threads.append(threading.current_thread())
+            self.entered.set()
+            assert self.open.wait(5), "the test never opened the kiln"
+        else:
+            self.source.move_on(self.past)
+        if self.ends == "raises":
+            raise Cracked(f"{pot} cracked as it cooled")
+        return pot
+
+    async def cool_async(self, pot: str) -> str:
+        return self.cool(pot)
+
+    @staticmethod
+    def place(pot: str) -> Placement:
+        raise Cracked(f"no room on the shelf for {pot}")
+
+    async def ended(self) -> Firing:
+        """Fire ``Dry`` and, once its function has ended past its limit, no call on the
+        net having looked meanwhile, land it."""
+        firing = await NetOperations.fire(self.net, "Dry")
+        assert firing is not None
+        if self.runs == "thread":
+            assert await asyncio.to_thread(self.entered.wait, 5), "the function never began"
+            self.source.move_on(self.past)
+            self.open.set()
+            [thread] = self.threads
+            await asyncio.to_thread(thread.join, 5)
+            assert not thread.is_alive(), "the function ended"
+        elif self.runs == "async":
+            await NetOperations.until_returned(self.net)
+        assert (firing.outcome is None) == (self.runs != "inline"), "an inline one lands as it launches"
+        await NetOperations.catch_up(self.net)
+        return firing
+
+    def told(self, firing: Firing) -> tuple:
+        """What the firing was told as: its outcome's kind, its ``Failed``'s kind, error
+        and whether anything was abandoned, the limit error the outcome has as its cause
+        and that error's own cause. The teapot is back on the rack."""
+        outcome = firing.outcome
+        assert outcome is not None and outcome.error is not None
+        cause = outcome.error.__cause__
+        assert cause is not None
+        [failed] = [event for event in self.net.drain_events() if isinstance(event, Failed)]
+        assert self.net.place("Rack").tokens == ["Teapot"] and self.net.place("Shelf").tokens == []
+        return outcome.kind, failed.kind, failed.error, failed.abandoned, cause, cause.__cause__
+
+
+@pytest.mark.parametrize("runs", ["thread", "async", "inline"])
+@pytest.mark.parametrize("limit", list(LIMITS))
+@pytest.mark.parametrize("ends", list(LATE))
+def test_a_function_that_ends_past_its_limit_is_told_by_the_limit_then_its_own_failure(
+    runs: str, limit: str, ends: str,
+):
+    cooling = Cooling(runs, limit, ends)
+    kind, failed_kind, error, abandoned, cause, its_cause = cooling.told(asyncio.run(cooling.ended()))
+    assert (kind, failed_kind, abandoned) == (limit, limit, False), "the limit sets the kind"
+    assert isinstance(cause, LIMITS[limit]) and str(cause).endswith(": it ended late, and its result is refused")
+    later = LATE[ends]
+    if later is None:
+        assert error == words(cause) and its_cause is None, "a return past its limit is told by the limit alone"
+    else:
+        assert error == f"{words(cause)}; then {later}", "its own failure after the limit"
+        assert isinstance(its_cause, Cracked) and later.endswith(words(its_cause)), "and the limit error's cause"
+    assert AbandonedFunctions.of(cooling.net) == ()
+
+
+@pytest.mark.parametrize("limit", list(LIMITS))
+def test_a_function_on_a_thread_that_raises_past_its_limit_is_told_alike_whenever_a_call_looks(
+    limit: str, monkeypatch: pytest.MonkeyPatch,
+):
+    """Once landed after its function ended; once found past its limit by a call while
+    it still ran, the function then ending before the call could abandon it."""
+    after = Cooling("thread", limit, "raises")
+    told_after = after.told(asyncio.run(after.ended()))
+
+    before = Cooling("thread", limit, "raises")
+    name = f"_{limit}"
+    ends = getattr(NetOperations, name)
+
+    def between_the_look_and_the_abandonment(transition, firing_ids, net, cancelled=False):
+        before.open.set()
+        [thread] = before.threads
+        thread.join(5)
+        assert not thread.is_alive(), "the function ended"
+        return ends(transition, firing_ids, net, cancelled)
+
+    monkeypatch.setattr(NetOperations, name, staticmethod(between_the_look_and_the_abandonment))
+
+    async def looked_first() -> Firing:
+        firing = await NetOperations.fire(before.net, "Dry")
+        assert firing is not None
+        assert await asyncio.to_thread(before.entered.wait, 5), "the function never began"
+        before.source.move_on(before.past)
+        await NetOperations.wait(before.net, [firing])
+        return firing
+
+    told_before = before.told(asyncio.run(looked_first()))
+    kind, _failed_kind, error, _abandoned, cause, its_cause = told_after
+    assert kind == limit and "; then its transition function failed: Cracked: Teapot cracked" in error
+    assert (*told_before[:4], str(told_before[4]), repr(told_before[5])) == (
+        *told_after[:4], str(cause), repr(its_cause),
+    )
+
+
+def test_a_try_that_raises_past_its_limit_tells_both():
+    cooling = Cooling("inline", "timed_out", "raises", tries=2)
+
+    async def go() -> None:
+        firing = await NetOperations.fire(cooling.net, "Dry")
+        await NetOperations.catch_up(cooling.net)
+        assert firing is not None and firing.outcome is not None and firing.try_number == 2
+
+    asyncio.run(go())
+    both = (
+        "TimedOutError: firing 1 of transition 'Dry' ran past its real_time_limit of 0.03 s: it ended late, and its "
+        "result is refused; then its transition function failed: Cracked: Teapot cracked as it cooled"
+    )
+    told = [(type(event).__name__, event.kind, event.error) for event in cooling.net.drain_events()
+            if isinstance(event, (TryFailed, Failed))]
+    assert told == [("TryFailed", "timed_out", both), ("Failed", "timed_out", both)]

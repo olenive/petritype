@@ -1052,8 +1052,9 @@ request when it arrives.
   placement function, `placement_function`; of a function the net is given,
   its deadline at the launch or its wait between tries, `net_function`; of a
   copy of a token as a later try launches, `token_copy`. A firing that fails
-  again before it ends, a change refused to its function and then the
-  function's own failure say, is told by the first: it sets `kind`, and
+  again before it ends, a change refused to its function, or its limit
+  passed, and then the function's own failure say, is told by the first,
+  whenever the net looks: it sets `kind`, and
   `error` goes on `<first>; then <what failed>: <later>`, `<first>` less a
   full stop that ends it, what failed being its transition function, its
   placement function or its result, which could not be placed. Every
