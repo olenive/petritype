@@ -49,18 +49,31 @@ def small(x: int) -> bool:
 FILTERS: dict[str, Callable[[int], bool]] = {"even": even, "small": small}
 
 
+def even_all(tokens: list[int]) -> list[int]:
+    return [x for x in tokens if even(x)]
+
+
+def small_all(tokens: list[int]) -> list[int]:
+    return [x for x in tokens if small(x)]
+
+
+# The same filters over all, for a reset arc, handed every token free to the arc.
+OVER_ALL: dict[str, Callable[[list[int]], list[int]]] = {"even": even_all, "small": small_all}
+
+
 @dataclass
 class Spec:
     """What the reckoning knows of one transition: each input arc as (name, kind,
     place, count, at_least, filter name), the kind "take" or "read" and the count a
     number or "all", each output arc as built, its guard's arc and bound, its
-    auto-concurrency."""
+    auto-concurrency, and the reset arcs whose filter is over all."""
 
     name: str
     inputs: list[tuple[str, str, str, Any, int, Optional[str]]] = field(default_factory=list)
     outputs: list[Any] = field(default_factory=list)
     guard: Optional[tuple[str, int]] = None
     auto: int = 1
+    over_all: set[str] = field(default_factory=set)
 
 
 def _body(spec: Spec, placed: bool = False) -> Callable[..., Any]:
@@ -329,12 +342,17 @@ def _draw(rng: random.Random) -> tuple[list[Place], dict[str, Spec], list[Transi
         if not spec.inputs:
             continue
         inputs = []
+        # Whether a reset arc's filter is over all, drawn apart from ``rng``, which draws the same nets as before.
+        apart = random.Random(f"{rng.getstate()[1][:8]} {spec.name} over all")
         for name, kind, place, count, at_least, filter in spec.inputs:
             made = Arcs.take if kind == "take" else Arcs.read
             settings: dict[str, Any] = {"list_of": None if count == 1 else count}
             if at_least:
                 settings["at_least"] = at_least
-            if filter is not None:
+            if filter is not None and kind == "take" and count == "all" and apart.random() < 0.5:
+                spec.over_all.add(name)
+                settings["filter"] = Filters.over_all(OVER_ALL[filter])
+            elif filter is not None:
                 settings["filter"] = Filters.function(FILTERS[filter])
             inputs.append(made(name, place, **settings))
         # Whether it gives its tokens through a placement function, drawn apart from ``rng``,
@@ -450,8 +468,9 @@ def reckon(
     declaration order, each trying every choice of the tokens its filter accepts that
     no earlier arc chose, oldest first, an arc that takes passing over those in
     ``use``; then each reset arc what its filter accepts of the rest that may leave
-    (``_share``), no choice where one of those is in ``use``, and each survey arc what
-    is left (``arcs.md`` 10, ``enabling.md`` 1-3); then the limits and the guard
+    (``_share``), no choice where one of those is in ``use``, or, for a filter over
+    all, one of the rest, and each survey arc what is left (``arcs.md`` 6, 10,
+    ``enabling.md`` 1-3); then the limits and the guard
     (``places.md`` 8, 9). ``aside`` is what firings counted before take, by place, and
     ``coming`` the room they hold beyond that."""
     use, aside, coming = use or {}, aside or {}, coming or {}
@@ -501,6 +520,11 @@ def reckon(
         choice, chosen = dict(choice), {place: set(indices) for place, indices in chosen.items()}
         for name, kind, place, _c, at_least, filter in every:
             free = accepted(place, filter, chosen.get(place, set()))
+            # A filter over all is handed no token in use, so it waits while any token the other arcs leave is.
+            if name in spec.over_all and any(
+                index in use.get(place, ()) for index in accepted(place, None, chosen.get(place, set()))
+            ):
+                return None
             if kind == "take":
                 most = _share(spec, name, place, len(present(place)), net.place(place).minimum, room_in)
                 free = free if most is None else free[:most]
@@ -674,7 +698,7 @@ def test_the_engine_reads_the_limits_as_the_plain_reckoning_does(block: int):
     """Two hundred random nets, fifty for each block, of three or four places, each with a capacity or none and a
     minimum of 0 to 2, and two to four transitions: arcs that take one or two tokens
     or all with a least or none, read arcs and survey arcs, any of them sharing a place
-    now and then, filters, guards, auto-concurrency 1 or 2, transitions that wait for
+    now and then, filters, a reset arc's now and then over all, guards, auto-concurrency 1 or 2, transitions that wait for
     their launch; output arcs of one token, two, a range from none, as many as an
     input arc took as a count or a most, and passing on, sharing a place now and then
     where each carries something else. A net drawn with a limit no firing could ever
