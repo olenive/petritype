@@ -562,7 +562,7 @@ def test_a_refused_write_is_told_after_the_limit_its_function_then_ran_past(runs
     firing = asyncio.run(overrun.ended_late())
     assert firing.outcome is not None and firing.outcome.kind == limit
     stop = cause_of(firing)
-    assert str(stop).endswith(": it ended late, and its result is refused")
+    assert str(stop).endswith(": it failed late" if then == "errs" else ": it ended late, and its result is refused")
     [failed] = overrun.told()
     assert (failed.kind, failed.abandoned) == (limit, False)
     assert failed.error == refusal_after(firing, words(stop))

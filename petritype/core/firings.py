@@ -740,8 +740,8 @@ class Flights:
         async body cancelled; it lands, failed, with what has returned. A failure its
         function came to meanwhile, an async body's as it stopped or one on a thread
         that ended before it could be abandoned, is told after the limit (``later``) and
-        is the limit error's cause, and an async body's is logged at warning level, with
-        its traceback (``_log_stopped``)."""
+        is the limit error's cause, the limit saying the latter failed late, and an
+        async body's is logged at warning level, with its traceback (``_log_stopped``)."""
         transition, firing_ids, net = flight.transition, flight.firing_ids, flight.net
         task = flight.task
         cancelled = False
@@ -756,20 +756,22 @@ class Flights:
             cancelled = task.done()
             if cancelled:
                 Flights._task_ended(flight, task)
-        if kind == "timed_out":
-            error: Exception = NetOperations._timed_out(transition, firing_ids, net, cancelled=cancelled)
-        else:
-            error = NetOperations._deadline_passed(transition, firing_ids, net, cancelled=cancelled)
+        error = (
+            NetOperations._timed_out(transition, firing_ids, net, cancelled=cancelled) if kind == "timed_out"
+            else NetOperations._deadline_passed(transition, firing_ids, net, cancelled=cancelled)
+        )
         running = firing_ids.running
-        outcome: _Done = (False, error, RealTimeLimits.elapsed(firing_ids), Flights._since(flight))
+        ended, duration_ms = RealTimeLimits.elapsed(firing_ids), Flights._since(flight)
         if running is None:
-            flight.done = outcome
+            flight.done = (False, error, ended, duration_ms)
             return
         with running.lock:
             # What its function came to first, under the lock it ends under, is told after the limit.
             done = flight.done
             flight.later = None if done is None or done[0] else Flights._function_failed(done[1])
-            flight.done = outcome
+            if flight.later is not None and not cancelled:
+                error = NetOperations._failed_late(error)  # it raised before the call could abandon it
+            flight.done = (False, error, ended, duration_ms)
         if flight.later is not None:
             error.__cause__ = flight.later.error  # as for a function that ended past its limit (``_land``)
         if task is not None and task.done() and not task.cancelled():
@@ -802,12 +804,12 @@ class Flights:
         limit by the readings taken as it ended, the real-time limit's
         (``NetOperations._ended_late``) or the net's clock's (``NetTimeDeadlines.late``),
         fails as the limit says, whatever it came to, and a failure of its own is told
-        after the limit and is the limit error's cause, as when a call finds the firing
-        out of time first (``_end_overdue``). After a limit or a cancel, a refusal its
-        function met and went on from is told in place of that, the earlier of the two
-        (``_refused``). A failed try is tried again only where each failure it tells
-        would be alone (``Retries.tried_again``). Either
-        way it leaves the net's firings in flight, and its outcome is set on its handle,
+        after the limit and is the limit error's cause, the limit saying it failed late,
+        as when a call finds the firing out of time first (``_end_overdue``). After a
+        limit or a cancel, a refusal its function met and went on from is told in place
+        of that, the earlier of the two (``_refused``). A failed try is tried again only
+        where each failure it tells would be alone (``Retries.tried_again``). Either way
+        it leaves the net's firings in flight, and its outcome is set on its handle,
         which is handed back. An observer that raises as it is told is raised once the
         landing is whole (``NetEvents.one_change``)."""
         with NetEvents.one_change():
@@ -828,9 +830,9 @@ class Flights:
             # Its function ended past its real-time limit, or as the clock read its deadline or later: it had
             # not returned by then. The limit fails it, and a failure of the function's own is told after.
             if NetOperations._ended_late(firing_ids, ended):
-                failure = NetOperations._timed_out(transition, firing_ids, net)
+                failure = NetOperations._timed_out(transition, firing_ids, net, raised=not ok)
             elif NetTimeDeadlines.late(firing_ids, flight.returned_at):
-                failure = NetOperations._deadline_passed(transition, firing_ids, net)
+                failure = NetOperations._deadline_passed(transition, firing_ids, net, raised=not ok)
             if failure is not own:
                 assert failure is not None
                 failure.__cause__ = own

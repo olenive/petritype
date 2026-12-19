@@ -1435,7 +1435,7 @@ class TimedOutError(PetritypeError, TimeoutError):
 
     def __init__(
         self, transition_name: str, firing: Optional[int], limit: float, abandoned: bool, cancelled: bool = False,
-        begun: bool = True,
+        begun: bool = True, *, _raised: bool = False,
     ):
         self.transition_name = transition_name
         self.firing = firing
@@ -1444,19 +1444,22 @@ class TimedOutError(PetritypeError, TimeoutError):
         self.begun = begun
         super().__init__(
             f"firing {firing} of transition {transition_name!r} ran past its real_time_limit of {limit:g} s: "
-            f"{TimedOutError.still(abandoned, cancelled, begun)}"
+            f"{TimedOutError.still(abandoned, cancelled, begun, _raised)}"
         )
 
     @staticmethod
-    def still(abandoned: bool, cancelled: bool, begun: bool = True) -> str:
+    def still(abandoned: bool, cancelled: bool, begun: bool = True, raised: bool = False) -> str:
         """What became of the function of a firing that ran out of time or past its
-        deadline, in words."""
+        deadline, in words: for one that ended late, whether it ``raised``, or its
+        placement function did, and gave no result, or returned one, refused."""
         if abandoned:
             return "its function still runs, abandoned, and no net launches beside it until it returns"
         if not begun:
             return "its body had not begun, and never runs"
         if cancelled:
             return "its body was cancelled"
+        if raised:
+            return "it failed late"
         return "it ended late, and its result is refused"
 
 
@@ -1479,14 +1482,14 @@ class DeadlinePassedError(PetritypeError, TimeoutError):
 
     def __init__(
         self, transition_name: str, firing: Optional[int], deadline_at: datetime.datetime, abandoned: bool,
-        cancelled: bool = False, begun: bool = True, *, _started: bool = True,
+        cancelled: bool = False, begun: bool = True, *, _started: bool = True, _raised: bool = False,
     ):
         self.transition_name = transition_name
         self.firing = firing
         self.deadline_at = deadline_at
         self.abandoned = abandoned
         self.begun = begun and _started
-        still = TimedOutError.still(abandoned, cancelled, begun) if _started else (
+        still = TimedOutError.still(abandoned, cancelled, begun, _raised) if _started else (
             "its deadline was its launch, so its body never started"
         )
         super().__init__(
@@ -18362,29 +18365,47 @@ class NetOperations:
     @staticmethod
     def _timed_out(
         transition: Transition, firing_ids: FiringTokenIds, net: Optional[Net], cancelled: bool = False,
+        raised: bool = False,
     ) -> TimedOutError:
         """The firing ran past its limit: it is marked timed out and ended, its
-        function abandoned if it still runs, and the error it fails with."""
+        function abandoned if it still runs, and the error it fails with, saying it
+        failed late where its function ``raised`` (``TimedOutError.still``)."""
         firing_ids.timed_out = True
         record = AbandonedFunctions._let_go(net, transition.name, firing_ids)
         limit = firing_ids.limit if firing_ids.limit is not None else DEFAULT_REAL_TIME_LIMIT
         return TimedOutError(
             transition.name, firing_ids.firing, limit, record is not None, cancelled, NetOperations._begun(firing_ids),
+            _raised=raised,
         )
 
     @staticmethod
     def _deadline_passed(
         transition: Transition, firing_ids: FiringTokenIds, net: Optional[Net], cancelled: bool = False,
+        raised: bool = False,
     ) -> DeadlinePassedError:
         """The firing had not landed when its net's clock read its net-time deadline
         (``NetTimeDeadlines``): it is marked so and ended, its function abandoned if it
-        still runs, and the error it fails with."""
+        still runs, and the error it fails with, saying it failed late where its
+        function ``raised``."""
         firing_ids.deadline_passed = True
         record = AbandonedFunctions._let_go(net, transition.name, firing_ids)
         assert firing_ids.deadline_at is not None
         return DeadlinePassedError(
             transition.name, firing_ids.firing, firing_ids.deadline_at, record is not None, cancelled,
-            NetOperations._begun(firing_ids),
+            NetOperations._begun(firing_ids), _raised=raised,
+        )
+
+    @staticmethod
+    def _failed_late(error: Union[TimedOutError, DeadlinePassedError]) -> Union[TimedOutError, DeadlinePassedError]:
+        """``error``, the limit a call found a firing past while its function ran, worded
+        anew for a function that then raised, or its placement function, before the
+        call could abandon it: the same limit, saying it failed late."""
+        if isinstance(error, TimedOutError):
+            return TimedOutError(
+                error.transition_name, error.firing, error.limit, error.abandoned, begun=error.begun, _raised=True,
+            )
+        return DeadlinePassedError(
+            error.transition_name, error.firing, error.deadline_at, error.abandoned, begun=error.begun, _raised=True,
         )
 
     @staticmethod

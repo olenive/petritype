@@ -590,7 +590,7 @@ def test_a_body_on_a_thread_that_raises_once_the_clock_reads_its_deadline_fails_
         assert outcome is not None and outcome.kind == "deadline_passed" and outcome.error is not None
         cause = outcome.error.__cause__
         assert isinstance(cause, DeadlinePassedError) and not cause.abandoned, "it had ended: nothing abandoned"
-        assert cause.begun and str(cause).endswith(": it ended late, and its result is refused")
+        assert cause.begun and str(cause).endswith(": it failed late"), "it raised: no result to refuse"
         assert isinstance(cause.__cause__, RuntimeError) and str(cause.__cause__) == "late and wrong"
         assert net.place_named("In").tokens == [1] and AbandonedFunctions.of(net) == ()
         [failed] = events(net, Failed)

@@ -45,6 +45,10 @@ LATE = {
     "places": "its placement function failed: Cracked: no room on the shelf for Teapot",
     "returns": None,
 }
+# What the limit error says became of a function that ended past it, by how it ended.
+ENDED = {
+    "raises": "it failed late", "places": "it failed late", "returns": "it ended late, and its result is refused",
+}
 
 
 class Cracked(Exception):
@@ -207,7 +211,7 @@ def test_a_function_on_a_thread_that_raises_before_it_could_be_abandoned_is_told
         failed = asyncio.run(go())
     assert failed.kind == "timed_out"
     assert failed.error.endswith("; then its transition function failed: Cracked: Teapot cracked as it cooled")
-    assert "ran past its real_time_limit of 0.03 s" in failed.error.split("; then ")[0]
+    assert failed.error.split("; then ")[0].endswith("ran past its real_time_limit of 0.03 s: it failed late")
     assert warnings_of(caplog) == [], "told on its firing's failure, as a failure in time is"
 
 
@@ -371,7 +375,7 @@ def test_a_function_that_ends_past_its_limit_is_told_by_the_limit_then_its_own_f
     cooling = Cooling(runs, limit, ends)
     kind, failed_kind, error, abandoned, cause, its_cause = cooling.told(asyncio.run(cooling.ended()))
     assert (kind, failed_kind, abandoned) == (limit, limit, False), "the limit sets the kind"
-    assert isinstance(cause, LIMITS[limit]) and str(cause).endswith(": it ended late, and its result is refused")
+    assert isinstance(cause, LIMITS[limit]) and str(cause).endswith(f": {ENDED[ends]}"), "what is true of it"
     later = LATE[ends]
     if later is None:
         assert error == words(cause) and its_cause is None, "a return past its limit is told by the limit alone"
@@ -414,6 +418,7 @@ def test_a_function_on_a_thread_that_raises_past_its_limit_is_told_alike_wheneve
     told_before = before.told(asyncio.run(looked_first()))
     kind, _failed_kind, error, _abandoned, cause, its_cause = told_after
     assert kind == limit and "; then its transition function failed: Cracked: Teapot cracked" in error
+    assert str(cause).endswith(": it failed late")
     assert (*told_before[:4], str(told_before[4]), repr(told_before[5])) == (
         *told_after[:4], str(cause), repr(its_cause),
     )
@@ -429,8 +434,8 @@ def test_a_try_that_raises_past_its_limit_tells_both():
 
     asyncio.run(go())
     both = (
-        "TimedOutError: firing 1 of transition 'Dry' ran past its real_time_limit of 0.03 s: it ended late, and its "
-        "result is refused; then its transition function failed: Cracked: Teapot cracked as it cooled"
+        "TimedOutError: firing 1 of transition 'Dry' ran past its real_time_limit of 0.03 s: it failed late; then "
+        "its transition function failed: Cracked: Teapot cracked as it cooled"
     )
     told = [(type(event).__name__, event.kind, event.error) for event in cooling.net.drain_events()
             if isinstance(event, (TryFailed, Failed))]
