@@ -6337,6 +6337,19 @@ class Holder:
     between_tries: bool = False
 
 
+class _InUse(NamedTuple):
+    """A token a launch passes over (``HeldTokens.in_use``): who holds it and why
+    that holds the launch back, in words; the transition of the firing that holds it;
+    that firing's id, for a token it reads or its function keeps; and whether the
+    token is a carrier whose net, at any depth, has a firing in flight or reserved."""
+
+    who: str
+    why: str
+    holder: str
+    firing: Optional[int]
+    carrier: bool
+
+
 class HeldTokens:
     """Functions over the tokens firings in flight read: readers
     share, takers are alone. A firing that reads a token holds it, shared, from its
@@ -6670,10 +6683,10 @@ class HeldTokens:
         raise refusal
 
     @staticmethod
-    def in_use(net: "Net", transition: "Transition", binding: "Stage1Binding") -> Optional[tuple[str, str]]:
-        """Why a launch of ``transition`` passes over a token ``binding`` chooses, in
-        words naming the firing, with why that holds a launch back; ``None`` when it
-        passes over none. A token an arc that takes would take and a firing in flight
+    def in_use(net: "Net", transition: "Transition", binding: "Stage1Binding") -> Optional[_InUse]:
+        """Why a launch of ``transition`` passes over a token ``binding`` chooses
+        (``_InUse``), naming the firing that holds it; ``None`` when it passes over
+        none. A token an arc that takes would take and a firing in flight
         reads, or a token whose net, at any depth, has a firing in flight, or, for an
         arc that takes, does not pass on every token it takes and does not cancel what
         is reserved, one reserved (``_Node.passes_over``). An arc that takes all with
@@ -6694,11 +6707,12 @@ class HeldTokens:
                         net, item.arc.place, [ids[index] for index in among if index < len(ids)],
                     ) if among else None
                     if held is not None:
-                        transition, firing_ids, side = held
+                        holder, firing_ids, side = held
                         of = HeldTokens.side_words(net, side)
-                        return (
-                            HeldTokens.holder_words(transition, firing_ids, what, of),
+                        return _InUse(
+                            HeldTokens.holder_words(holder, firing_ids, what, of),
                             _ABANDONED_TOKEN_WHY if HeldTokens.keeps(firing_ids) else _TAKER_WHY,
+                            holder, firing_ids.firing, carrier=False,
                         )
             if not place.nested:
                 continue
@@ -6717,15 +6731,15 @@ class HeldTokens:
                     f", a net inside {_Refusals.library_words(EncapsulatedNets.label(carried))[0]}"
                 )
                 if is_reserved:
-                    return (
+                    return _InUse(
                         f"a firing of transition {firing!r} is reserved in {label}{within}, which a token it would "
                         f"take at {_place_words(item.arc.place)} carries, until it lands or is cancelled",
-                        _RESERVED_WHY,
+                        _RESERVED_WHY, firing, None, carrier=True,
                     )
-                return (
+                return _InUse(
                     f"a firing of transition {firing!r} is in flight in {label}{within}, which a token it would "
                     f"{'take' if takes else 'read'} at {_place_words(item.arc.place)} carries, until it lands",
-                    _BUSY_WHY,
+                    _BUSY_WHY, firing, None, carrier=True,
                 )
         return None
 
@@ -6747,27 +6761,6 @@ class HeldTokens:
         return [index for index in range(len(item.place._tokens)) if index not in chosen]
 
     @staticmethod
-    def busy_holder(transition: "Transition", binding: "Stage1Binding") -> str:
-        """The transition of the firing that makes a token ``binding`` chooses a busy
-        carrier to its arc (``in_use``), in flight, or reserved for an arc that takes,
-        does not pass on every token it takes and does not cancel what is reserved;
-        ``""`` for none."""
-        whole: Optional[frozenset[str]] = None  # ``PassingOn.whole``, worked out where an arc needs it
-        for item in (*binding.incoming, *binding.reads):
-            if not item.place.nested:
-                continue
-            reserved = item.arc.does == "take" and not item.arc.cancels_reserved
-            if reserved:
-                if whole is None:
-                    whole = PassingOn.whole(transition)
-                reserved = item.arc.name not in whole
-            for index in HeldTokens.looked_at(item, binding):
-                found = Containment.busy_firing(item.place.tokens[index], reserved)
-                if found is not None:
-                    return found[2]
-        return ""
-
-    @staticmethod
     def waiting(net: "Net", maps: Optional[tuple[dict, dict, dict]] = None) -> Optional[str]:
         """Why the net is not quiescent though nothing in it can launch, in words, or
         ``None``: a transition of it, or of a net deep stepping enters, that is
@@ -6783,7 +6776,7 @@ class HeldTokens:
             label = _Refusals.library_words(EncapsulatedNets.label(net))[0]
             return (
                 f"transition {transition.name!r} of {label} is enabled, but every token it fits is in use: "
-                f"{found[0] if found is not None else 'a firing in flight holds them'}"
+                f"{found.who if found is not None else 'a firing in flight holds them'}"
             )
         for member in NestedNets.members(net):
             if KeptAnswers.quiet(member.net):

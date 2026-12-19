@@ -108,8 +108,6 @@ from petritype.core.net_components import (
     _RunWatch,
     _Running,
     _Writers,
-    _BUSY_WHY,
-    _RESERVED_WHY,
 )
 
 FailureKind = Literal["body", "result", "timed_out", "deadline_passed", "cancelled"]
@@ -1689,24 +1687,11 @@ class Launching:
     def _ensure_free(net: Net, transition: Transition, binding: Stage1Binding, act: str) -> None:
         """Refuse a transition that waits for a free token, naming the firing that holds it."""
         found = HeldTokens.in_use(net, transition, binding)
-        who, why = found if found is not None else ("a firing in flight holds them", "")
-        if why in (_BUSY_WHY, _RESERVED_WHY):
-            raise CarrierBusyError(transition.name, act, HeldTokens.busy_holder(transition, binding), who, why)
-        reader = Launching._reader(net, binding)
-        raise TokensBeingReadError(
-            transition.name, act, reader[0] if reader else "", reader[1] if reader else None, who, why,
-        )
-
-    @staticmethod
-    def _reader(net: Net, binding: Stage1Binding) -> Optional[tuple[str, Optional[int]]]:
-        for item in binding.incoming:
-            if item.arc.does != "take":
-                continue
-            ids = item.place._token_ids
-            held = HeldTokens.reader(net, item.arc.place, [ids[index] for index in item.indices if index < len(ids)])
-            if held is not None:
-                return held[0], held[1].firing
-        return None
+        if found is None:
+            raise TokensBeingReadError(transition.name, act, "", None, "a firing in flight holds them", "")
+        if found.carrier:
+            raise CarrierBusyError(transition.name, act, found.holder, found.who, found.why)
+        raise TokensBeingReadError(transition.name, act, found.holder, found.firing, found.who, found.why)
 
     # --- the net's choice ---
 
