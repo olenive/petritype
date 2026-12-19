@@ -345,6 +345,9 @@ async def test_a_deep_cancel_from_the_net_around_goes_through(hold):
     assert NestedNets.held_subnets(held.world) == {} and NetOperations.firings_reserved(held.work) == ()
     assert held.work.place("Spare").tokens == [5] and held.world.place("Door").tokens == [7], "put back"
     held.gate.set()
+    if not held.reserved:
+        # Its function, called or not, was abandoned: the net launches once it has returned.
+        await asyncio.wait_for(NetOperations.until_returned(held.world), 5)
     await NetOperations.step(held.work)
 
 

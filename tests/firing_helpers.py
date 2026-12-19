@@ -3,13 +3,54 @@ tests that do that.
 
 ``fire(net, wait=True)`` hands back the firing with its outcome, a failure among them;
 these helpers raise a failure's ``TransitionFailedError``, so a test that expects a
-landing fails when a firing fails, and one that expects a failure catches it."""
+landing fails when a firing fails, and one that expects a failure catches it.
+``HeldStarts`` holds the threads bodies run on back from calling them."""
 
 import asyncio
+import threading
 import time
 from typing import Callable, Optional, Union
 
-from petritype import Firing, InnerFiring, Net, NetOperations, RunContext, Runner
+import pytest
+
+from petritype import BodyThreads, Firing, InnerFiring, Net, NetOperations, RunContext, Runner
+
+
+class HeldStarts:
+    """A gate on the threads bodies run on: each thread handed a body waits at the
+    gate until the test opens it before it goes on to the body, so that the body's
+    firing can end before its thread calls it. ``reached`` counts the threads that
+    have come to the gate, ``gone_on`` those that have gone on."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.open = threading.Event()
+        self.reached = threading.Semaphore(0)
+        self.gone_on = threading.Semaphore(0)
+        hand = BodyThreads.hand
+
+        def held(thread, run) -> None:
+            def after_the_gate() -> None:
+                try:
+                    self.reached.release()
+                    assert self.open.wait(5), "the test never opened the gate"
+                    run()
+                finally:
+                    self.gone_on.release()
+
+            hand(thread, after_the_gate)
+
+        monkeypatch.setattr(BodyThreads, "hand", staticmethod(held))
+
+    async def at_the_gate(self, count: int = 1) -> None:
+        """Wait until ``count`` more threads have come to the gate."""
+        for _ in range(count):
+            assert await asyncio.to_thread(self.reached.acquire, True, 5), "no thread came to the gate"
+
+    async def let_through(self, count: int) -> None:
+        """Open the gate, and wait until ``count`` held threads have gone on."""
+        self.open.set()
+        for _ in range(count):
+            assert await asyncio.to_thread(self.gone_on.acquire, True, 5), "a held thread never went on"
 
 
 async def fire_and_land(net: Net, times: Optional[int] = 1) -> int:

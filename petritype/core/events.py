@@ -250,10 +250,10 @@ class Failed:
     net's clock read its net-time deadline (``Transition.net_time_deadline``);
     ``"cancelled"``, its body was cancelled, or the run let go of it before it
     landed. A deadline function that failed at the launch fails it as ``"body"``. A
-    function the engine let go of while it still ran runs on, abandoned, its result
-    and writes refused, until ``FunctionReturned``; ``abandoned`` says so, true only
-    then, so a ``"timed_out"``, ``"deadline_passed"`` or ``"cancelled"`` without it
-    left nothing running. ``put_back`` are the tokens it
+    function the engine let go of while it still ran, or on a thread not yet called,
+    is abandoned, its result and writes refused, until ``FunctionReturned``;
+    ``abandoned`` says so, true only then, so a ``"timed_out"``, ``"deadline_passed"``
+    or ``"cancelled"`` without it left nothing running. ``put_back`` are the tokens it
     took, every one of them back in its place with its id, where it was among the
     others, as the arc that took it names it; a token it read never left. Nothing
     it would have produced is anywhere. ``error`` names the original exception
@@ -285,7 +285,7 @@ class TryFailed:
     that failed, 1 for the first; ``kind`` how, ``"body"`` or ``"timed_out"``, and
     ``error`` the original exception (``"TypeName: message"``), as ``Failed`` gives
     them; ``next_try_at`` the instant on its net's clock its next try is due; and
-    ``abandoned`` whether its function runs on (``FunctionReturned``). The last try's
+    ``abandoned`` whether its function was abandoned (``FunctionReturned``). The last try's
     failure is told as ``Failed`` alone."""
 
     firing: int
@@ -311,9 +311,10 @@ class TryLaunched:
 
 @dataclass(frozen=True)
 class FunctionReturned:
-    """The function of a failed firing, which the engine abandoned while it still ran
-    (``AbandonedFunctions``), returned: the net launches again once none of its own,
-    nor any in the nets around it or inside them, still runs. ``firing`` is the
+    """The function of a failed firing, which the engine abandoned
+    (``AbandonedFunctions``), returned, or its thread let go of it uncalled: the net
+    launches again once none of its own, nor any in the nets around it or inside
+    them, still runs. ``firing`` is the
     firing's id, ``transition`` its transition. What the function returned went
     nowhere."""
 

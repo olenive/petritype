@@ -1379,11 +1379,13 @@ class TimedOutError(PetritypeError, TimeoutError):
         transition_name: The transition whose firing ran out of time.
         firing: The firing's id.
         limit: The limit, in seconds of real time from the launch.
-        abandoned: True when the function still ran and the engine let go of it
-            (``AbandonedFunctions``); False when nothing runs on: it returned late,
-            an async body was cancelled, or the body had not begun and never runs.
-        begun: False when the body had not begun as its firing ended, so it never
-            runs (``_Running.begin``); True otherwise, as for an inline body.
+        abandoned: True when the function still ran, or on a thread had not yet been
+            called, and the engine let go of it (``AbandonedFunctions``); False when
+            nothing runs on: it returned late, or an async body was cancelled, or had
+            not begun and never runs.
+        begun: False when an async body had not begun as its firing ended, so it
+            never runs (``_Running.begin``); True otherwise, as for a body on a
+            thread or inline.
     """
 
     def __init__(
@@ -5708,10 +5710,11 @@ class FiringInfo:
 class AbandonedFunction:
     """A function the engine let go of while it still ran (``AbandonedFunctions``):
     the firing's id and its transition, the net the firing was in, and the event loop
-    it ran under. ``returned`` is set by the function's own thread when it returns, or
-    once its loop closed; ``told`` once ``FunctionReturned`` is recorded. ``kind`` is
-    why its firing failed, ``"timed_out"``, ``"deadline_passed"`` or ``"cancelled"``,
-    and ``launched_at`` when its firing launched, on its net's clock."""
+    it ran under. ``returned`` is set by the function's own thread when it returns or
+    lets go of it uncalled, or once its loop closed; ``told`` once ``FunctionReturned``
+    is recorded. ``kind`` is why its firing failed, ``"timed_out"``,
+    ``"deadline_passed"`` or ``"cancelled"``, and ``launched_at`` when its firing
+    launched, on its net's clock."""
 
     firing: int
     transition: str
@@ -5732,18 +5735,20 @@ class _Running:
     begun and whether it has returned, and its record once the engine abandons it. The
     function's thread or task and the engine meet here, under ``lock``, so that a
     function that returns as it is abandoned is told once, and so that whether the body
-    begins is decided once: by its start (``begin``) or by its firing's end
+    is called is decided once: by its start (``begin``) or by its firing's end
     (``AbandonedFunctions._let_go``), whichever takes the lock first. A body whose
-    firing ended, or ran out of time, first is never called, and nothing is
-    abandoned."""
+    firing ended, or ran out of time, first is never called. One on a thread
+    (``on_thread``) has begun once handed to its thread, so its firing's end abandons
+    it all the same, until its thread lets go of it; an async one is not abandoned."""
 
-    __slots__ = ("lock", "begun", "returned", "abandoned", "wakers", "task")
+    __slots__ = ("lock", "begun", "returned", "abandoned", "wakers", "task", "on_thread")
 
-    def __init__(self) -> None:
+    def __init__(self, on_thread: bool = True) -> None:
         self.lock = threading.Lock()
         # ``None`` until decided: ``True`` once the body is called, ``False`` once its firing ended or ran out of
         # time first.
         self.begun: Optional[bool] = None
+        # Set once the function returned, or its thread let go of it uncalled.
         self.returned = False
         self.abandoned: Optional[AbandonedFunction] = None
         # Who waits for the function to return (``Flights``): each a loop and a future
@@ -5751,36 +5756,45 @@ class _Running:
         self.wakers: list[tuple[asyncio.AbstractEventLoop, asyncio.Future]] = []
         # The task an async body runs as; ``None`` for a body on a thread.
         self.task: Optional[asyncio.Future] = None
+        self.on_thread = on_thread
 
     def begin(self, firing_ids: "FiringTokenIds") -> bool:
         """The body of the firing ``firing_ids`` is about to be called, on its thread or
         as its task's first step: whether it may be. Not once its firing has ended, nor
         once it has run past its real-time limit or its net-time deadline, which the
-        engine finds at its next look: it could only be late. Then it is never called,
-        and whoever waits for its return is woken."""
+        engine finds at its next look: it could only be late. Then it is never called:
+        a thread lets go of it as a return (``finish``), and for a task whoever waits
+        for its return is woken."""
         out_of_time = RealTimeLimits.past(firing_ids) or NetTimeDeadlines.passed(firing_ids)
         with self.lock:
-            if self.begun is not None:
-                return self.begun
-            self.begun = not out_of_time
+            if self.begun is None:
+                self.begun = not out_of_time
             if self.begun:
                 return True
-            wakers, self.wakers = self.wakers, []
+            if self.on_thread:
+                wakers = None
+            else:
+                wakers, self.wakers = self.wakers, []
+        if wakers is None:
+            self.finish()
+            return False
         for loop, future in wakers:
             _Running.wake(loop, future)
         return False
 
     def wake_on(self, loop: asyncio.AbstractEventLoop, future: asyncio.Future) -> bool:
-        """Have ``future``, on ``loop``, set once the function returns; ``False``, and
-        nothing kept, when it has returned already or will never be called."""
+        """Have ``future``, on ``loop``, set once the function returns, or its thread
+        lets go of it; ``False``, and nothing kept, when it has already, or is a task's
+        that will never be called."""
         with self.lock:
-            if self.returned or self.begun is False:
+            if self.returned or (self.begun is False and not self.on_thread):
                 return False
             self.wakers.append((loop, future))
             return True
 
     def finish(self) -> None:
-        """The function returned, or raised: called on its own thread, on the loop for a
+        """The function returned, or raised, or its thread let go of it uncalled
+        (``begin``): called on its own thread, on the loop for a
         task, or by a call that finds its task pending on a loop that has closed
         (``AbandonedFunctions._has_returned``). An abandoned one's return is recorded on
         its record as it is marked returned, under the lock, so that a wait it ends, and
@@ -6056,7 +6070,8 @@ class AbandonedFunctions:
     the function of a firing that ran past its real-time limit
     (``RealTimeLimits``) or its net-time deadline (``NetTimeDeadlines``), or of a
     cancelled firing, on a thread that cannot be stopped, or as a task whose
-    cancellation has not landed yet.
+    cancellation has not landed yet. A function on a thread has begun once handed to
+    it: one not yet called is abandoned too, never called, until its thread lets go.
 
     Its firing has failed: its tokens are back, and what the function returns, or
     writes into a net, is refused (``ReadOnlyError``, ``EncapsulatedNets.ensure_body_may_change``).
@@ -6077,9 +6092,11 @@ class AbandonedFunctions:
     @staticmethod
     def _let_go(net: Optional["Net"], transition_name: str, firing_ids: FiringTokenIds) -> Optional[AbandonedFunction]:
         """The firing ends without landing: it is marked ended, and its function, if
-        it still runs, is abandoned and recorded on ``net``. A body that has not begun
-        never will (``_Running.begin``): nothing is abandoned, and whoever waits for its
-        return is woken. Returns the record, or None when no function runs."""
+        it has not returned, is abandoned and recorded on ``net``. A body that has not
+        been called never will be (``_Running.begin``): one on a thread is abandoned
+        all the same, recorded returned once its thread lets go of it; for an async
+        one nothing is abandoned, and whoever waits for its return is woken. Returns
+        the record, or None when no function runs."""
         firing_ids.ended = True
         running = firing_ids.running
         if running is None or net is None or firing_ids.firing is None:
@@ -6089,10 +6106,13 @@ class AbandonedFunctions:
         except RuntimeError:
             loop = None
         with running.lock:
-            if running.returned or running.abandoned is not None or running.begun is False:
+            if running.abandoned is not None:
                 return running.abandoned
+            if running.returned and (running.begun or not running.on_thread):
+                return None  # it returned before its firing ended
             if running.begun is None:
                 running.begun = False
+            if not running.on_thread and not running.begun:
                 wakers, running.wakers = running.wakers, []
             else:
                 wakers = None
@@ -6104,6 +6124,10 @@ class AbandonedFunctions:
                 )
                 if loop is not None:
                     record._future = loop.create_future()
+                if running.returned:  # its thread let go of it uncalled, out of time
+                    record.returned.set()
+                    if record._future is not None:
+                        record._future.set_result(None)
                 running.abandoned = record
         if wakers is not None:
             for waiter_loop, future in wakers:
@@ -18136,11 +18160,11 @@ class NetOperations:
 
     @staticmethod
     def _begun(firing_ids: FiringTokenIds) -> bool:
-        """Whether the body of a firing that has ended had begun: an inline body always
-        has; one on a thread or as a task once ``_Running.begin`` let it, so not one
-        whose task was cancelled before its first step."""
+        """Whether the body of a firing that has ended had begun: an inline body, and
+        one on a thread, always have; one as a task once ``_Running.begin`` let it, so
+        not one whose task was cancelled before its first step."""
         running = firing_ids.running
-        return running is None or running.begun is True
+        return running is None or running.on_thread or running.begun is True
 
     @staticmethod
     def _ended_late(firing_ids: Optional[FiringTokenIds], ended: float) -> bool:

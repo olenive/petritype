@@ -527,8 +527,9 @@ class Flights:
         """Start the body of a firing ``launch`` launched: an inline body runs here and
         now, on the caller's thread, its limit checked as it returns; an async body as a
         task on the running loop; any other on its thread. Those two begin a moment
-        later, and one whose firing has ended, or run out of time, by then never runs
-        (``_Running.begin``). Its placement function, if any, is asked in
+        later, and one whose firing has ended, or run out of time, by then is never
+        called (``_Running.begin``); one on a thread counts as begun all the same, and
+        is abandoned. Its placement function, if any, is asked in
         the same place, right after the body returns without failing
         (``ResultsByArc.placed``). What it comes to is kept on
         the flight (``done``) for a call to land. An observer that raised when told of
@@ -556,7 +557,7 @@ class Flights:
             flight.done = (True, result, RealTimeLimits.elapsed(firing_ids), Flights._since(flight))
             return
         kwargs = NetOperations._handed(transition, flight.arguments, net.params, firing_ids)
-        running = _Running()
+        running = _Running(on_thread=not AsyncFunctions.is_async(transition.function))
         firing_ids.running = running
         Flights._look_again(net)
         active = _ACTIVE_FIRING_IDS.set(firing_ids)
@@ -578,7 +579,7 @@ class Flights:
 
         def run() -> None:
             if not running.begin(firing_ids):
-                return  # its firing ended, or ran out of time, before its body began: it never runs
+                return  # its firing ended, or ran out of time, first: it is never called, and the thread lets go
             started = RealTimeLimits.elapsed(firing_ids)
             try:
                 outcome: _Done = (True, context.run(call), RealTimeLimits.elapsed(firing_ids),
@@ -674,7 +675,7 @@ class Flights:
         (``AbandonedFunctions.notice``), then fail each firing of ``net`` in flight whose
         real-time limit has passed, as timed out (``RealTimeLimits``), or whose net-time
         deadline the clock reads, as past it (``NetTimeDeadlines``), the real-time
-        limit told where both have: a body on a thread that has begun is abandoned and runs on
+        limit told where both have: a body on a thread that has not returned is abandoned
         (``AbandonedFunctions``); an async one is cancelled and given one turn of the
         loop to stop, and abandoned if it has not. And a firing whose async body's loop
         has closed is cancelled. Each lands, failed, with what has returned, in the
