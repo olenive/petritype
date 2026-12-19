@@ -275,6 +275,8 @@ OPTIONAL = [
                                      "running": False}, "generation"),
     (wire.FunctionReturned, lambda: {"firing": 1, "transition": "Sort", "subnet_marking_versions": {"Cellar": 3},
                                      "marking_version": 4, "running": False}, "subnet_marking_versions"),
+    (wire.FunctionReturned, lambda: {"firing": 1, "transition": "Sort", "error": "ValueError: cracked",
+                                     "marking_version": 4, "running": False}, "error"),
     (wire.Held, held, "places"),
     (wire.PressResult, lambda: {"status": "pressed", "firings": [firing()], "marking_version": 4}, "firings"),
     (wire.PressResult, lambda: {"status": "pressed", "firings": [], "reserved": [firing()], "marking_version": 4},

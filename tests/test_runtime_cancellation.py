@@ -347,13 +347,13 @@ class TestABodyOnAThreadThatOutlivesItsRun:
             await NetOperations.catch_up(net)  # the next call on the net tells its return
 
         asyncio.run(cancelled_run())
-        # Its write was refused, its error raised nowhere, and nothing landed.
+        # Its write was refused and nothing landed; its error, raised out of no call, is told with its return.
         assert isinstance(calls[1], ReadOnlyError)
         assert box.place_named('Port').tokens == []
         assert net.place_named('Out').tokens == []
         assert FiringCounts.of_net(net) == Counts(reserved=1, launched=1, failed=1)
         assert [event for event in net.drain_events() if not isinstance(event, (Launched, Failed))] == [
-            FunctionReturned(firing=1, transition='Slow'),
+            FunctionReturned(firing=1, transition='Slow', error='RuntimeError: late'),
         ]
         # A later run fires the token again, once, and lands it.
         summary = asyncio.run(Runner.run(RunContext(net=net, mode=mode)))

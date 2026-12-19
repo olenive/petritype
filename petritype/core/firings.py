@@ -631,19 +631,26 @@ class Flights:
         flight with the reading of its net's clock (``returned_at``) unless the firing
         already ended (out of time or past its deadline, cancelled), the body was
         never called (``_Running.begin``) or was abandoned, its try over, then whoever
-        waits is woken. ``running`` is the body's own, the firing's now unless given:
-        a later try has one of its own. Called on the body's own thread, or on the
-        loop for a task."""
+        waits is woken. What an abandoned one raised is kept for its ``FunctionReturned``
+        and logged (``AbandonedFunctions._raised``). ``running`` is the body's own, the
+        firing's now unless given: a later try has one of its own. Called on the body's
+        own thread, or on the loop for a task."""
         if running is None:
             running = flight.firing_ids.running
         assert running is not None
         reading = ClockStates.reading(flight.net._clock)
+        record, raised = None, None
         with running.lock:
             first = not running.returned
             if flight.done is None and running.begun is not False and running.abandoned is None \
                     and flight.firing_ids.running is running:
                 flight.done = outcome
                 flight.returned_at = reading
+            elif first and running.abandoned is not None and not outcome[0]:
+                record = running.abandoned
+                raised = AbandonedFunctions._raised(record, outcome[1], running.on_thread)
+        if record is not None and raised is not None:
+            AbandonedFunctions._log_raised(record, raised)
         if first:
             running.finish()
 
@@ -911,7 +918,7 @@ class Flights:
                     "timed_out" if kind == "timed_out"
                     else "placement_function" if kind == "placement_function" else "transition_function"
                 ),
-                error=f"{type(failure).__name__}: {failure}", next_try_at=firing_ids.next_try_at, abandoned=abandoned,
+                error=NetEvents.error_words(failure), next_try_at=firing_ids.next_try_at, abandoned=abandoned,
             ))
         Flights._look_again(net)
         return None

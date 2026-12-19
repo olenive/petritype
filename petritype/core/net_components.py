@@ -931,8 +931,9 @@ class _Refusals:
     (``EncapsulatedNets.label``). The protocol runner names it as its requests address
     it, through ``words``, from the nets a refusal keeps when the library raises it
     (``encapsulated_net``, ``undeclared_reach``, ``held_by_body``, ``read_only``, ``not_carried``), and keeps
-    on the ``Failed`` of a firing it failed (``keep_on``). One sentence serves both, so
-    the two cannot drift apart."""
+    on the ``Failed`` of a firing it failed and the ``FunctionReturned`` of an abandoned
+    function that raised it (``keep_on``). One sentence serves both, so the two cannot
+    drift apart."""
 
     @staticmethod
     def encapsulated_net(
@@ -1129,40 +1130,46 @@ class _Refusals:
         )
 
     @staticmethod
-    def keep_on(failed: Failed, exception: BaseException) -> Failed:
-        """``failed``, keeping the refusal ``exception`` when it is one the library
-        raised: a twin of it, made anew, so that no traceback of the body is kept
-        with the event. A private attribute, no field (``Failed``)."""
+    def twin(exception: BaseException) -> Optional[PetritypeError]:
+        """A twin of ``exception``, made anew, when it is a refusal the library raised,
+        so that no traceback of the function that met it is kept; ``None`` for any
+        other error."""
         if not _Refusals.keeping(exception):
-            return failed
+            return None
         if isinstance(exception, EncapsulatedNetError):
             net, around = exception._nets
-            twin = _Refusals.encapsulated_net(net, exception.place, exception.act, exception.deeper, around)
-        elif isinstance(exception, UndeclaredReachError):
-            twin = _Refusals.undeclared_reach(
+            return _Refusals.encapsulated_net(net, exception.place, exception.act, exception.deeper, around)
+        if isinstance(exception, UndeclaredReachError):
+            return _Refusals.undeclared_reach(
                 exception._nets[0], exception.place, exception.act, exception.transition, exception.arc,
             )
-        elif isinstance(exception, SubnetHeldError):
-            twin = _Refusals.subnet_held(
+        if isinstance(exception, SubnetHeldError):
+            return _Refusals.subnet_held(
                 exception._nets[0], exception.act, exception.place, exception.transition_name, exception.reserved,
                 exception._inside,
             )
-        elif isinstance(exception, HeldByFiringError):
-            twin = _Refusals.held_by_body(
+        if isinstance(exception, HeldByFiringError):
+            return _Refusals.held_by_body(
                 exception._nets[0], exception.act, exception.holder, exception.whole_state, exception._why,
                 exception._who if exception._who_of is None else exception._who_of,
             )
-        elif isinstance(exception, NotCarriedError):
-            twin = _Refusals.not_carried(exception.asked, exception._nets[0], exception.act, exception._why)
-        else:
-            twin = _Refusals.read_only(exception.asked, exception._nets[0], exception.act, exception._why)
-        object.__setattr__(failed, "_refusal", twin)
-        return failed
+        if isinstance(exception, NotCarriedError):
+            return _Refusals.not_carried(exception.asked, exception._nets[0], exception.act, exception._why)
+        return _Refusals.read_only(exception.asked, exception._nets[0], exception.act, exception._why)
 
     @staticmethod
-    def kept_on(failed: Failed) -> Optional[PetritypeError]:
-        """The refusal ``keep_on`` kept on ``failed``, if any."""
-        return getattr(failed, "_refusal", None)
+    def keep_on[E: (Failed, FunctionReturned)](event: E, refusal: Optional[PetritypeError]) -> E:
+        """``event``, a ``Failed`` or a ``FunctionReturned``, keeping ``refusal``, the
+        ``twin`` of the error it tells, if any: a private attribute, no field
+        (``Failed``)."""
+        if refusal is not None:
+            object.__setattr__(event, "_refusal", refusal)
+        return event
+
+    @staticmethod
+    def kept_on(event: Union[Failed, FunctionReturned]) -> Optional[PetritypeError]:
+        """The refusal ``keep_on`` kept on ``event``, if any."""
+        return getattr(event, "_refusal", None)
 
     @staticmethod
     def library_words(label: str) -> tuple[str, str]:
@@ -5742,6 +5749,10 @@ class AbandonedFunction:
     # The function's own running state: its task, whose loop a call looks at (``AbandonedFunctions._has_returned``),
     # and what a wait under any loop arms on (``AbandonedFunctions._until_one_returns``).
     _running: Optional["_Running"] = None
+    # What the function raised once abandoned, in words and as the refusal it was, if one, for its
+    # ``FunctionReturned`` (``AbandonedFunctions._raised``).
+    _error: Optional[str] = None
+    _refusal: Optional[PetritypeError] = None
 
 
 class _Running:
@@ -6152,6 +6163,35 @@ class AbandonedFunctions:
         return record
 
     @staticmethod
+    def _raised(record: AbandonedFunction, error: BaseException, on_thread: bool) -> Optional[BaseException]:
+        """The function ``record`` names, abandoned, ended with ``error``: kept on the
+        record for its ``FunctionReturned`` (``_sweep``), worded as ``Failed`` words an
+        error, a placement function's error as itself (``_FunctionFailed``), and handed
+        back to be logged; ``None`` for an async function's cancellation, the library's
+        own stopping of it, which is no error of the function's. Called where the
+        function ended, under its ``_Running.lock``, before it is marked returned
+        (``_Running.finish``), so that whoever finds it returned finds the error too."""
+        if not on_thread and isinstance(error, asyncio.CancelledError):
+            return None
+        cause = error.error if isinstance(error, _FunctionFailed) else error
+        record._error = NetEvents.error_words(cause)
+        record._refusal = _Refusals.twin(cause)
+        return cause
+
+    @staticmethod
+    def _log_raised(record: AbandonedFunction, error: BaseException) -> None:
+        """Log at warning level what the function ``record`` names raised after it was
+        abandoned (``_raised``), with its traceback, as it ends: so that the error is
+        not lost where no call on its net comes to tell it."""
+        why = {"timed_out": "it ran out of time", "deadline_passed": "its net-time deadline passed"}
+        _log.warning(
+            "the function of firing %d of transition %r of %s, abandoned as %s, raised after its firing had "
+            "failed, and nothing it did lands: %s",
+            record.firing, record.transition, _Refusals.library_words(EncapsulatedNets.label(record.net))[0],
+            why.get(record.kind, "it was cancelled"), NetEvents.error_words(error), exc_info=error,
+        )
+
+    @staticmethod
     def notice(net: "Net") -> None:
         """What every call on ``net`` that launches or lands does first: record
         ``FunctionReturned`` for each function abandoned in its tree that has returned
@@ -6188,7 +6228,9 @@ class AbandonedFunctions:
         if told and NetEvents.observed(net):
             with NetEvents.one_change():
                 for record in told:
-                    NetEvents.tell(net, FunctionReturned(firing=record.firing, transition=record.transition))
+                    NetEvents.tell(net, _Refusals.keep_on(FunctionReturned(
+                        firing=record.firing, transition=record.transition, error=record._error,
+                    ), record._refusal))
 
     @staticmethod
     def of(net: "Net") -> tuple[AbandonedFunction, ...]:
@@ -11095,10 +11137,16 @@ class NetEvents:
             firing=firing_ids.firing,
             transition=transition_name,
             kind=kind,
-            error=f"{type(exception).__name__}: {exception}",
+            error=NetEvents.error_words(exception),
             put_back=NetEvents.put_back(firing_ids),
             abandoned=HeldTokens.keeps(firing_ids),
-        ), exception))
+        ), _Refusals.twin(exception)))
+
+    @staticmethod
+    def error_words(exception: BaseException) -> str:
+        """An error as an event tells it (``Failed``, ``TryFailed``,
+        ``FunctionReturned``): ``"TypeName: message"``."""
+        return f"{type(exception).__name__}: {exception}"
 
 
 class NetParams:

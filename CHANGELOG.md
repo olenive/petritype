@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **An abandoned function that raises says so.** What a function raised after the engine abandoned it went nowhere. `FunctionReturned.error` now gives it, worded as `Failed.error`, and the library logs it at warning level, with its traceback, as the function ends; the wire's `function_returned` carries `error` likewise (PROTOCOL.md §6.3, §7.1). A return that went well, a function its thread let go of uncalled and an async function the library stopped carry none. The conformance net `workshop`'s `Dry` raises for a cracked pot, shown at the end of `12`.
+
 - **A change that can break a program: the public names that said body are renamed**, with no alias kept.
 
 | Was | Now |

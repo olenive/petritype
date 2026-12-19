@@ -1282,12 +1282,12 @@ class Owner:
         given."""
         return NetNames.said(error, self._wire_name, act)
 
-    def _failure(self, failed: core_events.Failed) -> str:
-        """A failed firing's ``error`` as the runner's text gives it: the refusal
-        the library kept on the event named as ``_said`` names it, any other failure
-        in the library's words."""
-        refusal = _Refusals.kept_on(failed)
-        return failed.error if refusal is None else f"{type(refusal).__name__}: {self._said(refusal)}"
+    def _failure(self, event: Union[core_events.Failed, core_events.FunctionReturned], error: str) -> str:
+        """``error``, what a failed firing or an abandoned function's return tells, as
+        the runner's text gives it: the refusal the library kept on the event named
+        as ``_said`` names it, any other error in the library's words."""
+        refusal = _Refusals.kept_on(event)
+        return error if refusal is None else f"{type(refusal).__name__}: {self._said(refusal)}"
 
     def _stamp(self, record: _NetRecord, model: wire.Wire) -> wire.Wire:
         """``path`` and ``nested_id`` on a result about an inner net."""
@@ -3248,7 +3248,8 @@ class Owner:
                     if owner(token.place).filter is not None:
                         owner(token.place).visible.add(token.id)
             return wire.Failed(
-                firing=event.firing, transition=event.transition, kind=event.kind, error=self._failure(event),
+                firing=event.firing, transition=event.transition, kind=event.kind,
+                error=self._failure(event, event.error),
                 put_back=[wire.PutBackToken(arc=token.arc, **_where(token.place), id=str(token.id)) for token in put_back],
                 abandoned=True if event.abandoned else None,
                 **stamp,
@@ -3314,7 +3315,8 @@ class Owner:
                 and watched.firing == event.firing and watched.transition == event.transition
             ), None)
             return wire.FunctionReturned(
-                firing=event.firing, transition=event.transition, generation=generation, **stamp,
+                firing=event.firing, transition=event.transition, generation=generation,
+                error=None if event.error is None else self._failure(event, event.error), **stamp,
             )
         # Resynced, or an event this runner does not know: the marking moved in a
         # way it cannot describe.

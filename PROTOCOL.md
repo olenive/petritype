@@ -1070,14 +1070,16 @@ request when it arrives.
   `held_by` (§5.3), and every launch is refused `function_still_running`,
   whichever net of the tree the firing was in, in the net a `reset` or `load`
   builds too; reads, `inject` and the switches are answered as ever. Its
-  return is noticed by the next call on its net, and the runner makes one
-  when it returns: it writes `function_returned` (§7.1), then the `enabled`
-  its tokens being free brings. A net counts its firings from 1, so an
-  `abandoned` entry and a `function_returned` of an earlier generation carry
-  that `generation`. After a `load` of a different net, a function of the
-  old net is listed and told so under its old transition's name, whether or
-  not the new net has that transition. A function of a net inside the old
-  tree goes on refusing launches, and is neither listed nor told.
+  return is told by the next call on its net, which the runner makes as it
+  returns: `function_returned` (§7.1), then the `enabled` its tokens being
+  free brings. A function that raised or panicked once abandoned gives it an
+  `error`, worded as a `failed`'s; the runtime's own stop of an async
+  function is no error. A net counts its firings from 1, so an `abandoned`
+  entry and a `function_returned` of an earlier generation carry that
+  `generation`. After a `load` of a different net, a function of the old net
+  is listed and told so under its old transition's name, whether or not the
+  new net has that transition. A function of a net inside the old tree goes
+  on refusing launches, and is neither listed nor told.
 - **Tries** (since 2026-12-14). A firing whose function fails, or runs past
   its real-time limit, while its transition's `tries` (§5.1) remain is the same
   firing trying again: `try_failed` is told, and it waits **between tries**,
@@ -1118,8 +1120,8 @@ request when it arrives.
   `execution_stopped`, `reason: "transition_failed"` and the failure's
   `error_type` and `message`. Each runner words a failure its own way: the
   Python runner's `error_type` is the exception's class and the text of a
-  `failed` or a log entry `"Type: message"`, the Rust runner's `error_type`
-  is `"error"` and the text the error's own.
+  `failed`, a `function_returned` or a log entry `"Type: message"`, the Rust
+  runner's `error_type` is `"error"` and the text the error's own.
 - A `landed` carries the body's `duration_ms`. A body fires and steps no net
   its tokens carry: what it writes into such a net lands with its firing,
   told in `nested` lines before the firing's `landed` (§12.4).
@@ -1266,7 +1268,7 @@ effects arrive as the usual notifications, and its answer carries the
 | `failed` | `{firing, transition, kind, error, put_back: [{arc, place, port?, id}], abandoned?}` | its second piece when it failed: the tokens it took are back, same ids, each where it was among the others, and nothing it would have produced landed; `abandoned: true` when its function runs on (§6.3); a reservation cancelled before its launch is told as any cancelled firing |
 | `try_failed` | `{firing, transition, try_number, kind, error, next_try_at, abandoned?}` | a try failed and another follows (§6.3): `kind` `"transition_function"`, `"placement_function"` or `"timed_out"` and `error` as `failed` gives them, `abandoned: true` while its function runs on; the firing keeps its tokens and room. The last try's failure is told as `failed` alone |
 | `try_launched` | `{firing, transition, try_number, launched_at}` | a try after the first was launched: `try_number` 2 or more, `launched_at` this try's launch |
-| `function_returned` | `{firing, transition, generation?}` | the function of a failed firing, which the engine abandoned, returned (§6.3); the net's `abandoned` no longer lists it; `generation` for a firing of an earlier generation |
+| `function_returned` | `{firing, transition, generation?, error?}` | the function of a failed firing, which the engine abandoned, returned (§6.3); the net's `abandoned` no longer lists it; `generation` for a firing of an earlier generation; `error`, worded as `failed`'s, only when the function raised or panicked once abandoned |
 | `held` | `{held_by: [{firing, transition, nested_id?, reserved?, between_tries?}], places?: [{place, coming}]}` | who holds a net that a token carries directly changed, or the room its holder reserved in it, told on that net's own stream (§12.3): `held_by` as its state now gives it, `[]` once nothing holds it; `places`, each place whose `coming` changed with it, in the order of the firing's `room_reserved`, with the new value |
 | `added` | `{place, port?, id, label, fill?, keys?, firing?}` | a token arrived from outside (`inject`, a command, a body's write, §12.4) |
 | `removed` | `{place, port?, id, firing?}` | a token was removed from outside (replacing a place's tokens, a body's write) |
@@ -1502,15 +1504,15 @@ enforces that by its own means (§13.4).
   stood on 2026-10-03 (`petritype_server/worker/net_ipc.py` and
   `net_runner.py`); its differences from version 1 are tabulated in the
   server's design doc.
-- Version 4 differs from version 3 in four points: a topology's transition
+- Version 4 differs from version 3 in five points: a topology's transition
   carries `runs`, `"thread"`, `"inline"` or `"async"`, in place of `inline`,
   so that a reader can tell an async body, which runs as a task of the
   runtime's executor and uses no thread (§5.1, §6.3), and no message carries
   `inline`; one with a placement function carries `placement_function`
   (§5.1); a failure's `kind` `"body"` is `"transition_function"`,
   `"placement_function"` or `"net_function"`, by the function that failed
-  (§6.3, §7.1); and `"token_copy"` is a new kind. A reader of version 4 does
-  not read version 3.
+  (§6.3, §7.1); `"token_copy"` is a new kind; and `function_returned` may
+  carry `error` (§7.1). A reader of version 4 does not read version 3.
 - Version 3 differs from version 2 in these points. Most are names, each
   now the Petri net literature's term or plain words:
   - `edges` and `edge`, as keys and values, are `arcs` and `arc`
@@ -1819,7 +1821,7 @@ against the runner binary.
   every `marking_version` and `outer_marking_version` and the values of
   `subnet_marking_versions` (§2, §4, §12.1, §12.7), every `type_name`,
   `label` and `message`, `runtime` and `runtime_version`, every `error` that
-  is text, the failure's text in a `failed` and in a log entry, the
+  is text (a `failed`'s, a `function_returned`'s, a log entry's), the
   `error_type` of an `execution_stopped` (§6.3), every `duration_ms`, and
   every time, a clock's `now` and `next_due`, a transition's `enabled_since` and
   `due` and a firing's `due_at` and `deadline_at` among them, but on a clock that
@@ -1879,7 +1881,7 @@ in modules of their own.
 | `levels` | Py `examples/subnet_places/levels.py`; Rs `petritype/examples/levels/net.rs` | `09` | subnet places: arcs into and out of ports, two levels from one template with different parameters, ports named by their pair, writes refused at an encapsulated net, a run |
 | `stepping-rules` | Py `tests/protocol_nets/stepping_rules.py`; Rs `nets.rs` | `10` | the four stepping rules over two levels of nets; registered templates |
 | `groups` | Py `tests/protocol_nets/groups.py`; Rs `nets.rs` | `11` | groups in a net and in its subnet |
-| `workshop` | Py `tests/protocol_nets/workshop.py`; Rs `nets.rs` | `12` | failed firings that put their tokens back, one at a subnet's port; a result that cannot be placed; a firing that runs past its real-time limit, read from a source of real time of the net's own that the body moves once begun, its function abandoned, a step refused while it runs and its return; a `per_thread` of 10; an exposed net; an `inject` by path; a `"24/7"` run that a host's `cancel` of its reservation leaves running and the host's `launch` that fails stops; `Ship`, an async body (`runs` `"async"`), launched with no change of `capacity` and landing, and, for a lost pot, stopped at its real-time limit by the call that notices, its `failed` with no `abandoned` |
+| `workshop` | Py `tests/protocol_nets/workshop.py`; Rs `nets.rs` | `12` | failed firings that put their tokens back, one at a subnet's port; a result that cannot be placed; a firing that runs past its real-time limit, read from a source of real time of the net's own that the body moves once begun, its function abandoned, a step refused while it runs and its return, and a cracked pot's that raises once abandoned, its return with an `error`; a `per_thread` of 10; an exposed net; an `inject` by path; a `"24/7"` run that a host's `cancel` of its reservation leaves running and the host's `launch` that fails stops; `Ship`, an async body (`runs` `"async"`), launched with no change of `capacity` and landing, and, for a lost pot, stopped at its real-time limit by the call that notices, its `failed` with no `abandoned` |
 | `cellar` | Py `tests/protocol_nets/cellar.py`; Rs `nets.rs` | `13` | a subnet's port seen from outside, by its pair in firings, reads, `query`, `distinct` and `inject`, through the subnet's connection filter; a reservation reading a port's token, its holder seen from the subnet, whose version moves at each of the reservation's lines |
 | `harbour` | Py `tests/protocol_nets/harbour.py`; Rs `nets.rs` | `14` | a subnet inside a net a token carries: its path through the token, read and stepped, moving with the token and ending with it; a deep step reserving in the subnet, launched by `nested_id`; after a `reset`, the reservation moving with the ship and cancelled by `Scrap`, which declares `cancels_reserved`, told `failed` before its `landed` |
 | `odd-names` | Py `tests/protocol_nets/odd_names.py`; Rs `nets.rs` | `15` | names holding a slash, a hash, a space and a double quote, wherever a name goes |

@@ -323,10 +323,19 @@ class FunctionReturned:
     launches again once none of its own, nor any in the nets around it or inside
     them, still runs. ``firing`` is the
     firing's id, ``transition`` its transition. What the function returned went
-    nowhere."""
+    nowhere. ``error`` is what it raised after it was abandoned, worded and kept as
+    ``Failed`` words and keeps an error, and ``None`` where it raised nothing then;
+    the library's own stopping of an async function is no error. Such an error is
+    logged at warning level too, as the function ends."""
 
     firing: int
     transition: str
+    error: Optional[str] = None
+
+    def __getstate__(self) -> dict:
+        state = dict(self.__dict__)
+        state.pop("_refusal", None)
+        return state
 
 
 @dataclass(frozen=True)

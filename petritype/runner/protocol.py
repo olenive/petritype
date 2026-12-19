@@ -1315,7 +1315,8 @@ class FunctionReturned(PortChange):
     the net launches again once none still runs. It moves the version, the net's
     ``abandoned`` having changed, and that of the net across each port where the
     firing still held a token (§12.7). ``generation`` for a firing of an earlier
-    generation."""
+    generation; ``error``, worded as ``failed`` words one, where the function raised
+    after it was abandoned."""
 
     method: ClassVar[str] = "function_returned"
     moves_version: ClassVar[bool] = True
@@ -1323,6 +1324,7 @@ class FunctionReturned(PortChange):
     firing: int
     transition: str
     generation: Optional[int] = None
+    error: Optional[str] = None
 
 
 class Added(PortChange):

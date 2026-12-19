@@ -5,7 +5,8 @@ firing that gives its token back, also for a firing that took its token from a
 port place of a subnet; a pot moulded into what the transition has no output for,
 a failure of kind ``result``; and a pot that dries far longer than its transition's
 real-time limit, a failure of kind ``timed_out`` whose function is abandoned and
-holds the net until it returns; a pot packed while the workshop runs, whose
+holds the net until it returns, and a cracked one whose abandoned function then
+raises; a pot packed while the workshop runs, whose
 reserved firing a cancel ends without stopping the run and whose launch, for a
 cracked pot, fails and stops it; and a pot polished, tried again after its first
 coat fails, which lands, and a cracked one whose last try fails, switching
@@ -54,7 +55,7 @@ depend on how fast the machine is. ``Dry``'s body, once begun, moves that source
 ``DRYING`` seconds, past its ``real_time_limit`` of ``DRY_LIMIT`` seconds: its firing
 has run out of time while the body runs, and the body is abandoned. The body then cools
 for ``COOLING`` seconds of the machine's time, so that it still runs while the host
-asks for the state and fires again, and returns. ``Ship``'s body, for a lost pot, sets a
+asks for the state and fires again, and returns, or, for a cracked pot, raises. ``Ship``'s body, for a lost pot, sets a
 timer outside its own task that moves the source on by ``LOST_FOR`` seconds, past its
 ``real_time_limit`` of ``SHIP_LIMIT``, ``LOST_AFTER`` seconds of the machine's time later,
 and then awaits what never comes: by then it waits, so the call that notices its limit
@@ -119,9 +120,11 @@ def drying(source: ManualTime) -> Callable[[str], PassOn[str]]:
 
     def dry(pot: str) -> PassOn[str]:
         """The pot, passed on once it has dried, long after its firing ran out of time,
-        and cooled."""
+        and cooled; a cracked one breaks as it cools."""
         source.move_on(datetime.timedelta(seconds=DRYING))
         time.sleep(COOLING)
+        if pot.startswith("Cracked"):
+            raise Cracked(f"{pot} broke as it cooled")
         return PassOn(pot)
 
     return dry

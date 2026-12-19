@@ -15,7 +15,9 @@ import threading
 import pytest
 import pytest_asyncio
 
-from petritype import Arcs, ControlSpec, ManualTime, Net, NetOperations, PassOn, Place, Transition, petri_net
+from petritype import (
+    Arcs, ControlSpec, ManualTime, NestedNets, Net, NetOperations, PassOn, Place, Transition, petri_net,
+)
 from petritype.runner.owner import Owner, Returned
 from petritype.runner.registry import Registry
 from firing_helpers import HeldStarts
@@ -29,10 +31,17 @@ BEGUN = threading.Event()
 THREADS: list = []
 
 
+class Cracked(Exception):
+    """A pot that breaks after its firing has failed."""
+
+
 def drying(pot: str) -> PassOn[str]:
-    """Says it has begun, then waits for ``GATE``, far past its limit."""
+    """Says it has begun, then waits for ``GATE``, far past its limit; a cracked pot
+    cracks then."""
     BEGUN.set()
     GATE.wait(5)
+    if pot.startswith("Cracked"):
+        raise Cracked(f"{pot} cracked as it cooled")
     return PassOn(pot)
 
 
@@ -52,6 +61,30 @@ def drying_room() -> Net:
     ], real_time_limit=7, exposed=True)
 
 
+@petri_net(name="cracking-room")
+def cracking_room() -> Net:
+    """``Dry`` for a cracked teapot, which cracks once its firing has run out of time;
+    and ``Sweep``, whose function, once its firing has, puts a shard on the shelf of
+    its own net, which is refused, the refusal let go on out of it."""
+    built: list[Net] = []
+
+    def sweep(dust: str) -> PassOn[str]:
+        BEGUN.set()
+        GATE.wait(5)
+        NestedNets.put(built[0], "Shelf", ["Shard"])
+        return PassOn(dust)
+
+    net = NetOperations.build([
+        Place("Rack", str, ["Cracked teapot"]), Place("Floor", str, ["Dust"]), Place("Shelf", str),
+        Transition("Dry", drying, inputs=[Arcs.take("pot", "Rack")],
+                   outputs=[Arcs.output("pot", "Shelf", passes_on="pot")], real_time_limit=LIMIT),
+        Transition("Sweep", sweep, inputs=[Arcs.take("dust", "Floor")],
+                   outputs=[Arcs.output("dust", "Shelf", passes_on="dust")], real_time_limit=LIMIT),
+    ], exposed=True)
+    built.append(net)
+    return net
+
+
 class Runner:
     """Feeds the owner, lands every launch at once, and keeps what it hands over to
     await as functions are abandoned. Its nets count real time moved by hand
@@ -60,7 +93,7 @@ class Runner:
 
     def __init__(self):
         self.source = ManualTime(datetime.datetime(2026, 12, 12, 9, tzinfo=datetime.timezone.utc))
-        self.owner = Owner(Registry.from_factories([drying_room]), real_time=self.source)
+        self.owner = Owner(Registry.from_factories([drying_room, cracking_room]), real_time=self.source)
         self.next_id = 0
         self.returning: list = []
 
@@ -169,6 +202,7 @@ async def test_a_timed_out_firing_is_told_and_its_function_holds_the_net_until_i
     lines = await runner.returned()
     assert [line["method"] for line in lines] == ["function_returned", "enabled"]
     assert lines[0]["params"]["firing"] == 1 and lines[0]["params"]["transition"] == "Dry"
+    assert "error" not in lines[0]["params"], "it raised nothing"
     assert told(lines) == [{"Dry": {"enabling_degree": 1, "waiting_for_free_token": False, "firable": True,
                                     "waiting_for_thread": False}}], "its token is free"
     [state] = await runner.send("get_state")
@@ -220,6 +254,46 @@ async def test_a_firing_out_of_time_before_its_thread_called_the_function_is_tol
     lines = await runner.returned()
     assert [line["method"] for line in lines] == ["function_returned", "enabled"]
     assert lines[0]["params"]["firing"] == 1 and lines[0]["params"]["transition"] == "Dry"
+    assert "error" not in lines[0]["params"], "it raised nothing"
     assert not BEGUN.is_set(), "the function never ran"
     lines = await runner.send("fire", {"transition": "Note", "wait": True})
     assert lines[-1]["result"]["firings"][0]["status"] == "landed"
+
+
+async def fired_out_of_time(runner: Runner, transition: str) -> None:
+    """Fire ``transition`` of the cracking room and, once its body has begun, move
+    real time past its limit: its firing fails, its function abandoned."""
+    firing = asyncio.ensure_future(runner.send("fire", {"transition": transition}))
+    assert await asyncio.to_thread(BEGUN.wait, 5), "the body began"
+    runner.source.move_on(datetime.timedelta(seconds=1))
+    lines = await firing
+    [failed] = [line for line in lines if line.get("method") == "failed"]
+    assert failed["params"]["kind"] == "timed_out" and failed["params"]["abandoned"] is True
+
+
+async def test_a_function_that_raises_once_abandoned_is_told_returned_with_its_error(runner):
+    await runner.send("load", {"net": "cracking-room", "threads": 4})
+    await fired_out_of_time(runner, "Dry")
+    GATE.set()
+    lines = await runner.returned()
+    assert [line["method"] for line in lines] == ["function_returned", "enabled"]
+    params = lines[0]["params"]
+    assert list(params) == ["firing", "transition", "error", "marking_version", "running"]
+    assert (params["firing"], params["transition"], params["error"]) == (
+        1, "Dry", "Cracked: Cracked teapot cracked as it cooled",
+    )
+
+
+async def test_a_refusal_it_raises_is_worded_as_the_runner_names_the_net(runner):
+    """As in a ``failed``, the runner names the net as its requests address it."""
+    await runner.send("load", {"net": "cracking-room", "threads": 4})
+    await fired_out_of_time(runner, "Sweep")
+    GATE.set()
+    lines = await runner.returned()
+    assert lines[0]["params"]["error"] == (
+        "ReadOnlyError: a put at place 'Shelf' on net 'cracking-room' is refused: a body whose firing has ended "
+        "asked for it, and a body changes no net once its firing has failed, timed out or was cancelled: what it "
+        "writes was to land with its firing, which will not land."
+    )
+    [state] = await runner.send("get_state")
+    assert state["result"]["marking"]["places"]["Shelf"]["count"] == 0, "nothing it wrote landed"
