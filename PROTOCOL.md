@@ -1054,7 +1054,8 @@ request when it arrives.
   copy of a token as a later try launches, `token_copy`. A firing that fails
   again before it ends, a change refused to its function, or its limit
   passed, and then the function's own failure say, is told by the first,
-  whenever the net looks: it sets `kind`, and
+  whenever the net looks; a limit or a cancel goes first of all, then a
+  change refused, else the function's failure. The first sets `kind`, and
   `error` goes on `<first>; then <what failed>: <later>`, `<first>` less a
   full stop that ends it, what failed being its transition function, its
   placement function or its result, which could not be placed. Every

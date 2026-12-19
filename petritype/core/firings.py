@@ -803,7 +803,9 @@ class Flights:
         (``NetOperations._ended_late``) or the net's clock's (``NetTimeDeadlines.late``),
         fails as the limit says, whatever it came to, and a failure of its own is told
         after the limit and is the limit error's cause, as when a call finds the firing
-        out of time first (``_end_overdue``). Either
+        out of time first (``_end_overdue``). After a limit or a cancel, a refusal its
+        function met and went on from is told in place of that, the earlier of the two
+        (``_refused``). Either
         way it leaves the net's firings in flight, and its outcome is set on its handle,
         which is handed back. An observer that raises as it is told is raised once the
         landing is whole (``NetEvents.one_change``)."""
@@ -835,8 +837,11 @@ class Flights:
         place_nodes = flight.place_nodes
         outcome: FiringOutcome
         found = EncapsulatedNets.release(firing_ids)
-        if found is not None and not limited and failure is own and (ok or then is not None):
-            failure, function, later = Flights._after_refusal(flight, found, then, value)
+        if found is not None:
+            if limited or failure is not own or Flights._cancelled(failure):
+                later = Flights._refused(flight, found)
+            elif ok or then is not None:
+                failure, function, later = Flights._after_refusal(flight, found, then, value)
         if isinstance(failure, Exception) and not isinstance(failure, asyncio.CancelledError) \
                 and not flight.cancelling and not flight.last:
             kind = NetTimeDeadlines.kind(firing_ids, function)
@@ -1168,11 +1173,36 @@ class Flights:
         failed once; or, where it returned, ``result`` if it could not have been placed
         (``NetOperations._unplaced``). The refusal, its kind and what follows it."""
         firing_ids = flight.firing_ids
-        kind = firing_ids.refusal_kind if found is firing_ids.refusal else "transition_function"
+        kind = Flights._refusal_kind(firing_ids, found)
         if then is None:
             unplaced = NetOperations._unplaced(flight.net, flight.transition, result, flight.place_nodes, firing_ids)
             return found, kind, None if unplaced is None else _Later("result", unplaced)
         return found, kind, None if Flights._passes_on(then.error, found) else then
+
+    @staticmethod
+    def _refusal_kind(
+        firing_ids: FiringTokenIds, found: Exception,
+    ) -> Literal["transition_function", "placement_function"]:
+        """The kind of the function that met ``found``, a refusal its firing keeps
+        (``FiringTokenIds.refusal_kind``): its transition function's for a refusal or a
+        difference found on a hold."""
+        return firing_ids.refusal_kind if found is firing_ids.refusal else "transition_function"
+
+    @staticmethod
+    def _refused(flight: _Flight, found: Exception) -> _Later:
+        """A refusal the function of ``flight`` met and went on from, ``found``, as a
+        failure told after another, of the kind of the function that met it
+        (``_refusal_kind``): after the limit or the cancel that ended the firing, in
+        place of a failure of the function's own, which came after it."""
+        return _Later(Flights._refusal_kind(flight.firing_ids, found), found)
+
+    @staticmethod
+    def _cancelled(failure: Optional[BaseException]) -> bool:
+        """Whether what a firing came to, ``failure``, fails it as cancelled: a
+        cancellation, or what no firing catches (``SystemExit``, say)."""
+        return failure is not None and (
+            not isinstance(failure, Exception) or isinstance(failure, asyncio.CancelledError)
+        )
 
     @staticmethod
     def _passes_on(error: BaseException, refusal: BaseException) -> bool:
@@ -1247,7 +1277,8 @@ class Flights:
         ``cancelled``, of the kind of a failure it had come to before it was let go of,
         after a refusal its function met as a landing tells it (``_after_refusal``).
         Cancelled, a failure its function came to meanwhile is told after the cancel
-        (``later``). An
+        (``later``), or, where its function met a refusal and went on, that refusal, the
+        earlier of the two (``_refused``), as after a limit. An
         observer that raises as it is told is raised once the firing has ended. Its
         cancel was asked for (``cancelling``)."""
         flight.cancelling = True
@@ -1270,10 +1301,12 @@ class Flights:
         if cancelled and done is not None and not done[0] and not limited:
             later = Flights._function_failed(done[1])
         found = EncapsulatedNets.release(firing_ids)
-        if found is not None and failure is not None and done is not None and not limited:
-            then = Flights._function_failed(done[1])
+        if found is not None:
+            then = None if failure is None or done is None or limited else Flights._function_failed(done[1])
             if then is not None:
                 failure, function, later = Flights._after_refusal(flight, found, then, None)
+            elif failure is None or limited or Flights._cancelled(failure):
+                later = Flights._refused(flight, found)
         Flights._out_of_flight(flight)
         try:
             with EncapsulatedNets.moving(net):

@@ -3,8 +3,17 @@ before the firing ended fails once, told by the first failure in time: the refus
 sets the kind, ``transition_function``, and leads the error, and the later failure is told
 after it, ``"<the refusal>; then <what failed>: <what it would have said alone>"``, the
 refusal less the full stop that ends it, what failed being its transition function, its
-placement function or its result, which could not be placed. So on ``Failed``, on ``TryFailed`` and on the protocol runner's ``failed``
-and ``execution_stopped``, which name the nets in both in their own words.
+placement function or its result, which could not be placed. So on ``Failed``, on
+``TryFailed`` and on the protocol runner's ``failed`` and ``execution_stopped``, which
+name the nets in both in their own words.
+
+A firing ended by the clock, out of time or past its deadline, or by a cancel, after its
+function met a refused write, is told by the limit or the cancel, which sets the kind, and
+then the refused write, of the kind of the function that met it, whenever a call looks:
+on a thread, inline or async, on a try, for ``cancel_in_flight`` and for a run's own
+cancel. A failure of the function's own that came after both is not told on the firing:
+it is the limit error's cause, and logged where an async function raised it as it was
+stopped.
 
 A refused write alone, and a later failure alone, are told as before; and so is a
 function that passes the refusal on, raising it, raising its own error from it or while
@@ -16,13 +25,15 @@ names are those of the Rust library's tests, with more ways a result cannot be p
 import asyncio
 import copy
 import datetime
-from typing import Any, Optional
+import logging
+import threading
+from typing import Any, Callable, Optional
 
 import pytest
 
 from petritype import (
-    Arcs, Failed, Firing, Net, NestedNets, NetOperations, PassOn, Place, Placement, Timings, Transition, TryFailed,
-    petri_net,
+    Arcs, Clock, ExecutionMode, Failed, Firing, ManualTime, Net, NestedNets, NetOperations, PassOn, Place, Placement,
+    RunContext, Runner, Timings, Transition, TryFailed, petri_net,
 )
 from petritype.core.firings import Flights
 from petritype.core.net_components import EncapsulatedNetError, NetEvents, ReadOnlyError, _Refusals
@@ -57,11 +68,15 @@ def unit() -> Net:
     ], template="Unit")
 
 
-def filing(writes: bool, then: str, tries: int = 1, runs: str = "thread") -> Net:
+def filing(
+    writes: bool, then: str, tries: int = 1, runs: str = "thread", meanwhile: Optional[Callable[[], Any]] = None,
+    clock: Optional[Clock] = None, **limits: Any,
+) -> Net:
     """``Field`` holding an encapsulated unit, ``Receipts``, ``Elsewhere`` and an empty
     ``Pens``. ``File`` takes the unit, reaching its port ``Orders In`` to put one order
     and remove any, and, where ``writes``, puts a note into its ``Notes``, which is no
-    port, and goes on from the refusal; then does as ``then`` says, its placement
+    port, and goes on from the refusal; calls ``meanwhile``, if given, and awaits what
+    it hands back as a task; then does as ``then`` says, its placement
     function placing the unit back along ``field`` and its receipt, 7, along
     ``receipt``: ``"files"``; ``"errs"``, the pen broke; ``"placement_raises"``, no tray
     for the receipt; ``"strays"``, its receipt along ``stray``, an output arc of
@@ -72,10 +87,10 @@ def filing(writes: bool, then: str, tries: int = 1, runs: str = "thread") -> Net
     raising its own error while handling it; ``"second_refusal"`` and
     ``"second_refusal_in_except"``, a take from ``Notes``, refused too and let go on, after
     handling the first or while. ``Stray`` takes a pen and never fires. ``File`` has
-    ``tries``, the next at once, and runs on a thread, inline or as a task, as ``runs``
-    says."""
+    ``tries``, the next at once, and ``limits``, and runs on a thread, inline or as a
+    task, as ``runs`` says, on ``clock``, else the net's own."""
 
-    def go_on(field: Net) -> tuple[PassOn[Net], int]:
+    def writes_a_note(field: Net) -> None:
         if writes:
             try:
                 NestedNets.put(field, "Notes", ["Forged"])
@@ -90,6 +105,8 @@ def filing(writes: bool, then: str, tries: int = 1, runs: str = "thread") -> Net
                     NestedNets.take(field, "Notes")
         if then == "second_refusal":
             NestedNets.take(field, "Notes")
+
+    def go_on(field: Net) -> tuple[PassOn[Net], int]:
         if then == "errs":
             raise Broke("the pen broke")
         if then == "removes":
@@ -99,9 +116,15 @@ def filing(writes: bool, then: str, tries: int = 1, runs: str = "thread") -> Net
         return PassOn(field), 7
 
     def file(field: Net) -> tuple[PassOn[Net], int]:
+        writes_a_note(field)
+        if meanwhile is not None:
+            meanwhile()
         return go_on(field)
 
     async def file_async(field: Net) -> tuple[PassOn[Net], int]:
+        writes_a_note(field)
+        if meanwhile is not None:
+            await meanwhile()
         return go_on(field)
 
     def place(returned: tuple[PassOn[Net], int]) -> Placement:
@@ -129,9 +152,9 @@ def filing(writes: bool, then: str, tries: int = 1, runs: str = "thread") -> Net
             "File", file_async if runs == "async" else file,
             inputs=[Arcs.take("field", "Field", reaches=[Arcs.reach("Orders In", at_most=1, removes_at_most="any")])],
             outputs=[Arcs.output("field", "Field", passes_on="field"), Arcs.output("receipt", "Receipts")],
-            placement_function=place, inline=runs == "inline", **tried,
+            placement_function=place, inline=runs == "inline", **tried, **limits,
         ),
-    ], record_events=True)
+    ], record_events=True, clock=clock)
 
 
 def stray(pen: int) -> int:
@@ -401,3 +424,260 @@ def test_the_runner_tells_both_in_its_own_words(method: str):
             assert stopped["message"] == failed["error"].split(": ", 1)[1]
 
     asyncio.run(go())
+
+
+NINE = datetime.datetime(2026, 12, 12, 9, tzinfo=datetime.timezone.utc)
+MINUTE = datetime.timedelta(minutes=1)
+CANCELLED = "CancelledError: the firing was cancelled before it landed"
+
+
+class Overrun:
+    """``filing`` on a clock read from ``source``, moved by hand, ``File`` writing its
+    note, refused, and going on past ``limit``: its real-time limit, 0.03 s on a
+    real-time clock, or its net-time deadline, five minutes on a simulated clock. After
+    the write its function, on a thread, says so and waits for ``open`` while the test
+    moves the time on; inline, it moves the time on itself; async, it waits until the
+    library stops it if ``stops`` says how, letting the stop go on (``"stops"``) or
+    raising (``"raises"``), else moves the time on itself."""
+
+    def __init__(self, runs: str, limit: str = "timed_out", then: str = "files", tries: int = 1,
+                 stops: Optional[str] = None) -> None:
+        self.runs, self.stops = runs, stops
+        self.source = ManualTime(NINE)
+        self.past = datetime.timedelta(seconds=1) if limit == "timed_out" else 6 * MINUTE
+        self.entered, self.open = threading.Event(), threading.Event()
+        self.threads: list[threading.Thread] = []
+        limits: dict[str, Any] = {"real_time_limit": 0.03} if limit == "timed_out" else {
+            "real_time_limit": 600, "net_time_deadline": Timings.after(5 * MINUTE),
+        }
+        clock = Clock.real(self.source) if limit == "timed_out" else Clock.simulated(NINE, rate=1, source=self.source)
+        self.net = filing(
+            True, then, tries=tries, runs=runs, meanwhile=self.after_async if runs == "async" else self.after,
+            clock=clock, **limits,
+        )
+
+    def after(self) -> None:
+        if self.runs == "thread":
+            self.threads.append(threading.current_thread())
+            self.entered.set()
+            assert self.open.wait(5), "the test never let it go on"
+        else:
+            self.source.move_on(self.past)
+
+    async def after_async(self) -> None:
+        if self.stops is None:
+            self.after()
+            return
+        self.entered.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            if self.stops == "raises":
+                raise Broke("the pen broke as it was stopped") from None
+            raise
+
+    async def begun(self) -> Firing:
+        """``File`` fired, its function past its refused write and waiting."""
+        firing = await NetOperations.fire(self.net, "File")
+        assert firing is not None
+        assert await asyncio.to_thread(self.entered.wait, 5), "the function never began"
+        return firing
+
+    async def let_go(self) -> None:
+        """The function on a thread let go on and ended, and what it did told."""
+        self.open.set()
+        [thread] = self.threads
+        await asyncio.to_thread(thread.join, 5)
+        assert not thread.is_alive()
+        await NetOperations.catch_up(self.net)
+
+    async def ended_late(self) -> Firing:
+        """``File`` fired and, once its function has ended past its limit, no call on
+        the net having looked meanwhile, landed."""
+        if self.runs == "thread":
+            firing = await self.begun()
+            self.source.move_on(self.past)
+            await self.let_go()
+            return firing
+        firing = await NetOperations.fire(self.net, "File")
+        assert firing is not None
+        if self.runs == "async":
+            await NetOperations.until_returned(self.net)
+        await NetOperations.catch_up(self.net)
+        return firing
+
+    def told(self) -> list[Any]:
+        return [event for event in self.net.drain_events() if isinstance(event, (TryFailed, Failed))]
+
+
+def refusal_after(firing: Firing, first: str, function: str = "transition") -> str:
+    """What a firing ended by ``first``, the clock or a cancel, tells: ``first``, then
+    the refused write, of its ``function``'s kind, kept after the outcome's cause."""
+    assert firing.outcome is not None and firing.outcome.error is not None
+    later = firing.outcome.error._later
+    assert later is not None and later.kind == f"{function}_function"
+    assert isinstance(later.error, (EncapsulatedNetError, ReadOnlyError)), later.error
+    return f"{first}; then its {function} function failed: {words(later.error)}"
+
+
+def cause_of(firing: Firing) -> BaseException:
+    assert firing.outcome is not None and firing.outcome.error is not None
+    cause = firing.outcome.error.__cause__
+    assert cause is not None
+    return cause
+
+
+@pytest.mark.parametrize("runs", ["thread", "inline", "async"])
+@pytest.mark.parametrize("limit", ["timed_out", "deadline_passed"])
+@pytest.mark.parametrize("then", ["files", "errs"])
+def test_a_refused_write_is_told_after_the_limit_its_function_then_ran_past(runs: str, limit: str, then: str):
+    """Ended past its limit, the firing is told by the limit, then the refused write; a
+    failure of the function's own after both is told by neither, and is the limit
+    error's cause."""
+    overrun = Overrun(runs, limit, then)
+    firing = asyncio.run(overrun.ended_late())
+    assert firing.outcome is not None and firing.outcome.kind == limit
+    stop = cause_of(firing)
+    assert str(stop).endswith(": it ended late, and its result is refused")
+    [failed] = overrun.told()
+    assert (failed.kind, failed.abandoned) == (limit, False)
+    assert failed.error == refusal_after(firing, words(stop))
+    if then == "errs":
+        assert isinstance(stop.__cause__, Broke) and "Broke" not in failed.error, "its own error the cause, not told"
+    else:
+        assert stop.__cause__ is None
+
+
+def test_a_try_past_its_limit_after_a_refused_write_tells_both():
+    overrun = Overrun("inline", tries=2)
+    firing = asyncio.run(overrun.ended_late())
+    both = refusal_after(firing, words(cause_of(firing)))
+    assert [(type(event).__name__, event.kind, event.error) for event in overrun.told()] == [
+        ("TryFailed", "timed_out", both), ("Failed", "timed_out", both),
+    ]
+    assert firing.try_number == 2
+
+
+@pytest.mark.parametrize("limit", ["timed_out", "deadline_passed"])
+def test_a_refused_write_is_told_after_the_limit_a_call_finds_its_function_still_running_past(limit: str):
+    overrun = Overrun("thread", limit)
+
+    async def go() -> None:
+        firing = await overrun.begun()
+        overrun.source.move_on(overrun.past)
+        await NetOperations.wait(overrun.net, [firing])
+        stop = cause_of(firing)
+        assert str(stop).endswith(": its function still runs, abandoned, and no net launches beside it until it returns")
+        [failed] = overrun.told()
+        assert (failed.kind, failed.abandoned) == (limit, True)
+        assert failed.error == refusal_after(firing, words(stop))
+        await overrun.let_go()
+
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize("stops", ["stops", "raises"])
+@pytest.mark.parametrize("how", ["timed_out", "cancel_in_flight", "run"])
+def test_a_refused_write_is_told_after_the_limit_or_the_cancel_that_stopped_its_async_function(
+    caplog: pytest.LogCaptureFixture, how: str, stops: str,
+):
+    """What the function raised as it stopped, after its refused write, is not told on
+    the firing: it is logged, and a limit error's cause."""
+    overrun = Overrun("async", stops=stops)
+
+    async def go() -> Optional[Firing]:
+        if how == "run":
+            run = asyncio.ensure_future(Runner.run(RunContext(net=overrun.net, mode=ExecutionMode.CONCURRENT)))
+            assert await asyncio.to_thread(overrun.entered.wait, 5), "the function never began"
+            run.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await run
+            return None  # the run's own firing: no handle
+        firing = await overrun.begun()
+        if how == "timed_out":
+            overrun.source.move_on(overrun.past)
+            await NetOperations.wait(overrun.net, [firing])
+        else:
+            await NetOperations.cancel_in_flight(overrun.net)
+        return firing
+
+    with caplog.at_level(logging.WARNING):
+        firing = asyncio.run(go())
+    [failed] = overrun.told()
+    kind = "timed_out" if how == "timed_out" else "cancelled"
+    assert (failed.kind, failed.abandoned) == (kind, False)
+    first, then = failed.error.split("; then ", 1)
+    assert then.startswith("its transition function failed: EncapsulatedNetError: a put at place 'Notes'"), then
+    assert "Broke" not in failed.error
+    logged = [record for record in caplog.records if record.name == "petritype.core.firings"]
+    assert len(logged) == (stops == "raises"), "what it raised as it stopped is logged"
+    if firing is None:
+        kept = _Refusals.later_on(failed)
+        assert first == CANCELLED and kept is not None and (kept.first, kept.kind) == (CANCELLED, "transition_function")
+    else:
+        stop = cause_of(firing)
+        assert failed.error == refusal_after(firing, words(stop) if kind == "timed_out" else CANCELLED)
+        assert isinstance(stop.__cause__, Broke) == (kind == "timed_out" and stops == "raises")
+
+
+def test_a_refused_write_is_told_after_the_cancel_of_a_function_on_a_thread():
+    overrun = Overrun("thread")
+
+    async def go() -> None:
+        firing = await overrun.begun()
+        [cancelled] = await NetOperations.cancel_in_flight(overrun.net)
+        assert cancelled is firing
+        [failed] = overrun.told()
+        assert (failed.kind, failed.abandoned) == ("cancelled", True)
+        assert failed.error == refusal_after(firing, CANCELLED)
+        await overrun.let_go()
+
+    asyncio.run(go())
+
+
+def test_a_refused_write_is_told_after_the_cancel_of_a_firing_let_go_of_once_its_function_returned():
+    """A run that ends lets go of a firing whose function returned after its refused
+    write, landing nothing (``Flights.drop``): cancelled, then the refusal."""
+    async def go() -> None:
+        net = filing(True, "files")
+        firing = await NetOperations.fire(net, "File")
+        assert firing is not None
+        await NetOperations.until_returned(net)
+        flight = firing._flight
+        assert flight is not None and flight.done is not None and flight.done[0], "it returned"
+        Flights.drop(flight)
+        [failed] = [event for event in net.drain_events() if isinstance(event, Failed)]
+        assert failed.kind == "cancelled" and failed.error == refusal_after(firing, CANCELLED)
+
+    asyncio.run(go())
+
+
+def test_a_placement_function_s_refused_write_is_told_after_the_limit_in_its_words():
+    """A placement function that goes on from a refused write of its own, its firing
+    past its limit: the limit, then its placement function failed, the refusal."""
+    source = ManualTime(NINE)
+    shelf = NetOperations.build([Place("Shelf", str)], exposed=True)
+
+    def load(pot: str) -> str:
+        source.move_on(datetime.timedelta(seconds=1))
+        return pot
+
+    def place(pot: str) -> Placement:
+        try:
+            NestedNets.put(shelf, "Shelf", ["Shard"])
+        except ReadOnlyError:
+            pass
+        return Placement([("pot", pot)])
+
+    net = NetOperations.build([
+        Place("Rack", str, ["Teapot"]), Place("Kiln", str),
+        Transition("Load", load, inputs=[Arcs.take("pot", "Rack")], outputs=[Arcs.output("pot", "Kiln")],
+                   placement_function=place, inline=True, real_time_limit=0.03),
+    ], record_events=True, clock=Clock.real(source))
+    firing = asyncio.run(NetOperations.fire(net, "Load"))
+    assert firing is not None and firing.outcome is not None and firing.outcome.kind == "timed_out"
+    [failed] = [event for event in net.drain_events() if isinstance(event, Failed)]
+    assert failed.kind == "timed_out"
+    assert failed.error == refusal_after(firing, words(cause_of(firing)), "placement")
+    assert "the placement function of transition 'Load'" in failed.error.split("; then ", 1)[1]
+    assert net.place("Rack").tokens == ["Teapot"] and shelf.place("Shelf").tokens == []
