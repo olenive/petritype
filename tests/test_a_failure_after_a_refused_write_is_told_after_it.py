@@ -12,6 +12,7 @@ failed once. The firing's outcome keeps the refusal as the cause of its
 ``TransitionFailedError``. The nets and names are those of the Rust library's tests."""
 
 import asyncio
+import copy
 import datetime
 from typing import Any, Optional
 
@@ -137,6 +138,10 @@ def test_a_failure_after_a_refused_write_is_told_after_the_refusal(then: str, ru
         assert isinstance(failed, Failed) and failed.kind == "transition_function"
         assert failed.error == f"{words(refusal)}; then {LATER[then]}", "both, in order"
         assert _Refusals.kept_on(failed) is not None, "the refusal kept for a reader that names nets its own way"
+        kept = _Refusals.later_on(failed)
+        assert kept is not None and (kept.first, kept.kind) == (words(refusal), ALONE[then])
+        copied = copy.copy(failed)
+        assert copied == failed and _Refusals.later_on(copied) is None, "a copy keeps no private attribute"
 
     asyncio.run(go())
 
