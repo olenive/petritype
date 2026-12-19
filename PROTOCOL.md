@@ -1050,8 +1050,8 @@ request when it arrives.
   that follows holds for the two as one. A failure of the body, or a change
   it made refused as it returns, is of kind `transition_function`; of the
   placement function, `placement_function`; of a function the net is given,
-  its deadline at the launch or its wait between tries, and of a copy of a
-  token as a later try launches, `net_function`. Every
+  its deadline at the launch or its wait between tries, `net_function`; of a
+  copy of a token as a later try launches, `token_copy`. Every
   transition has a `real_time_limit` (§5.1). A firing that runs past it fails:
   `failed` of kind `timed_out`, its tokens back, and a running net stops. A
   firing whose function has not returned when the clock reads its
@@ -1313,13 +1313,13 @@ port into another net, as it is in the firing's log entry (§8). A
 `landed`'s `note` is data: no part of the marking, and read by nothing in a
 net; a firing that fails tells none. A `failed`'s
 `kind` is `"transition_function"`, `"placement_function"` or `"net_function"`
-when that function failed (§6.3), `"result"` when its result
+when that function failed, `"token_copy"` when a copy of its token failed as a
+later try launched (§6.3), `"result"` when its result
 could not be placed (given along an arc the transition does not have, of
 the wrong type, with a key that could not be worked out, and the like),
 `"timed_out"` when it ran past its transition's `real_time_limit` (§6.3),
 `"deadline_passed"` when the clock read its `deadline_at` before it landed, and
-`"cancelled"` when its body was cancelled, or let go of, before it landed.
-Its
+`"cancelled"` when its body was cancelled, or let go of, before it landed. Its
 `put_back` lists the tokens the firing took, each with its arc; a token it
 only read never left its place and is not listed. `added` and `mutated`
 carry `keys` under the same condition as `produced`, the keys as they
@@ -1502,14 +1502,15 @@ enforces that by its own means (§13.4).
   stood on 2026-10-03 (`petritype_server/worker/net_ipc.py` and
   `net_runner.py`); its differences from version 1 are tabulated in the
   server's design doc.
-- Version 4 differs from version 3 in three points: a topology's transition
+- Version 4 differs from version 3 in four points: a topology's transition
   carries `runs`, `"thread"`, `"inline"` or `"async"`, in place of `inline`,
   so that a reader can tell an async body, which runs as a task of the
   runtime's executor and uses no thread (§5.1, §6.3), and no message carries
   `inline`; one with a placement function carries `placement_function`
-  (§5.1); and a failure's `kind` `"body"` is `"transition_function"`,
+  (§5.1); a failure's `kind` `"body"` is `"transition_function"`,
   `"placement_function"` or `"net_function"`, by the function that failed
-  (§6.3, §7.1). A reader of version 4 does not read version 3.
+  (§6.3, §7.1); and `"token_copy"` is a new kind. A reader of version 4 does
+  not read version 3.
 - Version 3 differs from version 2 in these points. Most are names, each
   now the Petri net literature's term or plain words:
   - `edges` and `edge`, as keys and values, are `arcs` and `arc`

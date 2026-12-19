@@ -112,12 +112,9 @@ from petritype.core.net_components import (
 )
 
 FailureKind = Literal[
-    "transition_function", "placement_function", "net_function", "result", "timed_out", "deadline_passed", "cancelled",
+    "transition_function", "placement_function", "net_function", "token_copy", "result", "timed_out",
+    "deadline_passed", "cancelled",
 ]
-
-# The kind of a firing that fails as a later try launches, a copy of a token raising
-# (``Flights._launch_try``): named in this one place, so that the word can change here.
-_COPY_FAILED: Literal["net_function"] = "net_function"
 
 
 class FiringOutcome(BaseModel):
@@ -126,7 +123,7 @@ class FiringOutcome(BaseModel):
     in the order deposited, and ``note``, the note its body handed back
     (``FiringInfo.note``), ``None`` when it set none; or failed, with ``kind``,
     ``"transition_function"``, ``"placement_function"``, ``"net_function"``,
-    ``"result"``, ``"timed_out"``, ``"deadline_passed"`` or ``"cancelled"`` as its
+    ``"token_copy"``, ``"result"``, ``"timed_out"``, ``"deadline_passed"`` or ``"cancelled"`` as its
     ``Failed`` says, and ``error``, the ``TransitionFailedError`` it failed with, which names the
     tokens put back and has the error met as its cause, and no note. A frozen value."""
 
@@ -928,9 +925,9 @@ class Flights:
         ``TryLaunched``, and its body started (``start``). Its deadline is the one
         worked out at its first launch. Raises, nothing changed, for an async body with
         no running event loop and for no thread to be had (``ThreadUnavailableError``).
-        A copy of a token that raises fails the firing here, whatever tries remain, as
-        ``_COPY_FAILED``, its tokens back, the try never launched: the caller finds it
-        ended. An observer that raised when told of the launch does not stop it, as at
+        A copy of a token that raises fails the firing here, whatever tries remain, of
+        kind ``"token_copy"``, its tokens back, the try never launched: the caller finds
+        it ended. An observer that raised when told of the launch does not stop it, as at
         a first launch: its error is handed back, for the caller to raise once the
         launch is whole (``NetEvents.tell_launched``)."""
         net, transition, firing_ids = flight.net, flight.transition, flight.firing_ids
@@ -941,7 +938,7 @@ class Flights:
         except Exception as error:
             ThreadCapacities.let_go(flight.thread)
             flight.thread = None
-            Flights._end_between(flight, _FunctionFailed(error, _COPY_FAILED))
+            Flights._end_between(flight, _FunctionFailed(error, "token_copy"))
             return None
         observer_error: Optional[Exception] = None
         with TimedTransitions.event():
@@ -1079,10 +1076,10 @@ class Flights:
     @staticmethod
     def _failure_of(
         value: BaseException,
-    ) -> tuple[BaseException, Literal["transition_function", "placement_function", "net_function"]]:
+    ) -> tuple[BaseException, Literal["transition_function", "placement_function", "net_function", "token_copy"]]:
         """What a firing came to that failed, ``value``, as the error it fails with and
-        the kind of the function that raised it, should no limit or cancel have ended it:
-        its transition function's, unless it stands for another's (``_FunctionFailed``)."""
+        the kind of what raised it, should no limit or cancel have ended it: its
+        transition function's, unless it stands for another's (``_FunctionFailed``)."""
         if isinstance(value, _FunctionFailed):
             return value.error, value.kind
         return value, "transition_function"

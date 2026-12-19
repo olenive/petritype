@@ -246,7 +246,8 @@ class Failed:
     not, also where it caught the refusal; ``"placement_function"``, its placement
     function raised or did what it may not; ``"net_function"``, a function its net
     was given failed during the firing: its deadline function at the launch, or its
-    wait between tries; ``"result"``, its result could not be placed (given by an
+    wait between tries; ``"token_copy"``, a copy of a token it holds raised as a later
+    try launched; ``"result"``, its result could not be placed (given by an
     arc name it does not have, of the wrong type, a key that could not be worked
     out, and the like); ``"timed_out"``, it ran past its transition's real-time
     limit; ``"deadline_passed"``, it had not landed when its net's clock read its
@@ -270,8 +271,8 @@ class Failed:
     firing: int
     transition: str
     kind: Literal[
-        "transition_function", "placement_function", "net_function", "result", "timed_out", "deadline_passed",
-        "cancelled",
+        "transition_function", "placement_function", "net_function", "token_copy", "result", "timed_out",
+        "deadline_passed", "cancelled",
     ]
     error: str
     put_back: tuple[ArcToken, ...]

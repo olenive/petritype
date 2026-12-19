@@ -1,12 +1,14 @@
 """``petritype.runner``'s wire shapes, registry and translation, without an owner."""
 
 import types
-from typing import Annotated, Optional
+from typing import Annotated, Optional, get_args
 
 import pytest
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 from petritype import petri_net
+from petritype.core import events as core_events
+from petritype.core.firings import FailureKind
 from petritype.core.serialisation import JsonForm
 from petritype.runner import protocol as wire
 from petritype.runner.protocol import ErrorCode, Lines, Malformed, ProtocolError, Request, Requests
@@ -72,6 +74,30 @@ def test_the_error_codes_are_the_closed_set():
         "wait_would_block", "not_reserved",
         "clock_not_simulated", "due_first", "not_due", "net_function_failed", "unsupported", "internal",
     }
+
+
+FAILURE_KINDS = (
+    "transition_function", "placement_function", "net_function", "token_copy", "result", "timed_out",
+    "deadline_passed", "cancelled",
+)
+
+
+def test_the_failure_kinds_are_the_closed_set_the_library_tells():
+    """A ``failed`` and a firing's end in an answer read the kinds a firing of the
+    library fails with (§7.1), ``token_copy`` among them, and no other."""
+    for kinds in (
+        get_args(FailureKind), get_args(core_events.Failed.__annotations__["kind"]),
+        get_args(wire.Failed.model_fields["kind"].annotation),
+        get_args(get_args(wire.FiringEntry.model_fields["kind"].annotation)[0]),
+    ):
+        assert kinds == FAILURE_KINDS
+    failed = {"firing": 1, "transition": "Charge", "error": "RuntimeError: no copy", "put_back": [],
+              "marking_version": 4, "running": False}
+    assert wire.Failed.model_validate({**failed, "kind": "token_copy"}).kind == "token_copy"
+    entry = {"firing": 1, "transition": "Charge", "status": "failed", "error": "RuntimeError: no copy"}
+    assert wire.FiringEntry.model_validate({**entry, "kind": "token_copy"}).kind == "token_copy"
+    with pytest.raises(ValidationError):
+        wire.Failed.model_validate({**failed, "kind": "copy"})
 
 
 def test_request_parsing():

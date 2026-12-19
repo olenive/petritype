@@ -5298,12 +5298,15 @@ class NetTimeDeadlines:
 
     @staticmethod
     def kind(
-        firing_ids: FiringTokenIds, function: Literal["transition_function", "placement_function", "net_function"],
-    ) -> Literal["transition_function", "placement_function", "net_function", "timed_out", "deadline_passed"]:
+        firing_ids: FiringTokenIds,
+        function: Literal["transition_function", "placement_function", "net_function", "token_copy"],
+    ) -> Literal[
+        "transition_function", "placement_function", "net_function", "token_copy", "timed_out", "deadline_passed",
+    ]:
         """The kind of a firing that failed with an error: ``"timed_out"`` or
         ``"deadline_passed"`` for one a limit ended, ``"net_function"`` for one whose
-        deadline function failed at its launch, else ``function``, the kind of the
-        function that raised the error (``_FunctionFailed``)."""
+        deadline function failed at its launch, else ``function``, the kind of what
+        raised the error (``_FunctionFailed``)."""
         if firing_ids.timed_out:
             return "timed_out"
         if firing_ids.deadline_passed:
@@ -11069,8 +11072,8 @@ class NetEvents:
         firing_ids: FiringTokenIds,
         exception: BaseException,
         kind: Literal[
-            "transition_function", "placement_function", "net_function", "result", "timed_out", "deadline_passed",
-            "cancelled",
+            "transition_function", "placement_function", "net_function", "token_copy", "result", "timed_out",
+            "deadline_passed", "cancelled",
         ],
     ) -> None:
         """A firing failed: counted, what it read free (``HeldTokens._let_go``), and,
@@ -16012,7 +16015,7 @@ class Copies:
     A class is judged once per net and remembered there (``Net._frozen``). Anything
     else is copied, and a copy that raises is an error before launch, which takes
     nothing and fails no firing; as a later try launches, it fails the firing, of kind
-    ``"net_function"``, its tokens back (``Flights._launch_try``).
+    ``"token_copy"``, its tokens back (``Flights._launch_try``).
     A copy of a ``Shared`` is the ``Shared`` itself, so a copied token shares its
     shared fields with the original, and a value that cannot be copied, a lock say,
     can travel in one. A frozen class is judged by its annotations: a value of
@@ -16798,14 +16801,14 @@ class _Refused:
 
 class _FunctionFailed(Exception):
     """What stands, where a firing's failure waits for it to land (``Flights``), for
-    what a function other than its transition function raised: ``error``, and
+    what something other than its transition function raised: ``error``, and
     ``kind``, the kind its firing fails with, ``"placement_function"`` for its
-    placement function (``ResultsByArc.placed``) and ``"net_function"`` for its wait
-    between tries (``Retries.reasked``) or a copy of a token as a later try launches
-    (``Flights._launch_try``). Never raised out of the library: the firing fails with
-    ``error``."""
+    placement function (``ResultsByArc.placed``), ``"net_function"`` for its wait
+    between tries (``Retries.reasked``) and ``"token_copy"`` for a copy of a token as
+    a later try launches (``Flights._launch_try``). Never raised out of the library:
+    the firing fails with ``error``."""
 
-    def __init__(self, error: BaseException, kind: Literal["placement_function", "net_function"]) -> None:
+    def __init__(self, error: BaseException, kind: Literal["placement_function", "net_function", "token_copy"]) -> None:
         super().__init__(error)
         self.error = error
         self.kind = kind
@@ -18108,7 +18111,7 @@ class NetOperations:
         place_names_to_nodes: dict,
         firing_ids: FiringTokenIds,
         kind: Literal[
-            "transition_function", "placement_function", "net_function", "timed_out", "deadline_passed",
+            "transition_function", "placement_function", "net_function", "token_copy", "timed_out", "deadline_passed",
         ],
         net: Optional[Net] = None,
     ) -> NoReturn:
@@ -18129,7 +18132,7 @@ class NetOperations:
         net: Net,
         error: Optional[BaseException] = None,
         kind: Literal[
-            "cancelled", "transition_function", "placement_function", "net_function", "timed_out",
+            "cancelled", "transition_function", "placement_function", "net_function", "token_copy", "timed_out",
             "deadline_passed",
         ] = "cancelled",
     ) -> None:

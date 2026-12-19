@@ -1489,9 +1489,9 @@ def fragile_till(script: Script, inline: bool) -> Net:
 
 
 def failed_at_the_copy(net: Net, firing: Any, orders: list, ids: list) -> None:
-    """The firing failed as its second try launched, of kind ``net_function``, with the
+    """The firing failed as its second try launched, of kind ``token_copy``, with the
     copy's error, told as any failure is; its order is back where it stood."""
-    assert firing.outcome is not None and not firing.outcome.landed and firing.outcome.kind == "net_function"
+    assert firing.outcome is not None and not firing.outcome.landed and firing.outcome.kind == "token_copy"
     assert firing.try_number == 1, "the second try never launched"
     cause = firing.outcome.error.__cause__ if firing.outcome.error is not None else None
     assert isinstance(cause, RuntimeError) and str(cause) == "this order cannot be copied again"
@@ -1506,7 +1506,7 @@ def failed_at_the_copy(net: Net, firing: Any, orders: list, ids: list) -> None:
     ]
     assert [type(event).__name__ for event in told] == ["Launched", "TryFailed", "Failed"]
     failed = told[-1]
-    assert isinstance(failed, Failed) and failed.kind == "net_function"
+    assert isinstance(failed, Failed) and failed.kind == "token_copy"
     assert failed.error == "RuntimeError: this order cannot be copied again"
     counts = FiringCounts.of_transition(net, "Charge")
     assert (counts.launched, counts.landed, counts.failed) == (1, 0, 1)

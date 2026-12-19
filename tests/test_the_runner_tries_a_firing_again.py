@@ -200,7 +200,7 @@ async def test_a_copy_that_raises_at_a_tries_launch_is_told_as_the_firings_failu
     assert methods(lines)[0] == "failed" and "try_launched" not in methods(lines)
     failed = lines[0]["params"]
     assert (failed["firing"], failed["transition"], failed["kind"], failed["error"]) == (
-        1, "Charge", "net_function", "RuntimeError: this order cannot be copied again",
+        1, "Charge", "token_copy", "RuntimeError: this order cannot be copied again",
     )
     assert [(token["place"], token["id"]) for token in failed["put_back"]] == [("Orders", "1")]
     assert "result" in answer(lines), "the fire goes on"
