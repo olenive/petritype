@@ -654,7 +654,8 @@ def test_a_cancel_abandons_a_function_on_a_thread_whether_or_not_its_thread_had_
             firing = await NetOperations.fire(net, "Work")
             assert firing is not None
             fired.append(firing.id)
-            await asyncio.sleep(0.0002 * (turn % 3))
+            if turn % 3:
+                await asyncio.sleep(0.0002 * (turn % 3))
             assert await NetOperations.cancel_in_flight(net) == [firing]
             [failed] = [event for event in net.drain_events() if isinstance(event, Failed)]
             assert (failed.kind, failed.abandoned) == ("cancelled", True)
