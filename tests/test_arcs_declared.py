@@ -72,8 +72,8 @@ class TestTheConstructors:
         inputs = [Arcs.take("b", "In"), Arcs.take("a", "In")]
         transition = Transition("T", lambda a, b: a, inputs=inputs, outputs=[Arcs.output("out", "Out")])
         assert transition.inputs == tuple(inputs) and isinstance(transition.outputs, tuple)
-        with pytest.raises(TypeError, match="at most 7 positional"):
-            Transition("T", one, None, None, None, None, None, inputs)  # type: ignore[misc]
+        with pytest.raises(TypeError, match="at most 6 positional"):
+            Transition("T", one, None, None, None, None, inputs)  # type: ignore[misc]
 
 
 class TestWhatOneArcMayDeclare:

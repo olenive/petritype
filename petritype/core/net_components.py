@@ -11,7 +11,7 @@ from fractions import Fraction
 from typing import TypeAliasType
 from types import UnionType
 import typing
-from typing import TYPE_CHECKING, AbstractSet, Annotated, Awaitable, Callable, ClassVar, Iterable, Iterator, Literal, Mapping, NamedTuple, NoReturn, Optional, Self, Sequence, Union, Any, get_type_hints, get_origin, get_args
+from typing import TYPE_CHECKING, AbstractSet, Annotated, Awaitable, Callable, ClassVar, Iterable, Iterator, Literal, Mapping, NamedTuple, NoReturn, Optional, Self, Sequence, Union, Any, cast, get_type_hints, get_origin, get_args
 from uuid import UUID
 from pydantic import (
     BaseModel, ConfigDict, Field, GetCoreSchemaHandler, GetPydanticSchema, NonNegativeInt, PrivateAttr, StrictBool, StrictInt,
@@ -42,7 +42,7 @@ from petritype.core.filters import Filter, Guard, GuardParts, KeyValue
 from petritype.core.priorities import Priority, Selector
 from petritype.core.timings import Timing, Timings
 from petritype.core.pass_on import PassOn
-from petritype.core.results import Results
+from petritype.core.results import Placement, PlacementFunction, Placements, Results
 from petritype.core.shared import Shared
 from petritype.core.type_comparisons import CompareTypes
 from petritype.core.type_names import TypeNames
@@ -140,9 +140,9 @@ _CONTROL_ASKED_WHY = (
     "or refuses whole. Give the change as the command the function returns."
 )
 
-# Why an output distribution function reads and changes no net (``ResultsByArc.distributed``).
-_DISTRIBUTION_WHY = (
-    "an output distribution function is handed what the body returned and nothing else: it reads no net and "
+# Why a placement function reads and changes no net (``ResultsByArc.placed``).
+_PLACEMENT_WHY = (
+    "a placement function is handed what the body returned and nothing else: it reads no net and "
     "changes none. Read or change a net in the body, through what it is handed, and return what the routing needs."
 )
 
@@ -292,8 +292,8 @@ _TELLING: contextvars.ContextVar[Optional[list[Exception]]] = contextvars.Contex
 
 # The question the library is asking in this context, if any: a guard, a priority, a
 # key function or a transition selector that it has called and that has not returned
-# yet (``Questions``), or an output distribution function, asked the same way
-# (``ResultsByArc.distributed``).
+# yet (``Questions``), or a placement function, asked the same way
+# (``ResultsByArc.placed``).
 _ASKED: contextvars.ContextVar[Optional["_Asked"]] = contextvars.ContextVar("_petritype_asked", default=None)
 
 # The nets an event being made has changed, whose timed transitions are noted once it
@@ -847,9 +847,9 @@ class ReadOnlyError(PetritypeError, RuntimeError):
     other, exposed or encapsulated, at a port or anywhere else. Whatever the library
     was doing when it asked fails with this error, also when the function caught it.
 
-    An output distribution function is refused the same, with a reason of its own: it
+    A placement function is refused the same, with a reason of its own: it
     is handed what the body returned and nothing else, and its firing fails as for a
-    body that raised (``ResultsByArc.distributed``).
+    body that raised (``ResultsByArc.placed``).
 
     A body is refused the same, and any other act that changes a net
     (``EncapsulatedNets.ensure_body_may_change``): every act once its firing has ended
@@ -893,13 +893,13 @@ class NotCarriedError(PetritypeError, RuntimeError):
     (``net.places``, ``net.params``), nor judge a thread the body starts itself, which
     carries no record of the firing.
 
-    An output distribution function reads no net at all, a net in what the body
+    A placement function reads no net at all, a net in what the body
     returned included, and is refused every such reading with this error, a reason of
-    its own given (``ResultsByArc.distributed``).
+    its own given (``ResultsByArc.placed``).
 
     Attributes:
         asked: The function that asked, in a few words (``"the body of transition
-            'Board'"``, ``"the output distribution function of transition 'Board'"``).
+            'Board'"``, ``"the placement function of transition 'Board'"``).
         net: The net, as for ``EncapsulatedNetError``.
         act: What was refused, in a few words (``"reading the marking"``).
     """
@@ -983,7 +983,7 @@ class _Refusals:
 
     @staticmethod
     def not_carried(asked: str, net: "Net", act: str, why: Optional[str] = None) -> NotCarriedError:
-        """The ``NotCarriedError`` a body or an output distribution function meets,
+        """The ``NotCarriedError`` a body or a placement function meets,
         keeping the net."""
         refusal = NotCarriedError(asked, EncapsulatedNets.label(net), act, why)
         refusal._nets = (net,)
@@ -2087,7 +2087,7 @@ class Place(PositionalArgsBaseModel):
             self.stepping = "inner_first"
         self.tokens._place = self.name
         for token in self.tokens:
-            NetCheck.ensure_not_results(token, self.name)
+            NetCheck.ensure_not_a_result_form(token, self.name)
             if not CompareTypes.between_value_and_type(token, self.type):
                 raise TypeError(
                     f"Expected token to be of type {self.type} in {self.name}, got {type(token)}."
@@ -2507,7 +2507,7 @@ class OutputArc(BaseModel):
 
     - ``name``: unique among the transition's outputs, names the body's result. A
       body gives its result along it by this name (``Results``), or by type, or
-      through the transition's ``output_distribution_function`` (``ResultsByArc``).
+      through the transition's ``placement_function`` (``ResultsByArc``).
     - ``place``: a place's name or a port's ``Port`` pair, as for an input.
     - ``count``: how many tokens each firing produces along it, the arc weight: a
       number, 1 or more, or as many as an input arc took (``Arcs.as_many_as``).
@@ -3066,13 +3066,16 @@ class Transition(PositionalArgsBaseModel):
             inputs=[Arcs.take("order", "Orders")], outputs=[Arcs.output("invoice",
             "Invoices")])``. Each is named, the inputs by the body's arguments; a
             name given twice in one direction is refused. Kept as tuples.
-        output_distribution_function: Optional function that is handed what the
-            body returned, as its one argument and nothing else, and answers with the
-            result by output arc name (``Results``). It runs with the body, where the
+        placement_function: Given by keyword alone. Optional function that is handed
+            what the body returned, as its one argument and nothing else, and answers a
+            ``Placement``: an ordered list of output arc names and tokens, the order in
+            which the tokens land. A function goes by its own name; a lambda, a partial
+            or a callable object is named by ``Placements.function(f, name=...)``, and
+            the name names one function in the net. It runs with the body, where the
             body runs, under its real-time limit and its tries, and what it raises
             fails the firing as the body raising would; it reads no net and changes
-            none (``ResultsByArc.distributed``). Its answer is judged as the firing
-            lands.
+            none (``ResultsByArc.placed``). Its answer is judged as the firing lands.
+            Read once built as a ``PlacementFunction``. Drawn, and sent in the topology.
         kwargs: Optional constants handed to the body by keyword: plain data that JSON
             can hold (``Constants``), checked when the transition is built and kept
             read-only (``ReadOnlyConstants``). A body is handed its
@@ -3185,14 +3188,14 @@ class Transition(PositionalArgsBaseModel):
 
     _keyword_only: ClassVar[frozenset[str]] = frozenset(
         {
-            "inputs", "outputs", "inline", "real_time_limit", "auto_concurrency", "per_thread",
+            "placement_function", "inputs", "outputs", "inline", "real_time_limit", "auto_concurrency", "per_thread",
             "reads_external_state", "waits_for_launch", "timing", "net_time_deadline", "tries",
             "wait_between_tries", "switched_off_when_failed", "batch", "batch_at_least", "batch_at_most",
         },
     )
     name: str
     function: Callable
-    output_distribution_function: Optional[Callable[[Any], Results]] = None
+    placement_function: Optional[PlacementFunction] = None
     kwargs: Optional[ReadOnlyConstants] = None
     guard: Optional[Guard] = None
     priority: Union[float, Priority] = 0.0
@@ -3222,12 +3225,12 @@ class Transition(PositionalArgsBaseModel):
             self,
             name: str,
             function: Callable,
-            output_distribution_function: Optional[Callable[[Any], Results]] = None,
             kwargs: Optional[Mapping[str, Any]] = None,
             guard: Optional[Guard] = None,
             priority: Union[float, Priority] = 0.0,
             group: Optional[str] = None,
             *,
+            placement_function: Optional[Union[Callable[[Any], Placement], PlacementFunction]] = None,
             inputs: Sequence[InputArc] = (),
             outputs: Sequence[OutputArc] = (),
             inline: bool = False,
@@ -3605,6 +3608,25 @@ class Transition(PositionalArgsBaseModel):
             )
         raise TypeError(f"{said} is a Timing made by Timings (after, every, daily_at, function), not {type(value).__name__}")
 
+    @field_validator("placement_function", mode="before")
+    @classmethod
+    def _a_placement_function(cls, value: Any, info: ValidationInfo) -> Any:
+        """A ``PlacementFunction`` or nothing: a function given alone is named by its
+        own name (``Placements.function``), and one without a name of its own, a
+        lambda, a partial or a callable object, is refused with what to write."""
+        if value is None or isinstance(value, PlacementFunction):
+            return value
+        said = f"the placement function of transition {info.data.get('name')!r}"
+        if not callable(value):
+            raise TypeError(f"{said} is a function, not {type(value).__name__}")
+        own = getattr(value, "__name__", None)
+        if not isinstance(own, str) or own == "<lambda>":
+            raise ValueError(
+                f"{said} is a lambda, a partial or a callable object, which has no name of its own: name it with "
+                f"Placements.function(f, name=\"...\"), or define the function with def"
+            )
+        return Placements.function(cast(Callable[[Any], Placement], value))
+
     @field_validator("guard", mode="before")
     @classmethod
     def _a_guard(cls, value: Any, info: ValidationInfo) -> Any:
@@ -3756,9 +3778,9 @@ class Net(BaseModel):
     ``reaches``, ports of an encapsulated net (``UndeclaredReachError``). A body of the net around a net cannot set its knobs, fire it by
     name, load a marking into it, drain its events, move its tie-break cursor or
     press its controls while it holds it (``HeldByBodyError``). A guard,
-    a priority, a timing, a key function, a selector and an output distribution
-    function change no net at all (``ReadOnlyError``, ``Questions``), and an output
-    distribution function reads none either (``NotCarriedError``). Reading
+    a priority, a timing, a key function, a selector and a placement function change
+    no net at all (``ReadOnlyError``, ``Questions``), and a placement function reads
+    none either (``NotCarriedError``). Reading
     and stepping stay allowed to everyone, and the whole-state acts to the program.
     A place's tokens, ``params`` and ``switched_off`` are read-only to a program
     (``ReadOnlyTokens``, ``ReadOnlyParams``, a frozenset), so the rule holds through
@@ -4501,14 +4523,16 @@ class Net(BaseModel):
         annotation where a ``None`` it returns would be a token
         (``NetCheck.ensure_none_token_is_annotated``). An
         input is not named as a net parameter or a constant of its transition is, nor
-        a constant as a net parameter is: the body takes one argument by that name. An
-        output distribution function asks for what the
-        body returned alone (``NetCheck.ensure_distribution_asks_for_the_result_alone``)."""
+        a constant as a net parameter is: the body takes one argument by that name. A
+        placement function asks for what the body returned alone
+        (``NetCheck.ensure_placement_asks_for_the_result_alone``), and a body's return
+        annotation shows no ``Placement`` (``NetCheck.ensure_body_gives_no_placement``)."""
         places_by_name = {place.name: place for place in self.places}
         for transition in self.transitions:
             if not isinstance(transition, Transition):
                 raise TypeError(f"Expected Transition, got {type(transition)}")
-            NetCheck.ensure_distribution_asks_for_the_result_alone(transition)
+            NetCheck.ensure_placement_asks_for_the_result_alone(transition)
+            NetCheck.ensure_body_gives_no_placement(transition)
             for arc in transition.inputs:
                 place = _arc_place(places_by_name, arc.place, "Input", transition.name)
                 if arc.name in self.params:
@@ -11043,7 +11067,7 @@ class _Asked:
             "keys": f"a key function of place {self.owner!r}",
             "filter": f"the filter {self.owner!r}",
             "selector": "the transition selector",
-            "distribution": f"the output distribution function of transition {self.owner!r}",
+            "placement": f"the placement function of transition {self.owner!r}",
             "control": f"the function of control {self.owner!r}",
         }[self.kind]
 
@@ -11057,9 +11081,9 @@ class Questions:
     ``transition_selector``. A deadline that fails fails its firing. Each answers a
     question. So does a control's function as a press asks it (``control``), which
     reads the net and gives a command. A transition's
-    ``output_distribution_function`` is no question: it runs with the body, in
-    flight, and reads no net either (``ResultsByArc.distributed``), but it is asked
-    through ``ask`` as ``"distribution"``, so that it is refused the same. While one runs, the
+    ``placement_function`` is no question: it runs with the body, in
+    flight, and reads no net either (``ResultsByArc.placed``), but it is asked
+    through ``ask`` as ``"placement"``, so that it is refused the same. While one runs, the
     library's own functions refuse every change to every net with
     ``ReadOnlyError``: a put or a take (``NestedNets.put``, ``NestedNets.take``),
     setting a parameter (``NetParams.set``, ``NestedNets.set_param``) and loading a
@@ -11074,8 +11098,8 @@ class Questions:
 
     The refusal is raised to the function and, when the function catches it, raised
     again when the function returns (``ask``), so whatever asked fails: a
-    sequential step, a concurrent sweep, a query, a runner's request, or, for an
-    output distribution function, the firing, as for a body that raised. A body that
+    sequential step, a concurrent sweep, a query, a runner's request, or, for a
+    placement function, the firing, as for a body that raised. A body that
     asked (a query's key function, say) fails its firing as for any refusal it meets.
 
     Reading is not restricted: a guard and a priority read the tokens they are
@@ -11092,14 +11116,14 @@ class Questions:
     def ask(kind: str, owner: Optional[str], function: Callable, /, *arguments: Any, **keywords: Any) -> Any:
         """Call ``function`` with ``arguments`` and ``keywords`` as a question of
         ``kind`` (``"guard"``, ``"priority"``, ``"timing"``, ``"deadline"``, ``"keys"``,
-        ``"filter"``, ``"selector"``, ``"distribution"``, ``"control"``) that belongs to
+        ``"filter"``, ``"selector"``, ``"placement"``, ``"control"``) that belongs to
         ``owner``, a transition's or a place's name, a filter's or a control's label, and
         return its answer. A refusal the
         function met and caught is raised when it returns. An answer that is an
         awaitable, from an async function hidden behind a synchronous wrapper, is an
         error of the function, ``TypeError``, its coroutine closed: never an answer. An
-        output distribution function's is judged as its firing lands
-        (``ResultsByArc.distributed``)."""
+        placement function's is judged as its firing lands
+        (``ResultsByArc.placed``)."""
         asked = _Asked(kind, owner, _ASKED.get())
         token = _ASKED.set(asked)
         try:
@@ -11108,7 +11132,7 @@ class Questions:
             _ASKED.reset(token)
         if asked.refusal is not None:
             raise asked.refusal
-        if kind != "distribution":
+        if kind != "placement":
             hidden = AsyncFunctions.hidden(answer)
             if hidden is not None:
                 raise TypeError(
@@ -11141,7 +11165,7 @@ class Questions:
         asked = _ASKED.get()
         if asked is None:
             return
-        why = {"control": _CONTROL_ASKED_WHY, "distribution": _DISTRIBUTION_WHY}.get(asked.kind)
+        why = {"control": _CONTROL_ASKED_WHY, "placement": _PLACEMENT_WHY}.get(asked.kind)
         refusal = _Refusals.read_only(asked.words(), net, act, why)
         while asked is not None:
             if asked.refusal is None:
@@ -11266,7 +11290,7 @@ class EncapsulatedNets:
       inside one, exposed or encapsulated (``ensure_not_read``), and
       a body that took it writes there as its firing lands (``BodyWrites``).
     - **Questions.** A guard, a priority, a timing, a key function, a transition
-      selector and an output distribution function change no net at all, at a port or anywhere
+      selector and a placement function change no net at all, at a port or anywhere
       else, whichever side of it they are on: each of the three checks here refuses
       them first, with ``ReadOnlyError`` (``Questions``).
     - **Whole-state acts** (``import_marking``, ``NetJson.load_into`` and
@@ -11385,9 +11409,9 @@ class EncapsulatedNets:
         refusal fails the firing as it lands, also when the body caught it, as a
         change's does (``ensure_body_may_change``).
 
-        An output distribution function reads no net at all, wherever it runs, a net
+        A placement function reads no net at all, wherever it runs, a net
         it was handed in what the body returned or one it built included
-        (``ResultsByArc.distributed``): the refusal is kept on it, as a change's is
+        (``ResultsByArc.placed``): the refusal is kept on it, as a change's is
         (``Questions.ensure_none_asked``), so its firing fails also when it caught it.
 
         Only a call from outside the library is judged, the body's own: a reading the
@@ -11397,15 +11421,15 @@ class EncapsulatedNets:
         of its firing."""
         active = _ACTIVE_FIRING_IDS.get()
         asked = _ASKED.get()
-        distributing = asked is not None and asked.kind == "distribution"
-        if not distributing and (active is None or asked is not None):
+        placing = asked is not None and asked.kind == "placement"
+        if not placing and (active is None or asked is not None):
             return
         caller = sys._getframemodulename(2) or ""
         if caller == "petritype" or caller.startswith("petritype."):
             return
         if asked is not None:
             for net in (nets,) if isinstance(nets, Net) else nets:
-                refusal = _Refusals.not_carried(asked.words(), net, act, _DISTRIBUTION_WHY)
+                refusal = _Refusals.not_carried(asked.words(), net, act, _PLACEMENT_WHY)
                 around: Optional[_Asked] = asked
                 while around is not None:
                     if around.refusal is None:
@@ -12866,8 +12890,8 @@ class NetCheck:
         value as the net is built with it, not of its key's kind; a parameter the
         net does not have. A designer's filter needs no key, and its name names
         one function in the net, among its filters, guards, priorities, selector,
-        timings and net-time deadlines: two functions by one name, which the wire and a definition could
-        not tell apart, are refused."""
+        timings, net-time deadlines and placement functions: two functions by one name,
+        which the wire and a definition could not tell apart, are refused."""
         from petritype.core.keys import Filtering  # the module imports this one
 
         places = MapPlaceNames.to_places(net)
@@ -12888,13 +12912,17 @@ class NetCheck:
             for transition in net.transitions
             if transition.net_time_deadline is not None and transition.net_time_deadline.call is not None
         )
+        named.extend(
+            (transition.placement_function, f"the placement function of transition {transition.name!r}")
+            for transition in net.transitions if transition.placement_function is not None
+        )
         for function, said in named:
             first = designers.setdefault(function.function, (function.call, said))
             if first[0] is not function.call:
                 raise ValueError(
                     f"{said} is named {function.function!r}, as a function of {first[1]} is, but is another function; "
-                    f"a name names one function in a net, among its filters, guards, priorities, selector and "
-                    f"timings: name the two apart"
+                    f"a name names one function in a net, among its filters, guards, priorities, selector, "
+                    f"timings and placement functions: name the two apart"
                 )
         for transition in net.transitions:
             if isinstance(transition.guard, Guard):
@@ -12907,7 +12935,7 @@ class NetCheck:
                         raise ValueError(
                             f"{said} is named {part.function!r}, as a function of {first[1]} is, but is another "
                             f"function; a name names one function in a net, among its filters, guards, priorities, "
-                            f"selector and timings: name the two apart"
+                            f"selector, timings and placement functions: name the two apart"
                         )
             for arc in transition.inputs:
                 if arc.filter is None:
@@ -12922,7 +12950,7 @@ class NetCheck:
                         raise ValueError(
                             f"{said} has a filter named {part.function!r}, as a function of {first[1]} is, but is "
                             f"another function; a name names one function in a net, among its filters, guards, "
-                            f"priorities, selector and timings: name the two apart"
+                            f"priorities, selector, timings and placement functions: name the two apart"
                         )
                 if place is not None:
                     why = Filtering.unfit(arc.filter, place.key_kinds, net.params, _named(arc.place))
@@ -13328,28 +13356,26 @@ class NetCheck:
         )
 
     @staticmethod
-    def ensure_distribution_asks_for_the_result_alone(transition: Transition) -> None:
-        """Raise ``TypeError`` for an output distribution function of ``transition``
+    def ensure_placement_asks_for_the_result_alone(transition: Transition) -> None:
+        """Raise ``TypeError`` for a placement function of ``transition``
         that asks for more than what the body returned, or cannot take it: it is
         handed that and nothing else, as its one argument, by position
-        (``ResultsByArc.distributed``). Each argument it has asks for something, as
+        (``ResultsByArc.placed``). Each argument it has asks for something, as
         a guard's does, one with a default too, so it has exactly one, which can be
         given by position. One whose arguments cannot be read is refused, and so is
         an async one, as an async guard is: it answers at once, where its body ran."""
-        function = transition.output_distribution_function
-        if function is None:
+        placement = transition.placement_function
+        if placement is None:
             return
-        said = (
-            f"the output distribution function of transition {transition.name!r}, "
-            f"{TypeNames.callable_name(function)!r},"
-        )
+        function = placement.call
+        said = f"the placement function of transition {transition.name!r}, {placement.function!r},"
         handed = (
-            "an output distribution function is handed what the body returned and nothing else, as its one "
+            "a placement function is handed what the body returned and nothing else, as its one "
             "argument, by position: have the body return what the routing needs"
         )
         if AsyncFunctions.is_async(function) or AsyncFunctions.is_async_generator(function):
             raise TypeError(
-                f"{said} is async: an output distribution function answers at once, and an async function cannot "
+                f"{said} is async: a placement function answers at once, and an async function cannot "
                 f"answer it. Await what the routing needs in the body, and have the body return it"
             )
         try:
@@ -13368,6 +13394,26 @@ class NetCheck:
             raise TypeError(f"{said} has the argument {first.name!r}, which {how[first.kind]}; {handed}")
         if others:
             raise TypeError(f"{said} asks for {others[0].name!r} as well as what the body returned; {handed}")
+
+    @staticmethod
+    def ensure_body_gives_no_placement(transition: Transition) -> None:
+        """Raise ``TypeError`` for a body of ``transition`` whose return annotation
+        shows a ``Placement``, an arm of it, a type alias and ``Annotated`` looked
+        through (``_return_arms``): only a placement function gives one, and a body
+        that returns one fails its firing as it lands (``ResultsByArc.of``)."""
+        annotation = _function_type_hints(transition.function).get("return")
+        if annotation is None or Placement not in NetCheck._return_arms(annotation):
+            return
+        raise TypeError(
+            f"transition {transition.name!r}: its body's return annotation, {TypeNames.of(annotation)}, shows a "
+            f"Placement, which only a placement function gives. "
+            + (
+                "Have the body return what the placement function needs, and the function answer the Placement"
+                if transition.placement_function is not None
+                else "Declare placement_function=f on the transition, handed what the body returns, or return "
+                "Results(arc=value, ...) or a value by type"
+            )
+        )
 
     @staticmethod
     def ensure_inhibitor_is_no_argument(arc: InputArc, transition: Transition) -> None:
@@ -13555,9 +13601,9 @@ class NetCheck:
         annotated ``None`` alone is refused for an arc that must carry a token
         into a place that does not admit ``None``; along an arc that may carry
         none it gives no token. A body that may return ``Results`` may feed any
-        of its outputs by name, and a transition with an output distribution
-        function is checked as it fires, since the function reshapes the result."""
-        if transition.output_distribution_function is not None:
+        of its outputs by name, and a transition with a placement function is
+        checked as it fires, since the function reshapes the result."""
+        if transition.placement_function is not None:
             return
         hints = _function_type_hints(transition.function)
         places = [(arc, _arc_place(places_by_name, arc.place, "Output", transition.name)) for arc in transition.outputs]
@@ -13953,10 +13999,10 @@ class NetCheck:
         transition has one output arc, or every arm of it lands at one and the
         same arc by type. A body that may return ``Results``, one with no
         annotation, one whose annotation names no class (``Any``) and a
-        transition with an output distribution function are left to the
+        transition with a placement function are left to the
         landing (``NetOperations._add_tokens_to_places``), as is a number that
         follows an input arc of ``list_of="all"``."""
-        if transition.output_distribution_function is not None or not transition.outputs:
+        if transition.placement_function is not None or not transition.outputs:
             return
         annotation = _function_type_hints(transition.function).get("return")
         if annotation is None:
@@ -14044,10 +14090,10 @@ class NetCheck:
         ``return`` could not be told from a ``None`` token. With one, a ``None`` the
         body returns lands as the token where the annotation admits ``None``
         (``admits_none``) and fails the firing where it does not
-        (``ResultsByArc.ensure_none_agrees_with_annotation``). A transition with an
-        output distribution function is left out: the function answers by arc
-        name, where ``Results(arc=None)`` says what is meant."""
-        if transition.output_distribution_function is not None:
+        (``ResultsByArc.ensure_none_agrees_with_annotation``). A transition with a
+        placement function is left out: each pair of the ``Placement`` it answers is
+        one token, ``None`` included."""
+        if transition.placement_function is not None:
             return
         if "return" in _function_type_hints(transition.function):
             return
@@ -14067,8 +14113,8 @@ class NetCheck:
     @staticmethod
     def _return_arms(annotation: Any) -> tuple[Any, ...]:
         """The union arms of a return annotation, looking through ``TypeAliasType``
-        and ``Annotated`` so aliases to unions, ``Optional``, ``None``, ``Results``
-        or ``Any`` split as their underlying types while non-union aliases keep
+        and ``Annotated`` so aliases to unions, ``Optional``, ``None``, ``Results``,
+        ``Placement`` or ``Any`` split as their underlying types while non-union aliases keep
         their written spelling."""
         unwrapped = annotation
         while True:
@@ -14080,7 +14126,7 @@ class NetCheck:
                 break
         if unwrapped is None or unwrapped is type(None):
             return (type(None),)
-        if unwrapped is Results or unwrapped is Any:
+        if unwrapped is Results or unwrapped is Placement or unwrapped is Any:
             return (unwrapped,)
         if get_origin(unwrapped) in (Union, UnionType):
             arms: list[Any] = []
@@ -14186,14 +14232,14 @@ class NetCheck:
         other than at most one token (``at_most_one_along``), so the value is a
         list of tokens, each of them a list, ``[]`` for none: a value that is not
         a list, or a list with an element that does not fit the place's type. A
-        ``Results`` in it is refused as never a token (``ensure_not_results``).
+        ``Results`` in it is refused as never a token (``ensure_not_a_result_form``).
         ``taken`` gives the number an arc that follows an input arc carries here,
         and ``transition`` is the arc's transition's name, for the message."""
         spelt = _spelt(place.type)
         if isinstance(token, list):
             for position, element in enumerate(token):
                 bare = PassingOn.bare(element)
-                NetCheck.ensure_not_results(bare, place.name)
+                NetCheck.ensure_not_a_result_form(bare, place.name)
                 if not CompareTypes.between_value_and_type(bare, place.type):
                     gave = (
                         f"the body gave a list whose element at {position}, of type {type(bare).__name__}, is no "
@@ -14203,7 +14249,7 @@ class NetCheck:
             else:
                 return
         else:
-            NetCheck.ensure_not_results(token, place.name)
+            NetCheck.ensure_not_a_result_form(token, place.name)
             gave = f"the body gave a value of type {type(token).__name__}"
         named = Arcs.counted_by(arc)
         here = f", {len(taken[named])} here" if named is not None and named in taken else ""
@@ -14522,23 +14568,28 @@ class NetCheck:
         return CompareTypes.between_value_and_type(value, place.type)
 
     @staticmethod
-    def ensure_not_results(token: Any, place: PlaceKey) -> None:
-        """``TypeError`` for a ``Results`` offered to ``place`` as a token: it gives a
-        body's result by output arc name and is never a token.
-        ``CompareTypes.between_value_and_type`` fits it to no type."""
+    def ensure_not_a_result_form(token: Any, place: PlaceKey) -> None:
+        """``TypeError`` for a ``Results`` or a ``Placement`` offered to ``place`` as a
+        token: each says where a firing's tokens go and is never a token.
+        ``CompareTypes.between_value_and_type`` fits them to no type."""
         if isinstance(token, Results):
             raise TypeError(
                 f"{token!r} offered to {_place_words(place)} as a token: a Results gives a body's result by output "
                 f"arc name, and is never a token"
             )
+        if isinstance(token, Placement):
+            raise TypeError(
+                f"{token!r} offered to {_place_words(place)} as a token: a Placement is what a placement function "
+                f"answers, and is never a token"
+            )
 
     @staticmethod
     def ensure_token_type_matches_place_type(token: Any, place: Place, several: bool = False):
-        NetCheck.ensure_not_results(token, place.name)
+        NetCheck.ensure_not_a_result_form(token, place.name)
         disposition = NetCheck.value_disposition_for_place(token, place, several)
         if disposition == "batch":
             for item in token:
-                NetCheck.ensure_not_results(item, place.name)
+                NetCheck.ensure_not_a_result_form(item, place.name)
                 if not CompareTypes.between_value_and_type(item, place.type):
                     raise TypeError(
                         f"Expected token item to be of type {place.type} in {place.name}, got {type(item)}."
@@ -14567,7 +14618,7 @@ class NetCheck:
         mirrors Place.check_type_matches_tokens, the place's own construction
         validator, so a put and construction agree.
         """
-        NetCheck.ensure_not_results(token, place.name)
+        NetCheck.ensure_not_a_result_form(token, place.name)
         if not CompareTypes.between_value_and_type(token, place.type):
             raise TypeError(
                 f"Expected token to be of type {place.type} in {place.name}, got {type(token)}."
@@ -16565,24 +16616,48 @@ class BodyWrites:
                         firing_ids.write_events.append((write.net, Added(write.place, token_id, firing_ids.firing)))
 
 
+@dataclass
+class _Landing:
+    """What the outputs of one landing firing share as each is worked out
+    (``NetOperations._add_tokens_to_places``): its net, its record and its
+    transition's name, the places by name, what its body was handed and what it took
+    (``PassingOn.handed``, ``FiringTokenIds.taken``), the frozen types judged, and
+    what the outputs so far claimed of the tokens taken, the tokens that carry a net
+    by identity and the objects given by identity."""
+
+    net: Optional["Net"]
+    firing_ids: Optional["FiringTokenIds"]
+    transition: Optional[str]
+    place_names_to_nodes: dict[PlaceNodeName, "Place"]
+    handed: Any
+    taken: Mapping[ArgumentName, Any]
+    judged: Any
+    claimed: set[tuple[ArgumentName, int]]
+    carriers: set[int]
+    landed: set[int]
+
+
 @dataclass(frozen=True)
-class _HiddenAwaitable:
-    """What stands for the result of a synchronous body, or the answer of its output
-    distribution function, that was an awaitable (``AsyncFunctions.hidden``), the
-    coroutine closed: ``words`` say what happened and what to do, and the firing fails
-    with them as it lands (``ResultsByArc.of``)."""
+class _Refused:
+    """What stands, where a body ran, for a result the firing fails with as it lands
+    (``ResultsByArc.of``): a synchronous body's result, or its placement function's
+    answer, that was an awaitable (``AsyncFunctions.hidden``), the coroutine closed;
+    or a ``Placement`` a body returned, which no placement function was handed.
+    ``words`` say what happened and what to do."""
 
     words: str
 
 
 class ResultsByArc:
-    """Functions that turn what a body returned into its result by output arc name
-    (``Results``), the one form landing reads:
+    """Functions that turn what a body returned into the form landing reads: its
+    result by output arc name (``Results``), or a placement (``Placement``):
 
     - a ``Results`` is the result as it is;
-    - a transition with an output distribution function has its answer, a
-      ``Results``, as the result: the function was asked in flight, handed what the
-      body returned (``distributed``);
+    - a transition with a placement function has its answer, a ``Placement``, as
+      the result: the function was asked in flight, handed what the body returned
+      (``placed``);
+    - a ``Placement`` a body returned is refused: only a placement function gives
+      one;
     - a transition with no output arc, a sink, returns ``None``, and so may a body
       whose output arcs allow none: ``None`` gives no arc a token, but one along
       which it is a token (``NetCheck.none_is_a_token_along``), where the body's
@@ -16595,14 +16670,14 @@ class ResultsByArc:
     tokens it does not allow (``NetOperations._add_tokens_to_places``)."""
 
     @staticmethod
-    def distributed(transition: Transition, returned: Any) -> Any:
-        """What ``transition``'s function returned, ``returned``, as its output
-        distribution function answers it, or as it is where it has none.
+    def placed(transition: Transition, returned: Any) -> Any:
+        """What ``transition``'s function returned, ``returned``, as its placement
+        function answers it, or as it is where it has none.
 
         Called where the function ran, right after it returned without failing: on
         its thread, in its task, or on the caller's thread for an inline one
         (``Flights.start``, ``NetOperations._call_inline``). The two are one seat: the
-        function's real-time limit counts the time of both, a slow distribution function
+        function's real-time limit counts the time of both, a slow placement function
         is abandoned as a function is, it is asked again at each try, and what it
         raises fails the firing as the function raising would, of kind ``"body"``. It
         is asked even when the firing has meanwhile ended, cancelled or out of time,
@@ -16615,41 +16690,65 @@ class ResultsByArc:
         it caught the refusal. What it answers is judged as the firing lands (``of``).
 
         A body that ran as a synchronous function and returned an awaitable, an async
-        function hidden behind a synchronous wrapper, is handed to no distribution
+        function hidden behind a synchronous wrapper, is handed to no placement
         function: its coroutine is closed, and the firing fails as it lands, saying so;
-        so does one whose distribution function answered with an awaitable."""
+        so does one whose placement function answered with an awaitable, and one that
+        returned a ``Placement``, which only a placement function gives."""
         if not AsyncFunctions.is_async(transition.function):
             hidden = AsyncFunctions.hidden(returned)
             if hidden is not None:
-                return _HiddenAwaitable(
+                return _Refused(
                     f"the body of transition {transition.name!r} returned {hidden}. Give the transition the async "
                     f"function itself, which runs as a task of the event loop"
                 )
-        distribution = transition.output_distribution_function
-        if distribution is None:
+        placement = transition.placement_function
+        if placement is None:
             return returned
-        answer = Questions.ask("distribution", transition.name, distribution, returned)
+        if isinstance(returned, Placement):
+            return _Refused(ResultsByArc.body_placement_words(transition))
+        answer = Questions.ask("placement", transition.name, placement.call, returned)
         hidden = AsyncFunctions.hidden(answer)
         if hidden is not None:
-            return _HiddenAwaitable(
-                f"the output distribution function of transition {transition.name!r} answered with {hidden}. It "
-                f"answers at once and cannot be async: give it a plain function that returns Results"
+            return _Refused(
+                f"the placement function of transition {transition.name!r} answered with {hidden}. It "
+                f"answers at once and cannot be async: give it a plain function that returns a Placement"
             )
         return answer
 
     @staticmethod
-    def of(transition: Transition, result: Any, place_names_to_nodes: dict[PlaceNodeName, Place]) -> Results:
+    def body_placement_words(transition: Transition) -> str:
+        """Why a ``Placement`` the body of ``transition`` returned is refused."""
+        remedy = (
+            "Return what the placement function needs, and have it answer the Placement"
+            if transition.placement_function is not None
+            else "Declare placement_function=f on the transition, handed what the body returns, or return "
+            "Results(arc=value, ...) or a value by type"
+        )
+        return (
+            f"the body of transition {transition.name!r} returned a Placement, which only a placement function "
+            f"gives. {remedy}"
+        )
+
+    @staticmethod
+    def of(
+        transition: Transition, result: Any, place_names_to_nodes: dict[PlaceNodeName, Place],
+    ) -> Union[Results, Placement]:
         """``result``, what ``transition``'s body returned, by output arc name; for a
-        transition with an output distribution function, its answer (``distributed``)."""
-        if isinstance(result, _HiddenAwaitable):
+        transition with a placement function, its answer, a ``Placement``
+        (``placed``). A ``Placement`` the body returned itself raises ``TypeError``."""
+        if isinstance(result, _Refused):
             raise TypeError(result.words)
-        if transition.output_distribution_function is not None:
-            if not isinstance(result, Results):
+        if transition.placement_function is not None:
+            if not isinstance(result, Placement):
                 raise TypeError(
-                    f"the output distribution function of transition {transition.name!r} answered with "
-                    f"{type(result).__name__}; it answers by output arc name: return Results(arc=value, ...)"
+                    f"the placement function of transition {transition.name!r}, "
+                    f"{transition.placement_function.function!r}, answered with {type(result).__name__}; it answers "
+                    f"a Placement, an ordered list of output arc names and tokens: return Placement([(\"arc\", "
+                    f"token), ...])"
                 )
             return result
+        if isinstance(result, Placement):
+            raise TypeError(ResultsByArc.body_placement_words(transition))
         if isinstance(result, Results):
             return result
         if not transition.outputs:
@@ -17869,14 +17968,14 @@ class NetOperations:
         reads its net-time deadline or later fails past it, its result refused. ``net_params`` (the
         net's ``params``) are passed to a body that declares a parameter of the same
         name that neither an arc nor the transition's own constants supply; a body with
-        an argument named ``firing`` is handed its ``FiringInfo``. Its output
-        distribution function, if any, is asked here too, as it returns, its time
-        counted with the body's (``ResultsByArc.distributed``)."""
+        an argument named ``firing`` is handed its ``FiringInfo``. Its placement
+        function, if any, is asked here too, as it returns, its time
+        counted with the body's (``ResultsByArc.placed``)."""
         merged_kwargs = NetOperations._handed(transition, tokens_kwargs, net_params, firing_ids)
         active_token = _ACTIVE_FIRING_IDS.set(firing_ids) if firing_ids is not None else None
         try:
             try:
-                result = ResultsByArc.distributed(transition, transition.function(**merged_kwargs))
+                result = ResultsByArc.placed(transition, transition.function(**merged_kwargs))
             except Exception as error:
                 if firing_ids is not None and RealTimeLimits.past(firing_ids):
                     raise NetOperations._timed_out(transition, firing_ids, net) from error
@@ -17966,7 +18065,7 @@ class NetOperations:
 
     @staticmethod
     def _add_tokens_to_places(  # landing
-        results: Results,
+        results: Union[Results, Placement],
         outputs: Sequence[OutputArc],
         place_names_to_nodes: dict[PlaceNodeName, Place],
         net: Optional[Net] = None,
@@ -17974,8 +18073,8 @@ class NetOperations:
         transition: Optional[str] = None,
         inputs: Sequence[InputArc] = (),
     ) -> dict[PlaceNodeName, Place]:
-        """Land a firing's result by output arc name along ``outputs``, its
-        transition's output arcs, all or nothing: every output is
+        """Land a firing's result, by output arc name or a placement, along ``outputs``,
+        its transition's output arcs, all or nothing: every output is
         checked before any token lands, its arc's name, its type, the nets a nested
         place's token must carry and its keys, so one that does not fit raises with
         no place changed. A name that is not one of ``outputs`` raises ``ValueError``,
@@ -17987,7 +18086,8 @@ class NetOperations:
         A deposited token is a new token with a fresh id from ``net`` (a copy
         included), and a token passed on (``PassOn``) is the token the firing took,
         moved, with the id it had while it stays in its net (``PassingOn``). They land
-        along the arcs in the order ``outputs`` gives, in the order given, recorded on
+        along the arcs in the order ``outputs`` gives, in the order given, or, for a
+        ``Placement``, in the order of its pairs (``_placed_deposits``), recorded on
         ``firing_ids.produced`` if given, each as the newest of its place but a token
         passed on to the place it was taken from, which keeps the position it had
         there. A token deposited into a port, a key that is a
@@ -18017,7 +18117,7 @@ class NetOperations:
         (``CancelsReserved``).
         """
         arcs_by_name = {arc.name: arc for arc in outputs}
-        unknown = [name for name in results.by_arc if name not in arcs_by_name]
+        unknown = [name for name in results.by_arc if name not in arcs_by_name] if isinstance(results, Results) else []
         if unknown:
             raise ValueError(
                 f"the result names {', '.join(repr(name) for name in unknown)}, which "
@@ -18039,12 +18139,17 @@ class NetOperations:
         ]] = []
         times = firing_ids.times if firing_ids is not None else None
         batch = times is not None
-        for arc in outputs:
-            token = results.by_arc.get(arc.name)
+        landing_state = _Landing(net, firing_ids, transition, place_names_to_nodes, handed, taken, judged, claimed,
+                                 carriers, landed)
+        if isinstance(results, Placement):
+            deposits = NetOperations._placed_deposits(results, outputs, inputs, landing_state)
+        by_arc = results.by_arc if isinstance(results, Results) else {}
+        for arc in outputs if isinstance(results, Results) else ():
+            token = by_arc.get(arc.name)
             place_name = arc.place
-            if batch and arc.name in results.by_arc and not isinstance(token, list):
+            if batch and arc.name in by_arc and not isinstance(token, list):
                 NetCheck.ensure_a_list_along_a_batch(token, arc, times or 1, transition)
-            if arc.name not in results.by_arc or (
+            if arc.name not in by_arc or (
                 token is None
                 and not NetCheck.none_is_a_token_along(arc, place_names_to_nodes[place_name].type, inputs, batch=batch)
             ):
@@ -18064,46 +18169,10 @@ class NetOperations:
                     f"a PassOn inside the {type(token).__name__} that lands as one token in "
                     f"{_place_words(place_name)}: a token is passed on alone, or as an element of a list of tokens"
                 ))
-            # An object named along an earlier arc lands here as a copy, unless frozen.
-            originals, memo = list(elements), {}
-            for position, element in enumerate(originals):
-                if id(element) not in landed:
-                    continue
-                PassingOn.ensure_none_in(element, (
-                    f"PassOn of {PassingOn.bare(element)!r} along a second arc, to {_place_words(place_name)}: a "
-                    f"token taken once is passed on once, along one arc"
-                ))
-                if NestedNets.holds_nets(element):
-                    NetOperations._refuse_a_second_arc(element)
-                elements[position] = Copies.handed(element, judged, memo)
-            landed.update(id(element) for element in originals)
-            deposited: list[Any] = []
-            kept: list[Optional[int]] = []
-            stamps: list[Optional[int]] = []
-            for element in elements:
-                if not isinstance(element, PassOn):
-                    NetCheck.ensure_passed_on_along(arc, None, transition)
-                    deposited.append(element)
-                    kept.append(None)
-                    stamps.append(None)
-                    continue
-                name, index = PassingOn.claim(element, handed, claimed, taken, along=arc.passes_on)
-                NetCheck.ensure_passed_on_along(arc, name, transition)
-                deposited.append(taken[name][index])
-                kept.append(NetOperations._id_kept(net, firing_ids, name, index, place_name))
-                stamps.append(NetOperations._stamp_kept(firing_ids, name, index, place, place_names_to_nodes))
+            deposited, kept, stamps = NetOperations._worked_out(arc, place, elements, landing_state)
             NetCheck.ensure_output_count(arc, len(deposited), taken, transition, times=times or 1)
-            for each in deposited:
-                if NestedNets.holds_nets(each):
-                    if id(each) in carriers:
-                        NetOperations._refuse_a_second_arc(each)
-                    carriers.add(id(each))
-                    if net is not None:
-                        NetClocks.ensure_may_enter(net, [each], f"a landing in {_place_words(place_name)}")
-            keys = _KeptKeys.landed(place, deposited)
-            if net is not None:
-                TokenIds.minter(net, place_name)  # a port pair names a subnet place of the net
-            deposits.append((arc.name, place_name, place, deposited, kept, stamps, keys))
+            deposits.append((arc.name, place_name, place, deposited, kept, stamps,
+                             NetOperations._landing_keys(arc, place, deposited, landing_state)))
 
         if firing_ids is not None:
             writes = BodyWrites.planned(firing_ids, handed, claimed)
@@ -18126,6 +18195,122 @@ class NetOperations:
                     firing_ids.produced.extend(ArcToken(arc_name, place_name, token_id) for token_id in ids)
             updated_places[place_name] = place
         return updated_places
+
+    @staticmethod
+    def _worked_out(
+        arc: OutputArc, place: Place, elements: list[Any], landing: "_Landing",
+    ) -> tuple[list[Any], list[Optional[int]], list[Optional[int]]]:
+        """What ``elements``, the tokens a landing firing gives along ``arc`` into
+        ``place``, come to (``_add_tokens_to_places``): each token to deposit, the id a
+        token passed on keeps or ``None`` for a fresh one, and the arrival stamp it
+        keeps or ``None`` to land as the newest. An object given earlier in the
+        landing (``landing.landed``) lands as a copy, unless frozen (``Copies``), and a
+        token passed on, or one that carries a net, is refused a second time. A token
+        passed on is claimed (``PassingOn.claim``) and goes only along the arc that
+        passes on its input arc, a new token only along one that does not
+        (``NetCheck.ensure_passed_on_along``); a token that carries a net is noted in
+        ``landing.carriers`` and enters only a net on its clock."""
+        place_name = arc.place
+        originals, memo = list(elements), {}
+        elements = list(elements)
+        for position, element in enumerate(originals):
+            if id(element) not in landing.landed:
+                continue
+            PassingOn.ensure_none_in(element, (
+                f"PassOn of {PassingOn.bare(element)!r} along a second arc, to {_place_words(place_name)}: a "
+                f"token taken once is passed on once, along one arc"
+            ))
+            if NestedNets.holds_nets(element):
+                NetOperations._refuse_a_second_arc(element)
+            elements[position] = Copies.handed(element, landing.judged, memo)
+        landing.landed.update(id(element) for element in originals)
+        deposited: list[Any] = []
+        kept: list[Optional[int]] = []
+        stamps: list[Optional[int]] = []
+        for element in elements:
+            if not isinstance(element, PassOn):
+                NetCheck.ensure_passed_on_along(arc, None, landing.transition)
+                deposited.append(element)
+                kept.append(None)
+                stamps.append(None)
+                continue
+            name, index = PassingOn.claim(
+                element, landing.handed, landing.claimed, landing.taken, along=arc.passes_on,
+            )
+            NetCheck.ensure_passed_on_along(arc, name, landing.transition)
+            deposited.append(landing.taken[name][index])
+            kept.append(NetOperations._id_kept(landing.net, landing.firing_ids, name, index, place_name))
+            stamps.append(
+                NetOperations._stamp_kept(landing.firing_ids, name, index, place, landing.place_names_to_nodes),
+            )
+        for each in deposited:
+            if NestedNets.holds_nets(each):
+                if id(each) in landing.carriers:
+                    NetOperations._refuse_a_second_arc(each)
+                landing.carriers.add(id(each))
+                if landing.net is not None:
+                    NetClocks.ensure_may_enter(landing.net, [each], f"a landing in {_place_words(place_name)}")
+        return deposited, kept, stamps
+
+    @staticmethod
+    def _landing_keys(arc: OutputArc, place: Place, deposited: list[Any], landing: "_Landing") -> list["_Kept"]:
+        """The keys of the tokens ``deposited`` along ``arc`` into ``place``, worked out
+        as they land (``_KeptKeys.landed``), the place's net asked for its minter so that
+        a port pair names a subnet place of it."""
+        keys = _KeptKeys.landed(place, deposited)
+        if landing.net is not None:
+            TokenIds.minter(landing.net, arc.place)
+        return keys
+
+    @staticmethod
+    def _placed_deposits(
+        placement: Placement, outputs: Sequence[OutputArc], inputs: Sequence[InputArc], landing: "_Landing",
+    ) -> list[tuple[str, PlaceNodeName, Place, list[Any], list[Optional[int]], list[Optional[int]], list["_Kept"]]]:
+        """The deposits of ``placement``, one for each of its pairs in its order, each
+        one token along its arc (``_add_tokens_to_places``). Each pair is judged in
+        turn, and the first at fault raises: ``ValueError`` for an arc that is not one
+        of ``outputs``; ``TypeError`` for a ``Results`` or a ``Placement`` as a token,
+        a ``PassOn`` inside a token, and a token that does not fit the arc's place;
+        then as ``_worked_out`` judges it. Once every pair is judged, each output
+        arc, in the order declared, carries a number of tokens it allows
+        (``NetCheck.ensure_output_count``), times the ``times`` of a batch firing."""
+        arcs_by_name = {arc.name: arc for arc in outputs}
+        firing_ids = landing.firing_ids
+        times = firing_ids.times if firing_ids is not None else None
+        counts = {arc.name: 0 for arc in outputs}
+        deposits = []
+        for position, (name, token) in enumerate(placement.pairs):
+            arc = arcs_by_name.get(name)
+            said = f"transition {landing.transition!r}: pair {position} of its placement"
+            if arc is None:
+                raise ValueError(
+                    f"{said} names {name!r}, which is not an output arc of the transition; its output arcs are "
+                    f"{', '.join(repr(each) for each in arcs_by_name) or 'none'}"
+                )
+            place = landing.place_names_to_nodes[arc.place]
+            bare = PassingOn.bare(token)
+            NetCheck.ensure_not_a_result_form(bare, arc.place)
+            if isinstance(token, (list, tuple)):
+                PassingOn.ensure_none_in(token, (
+                    f"a PassOn inside the {type(token).__name__} that {said} gives along output arc {name!r}: a "
+                    f"pair's token is one token, and a token is passed on alone, PassOn(token)"
+                ))
+            if not CompareTypes.between_value_and_type(bare, place.type):
+                raise TypeError(
+                    f"{said} gives along output arc {name!r} to {_place_words(arc.place)} a token of type "
+                    f"{type(bare).__name__}, which does not fit the place's type, {_spelt(place.type)}"
+                )
+            if place.nested:
+                NestedNets.ensure_nested_token(bare, place)
+            deposited, kept, stamps = NetOperations._worked_out(arc, place, [token], landing)
+            counts[name] += 1
+            deposits.append((
+                name, arc.place, place, deposited, kept, stamps,
+                NetOperations._landing_keys(arc, place, deposited, landing),
+            ))
+        for arc in outputs:
+            NetCheck.ensure_output_count(arc, counts[arc.name], landing.taken, landing.transition, times=times or 1)
+        return deposits
 
     @staticmethod
     def _refuse_a_second_arc(token: Any) -> NoReturn:
@@ -18179,8 +18364,8 @@ class NetOperations:
     ) -> None:
         """Land a firing whose body returned ``result``, then record its ``Landed``
         on success. The result is turned into its result by
-        output arc name (``ResultsByArc.of``), and landed all or nothing
-        (``add_tokens_to_places``): a result that cannot be given by arc name, or an
+        output arc name or its placement (``ResultsByArc.of``), and landed all or nothing
+        (``add_tokens_to_places``): a result that cannot be given so, or an
         output that does not fit its place, by its type, its nets or its keys, a key
         function that raises included, fails the firing with nothing deposited, the
         tokens it took put back where they were (``put_back_taken``) and ``Failed``

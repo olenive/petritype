@@ -31,10 +31,11 @@ def _(mo):
         Each input arc is declared with `list_of="all"` and `at_least=1`, so rather than a
         single token from its place the body is handed *all* of them, as a list, once there
         is at least one; the body's `list[...]` annotations agree with it. The
-        `output_distribution_function` says where the returned tokens go, by output arc name
-        (`Results`) — here unmatched tokens are passed on (`PassOn`) back to their places,
-        keeping their ids, along arcs that declare it: `passes_on="strings"` with
-        `at_least=0`, since anything from none to all the arc took may go back.
+        `placement_function` says where the returned tokens go, as an ordered list of output
+        arc names and tokens (`Placement`) — here unmatched tokens are passed on (`PassOn`)
+        back to their places, keeping their ids, along arcs that declare it:
+        `passes_on="strings"` with `at_least=0`, since anything from none to all the arc
+        took may go back.
 
         To avoid a futile cycle (endlessly extracting and re-depositing the same tokens
         once no match remains), the transition carries a `guard` — a firing condition
@@ -61,7 +62,7 @@ def _():
 
     from rustworkx.visualization import graphviz_draw
 
-    from petritype import Guards, PassOn, Results
+    from petritype import Guards, PassOn, Placement
     from petritype.core.net_components import (
         Arcs,
         NetOperations,
@@ -80,7 +81,7 @@ def _():
         Transition,
         Place,
         Optional,
-        Results,
+        Placement,
         RustworkxGraph,
         RustworkxToGraphviz,
         SimpleGraphvizVisualization,
@@ -113,7 +114,7 @@ def _(io, mo):
 
 
 @app.cell
-def _(Optional, PassOn, Results):
+def _(Optional, PassOn, Placement):
     def match_one_string_to_one_length(
         strings: list[str], lengths: list[int]
     ) -> tuple[list[str], list[int], Optional[tuple[str, int]]]:
@@ -131,23 +132,23 @@ def _(Optional, PassOn, Results):
         True while some string/length pair can still match."""
         return any(len(s) == length for s in strings for length in lengths)
 
-    def distribute_result_tokens(
+    def place_result_tokens(
         result: tuple[list[str], list[int], Optional[tuple[str, int]]],
-    ) -> Results:
+    ) -> Placement:
         """The unmatched strings and lengths passed on back to their places, and the pair,
         each along its output arc."""
         strings, lengths, matched_pair = result
-        print("Distributing result tokens:")
+        print("Placing result tokens:")
         print(f"  Some Strings: {strings}")
         print(f"  Some Lengths: {lengths}")
         print(f"  Matched Pair: {matched_pair}")
-        return Results(
-            some_strings=[PassOn(string) for string in strings],
-            some_lengths=[PassOn(length) for length in lengths],
-            matched_pair=matched_pair,
+        return Placement(
+            [("some_strings", PassOn(string)) for string in strings]
+            + [("some_lengths", PassOn(length)) for length in lengths]
+            + [("matched_pair", matched_pair)]
         )
 
-    return a_match_is_possible, distribute_result_tokens, match_one_string_to_one_length
+    return a_match_is_possible, match_one_string_to_one_length, place_result_tokens
 
 
 @app.cell
@@ -160,8 +161,8 @@ def _(
     Optional,
     RustworkxGraph,
     a_match_is_possible,
-    distribute_result_tokens,
     match_one_string_to_one_length,
+    place_result_tokens,
 ):
     def build_net():
         """Construct a fresh net and its rustworkx view."""
@@ -171,7 +172,7 @@ def _(
             Transition(
                 "Match Lengths",
                 match_one_string_to_one_length,
-                output_distribution_function=distribute_result_tokens,
+                placement_function=place_result_tokens,
                 guard=Guards.function(a_match_is_possible),
                 inputs=[
                     Arcs.take("strings", "Some Strings", list_of="all", at_least=1),

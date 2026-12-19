@@ -20,7 +20,7 @@ import pytest
 from pydantic import ValidationError
 
 from petritype import (
-    Arcs, ExternalState, Guards, NetOperations, Place, Priorities, ReadOnlyConstants, Results, Timings, Transition,
+    Arcs, ExternalState, Guards, NetOperations, Place, Placement, Priorities, ReadOnlyConstants, Timings, Transition,
 )
 from firing_helpers import fire_and_land
 
@@ -33,8 +33,8 @@ def pay(order: int) -> int:
     return order
 
 
-def to_invoices(result: int) -> Results:
-    return Results(invoice=result)
+def to_invoices(result: int) -> Placement:
+    return Placement([("invoice", result)])
 
 
 def small(order: int) -> bool:
@@ -49,7 +49,8 @@ def built() -> Transition:
     """A transition that gives every field a value of its own, but ``per_thread``,
     which an inline body, using no thread, leaves at 1."""
     return Transition(
-        "Bill", bill, to_invoices, {"rate": 2}, Guards.function(small), Priorities.function(urgency), "Till",
+        "Bill", bill, {"rate": 2}, Guards.function(small), Priorities.function(urgency), "Till",
+        placement_function=to_invoices,
         inputs=[Arcs.take("order", "Orders")], outputs=[Arcs.output("invoice", "Invoices")],
         inline=True, real_time_limit=5.0, auto_concurrency=2,
     )
@@ -63,7 +64,7 @@ def net_of(transition: Transition):
 VALID = {
     "name": "Charge",
     "function": pay,
-    "output_distribution_function": None,
+    "placement_function": None,
     "kwargs": {"rate": 3},
     "guard": None,
     "priority": 1.0,

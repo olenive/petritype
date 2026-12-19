@@ -97,7 +97,7 @@ from petritype.core.timings import Timing, Timings
 from petritype.core.keys import Query
 from petritype.core.serialisation import NetJson, Templates
 from petritype.core.pass_on import PassOn
-from petritype.core.results import Results
+from petritype.core.results import Placement, PlacementFunction, Placements, Results
 from petritype.core.shared import Shared
 from petritype.decorator import petri_net
 from petritype.runtime import (
@@ -204,6 +204,9 @@ __all__ = [
     "PlaceFullError",
     "PlaceLimits",
     "PlaceStyle",
+    "Placement",
+    "PlacementFunction",
+    "Placements",
     "Priorities",
     "Priority",
     "Port",

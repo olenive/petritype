@@ -44,6 +44,8 @@ WIDER_THAN_THE_FIELD = {
     # ``_constants`` keeps a mapping of constants, a dict or another transition's,
     # read-only.
     ("Transition", "kwargs"): "Optional[Mapping[str, Any]]",
+    # ``_a_placement_function`` turns a function given alone into a ``PlacementFunction``.
+    ("Transition", "placement_function"): "Optional[Union[Callable[[Any], Placement], PlacementFunction]]",
 }
 
 

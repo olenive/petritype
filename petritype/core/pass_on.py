@@ -17,7 +17,7 @@ class PassOn[T]:
 
     It stands wherever a result holds a token: alone, as a value of ``Results``,
     as an element of a list for an output that takes a list, and in what a
-    distribution function gives. Every token along an arc that passes on is one its
+    placement function gives. Every token along an arc that passes on is one its
     input arc took, passed on, and a token is passed on along no other arc: a
     firing that does otherwise fails (``OutputArc``).
     The engine moves the token it kept, not the body's object, to the output's

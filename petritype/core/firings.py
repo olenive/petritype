@@ -530,9 +530,9 @@ class Flights:
         now, on the caller's thread, its limit checked as it returns; an async body as a
         task on the running loop; any other on its thread. Those two begin a moment
         later, and one whose firing has ended, or run out of time, by then never runs
-        (``_Running.begin``). Its output distribution function, if any, is asked in
+        (``_Running.begin``). Its placement function, if any, is asked in
         the same place, right after the body returns without failing
-        (``ResultsByArc.distributed``). What it comes to is kept on
+        (``ResultsByArc.placed``). What it comes to is kept on
         the flight (``done``) for a call to land. An observer that raised when told of
         the launch does not stop it: the launch is whole, and the caller raises its
         error once the body has started. A reserved firing's body starts after its
@@ -576,7 +576,7 @@ class Flights:
         function = transition.function
 
         def call() -> Any:
-            return ResultsByArc.distributed(transition, function(**kwargs))
+            return ResultsByArc.placed(transition, function(**kwargs))
 
         def run() -> None:
             if not running.begin(firing_ids):
@@ -601,11 +601,11 @@ class Flights:
     ) -> Any:
         """An async body as its task runs it: called at the task's first step, unless
         its firing ended or ran out of time first (``_Running.begin``), when it never is.
-        Its output distribution function, if any, is asked in the task as it returns
-        (``ResultsByArc.distributed``)."""
+        Its placement function, if any, is asked in the task as it returns
+        (``ResultsByArc.placed``)."""
         if not running.begin(firing_ids):
             raise asyncio.CancelledError("its firing ended, or ran out of time, before its body began")
-        return ResultsByArc.distributed(transition, await transition.function(**kwargs))
+        return ResultsByArc.placed(transition, await transition.function(**kwargs))
 
     @staticmethod
     def _since(flight: _Flight) -> float:

@@ -15,7 +15,7 @@ from typing import (
 )
 
 from petritype.core.pass_on import PassOn
-from petritype.core.results import Results
+from petritype.core.results import Placement, Results
 from petritype.core.shared import Shared
 
 
@@ -27,9 +27,10 @@ class CompareTypes:
         Strict type checking that treats int, float, and bool as distinct types.
         Unlike typeguard's check_type, this does NOT accept int as float,
         and unlike plain isinstance(), this does NOT accept bool as int. A
-        ``Results`` fits no type, ``Any`` included: it is never a token.
+        ``Results`` or a ``Placement`` fits no type, ``Any`` included: it is never
+        a token.
         """
-        if isinstance(value, Results):
+        if isinstance(value, (Results, Placement)):
             return False
         if type_ is Any:
             return True

@@ -1,7 +1,7 @@
 """Duplicate object references named for several output arcs.
 
-Covers the case where a transition's ``output_distribution_function`` names
-the *same* object for several output arcs, across two different token types.
+Covers the case where a transition's placement function names the *same*
+object for several output arcs, across two different token types.
 Every destination must receive exactly one token — none may be silently
 dropped — and, since the tokens are not frozen, each its own copy, as a rule
 and not an option.
@@ -19,7 +19,7 @@ from datetime import date
 import pytest
 from pydantic import BaseModel
 
-from petritype import Results
+from petritype import Placement, Results
 from petritype.core.net_components import (
     Arcs,
     Counts,
@@ -57,14 +57,16 @@ def _build_fanout_net():
     span = Span(label="x", start=date(2026, 1, 1), end=date(2026, 6, 1))
     count = Count(label="y")
 
-    def distribute(span_in: Span, count_in: Count) -> tuple:
+    def fan_out(span_in: Span, count_in: Count) -> tuple:
         # Return the SAME object reference repeatedly — the case that exercises
         # the id(token)-based copy path in add_tokens_to_places.
         return (span_in, span_in, count_in, count_in, count_in)
 
-    def distributor(result: tuple) -> Results:
+    def place_each(result: tuple) -> Placement:
         span_a, span_b, count_a, count_b, count_c = result
-        return Results(spana=span_a, spanb=span_b, counta=count_a, countb=count_b, countc=count_c)
+        return Placement([
+            ("spana", span_a), ("spanb", span_b), ("counta", count_a), ("countb", count_b), ("countc", count_c),
+        ])
 
     nodes = [
         Place("SpanSource", Span, [span]),
@@ -75,7 +77,7 @@ def _build_fanout_net():
         Place("CountB", Count),
         Place("CountC", Count),
         Transition(
-            "Distribute", distribute, output_distribution_function=distributor,
+            "Fan Out", fan_out, placement_function=place_each,
             inputs=[Arcs.take("span_in", "SpanSource"), Arcs.take("count_in", "CountSource")],
             outputs=[
                 Arcs.output("spana", "SpanA"),
@@ -93,7 +95,7 @@ def _place(net, name):
     return next(p for p in net.places if p.name == name)
 
 
-def test_distribution_populates_every_destination():
+def test_a_placement_populates_every_destination():
     """Firing once must give every destination place exactly one token, even
     though the same object reference was routed to two of them."""
     net = _build_fanout_net()
@@ -116,8 +118,8 @@ def test_distribution_populates_every_destination():
     assert len({id(token) for token in landed}) == len(landed), "each destination has its own copy"
 
 
-def test_distributor_single_destination():
-    """A distributor that names a SINGLE arc must place the token.
+def test_a_placement_function_with_a_single_destination():
+    """A placement function that names a SINGLE arc must place the token.
 
     Regression: that case, on a net that allowed token copying, once fell
     through to "Unexpected branch: no output places found for the result of the
@@ -126,14 +128,14 @@ def test_distributor_single_destination():
     def produce(x: int) -> Count:
         return Count(label="only", value=x)
 
-    def distributor(result: Count) -> Results:
-        return Results(out=result)  # single destination
+    def place_one(result: Count) -> Placement:
+        return Placement([("out", result)])  # single destination
 
     net = NetOperations.build([
         Place("In", int, [7]),
         Place("Out", Count),
         Transition(
-            "Produce", produce, output_distribution_function=distributor,
+            "Produce", produce, placement_function=place_one,
             inputs=[Arcs.take("x", "In")],
             outputs=[Arcs.output("out", "Out")],
         ),

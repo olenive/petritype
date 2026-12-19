@@ -163,7 +163,8 @@ class NodeLabel:
         its net-time deadline, ``lands by after 5min``, ``lands by daily at 17:00
         +00:00`` or ``lands by`` and a designer's function's name;
         its guard (``guard_label``) as one bracketed line,
-        as coloured Petri nets draw a guard; its mark when it reads external state,
+        as coloured Petri nets draw a guard; ``placement interleave`` for a placement
+        function named ``interleave``; its mark when it reads external state,
         ``reads external state: the clock, rechecked every 1s`` (``ExternalState``);
         ``waits for launch`` when it waits for its launch (``Transition.waits_for_launch``);
         its tries where above 1 with its wait between them (``Timing.wait_words``),
@@ -210,6 +211,11 @@ class NodeLabel:
         if node.guard is not None:
             rows.append((
                 f"[{NodeLabel.guard_label(node.guard)}]", "guard, which must pass for the transition to be enabled",
+            ))
+        if node.placement_function is not None:
+            rows.append((
+                f"placement {node.placement_function.function}",
+                "placement function, which says along which output arc each token goes and in what order they land",
             ))
         if node.reads_external_state is not None:
             rows.append((

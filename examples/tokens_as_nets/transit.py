@@ -57,7 +57,7 @@ from typing import Literal, Optional, Union
 
 from pydantic import BaseModel
 
-from petritype import Guards, PassOn, Results, petri_net
+from petritype import Guards, PassOn, Placement, Results, petri_net
 from petritype.core.events import InnerFiring, Landed, Nested, PathStep
 from petritype.core.net_components import (
     Arcs,
@@ -361,10 +361,10 @@ def arrive(vehicle: Vehicle) -> Vehicle:
     return vehicle
 
 
-def route_arrival(vehicle: Vehicle) -> Results:
-    """Output distribution for ``Arrive``: along the output arc to the place the
+def route_arrival(vehicle: Vehicle) -> Placement:
+    """The placement function of ``Arrive``: along the output arc to the place the
     destination names, a new token that has forgotten it and carries the cabin on."""
-    return Results(**{vehicle.destination.lower(): vehicle.model_copy(update={"destination": None})})
+    return Placement([(vehicle.destination.lower(), vehicle.model_copy(update={"destination": None}))])
 
 
 # The city's guards: each is handed the vehicle its arc would hand the body, and reads its cabin.
@@ -428,7 +428,7 @@ def city_nodes_and_arcs(vehicles: dict[str, list[Vehicle]], waiting: dict[str, l
         ]
     nodes += [
         Transition(
-            "Arrive", arrive, output_distribution_function=route_arrival,
+            "Arrive", arrive, placement_function=route_arrival,
             inputs=[Arcs.take(
                 "vehicle", "In Transit",
                 reaches=(Arcs.reach("Doors Closed", removes_at_most="any"), "Doors Open", "Announcements"),

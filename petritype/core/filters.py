@@ -233,14 +233,16 @@ def unfit_name(function: str, what: str, timing: bool = False) -> Optional[str]:
     return None
 
 
-def _named(call: Any, name: Optional[str], made_by: str, timing: bool = False) -> str:
+def _named(call: Any, name: Optional[str], made_by: str, timing: bool = False, async_refused: bool = True) -> str:
     """The name a designer's function goes by: ``name`` when given, else its own.
     ``ValueError`` for a lambda, a partial or a callable object given without
     one, and for a standard filter's or guard's name, and, for a ``timing``, a
-    standard timing's."""
+    standard timing's. ``TypeError`` for an async function, unless not
+    ``async_refused``, for a function whose transition refuses it when the net is
+    built (a placement function, ``NetCheck.ensure_placement_asks_for_the_result_alone``)."""
     if not callable(call):
         raise TypeError(f"{made_by} takes a function, not {type(call).__name__}")
-    if AsyncFunctions.is_async(call) or AsyncFunctions.is_async_generator(call):
+    if async_refused and (AsyncFunctions.is_async(call) or AsyncFunctions.is_async_generator(call)):
         raise TypeError(f"{made_by} takes a function that answers at once; an async function cannot answer it")
     if name is None:
         own = getattr(call, "__name__", None)

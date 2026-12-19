@@ -147,8 +147,8 @@ def test_a_copy_of_the_transition_keeps_its_timing():
 def test_a_timing_is_given_by_keyword_and_is_a_timing_never_a_bare_function():
     with pytest.raises(TypeError, match=r"a Timing made by Timings, not a bare function: Timings\.function\(f\)"):
         Transition("Tick", keep, timing=at_the_next_minute)  # type: ignore[arg-type]
-    with pytest.raises(TypeError, match="positional"):
-        Transition("Tick", keep, None, None, None, 0, None, Timings.after(SECOND))  # type: ignore[misc]
+    with pytest.raises(TypeError, match="at most 6 positional"):
+        Transition("Tick", keep, None, None, 0, None, Timings.after(SECOND))  # type: ignore[misc]
 
 
 def test_a_designers_timing_is_handed_the_start_and_the_parameters_its_other_arguments_name():

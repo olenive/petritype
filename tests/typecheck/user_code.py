@@ -70,6 +70,9 @@ from petritype import (
     OutrankedError,
     Outranker,
     PassOn,
+    Placement,
+    PlacementFunction,
+    Placements,
     Priorities,
     Selectors,
     Standing,
@@ -956,7 +959,7 @@ async def pass_on() -> None:
     print(tokens_of(net, "Sifted"))
 
 
-# --- What a body returns: by arc name, by type, through a distribution function ---------------
+# --- What a body returns: by arc name, by type, through a placement function ------------------
 
 
 def deliver(order: Order) -> Results:
@@ -967,8 +970,8 @@ def label(order: Order) -> Order:
     return order
 
 
-def by_courier(order: Order) -> Results:
-    return Results(**{"by courier": order} if order.courier else {"unassigned": order})
+def by_courier(order: Order) -> Placement:
+    return Placement([("by courier" if order.courier else "unassigned", order)])
 
 
 async def give_results() -> None:
@@ -984,12 +987,15 @@ async def give_results() -> None:
                             Arcs.output("receipts", "Receipts")]),
         Transition("Label", label, inputs=[Arcs.take("order", "Delivered")],
                    outputs=[Arcs.output("labelled", "Labelled")]),
-        Transition("Sort", label, output_distribution_function=by_courier,
+        Transition("Sort", label, placement_function=by_courier,
                    inputs=[Arcs.take("order", "Labelled")],
                    outputs=[Arcs.output("by courier", "By Courier", at_least=0, at_most=1),
                             Arcs.output("unassigned", "Unassigned", at_least=0, at_most=1)]),
     ])
     assert_type(Results(receipts="a").by_arc["receipts"], Any)
+    named = Placements.function(lambda order: by_courier(order), name="by_courier_again")
+    assert_type(Transition("Sort Again", label, placement_function=named).placement_function,
+                Optional[PlacementFunction])
     await Runner.run(RunContext(net))
     print(tokens_of(net, "By Courier"), tokens_of(net, "Unassigned"))
 

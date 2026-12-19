@@ -263,7 +263,10 @@ class TestWhatIsRefusedWhenTheNetIsBuilt:
         def heavy_guard(parcel: Parcel) -> bool:
             return parcel.weight > 50
 
-        with pytest.raises(ValueError, match="a name names one function in a net, among its filters, guards, priorities, selector and timings"):
+        with pytest.raises(ValueError, match=(
+            "a name names one function in a net, among its filters, guards, priorities, selector, timings and placement "
+            "functions"
+        )):
             NetOperations.build([
                 Place("Parcels", Parcel), Place("Loaded", str),
                 Transition("Load", lambda parcel: "x", guard=Guards.function(heavy_guard, name="heavy"),

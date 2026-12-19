@@ -16,7 +16,7 @@ from typing import Any, Optional
 import pytest
 from pydantic import BaseModel
 
-from petritype import PassOn, Results, Shared, petri_net
+from petritype import PassOn, Placement, Placements, Results, Shared, petri_net
 from petritype.core.events import ArcToken, Landed, Launched, LaunchedToken, Port
 from petritype.core.filters import Filters
 from petritype.core.keys import Query
@@ -173,18 +173,18 @@ class TestWhereAResultHoldsAToken:
         assert tokens_and_ids(net, "A") == before and net.place("B").tokens == []
 
     @pytest.mark.parametrize("how", HOW)
-    def test_through_a_distribution_function(self, how):
+    def test_through_a_placement_function(self, how):
         def body(parcel: Parcel) -> Parcel:
             return parcel
 
-        def route(parcel: Parcel) -> Results:
-            return Results(**{"even" if parcel.id % 2 == 0 else "odd": PassOn(parcel)})
+        def route(parcel: Parcel) -> Placement:
+            return Placement([("even" if parcel.id % 2 == 0 else "odd", PassOn(parcel))])
 
         net = NetOperations.build([
             Place("A", Parcel, [Parcel(id=2)]),
             Place("Even", Parcel),
             Place("Odd", Parcel),
-            Transition("Route", body, output_distribution_function=route,
+            Transition("Route", body, placement_function=route,
                        inputs=[Arcs.take("parcel", "A")],
                        outputs=[Arcs.output("even", "Even", passes_on="parcel", at_least=0, at_most=1),
                                 Arcs.output("odd", "Odd", passes_on="parcel", at_least=0, at_most=1)]),
@@ -586,14 +586,15 @@ class TestATokenThatCannotBeComparedIsNotPassedOn:
         ])
         ways_out(lands_back(net).__cause__)
 
-    def test_through_a_distribution_function(self):
+    def test_through_a_placement_function(self):
         def body(token: Plain) -> Plain:
             return token
 
         net = NetOperations.build([
             Place("A", Plain, [Plain(1)]),
             Place("B", Plain),
-            Transition("Move", body, output_distribution_function=lambda token: Results(b=PassOn(token)),
+            Transition("Move", body, placement_function=Placements.function(
+                lambda token: Placement([("b", PassOn(token))]), name="to_b"),
                        inputs=[Arcs.take("token", "A")], outputs=[Arcs.output("b", "B", passes_on="token")]),
         ])
         ways_out(lands_back(net).__cause__)

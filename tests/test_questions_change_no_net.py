@@ -6,10 +6,9 @@ functions refuse every change to every net with ``ReadOnlyError``: a put, a take
 setting a parameter, loading a marking. Whatever asked fails, also when the function
 caught the error: a sequential step, a concurrent run, a put, or, for a key function
 asked as a firing lands its token, the firing. Reading is not restricted, and once
-the function has returned the program and the bodies write as before. An output
-distribution function, which runs with the body, is refused a change the same, its
-firing failing as for a body that raised
-(``test_an_output_distribution_function_runs_with_its_body``).
+the function has returned the program and the bodies write as before. A placement
+function, which runs with the body, is refused a change the same, its firing failing
+as for a body that raised (``test_a_placement_function_runs_with_its_body``).
 
 A guard is handed the tokens of its transition's arcs and the net's parameters,
 never the net. Here ``Move``'s guard is handed the unit it moves, a net, and a guard
@@ -34,6 +33,7 @@ from petritype import (
     Guards,
     Transition,
     Place,
+    Placement,
     NestedNets,
     NetJson,
     PetritypeError,
@@ -41,7 +41,6 @@ from petritype import (
     Priority,
     Query,
     ReadOnlyError,
-    Results,
     RunContext,
     Runner,
     Selector,
@@ -73,7 +72,7 @@ def field(
     guard: Optional[Guard] = None,
     priority: Union[float, Priority] = 0,
     selector: Optional[Selector] = None,
-    distribution: Optional[Callable] = None,
+    placement: Optional[Callable] = None,
     body: Callable = same,
     exposed: bool = False,
 ) -> Net:
@@ -83,7 +82,7 @@ def field(
         Place("Field", Net, [unit(exposed)], nested=True, port=True),
         Place("Done", Net, nested=True),
         Transition(
-            "Move", body, guard=guard, priority=priority, output_distribution_function=distribution,
+            "Move", body, guard=guard, priority=priority, placement_function=placement,
             inputs=[Arcs.take("x", "Field", reaches=("Orders In",))],
             outputs=[Arcs.output("done", "Done")],
         ),
@@ -307,20 +306,20 @@ class TestTheOtherQuestionsChangeNoNet:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("catches", [False, True])
-    async def test_an_output_distribution_function_fails_its_firing(self, catches):
-        def distribution(result):
+    async def test_a_placement_function_fails_its_firing(self, catches):
+        def placement(result):
             try:
                 NestedNets.put(result, "Orders In", ["new"])
             except ReadOnlyError:
                 if not catches:
                     raise
-            return Results(done=result)
+            return Placement([("done", result)])
 
-        net = field(distribution=distribution)
+        net = field(placement=placement)
         with pytest.raises(TransitionFailedError) as raised:
             await step(net)
         assert isinstance(raised.value.__cause__, ReadOnlyError)
-        assert raised.value.__cause__.asked == "the output distribution function of transition 'Move'"
+        assert raised.value.__cause__.asked == "the placement function of transition 'Move'"
         assert net.place("Done").tokens == []
 
     @staticmethod

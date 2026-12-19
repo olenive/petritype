@@ -186,8 +186,11 @@ def landing(failure: str) -> Net:
     def no_such_arc(n: int) -> Results:
         return Results(a=n, c=5)
 
+    def as_a_dict(result: list[int]) -> dict:
+        return {"A": result}
+
     a = Place("A", int)
-    body, b, distribution = pair, Place("B", int), None
+    body, b, placement = pair, Place("B", int), None
     if failure == "a wrong type":
         body = split
     elif failure == "a key function that raises":
@@ -200,14 +203,14 @@ def landing(failure: str) -> Net:
         body, a, b = one, Place("A", list), Place("B", list)
     elif failure == "a name that is no arc":
         body = no_such_arc
-    else:  # a distribution function that answers with a dict
-        body, distribution = one, lambda result: {"A": result}  # noqa: E731
+    else:  # a placement function that answers with a dict
+        body, placement = one, as_a_dict
     return NetOperations.build([
         Place("P", int, [1, 2, 3]),
         a, b,
         Transition(
             "Make", body, inputs=[Arcs.take("n", "P", filter=Filters.function(is_two))],
-            outputs=[Arcs.output("a", "A"), Arcs.output("b", "B")], output_distribution_function=distribution,
+            outputs=[Arcs.output("a", "A"), Arcs.output("b", "B")], placement_function=placement,
         ),
     ], record_events=True)
 
@@ -224,8 +227,10 @@ LANDING = {
                                                    "along exactly one. Name the arcs"),
     "a name that is no arc": (ValueError, "the result names 'c', which is not an output arc of its transition; its "
                                           "output arcs are 'a', 'b'"),
-    "a dict from a distribution function": (TypeError, "answered with dict; it answers by output arc name: return "
-                                                       "Results(arc=value, ...)"),
+    "a dict from a placement function": (TypeError, "the placement function of transition 'Make', 'as_a_dict', "
+                                                     "answered with dict; it answers a Placement, an ordered list of "
+                                                     "output arc names and tokens: return Placement([(\"arc\", "
+                                                     "token), ...])"),
 }
 
 

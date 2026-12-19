@@ -30,7 +30,9 @@ from typing import Optional, Union
 import pytest
 from pydantic import BaseModel
 
-from petritype import Counts, FiringCounts, HeldByBodyError, NotEnabledError, PassOn, Results, TokensBeingReadError
+from petritype import (
+    Counts, FiringCounts, HeldByBodyError, NotEnabledError, PassOn, Placement, Results, TokensBeingReadError,
+)
 from petritype.core.events import (
     Added, ArcToken, Failed, InnerFiring, Landed, Launched, LaunchedToken, Nested, PathStep, Port, Removed,
 )
@@ -337,8 +339,8 @@ def route(hero: Hero) -> Union[Hero, Note]:
     return hero if hero.role != "Bard" else Note(text=hero.name)
 
 
-def send_to_the_hall(hero: Hero) -> Results:
-    return Results(hall=hero)
+def send_to_the_hall(hero: Hero) -> Placement:
+    return Placement([("hall", hero)])
 
 
 def test_every_way_of_choosing_an_output_can_choose_a_port():
@@ -359,7 +361,7 @@ def test_every_way_of_choosing_an_output_can_choose_a_port():
             ],
         ),
         Transition(
-            "Send", same, output_distribution_function=send_to_the_hall,
+            "Send", same, placement_function=send_to_the_hall,
             inputs=[Arcs.take("hero", "Gone")],
             outputs=[
                 Arcs.output("lobby", LOBBY, at_least=0, at_most=1),
@@ -374,7 +376,7 @@ def test_every_way_of_choosing_an_output_can_choose_a_port():
     assert fire(w, "Route") == "Route"  # by type: a hero to the lobby
     assert fire(w, "Route") == "Route"  # by type: a bard's note to Notes
     assert names(w, LOBBY) == ["Ada", "Cy"] and w.place_named("Notes").tokens == [Note(text="Di")]
-    assert fire(w, "Send") == "Send"  # by an output distribution function that names the arc to a port
+    assert fire(w, "Send") == "Send"  # by a placement function that names the arc to a port
     assert names(w, HALL) == ["Bo", "Ed"]
     same_from_both(w, LOBBY)
     same_from_both(w, HALL)

@@ -13,7 +13,7 @@ import dataclasses
 
 import pytest
 
-from petritype import Counts, FiringCounts, Results
+from petritype import Counts, FiringCounts, Placement, Placements, Results
 from petritype.core.events import (
     Added, ArcToken, Failed, Landed, Launched, LaunchedToken, ParamChanged, Removed, Switched,
 )
@@ -145,7 +145,8 @@ class TestFailed:
         net = NetOperations.build([
             Place("In", int, [1]),
             Transition(
-                "Wrong", wrong, output_distribution_function=lambda r: Results(out=r),
+                "Wrong", wrong,
+                placement_function=Placements.function(lambda r: Placement([("out", r)]), name="to_out"),
                 inputs=[Arcs.take("x", "In")],
                 outputs=[Arcs.output("out", "Out")],
             ),

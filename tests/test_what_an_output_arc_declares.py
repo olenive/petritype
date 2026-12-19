@@ -12,7 +12,8 @@ from pydantic import BaseModel, ValidationError
 
 import petritype
 from petritype import (
-    Arcs, AsManyAs, Net, NetOperations, OutputArc, PassOn, Place, Results, Transition, TransitionFailedError,
+    Arcs, AsManyAs, Net, NetOperations, OutputArc, PassOn, Place, Placement, Placements, Results, Transition,
+    TransitionFailedError,
 )
 
 from firing_helpers import fire_and_land
@@ -51,7 +52,7 @@ def fails_as_it_lands(net: Net, *said: str) -> str:
 
 
 def a_net(
-    body, outputs: list[OutputArc], *, taken: Optional[list] = None, count: Any = "all", distribution: Any = None,
+    body, outputs: list[OutputArc], *, taken: Optional[list] = None, count: Any = "all", placement: Any = None,
     **places,
 ) -> Net:
     """``Dock -Ship-> ...``: ``parcels`` takes from ``Dock`` (every parcel unless
@@ -62,7 +63,7 @@ def a_net(
         Place("Dock", Parcel, taken if taken is not None else parcels(1, 2, 3)),
         Place("Spare", Parcel, parcels(9)),
         *(Place(name, kind) for name, kind in kinds.items()),
-        Transition("Ship", body, outputs=outputs, output_distribution_function=distribution, inputs=[
+        Transition("Ship", body, outputs=outputs, placement_function=placement, inputs=[
             Arcs.take("parcels", "Dock", list_of=count, at_least=1) if count == "all" else
             Arcs.take("parcels", "Dock", list_of=None if count == 1 else count),
             Arcs.take("parcel", "Spare"),
@@ -561,9 +562,10 @@ class TestABodysTypeThatDoesNotFitItsArc:
     def test_where_the_type_does_not_tell_nothing_is_refused(self, annotation, outputs):
         a_net(a_body(annotation), outputs, Ids=int)
 
-    def test_an_unannotated_body_and_a_distribution_function_are_left_to_the_landing(self):
+    def test_an_unannotated_body_and_a_placement_function_are_left_to_the_landing(self):
         a_net(a_body(None), [Arcs.output("out", "Out", count=2)])
-        a_net(a_body(Parcel), [Arcs.output("out", "Out", count=2)], distribution=lambda value: Results(out=value))
+        a_net(a_body(Parcel), [Arcs.output("out", "Out", count=2)],
+              placement=Placements.function(lambda value: Placement([("out", value)]), name="to_out"))
 
     def test_a_result_routed_by_type_tells_the_one_arc_it_always_goes_along(self):
         """``PassOn[Any | Parcel]`` lands whole only at ``Out``, a place of ``Any |
@@ -741,11 +743,12 @@ class TestTheNumberAlongAnArc:
         asyncio.run(fire_and_land(net, times=2))
         assert net.place("Out").tokens == parcels(1) and net.place("Ids").tokens == [2]
 
-    def test_a_distribution_function_that_names_another_arc_gives_this_one_none(self):
+    def test_a_placement_function_that_names_another_arc_gives_this_one_none(self):
         def built(declared: dict) -> Net:
             return NetOperations.build([
                 Place("In", Parcel, parcels(1)), Place("Out", Parcel), Place("Rest", Parcel),
-                Transition("Move", take_one, output_distribution_function=lambda parcel: Results(rest=parcel),
+                Transition("Move", take_one, placement_function=Placements.function(
+                               lambda parcel: Placement([("rest", parcel)]), name="to_rest"),
                            inputs=[Arcs.take("parcel", "In")],
                            outputs=[Arcs.output("out", "Out", **declared), Arcs.output("rest", "Rest", **declared)]),
             ])

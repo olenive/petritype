@@ -191,8 +191,8 @@ class TestPerThread:
     def test_it_is_1_unless_declared_and_given_by_keyword_alone(self):
         assert Transition("T", keep).per_thread == 1
         assert Transition("T", keep, per_thread=10).per_thread == 10
-        with pytest.raises(TypeError, match="at most 7 positional"):
-            Transition("T", keep, None, None, None, 0.0, None, 10)  # type: ignore[misc]
+        with pytest.raises(TypeError, match="at most 6 positional"):
+            Transition("T", keep, None, None, 0.0, None, 10)  # type: ignore[misc]
 
     @pytest.mark.parametrize("value", [0, -1, 1.5, 2.0, True, "2", None])
     def test_it_is_checked_as_auto_concurrency_is(self, value):

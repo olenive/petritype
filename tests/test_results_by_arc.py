@@ -1,6 +1,6 @@
-"""A body's result by output arc name: ``Results(arc=value, ...)``
-is the one form landing reads. A sink's ``None``, a bare value given by type and a
-distribution function's answer are turned into it first (``ResultsByArc``). By
+"""A body's result by output arc name, ``Results(arc=value, ...)``, and a placement
+function's answer, a ``Placement``, are the forms landing reads. A sink's ``None`` and
+a bare value given by type are turned into a ``Results`` first (``ResultsByArc``). By
 type means exactly one output place fits; one object named for two arcs is copied
 for the second unless it is frozen; a tuple is always one token; and a
 ``Results`` is never a token."""
@@ -19,6 +19,8 @@ from petritype import (
     NetOperations,
     PassOn,
     Place,
+    Placement,
+    Placements,
     Results,
     RunContext,
     Runner,
@@ -442,38 +444,40 @@ def test_a_tuple_lands_as_one_token_in_a_place_of_tuples(how):
     assert tokens(net, "Pairs") == [("Kite", 4)]
 
 
-# --- a distribution function -------------------------------------------------------------------
+# --- a placement function ----------------------------------------------------------------------
 
 
-def routed(distribution) -> Net:
+def routed(placement) -> Net:
     return NetOperations.build([
         Place("Orders", Order, [Order(item="Kite", note="gift")]),
         Place("Gifts", Order),
         Place("Plain", Order),
-        Transition("Route", lambda order: order, output_distribution_function=distribution,
+        Transition("Route", lambda order: order, placement_function=placement,
                    inputs=[Arcs.take("order", "Orders")],
                    outputs=[Arcs.output("gifts", "Gifts", **NONE_OR_ONE), Arcs.output("plain", "Plain", **NONE_OR_ONE)]),
     ])
 
 
-class TestADistributionFunction:
+class TestAPlacementFunction:
 
     @pytest.mark.parametrize("how", HOW)
     def test_answers_by_arc_name(self, how):
-        net = routed(lambda order: Results(**{"gifts" if order.note == "gift" else "plain": order}))
+        net = routed(Placements.function(
+            lambda order: Placement([("gifts" if order.note == "gift" else "plain", order)]), name="by_note",
+        ))
         asyncio.run(fire(net, how))
         assert tokens(net, "Gifts") == [Order(item="Kite", note="gift")] and tokens(net, "Plain") == []
 
     @pytest.mark.parametrize("how", HOW)
-    def test_a_dict_is_refused_and_says_to_return_results(self, how):
+    def test_a_dict_is_refused_and_says_to_return_a_placement(self, how):
         fails_as_it_lands(
-            routed(lambda order: {"Gifts": order}),
-            "the output distribution function of transition 'Route' answered with dict; it answers by output arc "
-            "name: return Results(arc=value, ...)", how,
+            routed(Placements.function(lambda order: {"Gifts": order}, name="as_a_dict")),
+            "the placement function of transition 'Route', 'as_a_dict', answered with dict; it answers a Placement, "
+            "an ordered list of output arc names and tokens: return Placement([(\"arc\", token), ...])", how,
         )
 
     def test_is_handed_what_the_body_returned_and_may_name_one_object_twice(self):
-        net = routed(lambda order: Results(gifts=order, plain=order))
+        net = routed(Placements.function(lambda order: Placement([("gifts", order), ("plain", order)]), name="both"))
         asyncio.run(fire(net, "execute_net"))
         [gift], [plain] = tokens(net, "Gifts"), tokens(net, "Plain")
         assert gift == plain and gift is not plain

@@ -17,6 +17,8 @@ from petritype import (
     Net,
     NetOperations,
     Place,
+    Placement,
+    Placements,
     Results,
     RunContext,
     Runner,
@@ -329,14 +331,15 @@ class TestTheBodySaysItMeansIt:
     def test_a_body_with_no_return_annotation_builds_where_none_is_no_token(self, place_type, declared):
         poll(None, place_type, **declared)
 
-    def test_a_transition_with_an_output_distribution_function_is_left_out(self):
-        """The function answers by arc name, where ``Results(arc=None)`` says what is
-        meant, so the body needs no annotation; ``None`` lands as the token."""
+    def test_a_transition_with_a_placement_function_is_left_out(self):
+        """Each pair of the ``Placement`` the function answers is one token, ``None``
+        included, so the body needs no annotation; ``None`` lands as the token."""
         net = NetOperations.build([
             Place("In", int, [1]), Place("Readings", Optional[float]),
             Transition("Poll", lambda x: None, inputs=[Arcs.take("x", "In")],
                        outputs=[Arcs.output("reading", "Readings")],
-                       output_distribution_function=lambda result: Results(reading=result)),
+                       placement_function=Placements.function(
+                           lambda result: Placement([("reading", result)]), name="to_readings")),
         ])
         asyncio.run(fire(net))
         assert tokens(net, "Readings") == [None]
@@ -468,14 +471,15 @@ class TestTheBuildChecks:
         asyncio.run(fire(net))
         assert tokens(net, "Readings") == [] and tokens(net, "In") == []
 
-    def test_a_body_annotated_none_with_an_output_distribution_function_is_left_to_it(self):
+    def test_a_body_annotated_none_with_a_placement_function_is_left_to_it(self):
         def body(x: int) -> None:
             return None
 
         net = NetOperations.build([
             Place("In", int, [1]), Place("Readings", int),
             Transition("Poll", body, inputs=[Arcs.take("x", "In")], outputs=[Arcs.output("reading", "Readings")],
-                       output_distribution_function=lambda result: Results(reading=7)),
+                       placement_function=Placements.function(
+                           lambda result: Placement([("reading", 7)]), name="seven")),
         ])
         asyncio.run(fire(net))
         assert tokens(net, "Readings") == [7]

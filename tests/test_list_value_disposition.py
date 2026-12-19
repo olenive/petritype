@@ -185,8 +185,8 @@ class TestRoutingOnListValues:
 
 
 class TestValidatorOnListValues:
-    """Site 3: ensure_token_type_matches_place_type, as used by the
-    pre-execution sweep and the output-distribution path."""
+    """Site 3: ensure_token_type_matches_place_type, as used where a result
+    given by output arc name lands."""
 
     def test_scalar_token_in_scalar_place(self):
         NetCheck.ensure_token_type_matches_place_type(1, Place('P', int))

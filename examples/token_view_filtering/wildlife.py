@@ -28,7 +28,7 @@ from typing import Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from petritype import Guards, Priorities, Results, petri_net
+from petritype import Guards, Placement, Priorities, Results, petri_net
 from petritype.core.net_components import (
     Arcs,
     Net,
@@ -95,10 +95,10 @@ def settle(species: Species) -> Species:
     return species
 
 
-def route_settlement(species: Species) -> Results:
+def route_settlement(species: Species) -> Placement:
     """Along the output arc to the habitat the species is headed for, named after it."""
     destination, species.destination = species.destination, None
-    return Results(**{destination.lower(): species})
+    return Placement([(destination.lower(), species)])
 
 
 def spread(species: Species) -> Results:
@@ -180,7 +180,7 @@ def build_wildlife(record_events: bool = True) -> Net:
             outputs=[Arcs.output("migrating", "Migrating")],
         ),
         Transition(
-            "Settle", settle, output_distribution_function=route_settlement,
+            "Settle", settle, placement_function=route_settlement,
             inputs=[Arcs.take("species", "Migrating")],
             outputs=[Arcs.output(habitat.lower(), habitat, at_least=0, at_most=1) for habitat in HABITATS],
         ),

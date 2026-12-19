@@ -97,8 +97,8 @@ def test_a_transition_declares_a_net_time_deadline_by_keyword_beside_its_timing_
     work = Transition("Work", keep, timing=Timings.every(10 * SECOND), net_time_deadline=FIVE_MINUTES)
     assert (work.timing, work.net_time_deadline) == (Timings.every(10 * SECOND), FIVE_MINUTES)
     assert Transition("Work", keep).net_time_deadline is None, "none unless given, and a net has no default"
-    with pytest.raises(TypeError, match="positional"):
-        Transition("Work", keep, None, None, None, 0, None, FIVE_MINUTES)  # type: ignore[misc]
+    with pytest.raises(TypeError, match="at most 6 positional"):
+        Transition("Work", keep, None, None, 0, None, FIVE_MINUTES)  # type: ignore[misc]
 
 
 def test_a_net_time_deadline_is_a_timing_made_by_timings_never_a_bare_function():

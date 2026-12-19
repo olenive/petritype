@@ -1074,11 +1074,11 @@ def _token_place(ctx: RunContext, key: PlaceKey) -> Optional[Place]:
 
 
 def _token_problem(token: Any, place: Place) -> Optional[str]:
-    """Why ``token`` may not be put into ``place``, as a command's: a ``Results``, a
+    """Why ``token`` may not be put into ``place``, as a command's: a ``Results`` or a ``Placement``, a
     token not of the place's type, or, at a nested place, one that holds no net it may
     hold; ``None`` when it may."""
     try:
-        NetCheck.ensure_not_results(token, place.name)
+        NetCheck.ensure_not_a_result_form(token, place.name)
     except TypeError as error:
         return str(error)
     if not CompareTypes.between_value_and_type(token, place.type):

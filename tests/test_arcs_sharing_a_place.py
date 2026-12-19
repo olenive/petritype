@@ -20,7 +20,7 @@ from dataclasses import dataclass
 import pytest
 
 from petritype import (
-    EnablingDegrees, Guards, HeldBack, NotEnabledError, PassOn, PlaceLimits, Results, TokensBeingReadError,
+    EnablingDegrees, Guards, HeldBack, NotEnabledError, PassOn, Placement, PlaceLimits, Results, TokensBeingReadError,
 )
 from petritype.core.filters import Filters
 from petritype.core.net_components import (
@@ -704,16 +704,17 @@ def test_dance_passes_a_lady_and_a_gentleman_back_each_in_its_old_position_with_
     assert place.token_ids == ids
 
 
-def test_a_distribution_function_names_the_output_arcs_that_share_a_place():
-    """It answers by arc name, so it needs nothing new to route into one place."""
+def test_a_placement_function_names_the_output_arcs_that_share_a_place():
+    """Each pair of its placement names its arc, so it needs nothing new to route into
+    one place."""
     def pair(lady: Dancer, gentleman: Dancer) -> tuple:
         return lady, gentleman
 
-    def routed(both: tuple) -> Results:
+    def routed(both: tuple) -> Placement:
         lady, gentleman = both
-        return Results(lady_back=PassOn(lady), gentleman_back=PassOn(gentleman))
+        return Placement([("lady_back", PassOn(lady)), ("gentleman_back", PassOn(gentleman))])
 
-    net = ballroom(pair, output_distribution_function=routed)
+    net = ballroom(pair, placement_function=routed)
     ids = net.place_named("Ballroom").token_ids
     fire(net, "Dance")
     assert [dancer.name for dancer in net.place_named("Ballroom").tokens] == ["Ann", "Bob", "Cy", "Dee"]

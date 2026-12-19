@@ -21,7 +21,7 @@ from typing import Optional
 
 import pytest
 
-from petritype import ExternalState, Guard, Guards, PassOn, Results, Selector, Selectors, petri_net
+from petritype import ExternalState, Guard, Guards, PassOn, Placement, Placements, Selector, Selectors, petri_net
 from petritype.core.net_components import (
     Key,
     Arcs,
@@ -243,13 +243,15 @@ def tuner() -> Net:
     ])
 
 
-@petri_net(name="distributor", description="A post whose output distribution function writes its ledger")
-def distributor() -> Net:
+@petri_net(name="placing-post", description="A post whose placement function writes its ledger")
+def placing_post() -> Net:
     net = construct([
         Place("Inbox", str, ["Letter"], port=True),
         Place("Ledger", str),
         Transition(
-            "File", lambda letter: letter, output_distribution_function=lambda letter: meddle(net) or Results(ledger=[letter]),
+            "File", lambda letter: letter, placement_function=Placements.function(
+                lambda letter: meddle(net) or Placement([("ledger", letter)]), name="file_letter",
+            ),
             inputs=[Arcs.take("letter", "Inbox")],
             outputs=[Arcs.output("ledger", "Ledger")],
         ),
@@ -465,12 +467,12 @@ def asked(what: str) -> str:
     )
 
 
-def asked_of_a_distribution(transition: str) -> str:
-    """Why an output distribution function, by its transition's name, changes no net."""
+def asked_of_a_placement(transition: str) -> str:
+    """Why a placement function, by its transition's name, changes no net."""
     return (
-        f"the output distribution function of transition {transition!r} asked for it, and an output distribution "
-        f"function is handed what the body returned and nothing else: it reads no net and changes none. Read or "
-        f"change a net in the body, through what it is handed, and return what the routing needs."
+        f"the placement function of transition {transition!r} asked for it, and a placement function is handed "
+        f"what the body returned and nothing else: it reads no net and changes none. Read or change a net in the "
+        f"body, through what it is handed, and return what the routing needs."
     )
 
 
@@ -758,10 +760,10 @@ class TestHowTheTextOfAFailureNamesANet:
             ("failed", f"HeldByBodyError: {text}"), ("execution_stopped", text), ("log", f"HeldByBodyError: {text}"),
         ]
 
-    async def test_an_output_distribution_function_and_a_selector_that_write(self):
-        _connection, said = await failing(distributor, "distributor", "start")
-        why = asked_of_a_distribution("File")
-        text = f"a put at place 'Ledger' on net 'distributor' is refused: {why}"
+    async def test_a_placement_function_and_a_selector_that_write(self):
+        _connection, said = await failing(placing_post, "placing-post", "start")
+        why = asked_of_a_placement("File")
+        text = f"a put at place 'Ledger' on net 'placing-post' is refused: {why}"
         assert said == [
             ("failed", f"ReadOnlyError: {text}"), ("execution_stopped", text), ("log", f"ReadOnlyError: {text}"),
         ]
@@ -856,7 +858,7 @@ class TestHowTheTextOfAFailureNamesANet:
             (forger, "forger", "fire", {"wait": True}), (forger, "forger", "start", None),
             (tuner, "tuner", "start", None),
             (taker, "taker", "start", None),
-            (distributor, "distributor", "start", None), (meddling_selector, "meddling-selector", "start", None),
+            (placing_post, "placing-post", "start", None), (meddling_selector, "meddling-selector", "start", None),
             (meddling_selector, "meddling-selector", "fire", None), (driver, "driver", "fire", {"wait": True}),
             (driver, "driver", "start", None), (scribbler, "scribbler", "fire", None),
             (scribbler, "scribbler", "start", None),

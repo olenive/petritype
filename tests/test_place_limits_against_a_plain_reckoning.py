@@ -6,7 +6,9 @@ or in flight themselves, the tokens each took and read and the most its output a
 into each place may carry together beyond those, never from what the engine keeps;
 and whether each transition is enabled by trying every choice of tokens for its arcs
 of a number, then giving a reset arc and a survey arc what is left, against the
-arcs, the guard and the limits, as the rules state them. A net drawn with a limit
+arcs, the guard and the limits, as the rules state them. A transition gives its
+tokens by arc name, or through a placement function in an order shuffled at each
+firing, which changes nothing the reckoning reads. A net drawn with a limit
 no firing could ever meet, or with arcs of one transition that may not share a
 place, must be refused when it is built, and no other net for that, and is drawn
 again. On nets built from a fixed seed, after each of a run of random acts (firings
@@ -29,7 +31,7 @@ import pytest
 
 from petritype import (
     Arcs, BelowMinimumError, Filters, Guards, HeldByBodyError, Net, NetOperations, NestedNets, NotEnabledError, PassOn, Place,
-    PlaceFullError, PlaceLimits, Results, Transition,
+    PlaceFullError, PlaceLimits, Placement, PlacementFunction, Placements, Results, Transition,
 )
 from petritype.core.net_components import EnablingDegrees, FiringCounts
 
@@ -61,13 +63,14 @@ class Spec:
     auto: int = 1
 
 
-def _body(spec: Spec) -> Callable[..., Results]:
+def _body(spec: Spec, placed: bool = False) -> Callable[..., Any]:
     """A body that gives each output arc the least it allows: one new token, two for
     ``count=2``, as many new tokens as an input arc took, none for a range from 0, and
-    every token an arc took passed on."""
+    every token an arc took passed on. By arc name, or, ``placed``, as a dict of the
+    same for a placement function (``_placement``)."""
     lists = {name for name, kind, _p, count, _l, _f in spec.inputs if count != 1}
 
-    def run(**given: Any) -> Results:
+    def run(**given: Any) -> Any:
         def taken(name: str) -> list[int]:
             value = given[name]
             return value if name in lists else [value]
@@ -84,15 +87,33 @@ def _body(spec: Spec) -> Callable[..., Results]:
                 by_arc[arc.name] = [1, 2]
             else:
                 by_arc[arc.name] = 7
-        return Results(**by_arc)
+        return by_arc if placed else Results(**by_arc)
 
     names = [name for name, *_rest in spec.inputs]
+    returned = dict[str, Any] if placed else Results
     run.__signature__ = inspect.Signature(  # type: ignore[attr-defined]
         [inspect.Parameter(name, inspect.Parameter.KEYWORD_ONLY) for name in names],
-        return_annotation=Results,
+        return_annotation=returned,
     )
-    run.__annotations__ = {name: (list[int] if name in lists else int) for name in names} | {"return": Results}
+    run.__annotations__ = {name: (list[int] if name in lists else int) for name in names} | {"return": returned}
     return run
+
+
+def _placement(spec: Spec, seed: str) -> PlacementFunction:
+    """A placement function for ``spec``'s body given ``placed`` (``_body``): each
+    token it gives an arc as a pair, ``None`` none, in an order shuffled afresh at
+    each firing from ``seed``."""
+    order = random.Random(seed)
+
+    def placed(by_arc: dict[str, Any]) -> Placement:
+        pairs = [
+            (name, token) for name, value in by_arc.items()
+            for token in (value if isinstance(value, list) else [] if value is None else [value])
+        ]
+        order.shuffle(pairs)
+        return Placement(pairs)
+
+    return Placements.function(placed, name=f"placed_{spec.name}")
 
 
 def _guard(spec: Spec) -> Any:
@@ -316,8 +337,13 @@ def _draw(rng: random.Random) -> tuple[list[Place], dict[str, Spec], list[Transi
             if filter is not None:
                 settings["filter"] = Filters.function(FILTERS[filter])
             inputs.append(made(name, place, **settings))
+        # Whether it gives its tokens through a placement function, drawn apart from ``rng``,
+        # which draws the same nets as before.
+        placing = random.Random(f"{rng.getstate()[1][:8]} {spec.name}")
+        placed = placing.random() < 0.5
         transitions.append(Transition(
-            spec.name, _body(spec), inline=True, inputs=inputs, outputs=spec.outputs,
+            spec.name, _body(spec, placed), inline=True, inputs=inputs, outputs=spec.outputs,
+            placement_function=_placement(spec, str(placing.random())) if placed else None,
             guard=_guard(spec) if spec.guard else None, auto_concurrency=spec.auto,
             waits_for_launch=rng.random() < 0.4,
         ))

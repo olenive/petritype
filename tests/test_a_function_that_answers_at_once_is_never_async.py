@@ -9,9 +9,9 @@ An async function hidden behind a synchronous wrapper, one made with ``functools
 or ``functools.lru_cache``, or an object whose ``__call__`` is another object, cannot be
 seen until it is called. Its coroutine is closed, so nothing warns it was never awaited,
 and it is never an answer: a guard, filter, timing or wait that answers with one fails
-with ``TypeError`` saying what happened, and a body that returns one, or an output
-distribution function that answers with one, fails its firing as it lands, of kind
-``"result"`` as before, saying so."""
+with ``TypeError`` saying what happened, and a body that returns one, or a placement
+function that answers with one, fails its firing as it lands, of kind ``"result"`` as
+before, saying so."""
 
 import asyncio
 import datetime
@@ -29,8 +29,8 @@ from petritype import (
     Guards,
     NetOperations,
     Place,
+    Placement,
     Priorities,
-    Results,
     Selectors,
     Timings,
     Transition,
@@ -217,25 +217,30 @@ class TestAnAsyncFunctionHiddenBehindASynchronousWrapper:
         )
         assert net.place("Out").tokens == [] and net.place("In").tokens == [1]
 
-    def test_as_a_body_its_output_distribution_function_is_not_asked(self):
+    def test_as_a_body_its_placement_function_is_not_asked(self):
         asked: list[Any] = []
-        net = lane(hide(plus_one), output_distribution_function=lambda value: asked.append(value) or Results(y=1))
+
+        def note(value: int) -> Placement:
+            asked.append(value)
+            return Placement([("y", 1)])
+
+        net = lane(hide(plus_one), placement_function=note)
         with NoNeverAwaitedWarning():
             firing = asyncio.run(NetOperations.fire(net, "Work", wait=True))
         assert firing is not None and firing.outcome is not None and firing.outcome.kind == "result"
         assert asked == []
 
-    def test_as_an_output_distribution_function_fails_the_firing_as_it_lands_saying_so(self):
-        async def route(value: int) -> Results:
-            return Results(y=value)
+    def test_as_a_placement_function_fails_the_firing_as_it_lands_saying_so(self):
+        async def route(value: int) -> Placement:
+            return Placement([("y", value)])
 
-        net = lane(output_distribution_function=hide(route))
+        net = lane(placement_function=hide(route))
         with NoNeverAwaitedWarning():
             firing = asyncio.run(NetOperations.fire(net, "Work", wait=True))
         assert firing is not None and firing.outcome is not None and firing.outcome.kind == "result"
         error = firing.outcome.error
         assert error is not None and str(error.__cause__).startswith(
-            "the output distribution function of transition 'Work' answered with a coroutine: an async function "
+            "the placement function of transition 'Work' answered with a coroutine: an async function "
             "hidden behind a synchronous wrapper"
         )
         assert net.place("Out").tokens == []

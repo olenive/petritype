@@ -126,8 +126,8 @@ def test_an_async_body_declared_inline_is_refused_when_the_net_is_built():
 def test_inline_is_given_by_keyword_alone_and_is_false_unless_declared():
     transition = Transition("Work", recording([]), inputs=[Arcs.take("x", "In")], outputs=[Arcs.output("y", "Out")])
     assert transition.inline is False
-    with pytest.raises(TypeError, match="at most 7 positional"):
-        Transition("Work", recording([]), None, None, None, None, None, True)  # type: ignore[misc]
+    with pytest.raises(TypeError, match="at most 6 positional"):
+        Transition("Work", recording([]), None, None, None, None, True)  # type: ignore[misc]
 
 
 @pytest.mark.parametrize("mode", [ExecutionMode.SEQUENTIAL, ExecutionMode.CONCURRENT])

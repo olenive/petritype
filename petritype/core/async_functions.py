@@ -11,7 +11,7 @@ class AsyncFunctions:
     ``__call__`` is one, as its class answers for it, either of them alone or within any
     nesting of ``functools.partial``; likewise an async generator function. A transition's
     body may be async and runs as a task of the event loop running at its launch; a
-    guard, filter, priority, selector, timing, wait, output distribution function or
+    guard, filter, priority, selector, timing, wait, placement function or
     observer answers at once, so one that is async is refused as it is given.
 
     A synchronous wrapper around an async function, one made with ``functools.wraps`` or

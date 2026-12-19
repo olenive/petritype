@@ -344,7 +344,9 @@ class TopologyTransition(Tolerant):
     """``group`` on a transition in a group, and ``guard`` on one with a guard (§5.1).
     ``guard`` is kept as the JSON it came as: a guard with no ``function``, or whose
     members do not fit its function, refuses the transition, and a designer's guard is
-    kept by its name (§13.2). ``runs``, how its body runs, on a thread of its own
+    kept by its name (§13.2). ``placement_function`` on one with a placement function,
+    its name alone, ``{"function": name}``: one with no name, or with anything beside
+    it, refuses the transition. ``runs``, how its body runs, on a thread of its own
     (``"thread"``), on the engine's own thread (``"inline"``) or as a task of the
     runtime's executor (``"async"``), ``real_time_limit``,
     the seconds of real time a firing may take, ``waits_for_launch``, whether a firing
@@ -367,6 +369,7 @@ class TopologyTransition(Tolerant):
     detail: Optional[dict[str, Any]] = None
     group: Optional[str] = None
     guard: Optional[dict[str, Any]] = None
+    placement_function: Optional[dict[str, Any]] = None
     runs: Literal["thread", "inline", "async"]
     waits_for_launch: bool
     real_time_limit: float
@@ -406,6 +409,19 @@ class TopologyTransition(Tolerant):
     def _a_guard(cls, value: Optional[dict[str, Any]]) -> Optional[dict[str, Any]]:
         if value is not None:
             GuardJson.read(value, by_name=True)
+        return value
+
+    @field_validator("placement_function")
+    @classmethod
+    def _a_placement_function(cls, value: Optional[dict[str, Any]]) -> Optional[dict[str, Any]]:
+        if value is None:
+            return None
+        function = value.get("function")
+        if not isinstance(function, str) or not function:
+            raise ValueError(f"a placement function is an object with its name as 'function', not {value!r}")
+        others = sorted(set(value) - {"function"})
+        if others:
+            raise ValueError(f"placement function {function!r} is its name alone, with no {', '.join(others)}")
         return value
 
     @field_validator("timing", "net_time_deadline", "wait_between_tries")

@@ -829,7 +829,8 @@ class Topologies:
         own groups are ``groups``, in declared order, and each place, subnet place
         and transition in one carries its ``group``; a port in ``ports`` carries
         none, its group being its subnet's (§5.1). A transition with a guard carries
-        it as ``guard`` (``GuardJson.write``), a designer's by its name alone, and every
+        it as ``guard`` (``GuardJson.write``), a designer's by its name alone, one with a
+        placement function its name as ``placement_function``, ``{"function": name}``, and every
         transition its ``per_thread`` and its ``priority``, a number or its function's
         name; a timed transition its ``timing`` and one with a net-time deadline its
         ``net_time_deadline`` (``timing``); every transition its resolved ``tries`` and
@@ -879,6 +880,8 @@ class Topologies:
                 wire.TopologyTransition(
                     name=transition.name, detail=Details.of(transition.function), group=transition.group,
                     guard=GuardJson.write(transition.guard) if transition.guard is not None else None,
+                    placement_function={"function": transition.placement_function.function}
+                    if transition.placement_function is not None else None,
                     runs=Topologies.runs(transition), waits_for_launch=transition.waits_for_launch,
                     real_time_limit=RealTimeLimits.of(net, transition),
                     auto_concurrency=transition.auto_concurrency, per_thread=transition.per_thread,
