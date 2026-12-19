@@ -11198,8 +11198,9 @@ class NetEvents:
         """A firing's first failure in words, ``first``, then a later one of ``kind``
         in words, ``later``, named by what failed: ``"<first>; then its transition
         function failed: <later>"``, or its placement function failed, or its result
-        could not be placed. The first sets the firing's kind (``_Later``)."""
-        return f"{first}; then {_THEN_WORDS[kind]}: {later}"
+        could not be placed, ``first`` less one full stop that ends it. The first sets
+        the firing's kind (``_Later``)."""
+        return f"{first.removesuffix('.')}; then {_THEN_WORDS[kind]}: {later}"
 
 
 class NetParams:

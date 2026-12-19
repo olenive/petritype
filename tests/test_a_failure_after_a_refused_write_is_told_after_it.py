@@ -1,9 +1,9 @@
 """A firing whose function met a refused write, went on from it, and then failed again
 before the firing ended fails once, told by the first failure in time: the refused write
 sets the kind, ``transition_function``, and leads the error, and the later failure is told
-after it, ``"<the refusal>; then <what failed>: <what it would have said alone>"``, what
-failed being its transition function, its placement function or its result, which could
-not be placed. So on ``Failed``, on ``TryFailed`` and on the protocol runner's ``failed``
+after it, ``"<the refusal>; then <what failed>: <what it would have said alone>"``, the
+refusal less the full stop that ends it, what failed being its transition function, its
+placement function or its result, which could not be placed. So on ``Failed``, on ``TryFailed`` and on the protocol runner's ``failed``
 and ``execution_stopped``, which name the nets in both in their own words.
 
 A refused write alone, and a later failure alone, are told as before; and so is a
@@ -25,7 +25,7 @@ from petritype import (
     petri_net,
 )
 from petritype.core.firings import Flights
-from petritype.core.net_components import EncapsulatedNetError, ReadOnlyError, _Refusals
+from petritype.core.net_components import EncapsulatedNetError, NetEvents, ReadOnlyError, _Refusals
 from petritype.runner.owner import Owner
 from petritype.runner.registry import Registry
 
@@ -162,6 +162,13 @@ def words(error: BaseException) -> str:
     return f"{type(error).__name__}: {error}"
 
 
+def leading(error: BaseException) -> str:
+    """A refusal's words as they lead a joined text: less the full stop that ends them."""
+    said = words(error)
+    assert said.endswith(".") and not said.endswith(".."), said
+    return said[:-1]
+
+
 @pytest.mark.parametrize("runs", ["thread", "inline", "async"])
 @pytest.mark.parametrize("then", THENS)
 def test_a_failure_after_a_refused_write_is_told_after_the_refusal(then: str, runs: str):
@@ -171,7 +178,7 @@ def test_a_failure_after_a_refused_write_is_told_after_the_refusal(then: str, ru
         refusal = refusal_of(firing)
         [failed] = told
         assert isinstance(failed, Failed) and failed.kind == "transition_function"
-        assert failed.error == f"{words(refusal)}; then {LATER[then]}", "both, in order"
+        assert failed.error == f"{leading(refusal)}; then {LATER[then]}", "both, in order"
         assert _Refusals.kept_on(failed) is not None, "the refusal kept for a reader that names nets its own way"
         kept = _Refusals.later_on(failed)
         assert kept is not None and (kept.first, kept.kind) == (words(refusal), ALONE[then])
@@ -187,13 +194,27 @@ def test_a_try_that_fails_after_a_refused_write_tells_both():
     async def go() -> None:
         net = filing(True, "strays", tries=2)
         firing, told = await file_once(net)
-        both = f"{words(refusal_of(firing))}; then {LATER['strays']}"
+        both = f"{leading(refusal_of(firing))}; then {LATER['strays']}"
         assert [(type(event).__name__, event.kind, event.error) for event in told] == [
             ("TryFailed", "transition_function", both), ("Failed", "transition_function", both),
         ]
         assert firing.try_number == 2
 
     asyncio.run(go())
+
+
+def test_the_first_text_leads_less_one_full_stop_that_ends_it():
+    """Joined, the first text drops one full stop that ends it, and only that; the
+    later text keeps its own, and a text told alone is not joined."""
+    assert NetEvents.then_words("A: it was refused.", "result", "B: no room.") == (
+        "A: it was refused; then its result could not be placed: B: no room."
+    )
+    assert NetEvents.then_words("A: it ran out", "transition_function", "B: it broke") == (
+        "A: it ran out; then its transition function failed: B: it broke"
+    )
+    assert NetEvents.then_words("A: wait..", "placement_function", "B") == (
+        "A: wait.; then its placement function failed: B"
+    )
 
 
 @pytest.mark.parametrize("then", THENS)
@@ -227,7 +248,7 @@ def test_every_way_a_result_cannot_be_placed_is_told_after_the_refusal(then: str
         assert alone.kind == "result"
         firing, [failed] = await file_once(filing(True, then))
         assert failed.kind == "transition_function"
-        assert failed.error == f"{words(refusal_of(firing))}; then its result could not be placed: {alone.error}"
+        assert failed.error == f"{leading(refusal_of(firing))}; then its result could not be placed: {alone.error}"
 
     asyncio.run(go())
 
@@ -270,8 +291,9 @@ def test_a_second_refusal_it_raises_is_its_own_failure_told_after_the_first(then
         assert first.startswith("EncapsulatedNetError: a put at place 'Notes'")
         assert failed.kind == "transition_function"
         assert failed.error == (
-            f"{first}; then its transition function failed: {first.replace('a put at', 'a take at', 1)}"
-        )
+            f"{leading(refusal_of(firing))}; then its transition function failed: "
+            f"{first.replace('a put at', 'a take at', 1)}"
+        ), "the later keeps its full stop"
 
     asyncio.run(go())
 
@@ -307,8 +329,9 @@ def test_a_placement_function_that_goes_on_from_its_own_refusal_is_told_after_it
             refusal = firing.outcome.error.__cause__
             assert isinstance(refusal, ReadOnlyError) and "the placement function of transition 'Load'" in str(refusal)
             [failed] = [event for event in net.drain_events() if isinstance(event, Failed)]
-            then = "; then its placement function failed: Broke: no room for Teapot" if goes_on else ""
-            assert (failed.kind, failed.error) == ("placement_function", f"{words(refusal)}{then}")
+            told = f"{leading(refusal)}; then its placement function failed: Broke: no room for Teapot" if goes_on \
+                else words(refusal)
+            assert (failed.kind, failed.error) == ("placement_function", told)
             assert net.place("Rack").tokens == ["Teapot"] and shelf.place("Shelf").tokens == []
 
     asyncio.run(go())
@@ -326,7 +349,7 @@ def test_a_firing_let_go_of_after_both_is_told_as_a_landing_tells_it():
         assert flight is not None and flight.done is not None
         Flights.drop(flight)
         [failed] = [event for event in net.drain_events() if isinstance(event, Failed)]
-        assert (failed.kind, failed.error) == ("transition_function", f"{words(refusal_of(firing))}; then {LATER['errs']}")
+        assert (failed.kind, failed.error) == ("transition_function", f"{leading(refusal_of(firing))}; then {LATER['errs']}")
 
     asyncio.run(go())
 
@@ -368,6 +391,7 @@ def test_the_runner_tells_both_in_its_own_words(method: str):
         assert first.startswith("EncapsulatedNetError: a put at place 'Notes' of net 'Unit' (nested_id "), (
             "the net named as the runner's requests address it"
         )
+        assert first.endswith(", or declare the net exposed"), "less the full stop that ends it"
         assert then == LATER["errs"]
         [log] = (await wire.send("get_log"))[-1]["result"]["entries"]
         assert log["error"] == failed["error"]
