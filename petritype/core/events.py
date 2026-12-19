@@ -260,11 +260,15 @@ class Failed:
     took, every one of them back in its place with its id, where it was among the
     others, as the arc that took it names it; a token it read never left. Nothing
     it would have produced is anywhere. ``error`` names the original exception
-    (``"TypeName: message"``).
+    (``"TypeName: message"``). A firing that failed again before it ended, a write
+    refused to its function and then the function's own failure say, is told by the
+    first: it sets ``kind``, and ``error`` goes on with the later, ``"<first>; then
+    its transition function failed: <later>"``, or its placement function failed,
+    or its result could not be placed.
 
     When that exception was a refusal that names a net (``EncapsulatedNetError``,
     ``UndeclaredReachError``, ``HeldByFiringError``, ``ReadOnlyError``), the library keeps it on the event too,
-    in a private attribute, so that the protocol runner names the net in ``error``
+    in a private attribute, and so the later failure, so that the protocol runner names the net in ``error``
     as its requests address it. It is no field: it takes no part
     in equality or the repr, and a copy or a pickle leaves it out."""
 
@@ -281,6 +285,7 @@ class Failed:
     def __getstate__(self) -> dict:
         state = dict(self.__dict__)
         state.pop("_refusal", None)
+        state.pop("_later", None)
         return state
 
 

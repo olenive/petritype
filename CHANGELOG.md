@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **A change that can alter how a program behaves: a firing that fails twice is told by the first, then the second.** A write refused to a transition function that went on from it, then failed again, its placement function failed or its result could not be placed, was told by the later failure alone, or, for a result, by the refusal alone. The refusal now sets the kind, `"transition_function"`, and `Failed.error`, `TryFailed.error` and the wire's `failed` and `execution_stopped` go on `"<refusal>; then its transition function failed: <error>"`, or its placement function failed, or its result could not be placed (PROTOCOL.md §6.3). A function that raises the refusal, or raises from it, failed once.
+
 - **An abandoned function that raises says so.** What a function raised after the engine abandoned it went nowhere. `FunctionReturned.error` now gives it, worded as `Failed.error`, and the library logs it at warning level, with its traceback, as the function ends; the wire's `function_returned` carries `error` likewise (PROTOCOL.md §6.3, §7.1). A return that went well, a function its thread let go of uncalled and an async function the library stopped carry none. The conformance net `workshop`'s `Dry` raises for a cracked pot, shown at the end of `12`.
 
 - **A change that can break a program: the public names that said body are renamed**, with no alias kept.

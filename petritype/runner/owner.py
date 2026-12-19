@@ -135,6 +135,7 @@ from petritype.core.net_components import (
     HeldTokens,
     Net,
     NetCheck,
+    NetEvents,
     NetHeldError,
     NetOperations,
     NetParams,
@@ -1285,9 +1286,21 @@ class Owner:
     def _failure(self, event: Union[core_events.Failed, core_events.FunctionReturned], error: str) -> str:
         """``error``, what a failed firing or an abandoned function's return tells, as
         the runner's text gives it: the refusal the library kept on the event named
-        as ``_said`` names it, any other error in the library's words."""
+        as ``_said`` names it, any other error in the library's words; for a firing
+        that failed twice, each of the two so (``NetEvents.then_words``)."""
         refusal = _Refusals.kept_on(event)
-        return error if refusal is None else f"{type(refusal).__name__}: {self._said(refusal)}"
+        later = _Refusals.later_on(event) if isinstance(event, core_events.Failed) else None
+        first = (error if later is None else later.first) if refusal is None else self._words(refusal)
+        if later is None:
+            return first
+        return NetEvents.then_words(
+            first, later.kind, later.words if later.refusal is None else self._words(later.refusal),
+        )
+
+    def _words(self, error: BaseException) -> str:
+        """``error`` as an event tells it, ``"TypeName: message"``, a refusal of the
+        library's named as ``_said`` names it."""
+        return f"{type(error).__name__}: {self._said(error)}"
 
     def _stamp(self, record: _NetRecord, model: wire.Wire) -> wire.Wire:
         """``path`` and ``nested_id`` on a result about an inner net."""
@@ -2032,13 +2045,18 @@ class Owner:
 
     def _stop_failed(self, error: Optional[BaseException], out: Outgoing) -> None:
         """A running net stops: ``execution_stopped``, ``transition_failed``, with the
-        failure's type and words, the user's error behind a ``TransitionFailedError``."""
+        failure's type and words, the user's error behind a ``TransitionFailedError``,
+        and a failure that followed it in the same firing after them."""
         self._loaded.running = False
         cause = _cause(error) if error is not None else None
+        message = self._said(cause) if cause is not None else None
+        later = error._later if isinstance(error, TransitionFailedError) else None
+        if message is not None and later is not None:
+            message = NetEvents.then_words(message, later.kind, self._words(later.error))
         out.lines.append(wire.ExecutionStopped(
             reason="transition_failed",
             error_type=type(cause).__name__ if cause is not None else "Error",
-            message=self._said(cause) if cause is not None else None,
+            message=message,
             marking_version=self.marking_version, running=False,
         ).line())
 

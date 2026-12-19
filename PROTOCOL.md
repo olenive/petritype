@@ -1051,7 +1051,12 @@ request when it arrives.
   it made refused as it returns, is of kind `transition_function`; of the
   placement function, `placement_function`; of a function the net is given,
   its deadline at the launch or its wait between tries, `net_function`; of a
-  copy of a token as a later try launches, `token_copy`. Every
+  copy of a token as a later try launches, `token_copy`. A firing that fails
+  again before it ends, a change refused to its function and then the
+  function's own failure say, is told by the first: it sets `kind`, and
+  `error` goes on `<first>; then <what failed>: <later>`, what failed being
+  its transition function, its placement function or its result, which could
+  not be placed. Every
   transition has a `real_time_limit` (§5.1). A firing that runs past it fails:
   `failed` of kind `timed_out`, its tokens back, and a running net stops. A
   firing whose function has not returned when the clock reads its

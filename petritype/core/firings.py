@@ -105,6 +105,7 @@ from petritype.core.net_components import (
     WaitingForThreadError,
     _BodyThread,
     _FunctionFailed,
+    _Later,
     _Refusals,
     _RunWatch,
     _Running,
@@ -761,7 +762,9 @@ class Flights:
         """Land a firing whose body has come to something: its outputs deposited and
         ``Landed`` recorded (``deposit_and_record``), or, when its body raised, ended
         past its limit, was cancelled, did what the rule on encapsulated nets refuses or
-        its result cannot be placed, its tokens put back and ``Failed`` recorded. Either
+        its result cannot be placed, its tokens put back and ``Failed`` recorded; a
+        refusal its function met and went on from fails it first, and what the function
+        came to after is told after it (``_after_refusal``). Either
         way it leaves the net's firings in flight, and its outcome is set on its handle,
         which is handed back. An observer that raises as it is told is raised once the
         landing is whole (``NetEvents.one_change``)."""
@@ -775,6 +778,7 @@ class Flights:
         assert done is not None
         ok, value, ended, duration_ms = done
         failure, function = (None, "transition_function") if ok else Flights._failure_of(value)
+        own = failure
         limited = firing_ids.timed_out or firing_ids.deadline_passed
         if ok and NetOperations._ended_late(firing_ids, ended) and not limited:
             failure = NetOperations._timed_out(transition, firing_ids, net)
@@ -788,13 +792,16 @@ class Flights:
         place_nodes = flight.place_nodes
         outcome: FiringOutcome
         found = EncapsulatedNets.release(firing_ids)
-        if failure is None and found is not None:
-            failure = found
+        later: Optional[_Later] = None
+        if found is not None and not limited and failure is own:
+            then = None if ok else Flights._function_failed(value)
+            if ok or then is not None:
+                failure, function, later = Flights._after_refusal(flight, found, then, value)
         if isinstance(failure, Exception) and not isinstance(failure, asyncio.CancelledError) \
                 and not flight.cancelling and not flight.last:
             kind = NetTimeDeadlines.kind(firing_ids, function)
             if Retries.tried_again(kind, firing_ids, Retries.tries_of(net, transition)):
-                wait_failure = Flights._try_failed(flight, failure, kind)
+                wait_failure = Flights._try_failed(flight, failure, kind, later)
                 if wait_failure is None:
                     if NetTimeDeadlines.passed(firing_ids):
                         return Flights._end_between(
@@ -802,24 +809,24 @@ class Flights:
                         )
                     return flight.handle
                 # The wait failed: the firing fails with its error.
-                failure, function = wait_failure, "net_function"
+                failure, function, later = wait_failure, "net_function", None
         # Out of flight before it is told landed or failed.
         Flights._out_of_flight(flight)
         try:
             with EncapsulatedNets.moving(net):
                 if isinstance(failure, asyncio.CancelledError):
-                    NetOperations._drop_firing(transition.name, firing_ids, place_nodes, net, failure)
-                    outcome = Flights._failed(transition, firing_ids, failure, "cancelled")
+                    NetOperations._drop_firing(transition.name, firing_ids, place_nodes, net, failure, later=later)
+                    outcome = Flights._failed(transition, firing_ids, failure, "cancelled", later)
                 elif failure is not None:
                     if not isinstance(failure, Exception):
                         # A body that raised what no firing catches (``SystemExit``, say) fails as cancelled.
-                        NetOperations._drop_firing(transition.name, firing_ids, place_nodes, net, failure)
-                        outcome = Flights._failed(transition, firing_ids, failure, "cancelled")
+                        NetOperations._drop_firing(transition.name, firing_ids, place_nodes, net, failure, later=later)
+                        outcome = Flights._failed(transition, firing_ids, failure, "cancelled", later)
                     else:
                         kind = NetTimeDeadlines.kind(firing_ids, function)
                         try:
                             NetOperations._handle_failed_firing(
-                                transition, failure, place_nodes, firing_ids, kind, net,
+                                transition, failure, place_nodes, firing_ids, kind, net, later,
                             )
                         except TransitionFailedError as error:
                             outcome = FiringOutcome.model_construct(landed=False, produced=(), kind=kind, error=error)
@@ -858,8 +865,11 @@ class Flights:
     # --- tries ---
 
     @staticmethod
-    def _try_failed(flight: _Flight, failure: Exception, kind: FailureKind) -> Optional[Exception]:
-        """A try of ``flight`` failed as ``kind`` with ``failure`` and another follows
+    def _try_failed(
+        flight: _Flight, failure: Exception, kind: FailureKind, later: Optional[_Later] = None,
+    ) -> Optional[Exception]:
+        """A try of ``flight`` failed as ``kind`` with ``failure``, ``later`` told after
+        it, and another follows
         (``Retries``): nothing it produced or wrote is kept, its thread and its share
         of the capacity are let go and it holds back nothing of lower priority, but its
         tokens, its room and what it reads stay its own, and the nets its tokens carry
@@ -892,6 +902,7 @@ class Flights:
         firing_ids.produced = []
         firing_ids.note = None
         firing_ids.refusal = None
+        firing_ids.refusal_kind = "transition_function"
         firing_ids.reaching = []
         EncapsulatedNets.lend(firing_ids, firing_ids.lent, transition.name)
         if not abandoned:
@@ -918,7 +929,7 @@ class Flights:
                     "timed_out" if kind == "timed_out"
                     else "placement_function" if kind == "placement_function" else "transition_function"
                 ),
-                error=NetEvents.error_words(failure), next_try_at=firing_ids.next_try_at, abandoned=abandoned,
+                error=NetEvents.error_words(failure, later), next_try_at=firing_ids.next_try_at, abandoned=abandoned,
             ))
         Flights._look_again(net)
         return None
@@ -1092,11 +1103,57 @@ class Flights:
         return value, "transition_function"
 
     @staticmethod
+    def _function_failed(value: BaseException) -> Optional[_Later]:
+        """``value``, what a firing came to that failed, as its transition function's
+        or its placement function's own failure (``_Later``); ``None`` for a
+        cancellation, what no firing catches, and a failure of a function the net is
+        given or of a copy of a token."""
+        error, function = Flights._failure_of(value)
+        if not isinstance(error, Exception) or isinstance(error, asyncio.CancelledError):
+            return None
+        if function == "transition_function" or function == "placement_function":
+            return _Later(function, error)
+        return None
+
+    @staticmethod
+    def _after_refusal(
+        flight: _Flight, found: Exception, then: Optional[_Later], result: Any,
+    ) -> tuple[Exception, Literal["transition_function", "placement_function"], Optional[_Later]]:
+        """A firing whose function met a refusal it keeps, ``found``, and went on
+        (``EncapsulatedNets``): it fails with the refusal, the first failure in time, of
+        the kind of the function that met it (``FiringTokenIds.refusal_kind``). What
+        the function came to after is told after it: its own failure or its placement
+        function's, ``then``, unless that passes the refusal on (``_passes_on``), when it
+        failed once; or, where it returned, ``result`` if it could not have been placed
+        (``NetOperations._unplaced``). The refusal, its kind and what follows it."""
+        firing_ids = flight.firing_ids
+        kind = firing_ids.refusal_kind if found is firing_ids.refusal else "transition_function"
+        if then is None:
+            unplaced = NetOperations._unplaced(flight.net, flight.transition, result, flight.place_nodes, firing_ids)
+            return found, kind, None if unplaced is None else _Later("result", unplaced)
+        return found, kind, None if Flights._passes_on(then.error, found) else then
+
+    @staticmethod
+    def _passes_on(error: BaseException, refusal: BaseException) -> bool:
+        """Whether ``error``, what a function raised, passes on ``refusal``, a refusal
+        it met: is it, or was raised from it (``raise ... from``), at any remove."""
+        seen: set[int] = set()
+        cause: Optional[BaseException] = error
+        while cause is not None and id(cause) not in seen:
+            if cause is refusal:
+                return True
+            seen.add(id(cause))
+            cause = cause.__cause__
+        return False
+
+    @staticmethod
     def _failed(
         transition: Transition, firing_ids: FiringTokenIds, cause: BaseException, kind: FailureKind,
+        later: Optional[_Later] = None,
     ) -> FiringOutcome:
         error = TransitionFailedError(transition.name, NetOperations.taken_by_arc(transition, firing_ids))
         error.__cause__ = cause
+        error._later = later
         return FiringOutcome.model_construct(landed=False, produced=(), kind=kind, error=error)
 
     @staticmethod
@@ -1139,7 +1196,8 @@ class Flights:
         """End a firing that will not land (a run that is cancelled lets go of it): an
         async body's task is cancelled, a body still running is abandoned, every token
         it took goes back and ``Failed`` is recorded, of kind ``"cancelled"``, or, unless
-        ``cancelled``, of the kind of a failure it had come to before it was let go of. An
+        ``cancelled``, of the kind of a failure it had come to before it was let go of,
+        after a refusal its function met as a landing tells it (``_after_refusal``). An
         observer that raises as it is told is raised once the firing has ended. Its
         cancel was asked for (``cancelling``)."""
         flight.cancelling = True
@@ -1157,13 +1215,22 @@ class Flights:
             Flights._failure_of(done[1]) if not cancelled and done is not None and not done[0]
             else (None, "transition_function")
         )
+        later: Optional[_Later] = None
+        found = EncapsulatedNets.release(firing_ids)
+        if found is not None and failure is not None and done is not None \
+                and not (firing_ids.timed_out or firing_ids.deadline_passed):
+            then = Flights._function_failed(done[1])
+            if then is not None:
+                failure, function, later = Flights._after_refusal(flight, found, then, None)
         Flights._out_of_flight(flight)
         try:
             with EncapsulatedNets.moving(net):
                 if isinstance(failure, Exception) and not isinstance(failure, asyncio.CancelledError):
                     kind = NetTimeDeadlines.kind(firing_ids, function)
-                    NetOperations._drop_firing(transition.name, firing_ids, flight.place_nodes, net, failure, kind)
-                    outcome = Flights._failed(transition, firing_ids, failure, kind)
+                    NetOperations._drop_firing(
+                        transition.name, firing_ids, flight.place_nodes, net, failure, kind, later,
+                    )
+                    outcome = Flights._failed(transition, firing_ids, failure, kind, later)
                 else:
                     NetOperations._drop_firing(transition.name, firing_ids, flight.place_nodes, net, error)
                     outcome = Flights._failed(

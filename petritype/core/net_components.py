@@ -146,6 +146,13 @@ _PLACEMENT_WHY = (
     "changes none. Read or change a net in the body, through what it is handed, and return what the routing needs."
 )
 
+# What failed after a firing's first failure, by the kind it would have failed with alone (``NetEvents.then_words``).
+_THEN_WORDS = {
+    "transition_function": "its transition function failed",
+    "placement_function": "its placement function failed",
+    "result": "its result could not be placed",
+}
+
 # Why a transition is not fired by name while a token it would take is read.
 _TAKER_WHY = (
     "a firing that takes a token needs it alone, and one being read is held, shared, until its firing lands. "
@@ -1172,6 +1179,22 @@ class _Refusals:
         return getattr(event, "_refusal", None)
 
     @staticmethod
+    def keep_later_on(event: Failed, first: BaseException, later: Optional["_Later"]) -> Failed:
+        """``event``, a ``Failed`` that tells ``later`` after ``first``, keeping the two
+        in words, and the later's ``twin`` (``_LaterWords``): a private attribute, no
+        field, as ``keep_on`` keeps the first's twin."""
+        if later is not None:
+            object.__setattr__(event, "_later", _LaterWords(
+                NetEvents.error_words(first), later.kind, NetEvents.error_words(later.error), _Refusals.twin(later.error),
+            ))
+        return event
+
+    @staticmethod
+    def later_on(event: Failed) -> Optional["_LaterWords"]:
+        """What ``keep_later_on`` kept on ``event``, if anything."""
+        return getattr(event, "_later", None)
+
+    @staticmethod
     def library_words(label: str) -> tuple[str, str]:
         """A net as the library's message names it, first and again after that."""
         return f"net {label!r}", repr(label)
@@ -1326,6 +1349,9 @@ class TransitionFailedError(PetritypeError, RuntimeError):
     (``CarriedWrites``). Putting the tokens back undoes nothing
     else the body did outside the net, a file it wrote say.
     """
+
+    # A failure that followed the cause in the same firing, told after it (``_Later``); private.
+    _later: Optional["_Later"] = None
 
     def __init__(self, transition_name: str, consumed: dict, *, landing: Optional[BaseException] = None):
         self.transition_name = transition_name
@@ -5090,7 +5116,9 @@ class FiringTokenIds:
     net of their trees but the nets its firing took (``EncapsulatedNets.ensure_may_change``),
     nor reads one but the nets its firing carries (``ensure_may_read``).
     ``refusal`` is the first refusal its body met that the firing keeps, which fails
-    the firing as it lands, also when the body caught the error. ``tokens`` is every token it took or
+    the firing as it lands, also when the body caught the error, and ``refusal_kind``
+    whose it was: its placement function's, met as it was asked (``Questions``), or
+    its transition function's. ``tokens`` is every token it took or
     read, as its ``Launched`` lists them, ``reserved_at`` the instant its tokens were taken
     and ``launched_at`` the instant of its launch, on its net's clock, the two one
     moment unless its transition waits for its launch, ``None`` until then
@@ -5149,6 +5177,7 @@ class FiringTokenIds:
     transition: str = ""
     within: Optional["FiringTokenIds"] = field(default=None, repr=False, compare=False)
     refusal: Optional[Exception] = field(default=None, repr=False, compare=False)
+    refusal_kind: Literal["transition_function", "placement_function"] = "transition_function"
     tokens: tuple[LaunchedToken, ...] = ()
     reserved_at: Optional[datetime.datetime] = None
     launched_at: Optional[datetime.datetime] = None
@@ -11117,10 +11146,12 @@ class NetEvents:
             "transition_function", "placement_function", "net_function", "token_copy", "result", "timed_out",
             "deadline_passed", "cancelled",
         ],
+        later: Optional["_Later"] = None,
     ) -> None:
         """A firing failed: counted, what it read free (``HeldTokens._let_go``), and,
         where the net is observed, the inner events its body caused, then its
-        ``Failed``, saying whether its function still runs, abandoned. A failed firing
+        ``Failed``, saying whether its function still runs, abandoned, and telling
+        ``later``, a failure that followed ``exception``, after it. A failed firing
         deposits nothing and writes nothing."""
         if firing_ids.firing is None:
             return
@@ -11133,20 +11164,30 @@ class NetEvents:
             return
         if NetEvents.keeping(net):
             NestedNets.drain(net)
-        NetEvents.tell(net, _Refusals.keep_on(Failed(
+        NetEvents.tell(net, _Refusals.keep_later_on(_Refusals.keep_on(Failed(
             firing=firing_ids.firing,
             transition=transition_name,
             kind=kind,
-            error=NetEvents.error_words(exception),
+            error=NetEvents.error_words(exception, later),
             put_back=NetEvents.put_back(firing_ids),
             abandoned=HeldTokens.keeps(firing_ids),
-        ), _Refusals.twin(exception)))
+        ), _Refusals.twin(exception)), exception, later))
 
     @staticmethod
-    def error_words(exception: BaseException) -> str:
+    def error_words(exception: BaseException, later: Optional["_Later"] = None) -> str:
         """An error as an event tells it (``Failed``, ``TryFailed``,
-        ``FunctionReturned``): ``"TypeName: message"``."""
-        return f"{type(exception).__name__}: {exception}"
+        ``FunctionReturned``): ``"TypeName: message"``; with ``later``, a failure
+        that followed it in the same firing, the two in order (``then_words``)."""
+        words = f"{type(exception).__name__}: {exception}"
+        return words if later is None else NetEvents.then_words(words, later.kind, NetEvents.error_words(later.error))
+
+    @staticmethod
+    def then_words(first: str, kind: str, later: str) -> str:
+        """A firing's first failure in words, ``first``, then a later one of ``kind``
+        in words, ``later``, named by what failed: ``"<first>; then its transition
+        function failed: <later>"``, or its placement function failed, or its result
+        could not be placed. The first sets the firing's kind (``_Later``)."""
+        return f"{first}; then {_THEN_WORDS[kind]}: {later}"
 
 
 class NetParams:
@@ -11357,25 +11398,37 @@ class Questions:
     def ensure_none_asked(net: "Net", act: str) -> None:
         """Refuse ``act`` on the net with ``ReadOnlyError`` while a question is being
         asked in this context. The refusal is kept on the question and on every
-        question around it, and on the holds of a body that is running, so that
-        each fails even if the error is caught on the way."""
+        question around it, on the holds of a body that is running, and on the
+        firing of a placement function (``kept_on_firing``), so that each fails even
+        if the error is caught on the way."""
         asked = _ASKED.get()
         if asked is None:
             return
         why = {"control": _CONTROL_ASKED_WHY, "placement": _PLACEMENT_WHY}.get(asked.kind)
         refusal = _Refusals.read_only(asked.words(), net, act, why)
+        placing = False
         while asked is not None:
+            placing = placing or asked.kind == "placement"
             if asked.refusal is None:
                 asked.refusal = refusal
             asked = asked.around
         active = _ACTIVE_FIRING_IDS.get()
-        if active is not None and active.held:
-            if active.refusal is None:
-                active.refusal = refusal
+        if active is not None and (active.held or placing):
+            Questions.kept_on_firing(active, refusal, placing)
             for hold in active.held:
                 if hold.refusal is None:
                     hold.refusal = refusal
         raise refusal
+
+    @staticmethod
+    def kept_on_firing(active: "FiringTokenIds", refusal: Exception, placing: bool) -> None:
+        """Keep ``refusal``, met by a question asked in the running body's context, on
+        its firing, unless it keeps one already: a placement function's (``placing``)
+        as its own, so that a failure of its after it is told after the refusal
+        (``Flights``), else as its transition function's."""
+        if active.refusal is None:
+            active.refusal = refusal
+            active.refusal_kind = "placement_function" if placing else "transition_function"
 
 
 @dataclass(eq=False)
@@ -11632,6 +11685,8 @@ class EncapsulatedNets:
                     if around.refusal is None:
                         around.refusal = refusal
                     around = around.around
+                if active is not None:
+                    Questions.kept_on_firing(active, refusal, placing=True)
                 raise refusal
             return
         assert active is not None
@@ -16742,9 +16797,11 @@ class CarriedWrites:
                         entry, arc, net, put.get((id(net), entry.place), 0), firing_ids.taken, firing_ids.transition,
                     )
         for place, key, written, change in changes.values():
+            # The room the firing holds there is its own, until it lets it go as it lands (``PlaceLimits``).
+            own = sum(out + coming for held, out, coming in firing_ids.holds if held is place)
             PlaceLimits.ensure_write(
                 place, key, max(change, 0), max(-change, 0), f"the body's writes into {_place_words(key)}, landing",
-                keeps=False,
+                keeps=False, own=own,
             )
             present = len(place._tokens)
             if place.minimum and change < 0 and present + change < place.minimum:
@@ -16860,6 +16917,32 @@ class _FunctionFailed(Exception):
         super().__init__(error)
         self.error = error
         self.kind = kind
+
+
+@dataclass(frozen=True)
+class _Later:
+    """A failure that followed another in one firing before the firing ended
+    (``Flights``): the first in time sets the firing's kind and leads its error, and
+    this one is told after it (``NetEvents.error_words``). ``kind`` names what failed
+    by the kind it would have failed with alone, its transition function, its
+    placement function or its result, which could not be placed, and ``error`` is
+    what it would have said alone."""
+
+    kind: Literal["transition_function", "placement_function", "result"]
+    error: BaseException
+
+
+@dataclass(frozen=True)
+class _LaterWords:
+    """What a ``Failed`` that tells a later failure (``_Later``) keeps of the two,
+    privately (``_Refusals.keep_later_on``), for a reader that names a net in a
+    refusal its own way, the protocol runner: the first failure's words, the later
+    one's kind and words, and its twin where it is a refusal the library raised."""
+
+    first: str
+    kind: Literal["transition_function", "placement_function", "result"]
+    words: str
+    refusal: Optional[PetritypeError]
 
 
 class ResultsByArc:
@@ -18162,15 +18245,19 @@ class NetOperations:
             "transition_function", "placement_function", "net_function", "token_copy", "timed_out", "deadline_passed",
         ],
         net: Optional[Net] = None,
+        later: Optional[_Later] = None,
     ) -> NoReturn:
         """A firing failed after its launch took its tokens: put them back where they
         were (``put_back_taken``), record the firing's ``Failed`` of ``kind`` on ``net``
-        (``NetTimeDeadlines.kind``), and raise ``TransitionFailedError`` carrying the
-        tokens it took (``taken_by_arc``), ``exception`` its cause."""
+        (``NetTimeDeadlines.kind``), ``later`` told after ``exception``, and raise
+        ``TransitionFailedError`` carrying the tokens it took (``taken_by_arc``),
+        ``exception`` its cause."""
         NetOperations._put_back_taken(firing_ids, place_names_to_nodes, net)
         if net is not None:
-            NetEvents._record_failed(net, transition.name, firing_ids, exception, kind)
-        raise TransitionFailedError(transition.name, NetOperations.taken_by_arc(transition, firing_ids)) from exception
+            NetEvents._record_failed(net, transition.name, firing_ids, exception, kind, later)
+        error = TransitionFailedError(transition.name, NetOperations.taken_by_arc(transition, firing_ids))
+        error._later = later
+        raise error from exception
 
     @staticmethod
     def _drop_firing(
@@ -18183,14 +18270,16 @@ class NetOperations:
             "cancelled", "transition_function", "placement_function", "net_function", "token_copy", "timed_out",
             "deadline_passed",
         ] = "cancelled",
+        later: Optional[_Later] = None,
     ) -> None:
         """End a firing that will not land: its body was cancelled,
         or the run that launched it let go of it first. It is a failed firing: its
         holds are released, every token it took is put back where it was
         (``put_back_taken``), and ``Failed`` is recorded and counted, of kind
         ``"cancelled"``, or with ``error`` of the kind given for a firing that had
-        failed before it was let go of. The firing is marked ended, and its function,
-        if it still runs, abandoned (``AbandonedFunctions._let_go``): it is refused every
+        failed before it was let go of, ``later`` told after it. The firing is marked
+        ended, and its function, if it still runs, abandoned
+        (``AbandonedFunctions._let_go``): it is refused every
         change to a net, what it returns goes nowhere, and no net in its tree
         launches until it returns. Raising the cancellation is the caller's."""
         AbandonedFunctions._let_go(net, transition_name, firing_ids)
@@ -18198,7 +18287,7 @@ class NetOperations:
         NetOperations._put_back_taken(firing_ids, place_names_to_nodes, net)
         if error is None or (isinstance(error, asyncio.CancelledError) and not error.args):
             error = asyncio.CancelledError("the firing was cancelled before it landed")
-        NetEvents._record_failed(net, transition_name, firing_ids, error, kind)
+        NetEvents._record_failed(net, transition_name, firing_ids, error, kind, later)
 
     @staticmethod
     def _call_inline(
@@ -18319,12 +18408,14 @@ class NetOperations:
         firing_ids: Optional[FiringTokenIds] = None,
         transition: Optional[str] = None,
         inputs: Sequence[InputArc] = (),
+        judge_only: bool = False,
     ) -> dict[PlaceNodeName, Place]:
         """Land a firing's result, by output arc name or a placement, along ``outputs``,
         its transition's output arcs, all or nothing: every output is
         checked before any token lands, its arc's name, its type, the nets a nested
         place's token must carry and its keys, so one that does not fit raises with
-        no place changed. A name that is not one of ``outputs`` raises ``ValueError``,
+        no place changed; with ``judge_only`` nothing lands, the checks alone made. A
+        name that is not one of ``outputs`` raises ``ValueError``,
         and so do a number of tokens along an arc that it does not allow, a token
         passed on along an arc that does not declare passing on its input arc, and a
         new token along one that does (``NetCheck.ensure_output_count``,
@@ -18426,10 +18517,14 @@ class NetOperations:
             landing = [token for _arc, _name, _place, deposited, *_rest in deposits for token in deposited]
             landing += [token for _write, _place, put in writes for token in put]
             CarriedWrites.ensure_nets_land_once(landing, firing_ids, writes)
+            if judge_only:
+                return {}
             if net is not None:
                 # Everything fits: what is reserved in the tokens taken to be cancelled ends first.
                 CancelsReserved.cancel(net, inputs, firing_ids)
             CarriedWrites._apply(writes, firing_ids)
+        elif judge_only:
+            return {}
 
         updated_places = {}
         for arc_name, place_name, place, deposited, kept, stamps, keys in deposits:
@@ -18637,6 +18732,34 @@ class NetOperations:
                 transition.name, NetOperations.taken_by_arc(transition, firing_ids), landing=exception,
             ) from exception
         NetEvents._record_landed(net, transition.name, firing_ids, duration_ms)
+
+    @staticmethod
+    def _unplaced(
+        net: Net,
+        transition: Transition,
+        result: Any,
+        place_names_to_nodes: dict[PlaceNodeName, Place],
+        firing_ids: FiringTokenIds,
+    ) -> Optional[Exception]:
+        """What landing ``result``, what ``transition``'s body returned, with the writes
+        it made, would fail with (``_deposit_and_record``), ``None`` where it would
+        land: judged, nothing changed (``_add_tokens_to_places``). For a firing that
+        fails for a refusal its body met, which tells after it a result it could not
+        have placed (``Flights``)."""
+        try:
+            NetOperations._add_tokens_to_places(
+                results=ResultsByArc.of(transition, result, place_names_to_nodes),
+                outputs=transition.outputs,
+                place_names_to_nodes=place_names_to_nodes,
+                net=net,
+                firing_ids=firing_ids,
+                transition=transition.name,
+                inputs=transition.inputs,
+                judge_only=True,
+            )
+        except Exception as error:
+            return error
+        return None
 
     @staticmethod
     async def fire(
