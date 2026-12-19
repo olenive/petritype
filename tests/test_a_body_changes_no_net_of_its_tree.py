@@ -1,6 +1,6 @@
 """A body changes no net of the tree its own net is in, but a net a token its firing
 took carries, where what it writes lands with the firing
-(``EncapsulatedNets.ensure_body_may_change``). The tree is the net the firing is in,
+(``EncapsulatedNets.ensure_may_change``). The tree is the net the firing is in,
 every net around it and every net inside any of those: two nets are in one tree when
 they have one outermost net (``Containment.outermost``). A body on a thread, an async
 body and an inline body alike: every change it asks of such a net is refused with

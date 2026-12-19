@@ -348,7 +348,7 @@ class NodeLabel:
     @staticmethod
     def net_caption(net: Net) -> Optional[str]:
         """``net``'s caption line (``caption``)."""
-        EncapsulatedNets.ensure_body_may_read(net, "drawing it")
+        EncapsulatedNets.ensure_may_read(net, "drawing it")
         selector = net.transition_selector
         return NodeLabel.caption(net.tie_break, selector.function if selector is not None else None)
 
@@ -815,7 +815,7 @@ class RustworkxToGraphviz:
         the cell for what the body puts and out of it for what it removes
         (``ArcMarks.of_reach``), recoloured magenta with the arc that takes the tokens.
         """
-        EncapsulatedNets.ensure_body_may_read(net, "drawing it")
+        EncapsulatedNets.ensure_may_read(net, "drawing it")
 
         # The places by the keys the arcs name them by, a port by its pair.
         magenta_outlined_places: set[PlaceKey] = set()

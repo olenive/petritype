@@ -185,7 +185,7 @@ class RustworkxGraph:
         (``is_exposed``), the caption line of a net that settles a
         conflict other than by its first declared transition, and what each
         transition does when a firing fails as its net resolves it (``failing``)."""
-        EncapsulatedNets.ensure_body_may_read(net, "drawing it")
+        EncapsulatedNets.ensure_may_read(net, "drawing it")
         selector = net.transition_selector
         graph = PyDiGraph(attrs={
             "exposed": net.exposed,

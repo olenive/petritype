@@ -1,6 +1,6 @@
 """A body reads no net of the tree its own net is in, nor of the tree of a body whose
 call launched its firing, but a net a token its firing took or read carries, or a net
-inside one (``EncapsulatedNets.ensure_body_may_read``). Every reading the library
+inside one (``EncapsulatedNets.ensure_may_read``). Every reading the library
 offers as a function or a method is refused with ``NotCarriedError`` naming the net,
 the transition and the reading; the firing fails with it, kind
 ``transition_function``, its tokens back, also when the body caught it, and the

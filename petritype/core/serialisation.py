@@ -334,7 +334,7 @@ class NetJson:
         A token being read is in its place and is written there once. The firing is
         not saved: after a restore its tokens are free and its transition may fire
         again."""
-        EncapsulatedNets.ensure_body_may_read(net, "reading the marking")
+        EncapsulatedNets.ensure_may_read(net, "reading the marking")
         taken: dict[int, list[tuple[int, Any]]] = {}
         for place, _, stamp, token, _keys in NetOperations._out_with_firings(net):
             taken.setdefault(id(place), []).append((stamp, token))
@@ -484,7 +484,7 @@ class NetJson:
         template (``export_marking``). A save at any moment holds only landed work: a
         firing reserved or in flight has its tokens written where they were, and its
         counts are not yet landed or failed (``export_marking``)."""
-        EncapsulatedNets.ensure_body_may_read(net, "saving it")
+        EncapsulatedNets.ensure_may_read(net, "saving it")
         try:
             params = json.loads(json.dumps(dict(net.params), allow_nan=False))
         except (TypeError, ValueError) as error:

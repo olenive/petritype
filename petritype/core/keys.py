@@ -519,7 +519,7 @@ class Query:
         then token order, the ports of a subnet place at its position
         (``MapPlaceNames``), within ``places`` and the places whose name begins
         with ``prefix`` when given."""
-        EncapsulatedNets.ensure_body_may_read(net, "reading the tokens a filter keeps")
+        EncapsulatedNets.ensure_may_read(net, "reading the tokens a filter keeps")
         found: list[Match] = []
         for key, place in MapPlaceNames.to_places(net).items():
             if not Query.covers(key, places, prefix) or not Query.ensure_askable(filter, place, net.params, key):
@@ -537,7 +537,7 @@ class Query:
         its pair), in order of first appearance in place order then token order,
         ports included; a token without a value for it adds none, and a key no
         place declares gives ``[]``."""
-        EncapsulatedNets.ensure_body_may_read(net, "reading the values of a key")
+        EncapsulatedNets.ensure_may_read(net, "reading the values of a key")
         seen: list[KeyValue] = []
         seen_typed: set[tuple[type, KeyValue]] = set()
         for place_key, place in MapPlaceNames.to_places(net).items():

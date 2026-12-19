@@ -437,7 +437,7 @@ class HeldByFiringError(PetritypeError, ValueError):
     body's whole-state act (``NetJson.import_marking``, ``NetJson.load_into``) on a
     net it holds or a net inside one. The program, its drivers and the runner keep
     all of them on every net. A body of the same tree meets ``ReadOnlyError`` first on
-    every net it does not hold (``EncapsulatedNets.ensure_body_may_change``).
+    every net it does not hold (``EncapsulatedNets.ensure_may_change``).
 
     A body is also refused three acts on a net it holds or a net
     inside one: draining its events (``drain_events``), moving its tie-break cursor
@@ -862,7 +862,7 @@ class ReadOnlyError(PetritypeError, RuntimeError):
     ``"placement_function"`` (``ResultsByArc.placed``).
 
     A body is refused the same, and any other act that changes a net
-    (``EncapsulatedNets.ensure_body_may_change``): every act once its firing has ended
+    (``EncapsulatedNets.ensure_may_change``): every act once its firing has ended
     without landing, its function abandoned (``AbandonedFunctions``); and every act on
     a net of the tree its own net is in but a net a token its firing took carries, its
     firing failing with this error, also when the body caught it. A body hands a result
@@ -889,7 +889,7 @@ class ReadOnlyError(PetritypeError, RuntimeError):
 class NotCarriedError(PetritypeError, RuntimeError):
     """A body asked to read a net of the tree its own net is in, or of the tree of a
     body whose call launched its firing, that its firing does not carry
-    (``EncapsulatedNets.ensure_body_may_read``). A body reads only a net a token its
+    (``EncapsulatedNets.ensure_may_read``). A body reads only a net a token its
     firing took or read carries, a net inside one, and a net of another tree: one it
     built, or one no place holds. It is handed its tokens through its arcs, its
     parameters by name and its firing by ``firing``. Its firing fails with this
@@ -4066,7 +4066,7 @@ class Net(BaseModel):
         among the others (``_unmade``); so is a firing of the net around a subnet that
         took at its ports. Every start of a timed transition starts over in the copy,
         as in a net just made (``TimedTransitions``)."""
-        EncapsulatedNets.ensure_body_may_read(self, "copying it")
+        EncapsulatedNets.ensure_may_read(self, "copying it")
         memo = {} if memo is None else memo
         memo.setdefault(id(self._holds), [])  # the holds are this net's, not the copy's
         memo.setdefault(id(self._reading), [])  # and so are the firings that read its tokens
@@ -4172,7 +4172,7 @@ class Net(BaseModel):
         firing reserved or in flight, or a subnet whose port a firing of the net around
         took from, is saved as its deep copy is, that firing as if never made
         (``__deepcopy__``)."""
-        EncapsulatedNets.ensure_body_may_read(self, "pickling it")
+        EncapsulatedNets.ensure_may_read(self, "pickling it")
         if self._live or NetOperations._out_with_firings(self):
             return deepcopy(self).__getstate__()
         state = super().__getstate__()
@@ -4231,13 +4231,13 @@ class Net(BaseModel):
         ``in_flight``, ``next_token_id``, ``last_landed`` and ``net_id`` change only
         through the library. Assigning any of them raises ``AttributeError`` naming
         what to do instead; ``record_events`` is the program's to switch, and a body's
-        on a net of its own tree is refused (``EncapsulatedNets.ensure_body_may_change``)."""
+        on a net of its own tree is refused (``EncapsulatedNets.ensure_may_change``)."""
         if name in _FIXED_AT_BUILD:
             raise AttributeError(_fixed_at_build_words(name, "set on it"))
         if name in _CHANGED_BY_THE_LIBRARY:
             raise AttributeError(_CHANGED_BY_THE_LIBRARY[name](f"{name!r} cannot be assigned"))
         if name == "record_events":
-            EncapsulatedNets.ensure_body_may_change(self, "switching its record of events")
+            EncapsulatedNets.ensure_may_change(self, "switching its record of events")
         super().__setattr__(name, value)
 
     def __delattr__(self, name: str) -> None:
@@ -4284,7 +4284,7 @@ class Net(BaseModel):
 
     def export_marking(self) -> dict[str, list]:
         """``{place: [tokens as JSON]}``, oldest first (``NetJson.export_marking``)."""
-        EncapsulatedNets.ensure_body_may_read(self, "reading the marking")
+        EncapsulatedNets.ensure_may_read(self, "reading the marking")
         from petritype.core.serialisation import NetJson
         return NetJson.export_marking(self)
 
@@ -4367,7 +4367,7 @@ class Net(BaseModel):
         place holds, ``net.place("Output").tokens``: a misspelt name is told at
         once, where ``place_named`` gives ``None``."""
         if _ACTIVE_FIRING_IDS.get() is not None:
-            EncapsulatedNets.ensure_body_may_read(self, f"reading {_place_words(name)}")
+            EncapsulatedNets.ensure_may_read(self, f"reading {_place_words(name)}")
         node = self.place_named(name)
         if isinstance(node, SubnetPlace):
             raise KeyError(
@@ -4385,7 +4385,7 @@ class Net(BaseModel):
         ``place_named("Lobby")`` is this net's own ``Lobby`` or nothing. The lookup
         is kept between calls: a net's structure is fixed once built."""
         if _ACTIVE_FIRING_IDS.get() is not None:
-            EncapsulatedNets.ensure_body_may_read(self, f"reading {_place_words(name)}")
+            EncapsulatedNets.ensure_may_read(self, f"reading {_place_words(name)}")
         if isinstance(name, Port):
             holder = self.place_named(name.place)
             return holder.port_named(name.port) if isinstance(holder, SubnetPlace) else None
@@ -4399,7 +4399,7 @@ class Net(BaseModel):
         of its ports is reserved or in flight, the subnet is held still, and a change
         through any handle is refused (``EncapsulatedNets.ensure_not_held_at_a_port``)."""
         if _ACTIVE_FIRING_IDS.get() is not None:
-            EncapsulatedNets.ensure_body_may_read(self, f"reading subnet place {name!r}")
+            EncapsulatedNets.ensure_may_read(self, f"reading subnet place {name!r}")
         place = self.place_named(name) if isinstance(name, str) else None
         return place.subnet if isinstance(place, SubnetPlace) else None
 
@@ -4407,7 +4407,7 @@ class Net(BaseModel):
         """The transition of this net with this name, or ``None``. Kept between
         calls, as ``place_named`` is."""
         if _ACTIVE_FIRING_IDS.get() is not None:
-            EncapsulatedNets.ensure_body_may_read(self, f"reading transition {name!r}")
+            EncapsulatedNets.ensure_may_read(self, f"reading transition {name!r}")
         self._ensure_caches()
         return self._transitions_by_name.get(name)
 
@@ -4539,13 +4539,13 @@ class Net(BaseModel):
         a constant as a net parameter is: the body takes one argument by that name. A
         placement function asks for what the body returned alone
         (``NetCheck.ensure_placement_asks_for_the_result_alone``), and a body's return
-        annotation shows no ``Placement`` (``NetCheck.ensure_body_gives_no_placement``)."""
+        annotation shows no ``Placement`` (``NetCheck.ensure_transition_function_gives_no_placement``)."""
         places_by_name = {place.name: place for place in self.places}
         for transition in self.transitions:
             if not isinstance(transition, Transition):
                 raise TypeError(f"Expected Transition, got {type(transition)}")
             NetCheck.ensure_placement_asks_for_the_result_alone(transition)
-            NetCheck.ensure_body_gives_no_placement(transition)
+            NetCheck.ensure_transition_function_gives_no_placement(transition)
             for arc in transition.inputs:
                 place = _arc_place(places_by_name, arc.place, "Input", transition.name)
                 if arc.name in self.params:
@@ -4962,7 +4962,7 @@ class FiringCounts:
     def of_transition(net: Net, transition: str) -> Counts:
         """The counts of the firings of ``net``'s transition named ``transition``.
         ``KeyError`` for a name that is no transition of the net."""
-        EncapsulatedNets.ensure_body_may_read(net, "reading the counts of its firings")
+        EncapsulatedNets.ensure_may_read(net, "reading the counts of its firings")
         if net.transition_named(transition) is None:
             raise KeyError(f"the net has no transition {transition!r}")
         kept = net._counts.get(transition)
@@ -4974,7 +4974,7 @@ class FiringCounts:
     def in_flight(net: Net, transition: str) -> int:
         """How many firings of ``net``'s transition named ``transition`` are in flight:
         launched, and neither landed nor failed. A reservation is not in flight."""
-        EncapsulatedNets.ensure_body_may_read(net, "reading the counts of its firings")
+        EncapsulatedNets.ensure_may_read(net, "reading the counts of its firings")
         return sum(
             1 for flight in list(net._live.values())
             if flight.transition.name == transition and not flight.reserved
@@ -4990,7 +4990,7 @@ class FiringCounts:
     @staticmethod
     def of_net(net: Net) -> Counts:
         """The counts of the net: the sums over its own transitions."""
-        EncapsulatedNets.ensure_body_may_read(net, "reading the counts of its firings")
+        EncapsulatedNets.ensure_may_read(net, "reading the counts of its firings")
         reserved = launched = landed = failed = 0
         for kept in net._counts.values():
             reserved += kept[0]
@@ -5002,7 +5002,7 @@ class FiringCounts:
     @staticmethod
     def by_transition(net: Net) -> dict[str, Counts]:
         """The counts of every transition of the net, by name, in declaration order."""
-        EncapsulatedNets.ensure_body_may_read(net, "reading the counts of its firings")
+        EncapsulatedNets.ensure_may_read(net, "reading the counts of its firings")
         return {transition.name: FiringCounts.of_transition(net, transition.name) for transition in net.transitions}
 
     @staticmethod
@@ -5067,7 +5067,7 @@ class FiringTokenIds:
     ``ended`` is set when the firing ends without landing while
     its body may still run, cancelled (``NetOperations._drop_firing``) or out of time
     (``RealTimeLimits``): the body is then refused every change to a net
-    (``EncapsulatedNets.ensure_body_may_change``), and is abandoned (``AbandonedFunctions``).
+    (``EncapsulatedNets.ensure_may_change``), and is abandoned (``AbandonedFunctions``).
     ``limit`` and ``deadline`` are the firing's real-time limit and the reading of
     ``source``, the source of real time of its net's clock (``RealTime.elapsed``), at
     which it runs out, set at its launch; ``timed_out`` is set
@@ -5080,8 +5080,8 @@ class FiringTokenIds:
     of its writes, each with the net written, told as it lands (``NetEvents``).
     ``net`` and ``transition`` are the net the firing is in and its transition's name,
     and ``within`` the firing whose body launched it, if one did: its body changes no
-    net of their trees but the nets its firing took (``EncapsulatedNets.ensure_body_may_change``),
-    nor reads one but the nets its firing carries (``ensure_body_may_read``).
+    net of their trees but the nets its firing took (``EncapsulatedNets.ensure_may_change``),
+    nor reads one but the nets its firing carries (``ensure_may_read``).
     ``refusal`` is the first refusal its body met that the firing keeps, which fails
     the firing as it lands, also when the body caught the error. ``tokens`` is every token it took or
     read, as its ``Launched`` lists them, ``reserved_at`` the instant its tokens were taken
@@ -6012,7 +6012,7 @@ class ThreadCapacities:
         a fact about the net, whoever launched them. A body counts
         from its launch until it returns, or until its firing fails first; one that has
         returned uses no thread while its firing waits to land."""
-        EncapsulatedNets.ensure_body_may_read(net, "reading its bodies on threads")
+        EncapsulatedNets.ensure_may_read(net, "reading its bodies on threads")
         total: dict[int, int] = {}
         for current in KeptAnswers.with_flights(net):
             for flight in current._live.values():
@@ -6029,7 +6029,7 @@ class ThreadCapacities:
         in it and in the nets inside it (``in_flight_of``), and whether the system refused
         a thread since a body last returned. A value: launches made with it count in it
         (``took``) and in the net."""
-        EncapsulatedNets.ensure_body_may_read(net, "reading its capacity in threads")
+        EncapsulatedNets.ensure_may_read(net, "reading its capacity in threads")
         if cap is None:
             cap = net._threads if net._threads is not None else ThreadCapacities.available()
         return ThreadCapacity(cap=cap, in_flight=ThreadCapacities.in_flight_of(net), refused=net._thread_refused)
@@ -6039,7 +6039,7 @@ class ThreadCapacities:
         """The transitions of ``net`` that wait for a thread now as far as
         ``capacity`` goes, by name in declared order: firable, able to launch as far
         as their tokens go, and kept back by the capacity (``Firable.offer``)."""
-        EncapsulatedNets.ensure_body_may_read(net, "reading what waits for a thread")
+        EncapsulatedNets.ensure_may_read(net, "reading what waits for a thread")
         return [transition.name for transition in Firable.offer(net, capacity=capacity).waiting_for_thread]
 
     @staticmethod
@@ -6085,7 +6085,7 @@ class AbandonedFunctions:
     it: one not yet called is abandoned too, never called, until its thread lets go.
 
     Its firing has failed: its tokens are back, and what the function returns, or
-    writes into a net, is refused (``ReadOnlyError``, ``EncapsulatedNets.ensure_body_may_change``).
+    writes into a net, is refused (``ReadOnlyError``, ``EncapsulatedNets.ensure_may_change``).
     The firing keeps every token it was handed in use until the function returns
     (``HeldTokens.keeps``), whether it ran out of time or was
     cancelled.
@@ -6192,7 +6192,7 @@ class AbandonedFunctions:
         """The net's own abandoned functions not yet told returned, in the order
         abandoned: those still running, and any that returned since the last call on
         the net. Records nothing."""
-        EncapsulatedNets.ensure_body_may_read(net, "reading its abandoned functions")
+        EncapsulatedNets.ensure_may_read(net, "reading its abandoned functions")
         return tuple(net._abandoned)
 
     @staticmethod
@@ -6261,7 +6261,7 @@ class AbandonedFunctions:
         depth, in walk order, each net's own then those carried over to it from the
         nets inside the net it replaced (``_carry_over``). With ``sweep``, those that
         returned are told first and left out."""
-        EncapsulatedNets.ensure_body_may_read(net, "reading the abandoned functions of its tree")
+        EncapsulatedNets.ensure_may_read(net, "reading the abandoned functions of its tree")
         found: list[AbandonedFunction] = []
         stack = [Containment.outermost(net)]
         visited: set[int] = set()
@@ -7168,7 +7168,7 @@ class PlaceLimits:
         """What the place of ``net`` named ``place`` holds now (``Holding``): a place
         of its own by name, or a port of one of its subnet places by the pair.
         ``KeyError`` for a name that holds no tokens (``Net.place``)."""
-        EncapsulatedNets.ensure_body_may_read(net, f"reading what {_place_words(place)} holds")
+        EncapsulatedNets.ensure_may_read(net, f"reading what {_place_words(place)} holds")
         return PlaceLimits._holding(net.place(place))
 
     @staticmethod
@@ -7918,7 +7918,7 @@ class EnablingDegrees:
         """How many more firings of ``transition`` auto-concurrency allows now: its
         ``auto_concurrency`` less its firings reserved or in flight
         (``FiringCounts.unended``): a reservation counts against it as a launch does."""
-        EncapsulatedNets.ensure_body_may_read(net, "reading where its transitions stand")
+        EncapsulatedNets.ensure_may_read(net, "reading where its transitions stand")
         return transition.auto_concurrency - FiringCounts.unended(net, transition.name)
 
     @staticmethod
@@ -7932,7 +7932,7 @@ class EnablingDegrees:
         (``NetOperations.maps``) and ``held`` the tokens in use
         (``HeldTokens.by_place``), when the caller has them. A guard or a filter
         that raises raises here. Read from what the net keeps (``KeptAnswers``)."""
-        EncapsulatedNets.ensure_body_may_read(net, "reading where its transitions stand")
+        EncapsulatedNets.ensure_may_read(net, "reading where its transitions stand")
         return EnablingDegrees.with_binding(net, transition, maps, held)[0]
 
     @staticmethod
@@ -7948,7 +7948,7 @@ class EnablingDegrees:
         counting them, the one that makes it enabled; ``(None, False)`` when it is not
         enabled. A guard or a filter that raises raises here. Read from what the net
         keeps (``KeptAnswers``)."""
-        EncapsulatedNets.ensure_body_may_read(net, "reading where its transitions stand")
+        EncapsulatedNets.ensure_may_read(net, "reading where its transitions stand")
         KeptAnswers.begin(net)
         answer = KeptAnswers.answer(net, transition, maps, held)
         return answer.binding, answer.launchable
@@ -7998,7 +7998,7 @@ class EnablingDegrees:
         """Where ``transition`` stands now (``of``), with its oldest binding
         (``oldest``), the one its priority is asked of. Its enabling degree is worked
         out when first asked and kept (``KeptAnswers.degree``)."""
-        EncapsulatedNets.ensure_body_may_read(net, "reading where its transitions stand")
+        EncapsulatedNets.ensure_may_read(net, "reading where its transitions stand")
         KeptAnswers.begin(net)
         enabling, answer = KeptAnswers.degree(net, transition, maps, held)
         return enabling, answer.binding
@@ -8006,7 +8006,7 @@ class EnablingDegrees:
     @staticmethod
     def of_net(net: Net, maps: Optional[tuple[dict, dict, dict]] = None) -> dict[str, Enabling]:
         """Where each transition of ``net`` stands now, by name, in declaration order."""
-        EncapsulatedNets.ensure_body_may_read(net, "reading where its transitions stand")
+        EncapsulatedNets.ensure_may_read(net, "reading where its transitions stand")
         KeptAnswers.begin(net)
         return {transition.name: KeptAnswers.degree(net, transition, maps)[0] for transition in net.transitions}
 
@@ -8281,7 +8281,7 @@ class Firable:
         for, as a question (``Questions``). ``ValueError`` naming
         the transition for an answer that is no finite number; whatever the function
         raises goes on."""
-        EncapsulatedNets.ensure_body_may_read(net, "reading a priority")
+        EncapsulatedNets.ensure_may_read(net, "reading a priority")
         declared = transition.priority
         if not isinstance(declared, Priority):
             return declared
@@ -8311,7 +8311,7 @@ class Firable:
     def in_flight(net: Net) -> list[tuple[str, float]]:
         """The firings of ``net`` in flight, each as its transition's name and the
         priority worked out at its launch, in the order launched."""
-        EncapsulatedNets.ensure_body_may_read(net, "reading the firings in flight")
+        EncapsulatedNets.ensure_may_read(net, "reading the firings in flight")
         return list(net._flights.values())
 
     @staticmethod
@@ -8323,7 +8323,7 @@ class Firable:
         marked ``timing_failed``, and a timed transition not yet due holds nothing back
         (``TimedTransitions``). A guard or a filter that raises raises here, or,
         ``tolerant``, shows its transition not enabled."""
-        EncapsulatedNets.ensure_body_may_read(net, "reading where its transitions stand")
+        EncapsulatedNets.ensure_may_read(net, "reading where its transitions stand")
         KeptAnswers.begin(net)
         TimedTransitions.settled(net)
         timed = net._timed
@@ -8402,7 +8402,7 @@ class Firable:
         body would not fit the run's capacity (``ThreadCapacities.fits``) waits for a
         thread: firable, holding lower ones back, and not offered. Read from what the
         net keeps (``KeptAnswers``)."""
-        EncapsulatedNets.ensure_body_may_read(net, "reading what it could launch")
+        EncapsulatedNets.ensure_may_read(net, "reading what it could launch")
         KeptAnswers.begin(net)
         return Firable._offer(net, maps, held, capacity)
 
@@ -8466,7 +8466,7 @@ class Firable:
     def outranked(net: Net, offer: Offer, transition: Transition) -> Optional[str]:
         """Why the enabled ``transition`` is not firable, in words naming what
         outranks it (``_outranker``), or ``None`` when it is firable or not enabled."""
-        EncapsulatedNets.ensure_body_may_read(net, "reading what outranks a transition")
+        EncapsulatedNets.ensure_may_read(net, "reading what outranks a transition")
         found = Firable._outranker(net, offer.priorities, offer.level, offer.priorities.get(transition.name))
         if found is None:
             return None
@@ -8539,7 +8539,7 @@ class Firable:
         transition that waits, of a net it is inside, at any depth, whose binding, or
         a reset arc's filter over all, has a token carrying it or a net it is
         inside."""
-        EncapsulatedNets.ensure_body_may_read(net, "reading who holds it")
+        EncapsulatedNets.ensure_may_read(net, "reading who holds it")
         found = Firable.holding_it(net)
         if found is None:
             return None
@@ -8554,7 +8554,7 @@ class Firable:
         any depth, whose binding, or a reset arc's filter over all, has a token
         carrying it or a net it is inside. The hold is the nets' own state, whoever
         drives them."""
-        EncapsulatedNets.ensure_body_may_read(net, "reading who holds it")
+        EncapsulatedNets.ensure_may_read(net, "reading who holds it")
         inner, seen = net, set()
         while id(inner) not in seen:
             seen.add(id(inner))
@@ -11375,9 +11375,9 @@ class EncapsulatedNets:
       tree of a body whose call launched its firing, but the nets a token its firing
       took carries, where what it writes lands with the firing (``BodyWrites``). Each
       act below that changes a net is refused it with ``ReadOnlyError`` before any
-      other rule judges it (``ensure_body_may_change``), and its firing fails. Nor
+      other rule judges it (``ensure_may_change``), and its firing fails. Nor
       does it read such a net but those a token its firing took or read carries: a
-      reading is refused with ``NotCarriedError`` (``ensure_body_may_read``), and its
+      reading is refused with ``NotCarriedError`` (``ensure_may_read``), and its
       firing fails. So the rules below judge a body's acts on a net it holds, and on
       a net of another tree: one it built, or one no place holds.
     - **Tokens.** From outside an encapsulated net, putting, taking or replacing tokens is
@@ -11468,7 +11468,7 @@ class EncapsulatedNets:
     inside a token object, or inside such an object, is not seen."""
 
     @staticmethod
-    def inside_a_net_the_running_body_holds(net: Net) -> bool:
+    def inside_a_net_the_running_function_holds(net: Net) -> bool:
         """Whether the net is inside a net that the body running in this context
         holds: carried by a token in one of its places, or the subnet of one of its
         subnet places, at any depth. False when no body is running. Walked only when
@@ -11510,10 +11510,10 @@ class EncapsulatedNets:
         return next((hold for hold in active.held if EncapsulatedNets._within(hold.net, net)), None)
 
     @staticmethod
-    def ensure_body_may_change(net: Net, act: str) -> None:
+    def ensure_may_change(net: Net, act: str) -> None:
         """Refuse with ``ReadOnlyError`` ``act``, a change to the net, by the body
         running in this context. Every act the rules here judge asks this first; a
-        reading asks ``ensure_body_may_read``.
+        reading asks ``ensure_may_read``.
 
         - A body whose firing has ended without landing (``FiringTokenIds.ended``)
           changes no net: a function the engine abandoned (``AbandonedFunctions``) runs
@@ -11542,7 +11542,7 @@ class EncapsulatedNets:
         raise refusal
 
     @staticmethod
-    def ensure_body_may_read(nets: Union[Net, Iterable[Net]], act: str) -> None:
+    def ensure_may_read(nets: Union[Net, Iterable[Net]], act: str) -> None:
         """Refuse with ``NotCarriedError`` ``act``, a reading of ``nets``, by the body
         running in this context. Each reading the library offers as a function or a
         method calls this itself, first, before it works anything out or keeps
@@ -11553,7 +11553,7 @@ class EncapsulatedNets:
         a hold of its own: a net a token its firing took or read carries, or a net
         inside one. A body whose firing has ended without landing holds nothing. The
         refusal fails the firing as it lands, also when the body caught it, as a
-        change's does (``ensure_body_may_change``).
+        change's does (``ensure_may_change``).
 
         A placement function reads no net at all, wherever it runs, a net
         it was handed in what the body returned or one it built included
@@ -11615,10 +11615,10 @@ class EncapsulatedNets:
         it took or read with its token, or of a net inside one: a
         carried net fires on its own turn, so a failed firing leaves nothing behind
         in it. A body still steps a net it built, and is refused any other net of its
-        tree first (``ensure_body_may_change``). Anyone else's is refused while that
+        tree first (``ensure_may_change``). Anyone else's is refused while that
         firing holds the net (``ensure_not_held_still``); a call ``landing`` only,
         a wait or a catch-up, not while a subnet is held still at a port."""
-        EncapsulatedNets.ensure_body_may_change(net, act)
+        EncapsulatedNets.ensure_may_change(net, act)
         hold = EncapsulatedNets.holding(net)
         if hold is not None and hold.does in ("take", "read"):
             refusal = _Refusals.held_by_body(
@@ -11719,7 +11719,7 @@ class EncapsulatedNets:
         if active is not None:
             if any(hold.net is net for hold in active.held):
                 return "caller"
-            if EncapsulatedNets.inside_a_net_the_running_body_holds(net):
+            if EncapsulatedNets.inside_a_net_the_running_function_holds(net):
                 return "inside"
         return "other" if net._holds else None
 
@@ -11742,7 +11742,7 @@ class EncapsulatedNets:
         program, the runner or a body that does not hold it: the net around it is
         loaded as a whole instead, or declared exposed."""
         Questions.ensure_none_asked(net, act)
-        EncapsulatedNets.ensure_body_may_change(net, act)
+        EncapsulatedNets.ensure_may_change(net, act)
         holder = EncapsulatedNets.standing(net)
         if holder is not None:
             refusal = _Refusals.held_by_body(net, act, holder, whole_state=True)
@@ -11880,7 +11880,7 @@ class EncapsulatedNets:
         any route (a ``Port`` pair included), is refused at any place, exposed or
         encapsulated (``deeper``); what goes deeper is put at a place of the carried
         net and moved on by a transition of that net. A body's write into any other
-        net of its own tree is refused before all of these (``ensure_body_may_change``).
+        net of its own tree is refused before all of these (``ensure_may_change``).
         A write by the program, a driver or the runner, and one by a body to a net of
         another tree (one it built, say), is judged by the nets' own rules.
 
@@ -11891,7 +11891,7 @@ class EncapsulatedNets:
         (``ensure_not_held_still``)."""
         if _ASKED.get() is not None:
             Questions.ensure_none_asked(net, f"{act} at {_place_words(place)}")
-        EncapsulatedNets.ensure_body_may_change(net, f"{act} at {_place_words(place)}")
+        EncapsulatedNets.ensure_may_change(net, f"{act} at {_place_words(place)}")
         EncapsulatedNets.ensure_not_read(net, f"{act} at {_place_words(place)}")
         holder = EncapsulatedNets.standing(net)
         if holder == "inside" or (holder == "caller" and isinstance(place, Port)):
@@ -11971,9 +11971,9 @@ class EncapsulatedNets:
         body holds now, exposed or encapsulated, or, by a running body, on a net inside one
         it holds; and, by anyone else, on a net inside one a firing holds, at any depth,
         as a write there is (``ensure_not_held_still``). A body is refused it on any other
-        net of its own tree first (``ensure_body_may_change``)."""
+        net of its own tree first (``ensure_may_change``)."""
         Questions.ensure_none_asked(net, act)
-        EncapsulatedNets.ensure_body_may_change(net, act)
+        EncapsulatedNets.ensure_may_change(net, act)
         holder = EncapsulatedNets.standing(net)
         if holder is None:
             EncapsulatedNets.ensure_not_held_still(net, act)
@@ -11988,10 +11988,10 @@ class EncapsulatedNets:
         or a net inside one: draining its events, moving its
         tie-break cursor without firing it, a control of it. ``why`` says why. The
         program and the runner are not refused, nor is a body on a net of another
-        tree; on any other net of its own it is refused first (``ensure_body_may_change``)."""
+        tree; on any other net of its own it is refused first (``ensure_may_change``)."""
         if _ACTIVE_FIRING_IDS.get() is None:
             return
-        EncapsulatedNets.ensure_body_may_change(net, act)
+        EncapsulatedNets.ensure_may_change(net, act)
         holder = EncapsulatedNets.standing(net)
         if holder not in ("caller", "inside"):
             return
@@ -12387,7 +12387,7 @@ class NestedNets:
                 f"{type(token).__name__}.{NESTED_NETS_METHOD}() must return a dict of str to Net"
             )
         if _ACTIVE_FIRING_IDS.get() is not None:
-            EncapsulatedNets.ensure_body_may_read(nets.values(), "reading the nets a token carries")
+            EncapsulatedNets.ensure_may_read(nets.values(), "reading the nets a token carries")
         return nets
 
     @staticmethod
@@ -12407,7 +12407,7 @@ class NestedNets:
     @staticmethod
     def any_nested(net: Net) -> bool:
         """Whether a place of this net holds nets: a nested place or a subnet place."""
-        EncapsulatedNets.ensure_body_may_read(net, "reading the nets inside it")
+        EncapsulatedNets.ensure_may_read(net, "reading the nets inside it")
         return any(isinstance(place, SubnetPlace) or place.nested for place in net.places)
 
     @staticmethod
@@ -12424,7 +12424,7 @@ class NestedNets:
         position), passive places included. The step is as the marking stands now.
         The nets of tokens in a subnet's ports are the subnet's, one level further
         down."""
-        EncapsulatedNets.ensure_body_may_read(net, "reading the nets inside it")
+        EncapsulatedNets.ensure_may_read(net, "reading the nets inside it")
         for place in net.places:
             if isinstance(place, SubnetPlace):
                 yield PathStep(place.name), place.subnet
@@ -12468,7 +12468,7 @@ class NestedNets:
     def resolve(net: Net, path: Sequence[PathStep]) -> Net:
         """The inner net at ``path`` (steps as ``walk`` yields them), or
         ``LookupError`` naming the step that failed."""
-        EncapsulatedNets.ensure_body_may_read(net, "reading the nets inside it")
+        EncapsulatedNets.ensure_may_read(net, "reading the nets inside it")
         current = net
         for step in path:
             if not isinstance(step, PathStep):
@@ -12497,7 +12497,7 @@ class NestedNets:
     def find(net: Net, net_id: int) -> Optional[tuple[tuple[PathStep, ...], Net]]:
         """``(path, inner)`` for the inner net with this ``net_id``, at any depth, or
         ``None``; the path is as the marking stands now."""
-        EncapsulatedNets.ensure_body_may_read(net, "reading the nets inside it")
+        EncapsulatedNets.ensure_may_read(net, "reading the nets inside it")
         for step, inner in NestedNets.walk(net):
             if inner.net_id == net_id:
                 return (step,), inner
@@ -12517,7 +12517,7 @@ class NestedNets:
         a subnet place one of whose ports a transition of this net with a firing
         reserved or in flight has an arc on, other than an inhibitor arc
         (``held_subnets``): until that firing ends, the subnet takes no turn."""
-        EncapsulatedNets.ensure_body_may_read(net, "reading the nets inside it")
+        EncapsulatedNets.ensure_may_read(net, "reading the nets inside it")
         rules = {
             place.name: place.stepping for place in net.places if NestedNets.holds_nets_in(place)
         }
@@ -12537,7 +12537,7 @@ class NestedNets:
         on (input or output, of any kind but an inhibitor arc, which holds nothing),
         the first such transition in declaration order with a firing in flight, else
         the first with one reserved."""
-        EncapsulatedNets.ensure_body_may_read(net, "reading who holds its subnets")
+        EncapsulatedNets.ensure_may_read(net, "reading who holds its subnets")
         in_flight = net.in_flight
         reserved = {flight.transition.name for flight in net._live.values() if flight.reserved}
         if not in_flight and not reserved:
@@ -12592,7 +12592,7 @@ class NestedNets:
         own turn; after the member at ``k``, those after ``k`` come before it and
         those up to ``k`` after it; with no cursor, or one that names no member,
         all of them come after it."""
-        EncapsulatedNets.ensure_body_may_read(net, "reading the turns of its round")
+        EncapsulatedNets.ensure_may_read(net, "reading the turns of its round")
         members = NestedNets.members(net)
         ring = [member for member in members if member.stepping == "take_turns"]
         cursor = net._ring_cursor
@@ -12655,7 +12655,7 @@ class NestedNets:
         """Whether one of this net's own transitions can fire now: is enabled, and due
         if it is timed (``TimedTransitions``), read from what the net keeps
         (``KeptAnswers``)."""
-        EncapsulatedNets.ensure_body_may_read(net, "reading whether it can fire")
+        EncapsulatedNets.ensure_may_read(net, "reading whether it can fire")
         return NestedNets._can_fire(net, reserving=True)
 
     @staticmethod
@@ -12687,7 +12687,7 @@ class NestedNets:
         a transition that can fire now (passive places left out); with ``part``,
         only the members of that part of this net's round (``turns``) and the
         nets below them."""
-        EncapsulatedNets.ensure_body_may_read(net, "reading whether a net inside it can fire")
+        EncapsulatedNets.ensure_may_read(net, "reading whether a net inside it can fire")
         return NestedNets._any_enabled(net, part, reserving=True)
 
     @staticmethod
@@ -12710,7 +12710,7 @@ class NestedNets:
         of its own by name, or a port of one of its subnet places by the pair.
         ``KeyError`` naming it otherwise, a subnet place named alone included,
         since it holds no tokens of its own (``Net.place``)."""
-        EncapsulatedNets.ensure_body_may_read(net, f"reading {_place_words(place)}")
+        EncapsulatedNets.ensure_may_read(net, f"reading {_place_words(place)}")
         return net.place(place)
 
     @staticmethod
@@ -12909,8 +12909,8 @@ class NestedNets:
         takes no token from the body, exposed or not, at its ports or elsewhere
         (``deeper``). What the block did there that the rule refuses fails the body's
         firing when it returns. A body is refused the block on any other net of its
-        tree (``EncapsulatedNets.ensure_body_may_change``)."""
-        EncapsulatedNets.ensure_body_may_change(net, f"a scope of subnet place {place!r}")
+        tree (``EncapsulatedNets.ensure_may_change``)."""
+        EncapsulatedNets.ensure_may_change(net, f"a scope of subnet place {place!r}")
         EncapsulatedNets.ensure_not_held_at_a_port(net, f"a scope of subnet place {place!r}")
         subnet = net.subnet(place)
         if subnet is None:
@@ -12930,7 +12930,7 @@ class NestedNets:
         """The number of tokens in a net's own places, its ports included; a subnet
         place holds none of its own, and the tokens of its subnet are the subnet's
         to count."""
-        EncapsulatedNets.ensure_body_may_read(net, "reading the count of its tokens")
+        EncapsulatedNets.ensure_may_read(net, "reading the count of its tokens")
         return sum(len(place.tokens) for place in net.places if isinstance(place, Place))
 
     @staticmethod
@@ -12946,7 +12946,7 @@ class NestedNets:
         a token that contains a net without printing the net. A token that is a
         net itself reads ``net: 3``. Cut at ``maximum_length`` with ``...``."""
         nets = NestedNets.of(token)
-        EncapsulatedNets.ensure_body_may_read(nets.values(), "reading a summary")
+        EncapsulatedNets.ensure_may_read(nets.values(), "reading a summary")
         counts = ", ".join(f"{name or 'net'}: {NestedNets.token_count(inner)}" for name, inner in nets.items())
         if isinstance(token, Net):
             text = counts
@@ -13543,7 +13543,7 @@ class NetCheck:
             raise TypeError(f"{said} asks for {others[0].name!r} as well as what the body returned; {handed}")
 
     @staticmethod
-    def ensure_body_gives_no_placement(transition: Transition) -> None:
+    def ensure_transition_function_gives_no_placement(transition: Transition) -> None:
         """Raise ``TypeError`` for a body of ``transition`` whose return annotation
         shows a ``Placement``, an arm of it, a type alias and ``Annotated`` looked
         through (``_return_arms``): only a placement function gives one, and a body
@@ -14536,7 +14536,7 @@ class NetCheck:
         keeps (``KeptAnswers``), as every reading and choice is; the maps are the
         net's. A token being read is still in its place, so it counts here
         (``HeldTokens``)."""
-        EncapsulatedNets.ensure_body_may_read(net, "reading whether a transition is enabled")
+        EncapsulatedNets.ensure_may_read(net, "reading whether a transition is enabled")
         KeptAnswers.begin(net)
         return KeptAnswers.answer(net, transition).binding is not None
 
@@ -14557,7 +14557,7 @@ class NetCheck:
         maps and the tokens in use are the net's. A transition that can launch is
         enabled. A transition switched off, or with as many firings
         in flight as its auto-concurrency, has none."""
-        EncapsulatedNets.ensure_body_may_read(net, "reading the binding of a transition")
+        EncapsulatedNets.ensure_may_read(net, "reading the binding of a transition")
         KeptAnswers.begin(net)
         answer = KeptAnswers.answer(net, transition)
         if held is not None:
@@ -14869,7 +14869,7 @@ class NetCheck:
         a token for sure and the output arcs are its arcs, and, for each subnet
         place, one from each of its ports to each port the subnet's own flow leads
         there (``port_paths``)."""
-        EncapsulatedNets.ensure_body_may_read(net, "reading its token flow")
+        EncapsulatedNets.ensure_may_read(net, "reading its token flow")
         adjacency: dict[tuple, list[tuple]] = {}
         for transition in net.transitions:
             for arc in transition.inputs:
@@ -14892,7 +14892,7 @@ class NetCheck:
         through the net's token flow (``token_flow``, so through its own subnets'
         ports too, at any depth), in declaration order: the port itself among them
         when a path leads back to it."""
-        EncapsulatedNets.ensure_body_may_read(net, "reading the paths between its ports")
+        EncapsulatedNets.ensure_may_read(net, "reading the paths between its ports")
         adjacency = NetCheck.token_flow(net)
         ports = [place.name for place in net.places if isinstance(place, Place) and place.port]
         paths: dict[str, list[str]] = {}
@@ -16423,7 +16423,7 @@ class BodyWrites:
     are checked again with its outputs and made with them, in the order the body
     made them, all or nothing (``NetOperations._add_tokens_to_places``); a firing
     that fails, wherever it fails, makes none, so the nets are as they were. These
-    are the only nets of its own tree a body writes (``EncapsulatedNets.ensure_body_may_change``).
+    are the only nets of its own tree a body writes (``EncapsulatedNets.ensure_may_change``).
 
     - A body does not see its own writes: the nets stay as they stood until the
       firing lands. A put returns no ids, which the tokens get as they land.
@@ -16850,7 +16850,7 @@ class ResultsByArc:
         It is handed ``returned`` and nothing else, and reads no net and changes none:
         it is asked through ``Questions.ask``, so that a change is refused with
         ``ReadOnlyError`` and a reading with ``NotCarriedError``
-        (``EncapsulatedNets.ensure_body_may_read``), and its firing fails also when
+        (``EncapsulatedNets.ensure_may_read``), and its firing fails also when
         it caught the refusal. What it answers is judged as the firing lands (``of``).
 
         A body that ran as a synchronous function and returned an awaitable, an async
@@ -17062,7 +17062,7 @@ class NetOperations:
         With ``stop_on_failure`` its exception goes on out of the call that made the
         change once the change is whole, and the call goes no further; a run lands what
         is in flight and ends with it. A failing observer stays attached (``NetEvents``)."""
-        EncapsulatedNets.ensure_body_may_read(net, "observing its events")
+        EncapsulatedNets.ensure_may_read(net, "observing its events")
         if not callable(observer):
             raise TypeError(f"an observer is a function, called with the event, the way down and the net; got {observer!r}")
         if AsyncFunctions.is_async(observer) or AsyncFunctions.is_async_generator(observer):
@@ -17080,7 +17080,7 @@ class NetOperations:
         ``observation``, at any time: it is not called again, also for an event being
         told. ``ValueError`` if it is not attached to ``net``, detached already or
         attached to another net."""
-        EncapsulatedNets.ensure_body_may_read(net, "observing its events")
+        EncapsulatedNets.ensure_may_read(net, "observing its events")
         if not any(each is observation for each in net._observers):
             raise ValueError(
                 "this observation is not attached to the net: it was detached already, or attached to another net"
@@ -17096,14 +17096,14 @@ class NetOperations:
         It finds a guard, a filter, a key or a priority function that reads something
         the net does not hold, its transition not marked ``reads_external_state``. Off
         unless asked; off, it costs nothing. ``on=False`` stops it. A body is refused
-        it on a net of its own tree, as any change (``ensure_body_may_change``)."""
-        EncapsulatedNets.ensure_body_may_change(net, "switching its check of what it keeps")
+        it on a net of its own tree, as any change (``ensure_may_change``)."""
+        EncapsulatedNets.ensure_may_change(net, "switching its check of what it keeps")
         KeptAnswers.check(net, on)
 
     @staticmethod
     def checks_kept_answers(net: Net) -> bool:
         """Whether ``net`` checks what it keeps (``check_kept_answers``)."""
-        EncapsulatedNets.ensure_body_may_read(net, "reading whether it checks what it keeps")
+        EncapsulatedNets.ensure_may_read(net, "reading whether it checks what it keeps")
         return net._check
 
     @staticmethod
@@ -17118,7 +17118,7 @@ class NetOperations:
         still comes to it only by ``advance``. A net held by a firing, or in a passive
         place, is not looked at (``KeptAnswers.earliest``). Beside it,
         ``RealTimeLimits`` gives the earliest real-time limit of a firing in flight."""
-        EncapsulatedNets.ensure_body_may_read(net, "reading when it looks again")
+        EncapsulatedNets.ensure_may_read(net, "reading when it looks again")
         until = KeptAnswers.earliest(net)
         if until is None:
             return None
@@ -17133,7 +17133,7 @@ class NetOperations:
         net's abandoned functions (``AbandonedFunctions.of``), and a firing reserved is
         not in flight until its launch (``firings_reserved``). Reads what the net
         holds, asking no guard, filter, key or priority function."""
-        EncapsulatedNets.ensure_body_may_read(net, "reading the firings in flight")
+        EncapsulatedNets.ensure_may_read(net, "reading the firings in flight")
         found: list[FiringInFlight] = []
         for flight in list(net._live.values()):
             firing_ids = flight.firing_ids
@@ -17153,7 +17153,7 @@ class NetOperations:
         first launched, each as ``firings_in_flight`` gives a firing, with the tries
         made so far and when its next try is due (``FiringBetweenTries``). Reads what
         the net holds, asking no guard, filter, key or priority function."""
-        EncapsulatedNets.ensure_body_may_read(net, "reading the firings between tries")
+        EncapsulatedNets.ensure_may_read(net, "reading the firings between tries")
         found: list[FiringBetweenTries] = []
         for flight in Retries.between(net):
             firing_ids = flight.firing_ids
@@ -17174,7 +17174,7 @@ class NetOperations:
         or reads, the value of each among them (``FiringReserved``): the firings a
         launch launches, the oldest of a transition first (``launch``). Reads what the
         net holds, asking no guard, filter, key or priority function."""
-        EncapsulatedNets.ensure_body_may_read(net, "reading the firings reserved")
+        EncapsulatedNets.ensure_may_read(net, "reading the firings reserved")
         found: list[FiringReserved] = []
         for flight in list(net._live.values()):
             firing_ids = flight.firing_ids
@@ -17285,7 +17285,7 @@ class NetOperations:
         ``firings_in_flight``, ``AbandonedFunctions``), so they agree. Looks only into
         the nets where what the net keeps of those inside it says a firing is reserved
         or flies (``KeptAnswers.tree``); records nothing."""
-        EncapsulatedNets.ensure_body_may_read(net, "reading the firings in flight")
+        EncapsulatedNets.ensure_may_read(net, "reading the firings in flight")
         count = reserved = between = 0
         longest: Optional[LongestFiring] = None
         stack: list[tuple[Net, tuple[PathStep, ...]]] = [(net, ())]
@@ -17333,7 +17333,7 @@ class NetOperations:
         before the subnet; then by firing id. Empty when the token is free. A token a
         firing took is in no place, and is listed by ``firings_in_flight`` or
         ``firings_reserved``. ``KeyError`` for a place the net does not have."""
-        EncapsulatedNets.ensure_body_may_read(net, "reading who holds a token")
+        EncapsulatedNets.ensure_may_read(net, "reading who holds a token")
         return HeldTokens.holders(net, place, token_id)
 
     @staticmethod
@@ -17349,7 +17349,7 @@ class NetOperations:
         A held net shows what it held at the launch: a body's writes into it land
         with its firing, and any other write is refused with ``HeldByFiringError``,
         naming each of these firings."""
-        EncapsulatedNets.ensure_body_may_read(net, "reading who holds it")
+        EncapsulatedNets.ensure_may_read(net, "reading who holds it")
         return tuple(HeldTokens.net_holders(net))
 
     @staticmethod
@@ -17360,7 +17360,7 @@ class NetOperations:
         failed (``priority_failed``). Read from what the net keeps (``KeptAnswers``); a
         guard or a filter that raises shows its transition not enabled.
         ``UnknownTransitionError`` for a name the net has no transition by."""
-        EncapsulatedNets.ensure_body_may_read(net, "reading what outranks a transition")
+        EncapsulatedNets.ensure_may_read(net, "reading what outranks a transition")
         return NetOperations._standing(net, transition).outranked_by
 
     @staticmethod
@@ -17369,7 +17369,7 @@ class NetOperations:
         ``transition`` raises, or answers what is no finite number, for its oldest
         binding: such a transition is not firable and holds nothing back. Read as
         ``outranked_by`` is."""
-        EncapsulatedNets.ensure_body_may_read(net, "reading whether a priority failed")
+        EncapsulatedNets.ensure_may_read(net, "reading whether a priority failed")
         return NetOperations._standing(net, transition).priority_failed
 
     @staticmethod
@@ -17379,7 +17379,7 @@ class NetOperations:
         start, or a parameter it names holds what is no such argument: such a
         transition is not firable and holds nothing back, as one whose priority
         failed. Read as ``outranked_by`` is."""
-        EncapsulatedNets.ensure_body_may_read(net, "reading whether a timing failed")
+        EncapsulatedNets.ensure_may_read(net, "reading whether a timing failed")
         return NetOperations._standing(net, transition).timing_failed
 
     @staticmethod
@@ -17388,7 +17388,7 @@ class NetOperations:
         (``TimedTransitions``): the reading of the net's clock when it was noted
         enabled, or last chosen to fire while it stayed enabled; ``None`` for an
         untimed transition and one not enabled. Read as ``outranked_by`` is."""
-        EncapsulatedNets.ensure_body_may_read(net, "reading since when a transition is enabled")
+        EncapsulatedNets.ensure_may_read(net, "reading since when a transition is enabled")
         return NetOperations._standing(net, transition).enabled_since
 
     @staticmethod
@@ -17398,7 +17398,7 @@ class NetOperations:
         (``enabled_since``); ``None`` for an untimed transition, one not enabled and
         one whose timing failed. Before the clock reads it, a firing by name is
         refused with ``NotDueError``. Read as ``outranked_by`` is."""
-        EncapsulatedNets.ensure_body_may_read(net, "reading when a transition is due")
+        EncapsulatedNets.ensure_may_read(net, "reading when a transition is due")
         return NetOperations._standing(net, transition).due
 
     @staticmethod
@@ -17411,7 +17411,7 @@ class NetOperations:
         blocks and starts nothing; a program that draws frames asks it each frame.
         On a clock that stands still, ``advance`` goes no further than it. A
         reading, refused to a body of the net's tree as ``now`` is."""
-        EncapsulatedNets.ensure_body_may_read(net, "reading when anything is next due")
+        EncapsulatedNets.ensure_may_read(net, "reading when anything is next due")
         found = KeptAnswers.due(net)
         return None if found is None else ClockStates.instant(found.at)
 
@@ -17462,9 +17462,9 @@ class NetOperations:
         between two taken down to the one before, and never before a reading told
         earlier, also when the machine's time of day is set back: it holds until the
         machine passes it again. A reading, refused to a body of the net's tree as
-        every reading is (``EncapsulatedNets.ensure_body_may_read``); a body learns the
+        every reading is (``EncapsulatedNets.ensure_may_read``); a body learns the
         instant of its launch from its firing (``FiringInfo.launched_at``)."""
-        EncapsulatedNets.ensure_body_may_read(net, "reading its clock")
+        EncapsulatedNets.ensure_may_read(net, "reading its clock")
         return ClockStates.now(net._clock)
 
     @staticmethod
@@ -17472,7 +17472,7 @@ class NetOperations:
         """The rate of the simulated clock ``net`` goes by, the clock of the outermost
         net of its tree (``Clock.simulated``, ``set_clock_rate``), or ``None`` for a
         real clock. A reading, refused to a body of the net's tree as ``now`` is."""
-        EncapsulatedNets.ensure_body_may_read(net, "reading its clock's rate")
+        EncapsulatedNets.ensure_may_read(net, "reading its clock's rate")
         state = net._clock
         return state.rate if state.simulated else None
 
@@ -17481,7 +17481,7 @@ class NetOperations:
         """The source of real time the clock ``net`` goes by reads (``RealTime``), the
         clock of the outermost net of its tree: the machine's unless another was
         given. A reading, refused to a body of the net's tree as ``now`` is."""
-        EncapsulatedNets.ensure_body_may_read(net, "reading its clock's source of real time")
+        EncapsulatedNets.ensure_may_read(net, "reading its clock's source of real time")
         return net._clock.source
 
     @staticmethod
@@ -17655,7 +17655,7 @@ class NetOperations:
         ``(place_nodes, incoming, read)``. No validation. Kept between
         calls: a net's structure is fixed once built."""
         if _ACTIVE_FIRING_IDS.get() is not None:
-            EncapsulatedNets.ensure_body_may_read(net, "reading its arcs and places")
+            EncapsulatedNets.ensure_may_read(net, "reading its arcs and places")
         net._ensure_caches()
         if net._maps_cache is None:
             net._maps_cache = (
@@ -18741,7 +18741,7 @@ class NetOperations:
         it. The program then lands with ``catch_up`` on the net the firing is in, or
         ``wait``, ``fire`` or ``step``. For a program that waits on other things as
         well, requests from outside say, as the protocol runner does."""
-        EncapsulatedNets.ensure_body_may_read(net, "waiting for a body of it to return")
+        EncapsulatedNets.ensure_may_read(net, "waiting for a body of it to return")
         from petritype.core.firings import Launching
         return await Launching.until_returned(net)
 
