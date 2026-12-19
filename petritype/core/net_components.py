@@ -6875,7 +6875,9 @@ class HeldTokens:
         """Why the net is not quiescent though nothing in it can launch, in words, or
         ``None``: a transition of it, or of a net deep stepping enters, that is
         enabled and every binding of which a launch passes over (``in_use``), so
-        waiting for a free token (``EnablingDegrees``). A run that ends so has not
+        waiting for a free token (``EnablingDegrees``); where no token at its places is
+        in use, a guard or a filter answered otherwise when asked again, and a search
+        for a launch finds no binding. A run that ends so has not
         quiesced, since a token in use is still in its place. ``maps`` are the net's
         (``NetOperations.maps``), when the caller has them."""
         KeptAnswers.begin(net)
@@ -6884,10 +6886,9 @@ class HeldTokens:
                 continue
             found = HeldTokens.in_use(net, transition, answer.binding)
             label = _Refusals.library_words(EncapsulatedNets.label(net))[0]
-            return (
-                f"transition {transition.name!r} of {label} is enabled, but every token it fits is in use: "
-                f"{found.who if found is not None else 'a firing in flight holds them'}"
-            )
+            if found is None:
+                return f"transition {transition.name!r} of {label} is enabled, but a search for a launch finds no binding"
+            return f"transition {transition.name!r} of {label} is enabled, but every token it fits is in use: {found.who}"
         for member in NestedNets.members(net):
             if KeptAnswers.quiet(member.net):
                 continue

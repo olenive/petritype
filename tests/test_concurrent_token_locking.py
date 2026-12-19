@@ -1743,6 +1743,28 @@ async def test_a_fire_whose_guard_answers_otherwise_when_asked_again_with_nothin
     assert answers == [] and outer.place_named("Out").tokens == []
 
 
+def test_why_a_net_waits_with_nothing_in_use_is_that_a_search_for_a_launch_finds_no_binding():
+    """``Grab``'s guard reads external state: it refuses the post as the search for a
+    launch asks it, then accepts it as the search that counts tokens in use asks it
+    again. Nothing at its place is in use, so the net waits, as ``HeldTokens.waiting``
+    says, because a search for a launch finds no binding (before 2026-12-19, it said a
+    firing in flight held the tokens)."""
+    answers = [False]
+
+    def door(post: Net) -> bool:
+        return answers.pop(0) if answers else True
+
+    outer = NetOperations.build([
+        Place("Posts", Net, [letter_post()], nested=True, stepping="passive"), Place("Out", int),
+        Transition("Grab", one, guard=Guards.function(door), inputs=[Arcs.take("post", "Posts")],
+                   outputs=[Arcs.output("n", "Out")], reads_external_state=ExternalState(what="a door")),
+    ], exposed=True)
+    assert HeldTokens.waiting(outer) == (
+        f"transition 'Grab' of net '#{outer.net_id}' is enabled, but a search for a launch finds no binding"
+    )
+    assert answers == []
+
+
 def one(post: Net) -> int:
     return 1
 
