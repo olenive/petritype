@@ -3932,7 +3932,7 @@ class Net(BaseModel):
     # over to it (``AbandonedFunctions._carry_over``): they hold it, unlisted, until
     # they return. Kept in memory only: neither saved nor copied.
     _elsewhere: list = PrivateAttr(default_factory=list)
-    # The holds of the bodies that hold this net now (``Hold``, ``EncapsulatedNets``): set
+    # The holds of the bodies that hold this net now (``BodyHold``, ``EncapsulatedNets``): set
     # when a firing of the net around it launches and released when the body returns or
     # the firing ends. Kept in memory only: neither saved nor copied.
     _holds: list = PrivateAttr(default_factory=list)
@@ -4278,7 +4278,7 @@ class Net(BaseModel):
 
     @property
     def _held_by_body(self) -> bool:
-        """Whether a body of the net around this net holds it now (``Hold``):
+        """Whether a body of the net around this net holds it now (``BodyHold``):
         from that firing's launch until its body returns or the firing ends."""
         return bool(self._holds)
 
@@ -11328,7 +11328,7 @@ class Questions:
 
 
 @dataclass(eq=False)
-class Hold:
+class BodyHold:
     """One body's hold on a net it was handed (``EncapsulatedNets``).
     A launch sets one on every net carried by a token it hands a body, by an arc that
     takes or reads; the firing releases it
@@ -11497,7 +11497,7 @@ class EncapsulatedNets:
         return False
 
     @staticmethod
-    def holding(net: Net) -> Optional[Hold]:
+    def holding(net: Net) -> Optional[BodyHold]:
         """The hold under which the body running in this context reaches the net:
         its hold on the net itself, else its hold on a net the
         net is inside; ``None`` when no body runs or it holds neither."""
@@ -12038,11 +12038,11 @@ class EncapsulatedNets:
     @staticmethod
     def hold(
         net: Net, reaches: Iterable[Reach] = (), does: str = "", transition: str = "", arc: str = "",
-    ) -> Hold:
+    ) -> BodyHold:
         """A new hold on the net, with its before-record, set on the net; ``reaches``
         is what the arc that hands the net over names, ``does`` what it does, ``arc``
         its name, and ``transition`` the transition whose firing holds it."""
-        hold = Hold(
+        hold = BodyHold(
             net, EncapsulatedNets.record(net), reaches={reach.place: reach for reach in reaches}, does=does,
             transition=transition, arc=arc,
         )
@@ -12103,7 +12103,7 @@ class EncapsulatedNets:
             raise found
 
     @staticmethod
-    def unhold(hold: Hold) -> None:
+    def unhold(hold: BodyHold) -> None:
         holds = hold.net._holds
         for index, held in enumerate(holds):
             if held is hold:
@@ -12111,7 +12111,7 @@ class EncapsulatedNets:
                 return
 
     @staticmethod
-    def difference(hold: Hold) -> Optional[Exception]:
+    def difference(hold: BodyHold) -> Optional[Exception]:
         """What changed under the hold since its record, as the refusal it would
         have been: ``HeldByFiringError`` for knobs that differ."""
         if not _KnobRecords.same_controls(hold.controls, EncapsulatedNets.record(hold.net)):
@@ -12140,13 +12140,13 @@ class EncapsulatedNets:
                 hold.controls = EncapsulatedNets.record(net)
 
     @staticmethod
-    def pass_on(net: Net, subnet: Net) -> list[Hold]:
+    def pass_on(net: Net, subnet: Net) -> list[BodyHold]:
         """``subnet_scope`` on a net a body holds lends the body its subnet: hold
         the subnet for the block's time."""
         return [EncapsulatedNets.hold(subnet)] if net._holds else []
 
     @staticmethod
-    def hand_back(net: Net, holds: list[Hold]) -> None:
+    def hand_back(net: Net, holds: list[BodyHold]) -> None:
         """The block of ``subnet_scope`` ended: release the subnet's holds, and keep
         any refusal or difference found there on the holds of the net around it."""
         for hold in holds:
@@ -16574,7 +16574,7 @@ class CarriedWrites:
         raise refusal
 
     @staticmethod
-    def _entry(firing: FiringTokenIds, net: Net, place_name: PlaceKey) -> Optional[tuple[Hold, Reach]]:
+    def _entry(firing: FiringTokenIds, net: Net, place_name: PlaceKey) -> Optional[tuple[BodyHold, Reach]]:
         """The hold of ``firing`` on ``net`` set by an arc that takes, and its reach
         entry for ``place_name``; ``None`` where there is none."""
         if isinstance(place_name, Port):

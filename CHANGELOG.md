@@ -11,7 +11,7 @@
 | `ThreadCapacity.bodies` | `ThreadCapacity.in_flight` |
 | `NetCheck.ensure_body_gives_no_placement` | `NetCheck.ensure_transition_function_gives_no_placement` |
 | `EncapsulatedNets.ensure_body_may_read`, `ensure_body_may_change` and `inside_a_net_the_running_body_holds` | `EncapsulatedNets.ensure_may_read`, `ensure_may_change` and `inside_a_net_the_running_function_holds` |
-| `BodyHold`, `BodyWrite`, `BodyWrites`, `Flights.body_ended`, `ResultsByArc.body_placement_words` | `Hold`, `CarriedWrite`, `CarriedWrites`, `Flights.function_ended`, `ResultsByArc.transition_function_placement_words` |
+| `BodyWrite`, `BodyWrites`, `Flights.body_ended`, `ResultsByArc.body_placement_words` | `CarriedWrite`, `CarriedWrites`, `Flights.function_ended`, `ResultsByArc.transition_function_placement_words` |
 | the name of the thread a function runs on, `petritype body of 'T'` | `petritype call of 'T'` |
 
 - **A change that can alter how a program behaves: a run launches a try that comes due in the net of a passive place.** A try is its firing carrying on, as its landing is: a run launches the tries due wherever it lands, the nets of passive places included, at any depth, and still fires nothing new there. It sleeps to their due instants and deadlines, so it no longer ends, or says it is at rest (`RunSummary.quiesced`, `waiting`), while one is due there or still to come due. Such a try waits, due, as any does: while its transition is switched off, no thread is free for it, a function abandoned in the tree runs, or its net is held still. An unnamed fire and a step still launch only their own net's due tries.
