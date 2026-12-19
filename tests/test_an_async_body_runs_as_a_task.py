@@ -8,10 +8,10 @@ needs none until its launch. Each try is a task of its own, handed its tokens af
 Past its real-time limit or its deadline it runs on until a call notices, which stops it:
 its task is cancelled and given one turn. One that has stopped by then leaves nothing
 abandoned; one that goes on is abandoned, its tokens in use and every launch refused until
-its task ends, a try due meanwhile included. One that never awaits cannot be stopped, and
-fails as timed out when it returns. A cancel of its task that the library did not make
-fails its firing as cancelled, whatever tries remain, and ends a run. An async generator
-function is no body, itself or through ``__call__``.
+its task ends or its loop closes, a try due meanwhile included. One that never awaits
+cannot be stopped, and fails as timed out when it returns. A cancel of its task that the
+library did not make fails its firing as cancelled, whatever tries remain, and ends a run.
+An async generator function is no body, itself or through ``__call__``.
 
 Each body here waits at a gate the test opens, or on a source of real time or a clock the
 test moves, so nothing depends on how fast the machine is."""
@@ -19,6 +19,7 @@ test moves, so nothing depends on how fast the machine is."""
 import asyncio
 import datetime
 import functools
+import gc
 import threading
 from typing import Any, Callable
 
@@ -406,6 +407,122 @@ class TestATaskCancelledFromOutsideTheLibrary:
             await asyncio.wait_for(run, 5)
         assert isinstance(raised.value.__cause__, asyncio.CancelledError)
         assert net.place("In").tokens == [1]
+
+
+class TestAnAbandonedOneWhoseLoopCloses:
+    """An abandoned body's task still pending as its loop closes can never run again:
+    it counts as returned, told by the next call on its net as a return is, and nothing
+    waits for it for good."""
+
+    @pytest.fixture
+    def body(self):
+        """A body that goes on after a cancel. Its task, left pending on a closed loop,
+        is let go of and collected as the test ends, so that asyncio says it was
+        destroyed pending within the test."""
+        body = Stubborn()
+        yield body
+        body.calls.clear()
+        gc.collect()
+
+    @staticmethod
+    def net(body: Stubborn, source: ManualTime) -> Net:
+        """``In -(Work)-> Out``, ``Work`` limited and switched off when it fails, with
+        ``Free``, a quick transition of its own, ``Spare -> Out``."""
+        return NetOperations.build([
+            Place("In", int, [1]), Place("Spare", int, [2]), Place("Out", int),
+            Transition("Work", body, inputs=[Arcs.take("x", "In")], outputs=[Arcs.output("y", "Out")],
+                       real_time_limit=LIMIT, switched_off_when_failed=True),
+            Transition("Free", lambda x: x, inputs=[Arcs.take("x", "Spare")], outputs=[Arcs.output("y", "Out")]),
+        ], exposed=True, record_events=True, clock=Clock.real(source))
+
+    @staticmethod
+    def abandoned_then_closed(net: Net, body: Stubborn, source: ManualTime) -> None:
+        """Fire ``Work`` on an event loop of its own and run it past its limit: the call
+        that notices stops it, and it goes on, abandoned. Then close that loop, its task
+        pending."""
+        loop = asyncio.new_event_loop()
+        try:
+            async def abandon() -> None:
+                await NetOperations.fire(net, "Work")
+                await until(lambda: bool(body.calls))
+                source.move_on(PAST_THE_LIMIT)
+                await NetOperations.catch_up(net)
+
+            loop.run_until_complete(abandon())
+        finally:
+            loop.close()
+        [(task, _token)] = body.calls
+        assert task is not None and not task.done() and body.cancels == 1, "pending on a loop that has closed"
+        assert [(found.transition, found.firing) for found in AbandonedFunctions.of(net)] == [("Work", 1)]
+
+    def test_the_next_call_tells_it_returned_and_a_fire_launches(self, body):
+        source = ManualTime(NINE)
+        net = lane(body, tokens=(1, 2), clock=Clock.real(source), real_time_limit=LIMIT, net={"record_events": True})
+        self.abandoned_then_closed(net, body, source)
+        assert len(AbandonedFunctions.of(net)) == 1, "nothing has looked yet"
+        body.stops = True
+
+        async def go():
+            firing = await NetOperations.fire(net, "Work")
+            assert firing is not None and firing.id == 2 and firing.outcome is None, "it launched"
+            await NetOperations.cancel_in_flight(net)  # it stops at the cancel
+
+        asyncio.run(go())
+        assert AbandonedFunctions.of(net) == ()
+        assert [event for event in net.drain_events() if isinstance(event, FunctionReturned)] == [
+            FunctionReturned(firing=1, transition="Work"),
+        ]
+
+    @pytest.mark.parametrize("mode", list(ExecutionMode))
+    def test_a_run_that_would_wait_for_it_carries_on(self, body, mode):
+        source = ManualTime(NINE)
+        net = self.net(body, source)
+        self.abandoned_then_closed(net, body, source)
+        assert "Work" in net.switched_off
+
+        async def go():
+            return await asyncio.wait_for(Runner.run(RunContext(net=net, mode=mode)), 5)
+
+        summary = asyncio.run(go())
+        assert summary.quiesced and net.place("Out").tokens == [2] and AbandonedFunctions.of(net) == ()
+        assert [event for event in net.drain_events() if isinstance(event, FunctionReturned)] == [
+            FunctionReturned(firing=1, transition="Work"),
+        ]
+
+    def test_a_wake_at_a_bodys_return_ends_at_once_and_tells_nothing(self, body):
+        source = ManualTime(NINE)
+        net = self.net(body, source)
+        self.abandoned_then_closed(net, body, source)
+        asyncio.run(asyncio.wait_for(NetOperations.until_returned(net), 5))
+        assert len(AbandonedFunctions.of(net)) == 1, "told by a call, not by the wait"
+        asyncio.run(NetOperations.catch_up(net))
+        assert AbandonedFunctions.of(net) == ()
+
+    def test_a_wait_for_its_return_under_the_loop_that_abandoned_it_ends_once_its_own_loop_has_closed(self, body):
+        """Its task's loop is not the loop that abandoned it: a call under another loop
+        noticed it past its limit while its own was idle, then its own closed."""
+        source = ManualTime(NINE)
+        net = self.net(body, source)
+        own = asyncio.new_event_loop()
+
+        async def launch() -> None:
+            await NetOperations.fire(net, "Work")
+            await until(lambda: bool(body.calls))
+
+        async def go() -> None:
+            source.move_on(PAST_THE_LIMIT)
+            await NetOperations.catch_up(net)  # stops it under this loop: it goes on, abandoned
+            [record] = AbandonedFunctions.of(net)
+            assert record.loop is asyncio.get_running_loop()
+            own.close()
+            await asyncio.wait_for(AbandonedFunctions.returned(record), 5)
+
+        try:
+            own.run_until_complete(launch())
+            asyncio.run(go())
+        finally:
+            own.close()
+        assert len(AbandonedFunctions.of(net)) == 1, "told by a call, not by the wait"
 
 
 class TestItsTries:

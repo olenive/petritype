@@ -565,7 +565,7 @@ class Flights:
                 loop = asyncio.get_running_loop()
                 flight.loop = loop
                 task = loop.create_task(Flights._async_body(running, firing_ids, transition, kwargs))
-                flight.task = task
+                flight.task = running.task = task
                 task.add_done_callback(lambda finished: Flights._task_ended(flight, finished, running))
                 return
             context = contextvars.copy_context()
@@ -1424,7 +1424,7 @@ class Flights:
                         for record in AbandonedFunctions._holding(each):
                             if record.told:
                                 continue
-                            if record.returned.is_set():
+                            if AbandonedFunctions._has_returned(record):
                                 return  # a call tells its return
                             future = record._future
                             if future is None or record.loop is not loop:

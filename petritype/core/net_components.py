@@ -5706,10 +5706,10 @@ class FiringInfo:
 class AbandonedFunction:
     """A function the engine let go of while it still ran (``AbandonedFunctions``):
     the firing's id and its transition, the net the firing was in, and the event loop
-    it ran under. ``returned`` is set by the function's own thread when it returns;
-    ``told`` once ``FunctionReturned`` is recorded. ``kind`` is why its firing failed,
-    ``"timed_out"``, ``"deadline_passed"`` or ``"cancelled"``, and ``launched_at`` when
-    its firing launched, on its net's clock."""
+    it ran under. ``returned`` is set by the function's own thread when it returns, or
+    once its loop closed; ``told`` once ``FunctionReturned`` is recorded. ``kind`` is
+    why its firing failed, ``"timed_out"``, ``"deadline_passed"`` or ``"cancelled"``,
+    and ``launched_at`` when its firing launched, on its net's clock."""
 
     firing: int
     transition: str
@@ -5720,19 +5720,21 @@ class AbandonedFunction:
     kind: Literal["timed_out", "deadline_passed", "cancelled"] = "cancelled"
     launched_at: Optional[datetime.datetime] = None
     _future: Optional[asyncio.Future] = None
+    # The function's own running state, with its task, whose loop a call looks at (``AbandonedFunctions._has_returned``).
+    _running: Optional["_Running"] = None
 
 
 class _Running:
-    """A body's function on a thread or as a task: whether it has begun and whether
-    it has returned, and its record once the engine abandons it. The function's
-    thread or task and the engine meet here, under ``lock``, so that a function that
-    returns as it is abandoned is told once, and so that whether the body begins is
-    decided once: by its start (``begin``) or by its firing's end
+    """A body's function on a thread or as a task, the task kept: whether it has
+    begun and whether it has returned, and its record once the engine abandons it. The
+    function's thread or task and the engine meet here, under ``lock``, so that a
+    function that returns as it is abandoned is told once, and so that whether the body
+    begins is decided once: by its start (``begin``) or by its firing's end
     (``AbandonedFunctions._let_go``), whichever takes the lock first. A body whose
     firing ended, or ran out of time, first is never called, and nothing is
     abandoned."""
 
-    __slots__ = ("lock", "begun", "returned", "abandoned", "wakers")
+    __slots__ = ("lock", "begun", "returned", "abandoned", "wakers", "task")
 
     def __init__(self) -> None:
         self.lock = threading.Lock()
@@ -5744,6 +5746,8 @@ class _Running:
         # Who waits for the function to return (``Flights``): each a loop and a future
         # on it, set once it returns.
         self.wakers: list[tuple[asyncio.AbstractEventLoop, asyncio.Future]] = []
+        # The task an async body runs as; ``None`` for a body on a thread.
+        self.task: Optional[asyncio.Future] = None
 
     def begin(self, firing_ids: "FiringTokenIds") -> bool:
         """The body of the firing ``firing_ids`` is about to be called, on its thread or
@@ -5773,12 +5777,13 @@ class _Running:
             return True
 
     def finish(self) -> None:
-        """The function returned, or raised: called on its own thread, or on the loop
-        for a task. An abandoned one's return is recorded on its record first, so that
-        a wait it ends finds it recorded; then whoever waits for it is woken, each on
-        its own loop, and for an abandoned one, whoever waits on the loop it ran under
-        (``AbandonedFunctions.returned``). Its return is told by the next call on its
-        net, never from here."""
+        """The function returned, or raised: called on its own thread, on the loop for a
+        task, or by a call that finds its task pending on a loop that has closed
+        (``AbandonedFunctions._has_returned``). An abandoned one's return is recorded on
+        its record first, so that a wait it ends finds it recorded; then whoever waits
+        for it is woken, each on its own loop, and for an abandoned one, whoever waits on
+        the loop it ran under (``AbandonedFunctions.returned``). Its return is told by the
+        next call on its net, never from here."""
         with self.lock:
             self.returned = True
             record = self.abandoned
@@ -6091,7 +6096,7 @@ class AbandonedFunctions:
                     firing_ids.firing, transition_name, net, loop,
                     kind="timed_out" if firing_ids.timed_out else "deadline_passed" if firing_ids.deadline_passed
                     else "cancelled",
-                    launched_at=firing_ids.launched_at,
+                    launched_at=firing_ids.launched_at, _running=running,
                 )
                 if loop is not None:
                     record._future = loop.create_future()
@@ -6114,23 +6119,23 @@ class AbandonedFunctions:
     @staticmethod
     def _sweep(net: "Net") -> None:
         """Record ``FunctionReturned`` for each of the net's abandoned functions that has
-        returned, in the order they were abandoned, and forget them: the tokens its
-        firing was handed are free (``HeldTokens._let_go_abandoned``). One carried over
-        from a net inside the net this one replaced (``_carry_over``) is forgotten
-        untold."""
-        if net._elsewhere and any(record.returned.is_set() for record in net._elsewhere):
+        returned (``_has_returned``), in the order they were abandoned, and forget them:
+        the tokens its firing was handed are free (``HeldTokens._let_go_abandoned``). One
+        carried over from a net inside the net this one replaced (``_carry_over``) is
+        forgotten untold."""
+        if net._elsewhere and any(AbandonedFunctions._has_returned(record) for record in net._elsewhere):
             for record in net._elsewhere:
-                if record.returned.is_set():
+                if AbandonedFunctions._has_returned(record):
                     record.told = True
                     HeldTokens._let_go_abandoned(record.net, record)
             net._elsewhere = [record for record in net._elsewhere if not record.told]
             KeptAnswers.changed(net)
         records = net._abandoned
-        if not records or not any(record.returned.is_set() for record in records):
+        if not records or not any(AbandonedFunctions._has_returned(record) for record in records):
             return
         kept, told = [], []
         for record in records:
-            if record.returned.is_set() and not record.told:
+            if not record.told and AbandonedFunctions._has_returned(record):
                 record.told = True
                 HeldTokens._let_go_abandoned(net, record)
                 told.append(record)
@@ -6164,7 +6169,23 @@ class AbandonedFunctions:
         future = record._future
         if future is None:
             raise ValueError("this function was abandoned with no event loop to tell its return")
+        AbandonedFunctions._has_returned(record)
         return asyncio.shield(future)
+
+    @staticmethod
+    def _has_returned(record: AbandonedFunction) -> bool:
+        """Whether the function ``record`` names has returned (``returned``): its own
+        thread or task set it, or its task is still pending on an event loop that has
+        closed, which can never run it again, and it is finished here as a return is
+        (``_Running.finish``)."""
+        if record.returned.is_set():
+            return True
+        running = record._running
+        task = None if running is None else running.task
+        if running is None or task is None or task.done() or not task.get_loop().is_closed():
+            return False
+        running.finish()
+        return True
 
     @staticmethod
     def in_tree(net: "Net", sweep: bool = True) -> list[AbandonedFunction]:
