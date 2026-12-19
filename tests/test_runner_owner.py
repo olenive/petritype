@@ -829,11 +829,11 @@ async def test_a_failing_body_answers_a_fire_that_waits_with_its_failure():
     assert_lines([
         note("launched", 1, firing=1, transition="Explode", launched_at=WHEN, tokens=[took("x", "In", "1")]),
         note("enabled", 1, transitions=told(Explode=0), capacity=capacity((1, 1))),  # in flight
-        note("failed", 2, firing=1, transition="Explode", kind="body", error="ValueError: cannot take 1",
+        note("failed", 2, firing=1, transition="Explode", kind="transition_function", error="ValueError: cannot take 1",
              put_back=[back("x", "In", "1")]),
         note("enabled", 2, transitions=told(Explode=1), capacity=capacity()),
         {"id": "2", "result": {"firings": [{
-            "firing": 1, "transition": "Explode", "status": "failed", "kind": "body",
+            "firing": 1, "transition": "Explode", "status": "failed", "kind": "transition_function",
             "error": "ValueError: cannot take 1",
         }], "marking_version": 2, "running": False}},
     ], lines)
@@ -864,7 +864,7 @@ async def test_a_failing_body_puts_the_launched_tokens_back_where_they_were():
     assert [t["id"] for t in line["result"]["tokens"]] == ["2"]
     lines = await h.land()
     assert lines == [
-        note("failed", 2, firing=1, transition="Explode", kind="body", error="ValueError: cannot take 1",
+        note("failed", 2, firing=1, transition="Explode", kind="transition_function", error="ValueError: cannot take 1",
              put_back=[back("x", "In", "1")]),
         note("enabled", 2, transitions=told(Explode=1), capacity=capacity()),
     ]
@@ -1378,7 +1378,7 @@ async def test_a_failure_while_running_stops_the_run():
         {"id": "2", "result": {"status": "started", "marking_version": 0, "running": True}},
         note("launched", 1, True, firing=1, transition="Explode", launched_at=WHEN, tokens=[took("x", "In", "1")]),
         note("enabled", 1, True, transitions=told(Explode=0), capacity=capacity((1, 1))),
-        note("failed", 2, True, firing=1, transition="Explode", kind="body", error="ValueError: cannot take 1",
+        note("failed", 2, True, firing=1, transition="Explode", kind="transition_function", error="ValueError: cannot take 1",
              put_back=[back("x", "In", "1")]),
         note("enabled", 2, True, transitions=told(Explode=1), capacity=capacity()),
         note("execution_stopped", 2, reason="transition_failed", error_type="ValueError",
@@ -1642,7 +1642,7 @@ async def test_a_body_that_resizes_a_place_directly_fails_its_firing_and_nothing
     await h.loaded("grower")
     lines = await h.send("fire", {"wait": True})
     assert methods(lines) == ["launched", "enabled", "failed", "enabled", "result"]
-    assert lines[2]["params"]["kind"] == "body" and "change only through the library" in lines[2]["params"]["error"]
+    assert lines[2]["params"]["kind"] == "transition_function" and "change only through the library" in lines[2]["params"]["error"]
     [line] = await h.send("get_place_tokens", {"place": "Log"})
     assert [t["label"] for t in line["result"]["tokens"]] == ["0"]
 

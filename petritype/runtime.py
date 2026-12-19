@@ -1527,7 +1527,7 @@ async def _cancel_and_cleanup(
     launched it, in the order a round lands them (``_started_in_tree``), and an inner
     firing whose body had returned (``later``): an async body's task is cancelled and
     given one turn of the loop to stop; each firing then fails as cancelled, or of the
-    kind of a body that had failed first, with what it took put back (``Flights.drop``),
+    kind of the failure it had come to first, with what it took put back (``Flights.drop``),
     its function abandoned if it still runs (``AbandonedFunctions``), the firings
     ended one change for the timed transitions (``TimedTransitions.event``), each
     inside gathered into the outer net's log. The abandoned functions are named in a

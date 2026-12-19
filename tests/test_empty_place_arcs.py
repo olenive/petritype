@@ -504,7 +504,7 @@ class TestTheTrafficLightsResetArc:
                 *(LaunchedToken("cars", "Waiting", car, "take") for car in before["Waiting"]),
                 LaunchedToken("light", "Light", light, "read"),
             )),
-            Failed(2, "Go", "body", "RuntimeError: the road is closed", tuple(
+            Failed(2, "Go", "transition_function", "RuntimeError: the road is closed", tuple(
                 ArcToken("cars", "Waiting", car) for car in before["Waiting"]
             )),
         ], "the cars are put back oldest first; the light, only read, never left"

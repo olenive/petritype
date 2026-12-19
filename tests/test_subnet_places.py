@@ -528,7 +528,7 @@ def test_a_failed_outer_firing_puts_back_what_it_took_from_two_ports():
     taken = (("hero", LOBBY, lobby[0]), ("heroes", HALL, hall[0]), ("heroes", HALL, hall[1]))
     assert w.drain_events() == [
         Launched(1, "Ambush", ANY, tuple(LaunchedToken(arc, place, id, "take") for arc, place, id in taken)),
-        Failed(1, "Ambush", "body", "RuntimeError: an ambush", tuple(ArcToken(*token) for token in taken)),
+        Failed(1, "Ambush", "transition_function", "RuntimeError: an ambush", tuple(ArcToken(*token) for token in taken)),
     ]
     # The subnet finds the tokens put back as its own.
     assert len(Query.matches(w.subnet("Level 3"), Filters.equal("name", "Ada"))) == 1
@@ -566,7 +566,7 @@ def test_a_failed_firing_inside_a_subnet_is_told_as_an_inner_failure():
     assert all(isinstance(event, Nested) and event.path == (PathStep("Level 3"),) for event in (launched, failure))
     assert launched.event == Launched(1, "Trip", ANY, (LaunchedToken("hero", "Lobby", 1, "take"),))
     assert isinstance(failure.event, Failed)
-    assert (failure.event.firing, failure.event.kind, failure.event.put_back) == (1, "body", (ArcToken("hero", "Lobby", 1),))
+    assert (failure.event.firing, failure.event.kind, failure.event.put_back) == (1, "transition_function", (ArcToken("hero", "Lobby", 1),))
     assert names(w, LOBBY) == ["Ada"]
 
 

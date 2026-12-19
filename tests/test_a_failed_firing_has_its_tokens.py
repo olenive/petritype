@@ -82,7 +82,7 @@ class TestWhereATokenGoesBack:
         two = before[1][1]
         assert net.drain_events() == [
             Launched(1, "Refuse", ANY, (LaunchedToken("n", "P", two, "take"),)),
-            Failed(1, "Refuse", "body", "RuntimeError: 2 refused", (ArcToken("n", "P", two),)),
+            Failed(1, "Refuse", "transition_function", "RuntimeError: 2 refused", (ArcToken("n", "P", two),)),
         ]
 
     def test_two_firings_that_fail_out_of_order_put_back_their_tokens_in_order_before_one_that_came_meanwhile(self):

@@ -116,7 +116,7 @@ async def test_a_body_that_has_failed_is_told_as_it_failed_and_only_the_rest_is_
     failing.open.set()
     await asyncio.wait_for(NetOperations.until_returned(net), 5)
     assert await NetOperations.cancel_in_flight(net) == [second]
-    assert first.outcome is not None and first.outcome.kind == "body"
+    assert first.outcome is not None and first.outcome.kind == "transition_function"
     assert isinstance(first.outcome.error, TransitionFailedError) and isinstance(first.outcome.error.__cause__, ValueError)
     assert second.outcome is not None and second.outcome.kind == "cancelled"
     assert net.place("A").tokens == [1] and net.place("B").tokens == [2]

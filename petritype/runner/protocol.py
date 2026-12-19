@@ -1064,7 +1064,10 @@ class FiringEntry(Wire):
     status: Optional[Literal["landed", "failed"]] = None
     produced: Optional[list["ProducedToken"]] = None
     note: Optional[str] = None
-    kind: Optional[Literal["body", "result", "timed_out", "deadline_passed", "cancelled"]] = None
+    kind: Optional[Literal[
+        "transition_function", "placement_function", "net_function", "result", "timed_out", "deadline_passed",
+        "cancelled",
+    ]] = None
     error: Optional[str] = None
 
 
@@ -1252,9 +1255,11 @@ class Landed(PortChange):
 
 
 class Failed(PortChange):
-    """A firing failed: ``kind`` ``"body"`` (the body failed), ``"result"`` (its
-    result could not be placed), ``"timed_out"`` (it ran past its real-time limit) or
-    ``"cancelled"`` (its body was cancelled, or let go of); the tokens it took are
+    """A firing failed: ``kind`` ``"transition_function"``, ``"placement_function"``
+    or ``"net_function"`` (that function failed, §6.3), ``"result"`` (its result could
+    not be placed), ``"timed_out"`` (it ran past its real-time limit),
+    ``"deadline_passed"`` (past its deadline) or ``"cancelled"`` (its body was
+    cancelled, or let go of); the tokens it took are
     back, in ``put_back``. ``abandoned``, present only as true, says its function
     still runs."""
 
@@ -1263,7 +1268,10 @@ class Failed(PortChange):
 
     firing: int
     transition: str
-    kind: Literal["body", "result", "timed_out", "deadline_passed", "cancelled"]
+    kind: Literal[
+        "transition_function", "placement_function", "net_function", "result", "timed_out", "deadline_passed",
+        "cancelled",
+    ]
     error: str
     put_back: list[PutBackToken]
     abandoned: Optional[bool] = None
@@ -1271,7 +1279,8 @@ class Failed(PortChange):
 
 class TryFailed(Notification):
     """A try of a firing failed and another follows (§7.1): ``try_number``, the try
-    that failed; ``kind``, ``"body"`` or ``"timed_out"``, and ``error`` as ``failed``
+    that failed; ``kind``, ``"transition_function"``, ``"placement_function"`` or
+    ``"timed_out"``, and ``error`` as ``failed``
     gives them; ``next_try_at``, when the next is due; ``abandoned``, present only as
     true, while its function runs on. The tokens stay with the firing."""
 
@@ -1281,7 +1290,7 @@ class TryFailed(Notification):
     firing: int
     transition: str
     try_number: int
-    kind: Literal["body", "timed_out"]
+    kind: Literal["transition_function", "placement_function", "timed_out"]
     error: str
     next_try_at: str
     abandoned: Optional[bool] = None

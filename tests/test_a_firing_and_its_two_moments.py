@@ -255,7 +255,7 @@ class TestAFailure:
         assert launched.tokens == (
             LaunchedToken("order", "Orders", 1, "take"), LaunchedToken("rate", "Rates", 2, "read"),
         )
-        assert failed == Failed(1, "Charge", "body", "ValueError: no rate for that", (ArcToken("order", "Orders", 1),))
+        assert failed == Failed(1, "Charge", "transition_function", "ValueError: no rate for that", (ArcToken("order", "Orders", 1),))
 
     def test_a_result_that_cannot_be_placed_fails_of_kind_result(self):
         def wrong(x: int) -> Results:
@@ -408,10 +408,10 @@ class TestTheRunnerTellsWhatTheLibraryRecorded:
         runner.send("load", {"net": "breaks"})
         lines = runner.send("fire", {"wait": True})
         [failed] = told(lines, "failed")
-        assert failed["firing"] == 1 and failed["kind"] == "body"
+        assert failed["firing"] == 1 and failed["kind"] == "transition_function"
         assert failed["put_back"] == [{"arc": "x", "place": "In", "id": "1"}]
         assert lines[-1]["result"] == {
-            "firings": [{"firing": 1, "transition": "Inc", "status": "failed", "kind": "body",
+            "firings": [{"firing": 1, "transition": "Inc", "status": "failed", "kind": "transition_function",
                          "error": "ValueError: cannot take 1"}],
             "marking_version": failed["marking_version"], "running": False,
         }

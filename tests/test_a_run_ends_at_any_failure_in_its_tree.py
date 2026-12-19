@@ -159,7 +159,7 @@ async def ringing(net: Net) -> Firing:
     return firing
 
 
-def failed_with(firing: Firing, kind: str = "body") -> TransitionFailedError:
+def failed_with(firing: Firing, kind: str = "transition_function") -> TransitionFailedError:
     outcome = firing.outcome
     assert outcome is not None and not outcome.landed and outcome.kind == kind, outcome
     assert outcome.error is not None
@@ -198,7 +198,7 @@ async def test_a_firing_the_program_waits_for_itself_that_fails_ends_the_run(mod
     await turns()
     gate.open.set()
     [outcome] = await asyncio.wait_for(waiting, 5)
-    assert outcome is not None and outcome.kind == "body", "the program's wait landed it"
+    assert outcome is not None and outcome.kind == "transition_function", "the program's wait landed it"
     await turns()
     assert not run.done(), "the run sleeps between rounds"
     source.move_on(PACE * SECOND)
@@ -310,14 +310,14 @@ async def test_a_failure_before_the_run_started_does_not_end_it(mode):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("kind", ["body", "result", "timed_out", "deadline_passed"])
+@pytest.mark.parametrize("kind", ["transition_function", "result", "timed_out", "deadline_passed"])
 @pytest.mark.parametrize("mode", MODES)
 async def test_every_kind_of_failure_but_a_cancel_ends_the_run(mode, kind):
     """The function failed, the result could not be placed, the real-time limit, the
     deadline on the net's clock: each landed by the program while the run sleeps."""
     source = ManualTime(NINE)
-    if kind in ("body", "result"):
-        net = tower(source, snap if kind == "body" else mute)
+    if kind in ("transition_function", "result"):
+        net = tower(source, snap if kind == "transition_function" else mute)
         context, run = await asleep(net, mode)
         firing = await ringing(net)
     else:

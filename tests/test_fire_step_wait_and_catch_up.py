@@ -201,7 +201,7 @@ class TestTheCalls:
         firing = await NetOperations.fire(net, "Work", wait=True)
         assert firing is not None
         outcome = firing.outcome
-        assert outcome is not None and not outcome.landed and outcome.kind == "body"
+        assert outcome is not None and not outcome.landed and outcome.kind == "transition_function"
         assert isinstance(outcome.error, TransitionFailedError) and isinstance(outcome.error.__cause__, ValueError)
         assert net.place("In").tokens == [1], "its token back"
 
@@ -355,7 +355,7 @@ class TestARun:
         release.set()
         with pytest.raises(TransitionFailedError):
             await asyncio.wait_for(run, 5)
-        assert firing.outcome is not None and firing.outcome.kind == "body"
+        assert firing.outcome is not None and firing.outcome.kind == "transition_function"
         # The run's tally, which its summary reports: not launched by it, failed in it.
         assert (context.n_launched, context._n_landed, context._n_failed) == (0, 0, 1)
 

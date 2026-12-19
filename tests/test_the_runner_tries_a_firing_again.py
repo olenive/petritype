@@ -112,7 +112,7 @@ async def test_the_runner_tells_a_try_and_lists_the_firing_between_tries():
     lines = await h.send("fire", {"transition": "Charge", "wait": True})
     assert methods(lines)[:2] == ["launched", "try_failed"]
     failed = lines[1]["params"]
-    assert (failed["try_number"], failed["kind"], failed["next_try_at"]) == (1, "body", "2026-12-14T09:00:01.000Z")
+    assert (failed["try_number"], failed["kind"], failed["next_try_at"]) == (1, "transition_function", "2026-12-14T09:00:01.000Z")
     assert answer(lines)["result"]["firings"] == [{"firing": 1, "transition": "Charge"}], "between tries: no status"
     state = answer(await h.send("get_state"))["result"]
     charge = next(each for each in state["topology"]["transitions"] if each["name"] == "Charge")

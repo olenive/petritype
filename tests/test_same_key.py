@@ -376,7 +376,7 @@ class TestAFailedFiring:
         assert ids(net, "Orders") == [zed_order, ben_order]
         assert net.drain_events() == [
             Launched(1, "Send", ANY, taken(("order", "Orders", ben_order), ("unit", "Units", ben))),
-            Failed(1, "Send", "body", "RuntimeError: Ben refuses", (
+            Failed(1, "Send", "transition_function", "RuntimeError: Ben refuses", (
                 ArcToken("order", "Orders", ben_order), ArcToken("unit", "Units", ben),
             )),
         ]

@@ -280,7 +280,7 @@ class TestABodysChanges:
         NestedNets.put(the_garage, "Log", ["opened"])
         outcome = fire(depot(in_the_body(act), ("Bays",), the_garage))
         refusal = outcome.error.__cause__
-        assert not outcome.landed and outcome.kind == "body"
+        assert not outcome.landed and outcome.kind == "transition_function"
         assert isinstance(refusal, UndeclaredReachError) and not isinstance(refusal, EncapsulatedNetError)
         assert (refusal.transition, refusal.arc, refusal.net, refusal.place, refusal.act) == (
             "Park", "garage", "Garage", "Log", CHANGES[act],
@@ -397,7 +397,7 @@ class TestABodysChanges:
         ))
         assert outcome.landed == landed
         if not landed:
-            assert outcome.kind == ("result" if made else "body")
+            assert outcome.kind == ("result" if made else "transition_function")
             assert "with as many as bus, 2 here" in str(outcome.error.__cause__)
 
     def test_an_entry_holds_for_each_net_the_token_carries_that_has_the_place(self):
@@ -756,7 +756,7 @@ class TestAnEntryThatPutsNone:
         net = depot(park, PUTS_NONE, the_garage, buses=(7,), bus=Arcs.take("bus", "Buses"))
         outcome = fire(net)
         assert str(caught[0]) == f"{said} {PUTS_NONE_WORDS}"
-        assert not outcome.landed and outcome.kind == "body" and outcome.error.__cause__ is caught[0]
+        assert not outcome.landed and outcome.kind == "transition_function" and outcome.error.__cause__ is caught[0]
         assert tokens(the_garage, "Bays") == [1] and tokens(net, "Buses") == [7], "nothing lands"
 
     def test_a_most_of_a_number_above_0_still_reserves_its_room(self):

@@ -366,7 +366,7 @@ class TestAFailedFiring:
         assert ids(net, "Units") == unit_ids and ids(net, "Orders") == order_ids
         assert net.drain_events() == [
             launched(1, "Look", [("order", "Orders", order_ids[0])], [("unit", "Units", unit_ids[0])]),
-            Failed(1, "Look", "body", "RuntimeError: no", (ArcToken("order", "Orders", order_ids[0]),)),
+            Failed(1, "Look", "transition_function", "RuntimeError: no", (ArcToken("order", "Orders", order_ids[0]),)),
         ], "the order alone is put back: the unit read never left"
 
 

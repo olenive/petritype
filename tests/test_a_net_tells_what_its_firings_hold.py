@@ -189,7 +189,7 @@ def test_a_failure_that_leaves_nothing_running_is_not_abandoned():
     async def go():
         await NetOperations.fire(net, wait=True, threads=4)
         [failed] = [event for event in net.drain_events() if isinstance(event, Failed)]
-        assert failed.kind == "body" and failed.abandoned is False
+        assert failed.kind == "transition_function" and failed.abandoned is False
         assert AbandonedFunctions.of(net) == ()
 
     asyncio.run(go())

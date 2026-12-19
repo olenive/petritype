@@ -186,7 +186,7 @@ def test_a_firing_that_fails_tells_no_note_and_drops_what_its_body_set():
         return x
 
     for body, settings, kind in (
-        (raises, {}, "body"), (wrong, {}, "result"), (late, {"inline": True, "real_time_limit": 0.001}, "timed_out"),
+        (raises, {}, "transition_function"), (wrong, {}, "result"), (late, {"inline": True, "real_time_limit": 0.001}, "timed_out"),
     ):
         net = one_step(body, **settings)
         firing = asyncio.run(NetOperations.fire(net, wait=True))

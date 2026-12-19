@@ -1047,8 +1047,10 @@ request when it arrives.
 - **The real-time limit, the net-time deadline and abandoned functions.** A
   firing's function is its body and, where the transition has one, the
   placement function asked right after the body returns, where it ran: all
-  that follows holds for the two as one, and a failure of either is of kind
-  `body`. Every
+  that follows holds for the two as one. A failure of the body, or a change
+  it made refused as it returns, is of kind `transition_function`; of the
+  placement function, `placement_function`; of a function the net is given,
+  its deadline at the launch or its wait between tries, `net_function`. Every
   transition has a `real_time_limit` (§5.1). A firing that runs past it fails:
   `failed` of kind `timed_out`, its tokens back, and a running net stops. A
   firing whose function has not returned when the clock reads its
@@ -1261,7 +1263,7 @@ effects arrive as the usual notifications, and its answer carries the
 | `launched` | `{firing, transition, launched_at, due_at?, deadline_at?, tokens?: [{arc, place, port?, id, does}], room_reserved?, left_behind?, times?, launch_value?}` | a firing's first piece: its tokens taken or read, its body started; for a firing that was reserved, its launch: no `tokens`, `room_reserved`, `left_behind` or `times`, its `reserved` told them, and `launch_value` when the launch carried one, `false`, `0` and `""` included: a whole number without a fraction (`3`, not `3.0`), any other number as JSON writes it, a boolean and a string as themselves |
 | `landed` | `{firing, transition, produced: [{arc, place, port?, id, label, fill?, keys?}], duration_ms, note?}` | its second piece: the body returned, its outputs placed; `note`, a string, what the firing meant as its body handed it back, absent when there is none |
 | `failed` | `{firing, transition, kind, error, put_back: [{arc, place, port?, id}], abandoned?}` | its second piece when it failed: the tokens it took are back, same ids, each where it was among the others, and nothing it would have produced landed; `abandoned: true` when its function runs on (§6.3); a reservation cancelled before its launch is told as any cancelled firing |
-| `try_failed` | `{firing, transition, try_number, kind, error, next_try_at, abandoned?}` | a try failed and another follows (§6.3): `kind` `"body"` or `"timed_out"` and `error` as `failed` gives them, `abandoned: true` while its function runs on; the firing keeps its tokens and room. The last try's failure is told as `failed` alone |
+| `try_failed` | `{firing, transition, try_number, kind, error, next_try_at, abandoned?}` | a try failed and another follows (§6.3): `kind` `"transition_function"`, `"placement_function"` or `"timed_out"` and `error` as `failed` gives them, `abandoned: true` while its function runs on; the firing keeps its tokens and room. The last try's failure is told as `failed` alone |
 | `try_launched` | `{firing, transition, try_number, launched_at}` | a try after the first was launched: `try_number` 2 or more, `launched_at` this try's launch |
 | `function_returned` | `{firing, transition, generation?}` | the function of a failed firing, which the engine abandoned, returned (§6.3); the net's `abandoned` no longer lists it; `generation` for a firing of an earlier generation |
 | `held` | `{held_by: [{firing, transition, nested_id?, reserved?, between_tries?}], places?: [{place, coming}]}` | who holds a net that a token carries directly changed, or the room its holder reserved in it, told on that net's own stream (§12.3): `held_by` as its state now gives it, `[]` once nothing holds it; `places`, each place whose `coming` changed with it, in the order of the firing's `room_reserved`, with the new value |
@@ -1309,7 +1311,8 @@ in both, under the id it had, or under its new id when it went through a
 port into another net, as it is in the firing's log entry (§8). A
 `landed`'s `note` is data: no part of the marking, and read by nothing in a
 net; a firing that fails tells none. A `failed`'s
-`kind` is `"body"` when its function failed (§6.3), `"result"` when its result
+`kind` is `"transition_function"`, `"placement_function"` or `"net_function"`
+when that function failed (§6.3), `"result"` when its result
 could not be placed (given along an arc the transition does not have, of
 the wrong type, with a key that could not be worked out, and the like),
 `"timed_out"` when it ran past its transition's `real_time_limit` (§6.3),
@@ -1498,12 +1501,14 @@ enforces that by its own means (§13.4).
   stood on 2026-10-03 (`petritype_server/worker/net_ipc.py` and
   `net_runner.py`); its differences from version 1 are tabulated in the
   server's design doc.
-- Version 4 differs from version 3 in two points: a topology's transition
+- Version 4 differs from version 3 in three points: a topology's transition
   carries `runs`, `"thread"`, `"inline"` or `"async"`, in place of `inline`,
   so that a reader can tell an async body, which runs as a task of the
   runtime's executor and uses no thread (§5.1, §6.3), and no message carries
-  `inline`; and one with a placement function carries `placement_function`
-  (§5.1). A reader of version 4 does not read version 3.
+  `inline`; one with a placement function carries `placement_function`
+  (§5.1); and a failure's `kind` `"body"` is `"transition_function"`,
+  `"placement_function"` or `"net_function"`, by the function that failed
+  (§6.3, §7.1). A reader of version 4 does not read version 3.
 - Version 3 differs from version 2 in these points. Most are names, each
   now the Petri net literature's term or plain words:
   - `edges` and `edge`, as keys and values, are `arcs` and `arc`

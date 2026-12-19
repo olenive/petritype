@@ -233,7 +233,7 @@ Transition('Classify', classify, placement_function=route_result,
                     Arcs.output('needs_review', 'Needs Review', at_least=0, at_most=1)])
 ```
 
-It runs with the body, right after it returns, where it ran: the real-time limit counts both, a slow one is abandoned as a body is, it is asked again at each try, and what it raises fails the firing as the body raising would (`body`). It is handed the result alone; one that asks for more is refused when the net is built. It reads no net and changes none (`NotCarriedError`, `ReadOnlyError`). What it answers is checked as the firing lands, and only it may answer a `Placement`. It goes by its own name, drawn in the box as `placement route_result` and listed on the wire; a lambda, a partial or a callable object is named by `Placements.function(f, name="...")`.
+It runs with the body, right after it returns, where it ran: the real-time limit counts both, a slow one is abandoned as a body is, it is asked again at each try, and what it raises fails the firing as the body raising would, of kind `placement_function`. It is handed the result alone; one that asks for more is refused when the net is built. It reads no net and changes none (`NotCarriedError`, `ReadOnlyError`). What it answers is checked as the firing lands, and only it may answer a `Placement`. It goes by its own name, drawn in the box as `placement route_result` and listed on the wire; a lambda, a partial or a callable object is named by `Placements.function(f, name="...")`.
 
 One object named for two arcs lands as itself along the first and as a deep copy along each other, unless its type is frozen; what a `Shared` field holds is shared by the copies.
 

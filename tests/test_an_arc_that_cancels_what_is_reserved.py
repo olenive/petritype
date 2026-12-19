@@ -479,7 +479,7 @@ def raises(m: Net) -> int:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("fails, output, kind", [
-    (raises, {}, "body"),
+    (raises, {}, "transition_function"),
     (lambda m: "not a number", {}, "result"),
     (lambda m: [1], {"at_least": 2, "at_most": 3}, "result"),
 ], ids=["its body raises", "its result is of no output's type", "its result is too few for its arc"])

@@ -423,7 +423,7 @@ def refuse(x: int) -> int:
 
 @pytest.mark.parametrize("returns, told", [
     ("well", {"method": "landed"}),
-    ("failing", {"method": "failed", "kind": "body"}),
+    ("failing", {"method": "failed", "kind": "transition_function"}),
 ], ids=["well", "failing"])
 async def test_reset_lands_what_has_returned_and_cancels_the_rest(returns, told):
     """As every call does, a ``reset`` first lands what has returned, a body that

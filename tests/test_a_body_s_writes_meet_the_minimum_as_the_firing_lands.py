@@ -229,7 +229,7 @@ def test_a_body_s_removal_in_a_net_inside_the_carried_net_is_refused_as_before(h
 
     net = depot(hall, body, places=("Bay",))
     outcome = shift(net)
-    assert not outcome.landed and outcome.kind == "body"
+    assert not outcome.landed and outcome.kind == "transition_function"
     assert "a body writes only in the net its own token carries" in str(outcome.error.__cause__)
     assert carried.place("Driver").tokens == ["old"]
 

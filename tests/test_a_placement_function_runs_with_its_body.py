@@ -5,10 +5,10 @@ the body's thread, in an async body's task, or on the caller's thread for an inl
 body; also when the firing has meanwhile ended, its answer then let go of as the
 body's result is. Its time counts under the real-time limit, and a slow one is
 abandoned as a body is. What it raises fails the firing as the body raising would,
-of kind ``body``, and is tried again where the transition declares tries, the
-function asked afresh at each try. It is handed what the body returned and nothing
-else, reads no net and changes none, and one that asks for more is refused when the
-net is built. What it answers, a ``Placement``, is judged as the firing lands, of
+but of kind ``placement_function``, and is tried again where the transition
+declares tries, the function asked afresh at each try. It is handed what the body
+returned and nothing else, reads no net and changes none, and one that asks for
+more is refused when the net is built. What it answers, a ``Placement``, is judged as the firing lands, of
 kind ``result``, and that is not tried again.
 
 The net is ``Sorting``: ``Sort`` takes a parcel's weight from ``In``, and the
@@ -29,6 +29,7 @@ from petritype import (
     NotCarriedError, Place, Placement, PlacementFunction, Placements, ReadOnlyError, TimedOutError, Transition,
     TransitionFailedError, TryFailed,
 )
+from petritype.core.firings import Flights
 from petritype.core.net_components import NestedNets
 
 UTC = datetime.timezone.utc
@@ -153,7 +154,7 @@ def test_it_is_not_asked_when_the_body_fails(how: str):
 
     async def go():
         firing = await NetOperations.fire(net, "Sort", wait=True)
-        assert firing is not None and firing.outcome is not None and firing.outcome.kind == "body"
+        assert firing is not None and firing.outcome is not None and firing.outcome.kind == "transition_function"
         assert seen == []
 
     asyncio.run(go())
@@ -265,13 +266,13 @@ def test_what_it_raises_fails_the_firing_as_the_body_raising_would(how: str):
     raising = sorting(weigher(how, fails=True), route, how=how)
 
     async def go():
-        for net in (placing, raising):
+        for net, kind in ((placing, "placement_function"), (raising, "transition_function")):
             firing = await NetOperations.fire(net, "Sort", wait=True)
-            assert firing is not None and firing.outcome is not None and firing.outcome.kind == "body"
+            assert firing is not None and firing.outcome is not None and firing.outcome.kind == kind
             error = firing.outcome.error
             assert isinstance(error, TransitionFailedError) and isinstance(error.__cause__, NoRoute)
             assert tokens(net, "In") == [7] and tokens(net, "Light") == []
-        assert failures(placing) == failures(raising) == [("Failed", "body", "NoRoute: no route for 7")]
+            assert failures(net) == [("Failed", kind, "NoRoute: no route for 7")], "a kind of its own"
 
     asyncio.run(go())
 
@@ -300,9 +301,57 @@ def test_a_failing_one_is_tried_again_where_tries_are_declared_and_asked_afresh_
         assert firing.outcome is not None and firing.outcome.landed and firing.try_number == 3
         assert calls == {"body": 3, "placement": 3}
         assert failures(net) == [
-            ("TryFailed", "body", "NoRoute: no route, try 1"), ("TryFailed", "body", "NoRoute: no route, try 2"),
+            ("TryFailed", "placement_function", "NoRoute: no route, try 1"),
+            ("TryFailed", "placement_function", "NoRoute: no route, try 2"),
         ]
         assert tokens(net, "Light") == [7] and tokens(net, "In") == []
+
+    asyncio.run(go())
+
+
+def test_one_that_raises_past_the_real_time_limit_of_an_inline_body_times_its_firing_out_with_its_error():
+    """The limit is told, as for a body that raised late, and what the placement
+    function raised is the cause of the ``TimedOutError`` itself."""
+    source = ManualTime(NINE)
+
+    def late(weight: int) -> Placement:
+        source.move_on(2 * SECOND)
+        raise NoRoute(f"no route for {weight}")
+
+    net = sorting(weigher("inline"), late, how="inline", clock=Clock.simulated(NINE, source=source), real_time_limit=1.0)
+
+    async def go():
+        firing = await NetOperations.fire(net, "Sort")
+        assert firing is not None and firing.outcome is not None and firing.outcome.kind == "timed_out"
+        cause = firing.outcome.error.__cause__ if firing.outcome.error is not None else None
+        assert isinstance(cause, TimedOutError) and isinstance(cause.__cause__, NoRoute)
+        assert tokens(net, "In") == [7]
+
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize("fails, kind", [("body", "transition_function"), ("placement", "placement_function")])
+def test_a_firing_let_go_of_after_its_function_failed_fails_of_that_functions_kind(fails: str, kind: str):
+    """A run that is cancelled lets go of each firing it has not landed (``Flights.drop``):
+    one whose body or placement function had already failed fails as it would have
+    landed, of that function's kind, with what it raised."""
+
+    def no_route(weight: int) -> Placement:
+        raise NoRoute(f"no route for {weight}")
+
+    net = sorting(weigher("thread", fails=fails == "body"), no_route if fails == "placement" else route)
+
+    async def go():
+        firing = await NetOperations.fire(net, "Sort")
+        assert firing is not None
+        await asyncio.wait_for(NetOperations.until_returned(net), 5)
+        flight = firing._flight
+        assert flight is not None and firing.outcome is None, "returned, and not landed"
+        Flights.drop(flight)
+        assert firing.outcome is not None and firing.outcome.kind == kind
+        assert firing.outcome.error is not None and isinstance(firing.outcome.error.__cause__, NoRoute)
+        assert failures(net) == [("Failed", kind, "NoRoute: no route for 7")]
+        assert tokens(net, "In") == [7]
 
     asyncio.run(go())
 
@@ -477,7 +526,7 @@ def test_it_reads_no_net(how: str, reads: str, catches: bool):
 
     async def go():
         firing = await NetOperations.fire(net, "Sort", wait=True)
-        assert firing is not None and firing.outcome is not None and firing.outcome.kind == "body"
+        assert firing is not None and firing.outcome is not None and firing.outcome.kind == "placement_function"
         refusal = firing.outcome.error.__cause__ if firing.outcome.error is not None else None
         assert isinstance(refusal, NotCarriedError)
         assert refusal.asked == "the placement function of transition 'Sort'"
@@ -508,7 +557,7 @@ def test_it_changes_no_net(how: str, catches: bool):
 
     async def go():
         firing = await NetOperations.fire(net, "Sort", wait=True)
-        assert firing is not None and firing.outcome is not None and firing.outcome.kind == "body"
+        assert firing is not None and firing.outcome is not None and firing.outcome.kind == "placement_function"
         refusal = firing.outcome.error.__cause__ if firing.outcome.error is not None else None
         assert isinstance(refusal, ReadOnlyError)
         assert refusal.asked == "the placement function of transition 'Sort'"

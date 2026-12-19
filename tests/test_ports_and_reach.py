@@ -708,7 +708,7 @@ class TestTheReachIsEnforced:
         [failed] = [line for line in await wire_.send("fire", {"wait": True}) if line.get("method") == "failed"]
         [held] = (await wire_.state())["marking"]["places"]["Field"]["tokens"][0]["nets"]
         named = f"the net with nested_id {held['nested_id']}"
-        assert failed["params"]["kind"] == "body" and failed["params"]["error"] == (
+        assert failed["params"]["kind"] == "transition_function" and failed["params"]["error"] == (
             f"UndeclaredReachError: a put at place 'Shots Out' of {named} is refused: input arc 'unit' of "
             f"transition 'Use', which hands the body this net, does not name the place in its reaches, and a body "
             f"changes only the places its arc reaches. Name it in the arc's reaches, reaches=('Shots Out',), beside "

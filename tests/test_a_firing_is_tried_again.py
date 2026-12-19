@@ -98,7 +98,7 @@ def test_a_firing_with_one_try_fails_as_before():
     async def go():
         firing = await NetOperations.fire(net, "Charge")
         assert firing is not None and firing.outcome is not None
-        assert not firing.outcome.landed and firing.outcome.kind == "body"
+        assert not firing.outcome.landed and firing.outcome.kind == "transition_function"
         assert kinds(net) == ["Launched", "Failed"]
         assert tokens(net, "Orders") == [7]
         failing = till(Script("fail"))
@@ -118,7 +118,7 @@ def test_a_retry_is_the_same_firing_and_lands():
         assert [type(event).__name__ for event in first] == ["Launched", "TryFailed"]
         failed = first[1]
         assert isinstance(failed, TryFailed)
-        assert (failed.firing, failed.try_number, failed.kind) == (firing.id, 1, "body")
+        assert (failed.firing, failed.try_number, failed.kind) == (firing.id, 1, "transition_function")
         assert failed.next_try_at == NINE + SECOND and failed.error.startswith("Declined")
         assert tokens(net, "Orders") == []
         NetOperations.advance(net)
@@ -152,7 +152,7 @@ def test_the_last_try_fails_the_firing_and_ends_a_run(mode: ExecutionMode):
         events = [event for event in net.drain_events() if isinstance(event, (TryFailed, Failed))]
         assert [type(event).__name__ for event in events] == ["TryFailed", "TryFailed", "Failed"]
         last = events[-1]
-        assert isinstance(last, Failed) and last.kind == "body" and "declined, call 3" in last.error
+        assert isinstance(last, Failed) and last.kind == "transition_function" and "declined, call 3" in last.error
         assert tokens(net, "Orders") == [7]
 
     asyncio.run(go())
@@ -581,7 +581,7 @@ def test_a_transitions_own_tries_win_over_its_nets():
 
     async def go():
         firing = await NetOperations.fire(net, "Charge")
-        assert firing is not None and firing.outcome is not None and firing.outcome.kind == "body"
+        assert firing is not None and firing.outcome is not None and firing.outcome.kind == "transition_function"
         assert kinds(net) == ["Launched", "Failed"]
         assert Retries.tries_of(net, net.transitions[1]) == 3
 
@@ -725,7 +725,11 @@ def test_catch_up_hands_back_a_firing_between_tries_whose_wait_failed():
         NestedNets.set_param(net, "wait", -SECOND)
         ended = await NetOperations.catch_up(net)
         assert ended == [firing]
-        assert firing.outcome is not None and not firing.outcome.landed and firing.outcome.kind == "body"
+        assert firing.outcome is not None and not firing.outcome.landed and firing.outcome.kind == "net_function"
+        cause = firing.outcome.error.__cause__ if firing.outcome.error is not None else None
+        assert isinstance(cause, ValueError) and "the wait between tries" in str(cause), "the wait's own error"
+        [failed] = [event for event in net.drain_events() if isinstance(event, Failed)]
+        assert failed.kind == "net_function" and failed.error.startswith("ValueError: the length of the wait")
         assert tokens(net, "Orders") == [7]
 
     asyncio.run(go())
@@ -743,7 +747,7 @@ def test_a_net_inside_takes_no_tries_from_the_net_around():
         held = tokens(around, "Tills")[0]
         assert Retries.tries_of(held, held.transitions[0]) == 1
         firing = await NetOperations.fire(around)
-        assert firing is not None and firing.outcome is not None and firing.outcome.kind == "body"
+        assert firing is not None and firing.outcome is not None and firing.outcome.kind == "transition_function"
         assert kinds(held) == ["Launched", "Failed"]
 
     asyncio.run(go())
@@ -850,7 +854,7 @@ def test_a_wait_that_fails_fails_the_firing_as_its_body():
 
     async def go():
         firing = await NetOperations.fire(net, "Charge")
-        assert firing is not None and firing.outcome is not None and firing.outcome.kind == "body"
+        assert firing is not None and firing.outcome is not None and firing.outcome.kind == "net_function"
         assert "next try is due" in str(firing.outcome.error.__cause__ if firing.outcome.error else "")
         assert kinds(net) == ["Launched", "Failed"]
         assert tokens(net, "Orders") == [7]

@@ -144,7 +144,7 @@ class TestConcurrentCancellation:
         assert FiringCounts.of_transition(net, 'Slow') == Counts(reserved=1, launched=1, failed=1)
         assert FiringCounts.of_transition(net, 'Boom') == Counts(reserved=1, launched=1, failed=1)
         failures = {event.transition: event.kind for event in net.drain_events() if isinstance(event, Failed)}
-        assert failures == {'Boom': 'body', 'Slow': 'timed_out'}
+        assert failures == {'Boom': 'transition_function', 'Slow': 'timed_out'}
 
 
 def _two_slow_lanes(started: asyncio.Event, **settings) -> Net:

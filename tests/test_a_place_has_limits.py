@@ -558,7 +558,7 @@ class TestWhatAPlaceHolds:
             assert not enabled(net, "Refill"), "the tokens out keep their room"
             gate[0].set()
             [outcome] = await NetOperations.wait(net, [firing])
-            assert outcome is not None and not outcome.landed and outcome.kind == "body"
+            assert outcome is not None and not outcome.landed and outcome.kind == "transition_function"
             assert net.place("Dock").tokens == [1, 2]
             assert holding(net, "Dock") == (2, 0, 0, 2, 0)
             assert not enabled(net, "Refill")

@@ -342,7 +342,7 @@ async def test_a_bodys_removal_of_a_carrier_whose_net_has_a_firing_reserved_fail
     net = around(hall, writer(how))
     await NetOperations.fire(work, "Work")
     firing = await NetOperations.fire(net, "Drop", wait=True)
-    assert firing.outcome is not None and not firing.outcome.landed and firing.outcome.kind == "body"
+    assert firing.outcome is not None and not firing.outcome.landed and firing.outcome.kind == "transition_function"
     error = firing.outcome.error
     assert isinstance(error, TransitionFailedError) and isinstance(error.__cause__, HeldByBodyError)
     refusal = error.__cause__

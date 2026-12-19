@@ -169,7 +169,7 @@ async def test_the_failure_of_a_firing_the_program_launched_inside_ends_the_run_
     with pytest.raises(TransitionFailedError) as failed:
         await asyncio.wait_for(run, 5)
     outcome = inspect.outcome
-    assert outcome is not None and not outcome.landed and outcome.kind == "body"
+    assert outcome is not None and not outcome.landed and outcome.kind == "transition_function"
     assert failed.value is outcome.error and failed.value.transition_name == "Inspect"
     assert isinstance(failed.value.__cause__, ValueError)
     assert (context.n_launched, context._n_landed, context._n_failed) == (0, 0, 1), "failed in the run, not launched"

@@ -213,7 +213,7 @@ def test_a_change_to_a_net_of_its_tree_is_refused_and_fails_the_firing(act: str,
     label = tree.nets()[target].template
     assert (refusal.asked, refusal.net) == ("the body of transition 'Meddle'", label)
     assert f"on net {label!r} is refused: the body of transition 'Meddle' asked for it" in str(refusal)
-    assert not outcome.landed and outcome.kind == "body"
+    assert not outcome.landed and outcome.kind == "transition_function"
     assert outcome.error is not None and outcome.error.__cause__ is refusal, "the firing fails, though the body caught it"
     assert tree.state() == before, "nothing changed, the body's token back in its place"
     assert tree.room.place("In").tokens == [1] and tree.room.place("Out").tokens == []
@@ -244,7 +244,7 @@ def test_a_wait_for_a_firing_of_its_own_net_is_refused(kind: str):
     [outcome] = asyncio.run(go())
     [refusal] = tree.met
     assert isinstance(refusal, ReadOnlyError) and refusal.act == "a wait" and refusal.net == "Room"
-    assert not outcome.landed and outcome.kind == "body"
+    assert not outcome.landed and outcome.kind == "transition_function"
     assert outcome.error is not None and outcome.error.__cause__ is refusal
     assert tree.room.place("In").tokens == [1]
 
@@ -265,7 +265,7 @@ def test_a_body_that_lets_the_refusal_go_on_fails_with_it(kind: str):
 
     tree = Tree(kind, lets_it_go)
     outcome = tree.fire()
-    assert not outcome.landed and outcome.kind == "body"
+    assert not outcome.landed and outcome.kind == "transition_function"
     assert outcome.error is not None and outcome.error.__cause__ is body_met[0]
     assert tree.world.place("Spare").tokens == [7]
 
@@ -377,7 +377,7 @@ def test_a_body_of_a_net_a_body_runs_changes_no_net_of_that_bodys_tree(kind: str
     outcome = tree.fire()
     assert outcome.landed and tree.met == [None]
     [scribbled] = inner
-    assert not scribbled.landed and scribbled.kind == "body"
+    assert not scribbled.landed and scribbled.kind == "transition_function"
     refusal = scribbled.error.__cause__
     assert isinstance(refusal, ReadOnlyError)
     assert (refusal.asked, refusal.net, refusal.act) == ("the body of transition 'Scribble'", "World", "a put at place 'Spare'")

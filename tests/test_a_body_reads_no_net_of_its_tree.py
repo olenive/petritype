@@ -261,7 +261,7 @@ def refused_alike(outcome: FiringOutcome, tree: Tree, before: dict, target: str,
     assert (refusal.asked, refusal.net, refusal.act) == ("the body of transition 'Peek'", label, act)
     assert str(refusal).startswith(f"{act} of net {label!r} is refused: the body of transition 'Peek' asked for it")
     assert "its tokens through its arcs, its parameters by name and its firing by `firing`" in str(refusal)
-    assert not outcome.landed and outcome.kind == "body"
+    assert not outcome.landed and outcome.kind == "transition_function"
     assert outcome.error is not None and outcome.error.__cause__ is refusal, "the firing fails, though the body caught it"
     assert tree.state() == before, "nothing changed, the body's token back in its place"
     assert tree.room.place("In").tokens == [1] and tree.room.place("Out").tokens == []
@@ -314,7 +314,7 @@ def test_a_body_that_lets_the_refusal_go_on_fails_with_it(kind: str):
 
     tree = Tree(kind, attempt)
     outcome = tree.fire()
-    assert not outcome.landed and outcome.kind == "body"
+    assert not outcome.landed and outcome.kind == "transition_function"
     assert outcome.error is not None and outcome.error.__cause__ is body_met[0]
 
 
@@ -448,7 +448,7 @@ def test_a_body_of_a_net_a_body_runs_reads_no_net_of_that_bodys_tree(kind: str):
     outcome = tree.fire()
     assert outcome.landed and tree.met == [None]
     [scribbled] = inner
-    assert not scribbled.landed and scribbled.kind == "body"
+    assert not scribbled.landed and scribbled.kind == "transition_function"
     assert [(refusal.asked, refusal.net, refusal.act) for refusal in met] == [
         ("the body of transition 'Scribble'", "World", "reading the marking"),
         ("the body of transition 'Scribble'", "Scribbling", "reading place 'In'"),

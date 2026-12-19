@@ -478,7 +478,7 @@ class TestReachingInside:
             Launched(1, "Board Depot", ANY, (
                 LaunchedToken("passenger", "Platform@Depot", 3, "take"), LaunchedToken("vehicle", "Depot", 1, "take"),
             )),
-            Failed(1, "Board Depot", "body", "RuntimeError: doors jammed", (
+            Failed(1, "Board Depot", "transition_function", "RuntimeError: doors jammed", (
                 ArcToken("passenger", "Platform@Depot", 3), ArcToken("vehicle", "Depot", 1),
             )),
         ], "nothing told inside the cabin"

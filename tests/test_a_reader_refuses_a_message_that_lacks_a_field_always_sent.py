@@ -251,7 +251,7 @@ OPTIONAL = [
     (wire.Longest, lambda: {**longest(), "path": [{"place": "Hold"}], "nested_id": "3"}, "nested_id"),
     (wire.Enabled, enabled, "capacity"),
     (wire.ClockReading, lambda: {"kind": "real", "now": "2026-12-12T09:00:00.000Z"}, "rate"),
-    (wire.FiringEntry, lambda: {**firing(), "status": "failed", "kind": "body", "error": "boom"}, "status"),
+    (wire.FiringEntry, lambda: {**firing(), "status": "failed", "kind": "transition_function", "error": "boom"}, "status"),
     (wire.FiringEntry, lambda: {**firing(), "status": "landed", "produced": []}, "produced"),
     (wire.FiringEntry, lambda: {**firing(), "path": [], "nested_id": "3"}, "nested_id"),
     (wire.AbandonedFiring, lambda: {**abandoned(), "generation": 1}, "generation"),

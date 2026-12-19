@@ -590,7 +590,7 @@ class TestWeights:
         assert list(net.place_named("Eggs").token_ids) == ids
         assert net.drain_events() == [
             Launched(1, "Cook", ANY, tuple(LaunchedToken("eggs", "Eggs", egg, "take") for egg in ids[:2])),
-            Failed(1, "Cook", "body", "RuntimeError: dropped", tuple(ArcToken("eggs", "Eggs", egg) for egg in ids[:2])),
+            Failed(1, "Cook", "transition_function", "RuntimeError: dropped", tuple(ArcToken("eggs", "Eggs", egg) for egg in ids[:2])),
         ], "the failure names the two it put back, in order"
 
     @pytest.mark.parametrize("does", ["take", "read"])

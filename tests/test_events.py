@@ -133,7 +133,7 @@ class TestFailed:
             _fire(net)
         assert net.drain_events() == [
             Launched(firing=1, transition="Explode", launched_at=ANY, tokens=(LaunchedToken("x", "In", 1, "take"),)),
-            Failed(firing=1, transition="Explode", kind="body", error="ValueError: boom",
+            Failed(firing=1, transition="Explode", kind="transition_function", error="ValueError: boom",
                    put_back=(ArcToken("x", "In", 1),)),
         ]
         assert net.place_named("In").token_ids == (1, 2)
@@ -313,7 +313,7 @@ class TestConcurrent:
             asyncio.run(Runner.run_to_completion(RunContext(net=net, mode=ExecutionMode.CONCURRENT)))
         assert net.drain_events() == [
             Launched(1, "Explode", ANY, (LaunchedToken("x", "In", 1, "take"),)),
-            Failed(1, "Explode", "body", "ValueError: boom", (ArcToken("x", "In", 1),)),
+            Failed(1, "Explode", "transition_function", "ValueError: boom", (ArcToken("x", "In", 1),)),
         ]
         assert net.place_named("In").token_ids == (1, 2)
 

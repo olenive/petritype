@@ -301,8 +301,8 @@ def test_a_peer_that_fails_as_it_lands_is_told_in_a_note_on_the_first_failure():
         assert net.drain_events() == [
             Launched(1, "Boom", ANY, (LaunchedToken("b", "B", two, "take"),)),
             Launched(2, "Slow", ANY, (LaunchedToken("a", "In Slow", one, "take"),)),
-            Failed(1, "Boom", "body", "RuntimeError: Boom fails", (ArcToken("b", "B", two),)),
-            Failed(2, "Slow", "body", "RuntimeError: the slow body fails", (ArcToken("a", "In Slow", one),)),
+            Failed(1, "Boom", "transition_function", "RuntimeError: Boom fails", (ArcToken("b", "B", two),)),
+            Failed(2, "Slow", "transition_function", "RuntimeError: the slow body fails", (ArcToken("a", "In Slow", one),)),
         ]
     asyncio.run(go())
 

@@ -241,16 +241,18 @@ class Landed:
 @dataclass(frozen=True)
 class Failed:
     """A firing failed after its launch, or a reservation was cancelled before its
-    launch (``Reserved``), as ``"cancelled"``. ``kind`` says how: ``"body"``, its body
-    (or what was done for it at the launch, a copy of a token or an observer told
-    of its ``Launched``) raised or did what it may not; ``"result"``, its result could
-    not be placed (given by an arc name it does not have, of the wrong type, a key
-    that could not be worked out, and the like); ``"timed_out"``, it ran past its
-    transition's real-time limit; ``"deadline_passed"``, it had not landed when its
-    net's clock read its net-time deadline (``Transition.net_time_deadline``);
-    ``"cancelled"``, its body was cancelled, or the run let go of it before it
-    landed. A deadline function that failed at the launch fails it as ``"body"``. A
-    function the engine let go of while it still ran, or on a thread not yet called,
+    launch (``Reserved``), as ``"cancelled"``. ``kind`` says how:
+    ``"transition_function"``, its transition's function raised or did what it may
+    not, also where it caught the refusal; ``"placement_function"``, its placement
+    function raised or did what it may not; ``"net_function"``, a function its net
+    was given failed during the firing: its deadline function at the launch, or its
+    wait between tries; ``"result"``, its result could not be placed (given by an
+    arc name it does not have, of the wrong type, a key that could not be worked
+    out, and the like); ``"timed_out"``, it ran past its transition's real-time
+    limit; ``"deadline_passed"``, it had not landed when its net's clock read its
+    net-time deadline (``Transition.net_time_deadline``); ``"cancelled"``, its body
+    was cancelled, or the run let go of it before it landed. A function the engine
+    let go of while it still ran, or on a thread not yet called,
     is abandoned, its result and writes refused, until ``FunctionReturned``;
     ``abandoned`` says so, true only then, so a ``"timed_out"``, ``"deadline_passed"``
     or ``"cancelled"`` without it left nothing running. ``put_back`` are the tokens it
@@ -267,7 +269,10 @@ class Failed:
 
     firing: int
     transition: str
-    kind: Literal["body", "result", "timed_out", "deadline_passed", "cancelled"]
+    kind: Literal[
+        "transition_function", "placement_function", "net_function", "result", "timed_out", "deadline_passed",
+        "cancelled",
+    ]
     error: str
     put_back: tuple[ArcToken, ...]
     abandoned: bool = False
@@ -282,7 +287,8 @@ class Failed:
 class TryFailed:
     """A try of a firing failed and another follows (``Transition.tries``): the firing
     keeps its tokens and its room and waits between tries. ``try_number`` is the try
-    that failed, 1 for the first; ``kind`` how, ``"body"`` or ``"timed_out"``, and
+    that failed, 1 for the first; ``kind`` how, ``"transition_function"``,
+    ``"placement_function"`` or ``"timed_out"``, and
     ``error`` the original exception (``"TypeName: message"``), as ``Failed`` gives
     them; ``next_try_at`` the instant on its net's clock its next try is due; and
     ``abandoned`` whether its function was abandoned (``FunctionReturned``). The last try's
@@ -291,7 +297,7 @@ class TryFailed:
     firing: int
     transition: str
     try_number: int
-    kind: Literal["body", "timed_out"]
+    kind: Literal["transition_function", "placement_function", "timed_out"]
     error: str
     next_try_at: datetime.datetime
     abandoned: bool = False

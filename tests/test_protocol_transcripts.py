@@ -669,7 +669,7 @@ def test_a_shared_transcript_masks_a_failures_error():
     assert _unsafe({"error": "Cracked: Cracked bowl broke"}, "x")
     assert not _unsafe({"error": {"message": "<label>", "code": "invalid_params"}}, "x", top=True)
     failed = Masker().line({"method": "failed", "params": {
-        "firing": 1, "transition": "Glaze", "kind": "body", "error": "Cracked: Cracked bowl broke",
+        "firing": 1, "transition": "Glaze", "kind": "transition_function", "error": "Cracked: Cracked bowl broke",
         "put_back": [{"arc": "cup", "place": "Bench", "id": "1"}], "marking_version": 3, "running": False}})
     assert failed["params"]["error"] == "<label>"
     assert failed["params"]["put_back"] == [{"arc": "cup", "place": "Bench", "id": "<id:bench>"}]

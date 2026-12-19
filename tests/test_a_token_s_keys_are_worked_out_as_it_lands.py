@@ -319,7 +319,7 @@ class TestEachKeyFunctionIsAskedOncePerTokenLanded:
         net = yard(asked, body=broken)
         del asked.of[:]
         firing = run(NetOperations.fire(net, "Ship", wait=True))
-        assert firing is not None and firing.outcome is not None and firing.outcome.kind == "body"
+        assert firing is not None and firing.outcome is not None and firing.outcome.kind == "transition_function"
         assert net.place_named("Crates").tokens == [1, 2, 3]
         assert Query.distinct(net, "size") == [1, 2, 3]
         assert asked.of == []

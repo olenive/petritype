@@ -858,8 +858,8 @@ class ReadOnlyError(PetritypeError, RuntimeError):
     was doing when it asked fails with this error, also when the function caught it.
 
     A placement function is refused the same, with a reason of its own: it
-    is handed what the body returned and nothing else, and its firing fails as for a
-    body that raised (``ResultsByArc.placed``).
+    is handed what the body returned and nothing else, and its firing fails, of kind
+    ``"placement_function"`` (``ResultsByArc.placed``).
 
     A body is refused the same, and any other act that changes a net
     (``EncapsulatedNets.ensure_body_may_change``): every act once its firing has ended
@@ -3085,7 +3085,8 @@ class Transition(PositionalArgsBaseModel):
             or a callable object is named by ``Placements.function(f, name=...)``, and
             the name names one function in the net. It runs with the body, where the
             body runs, under its real-time limit and its tries, and what it raises
-            fails the firing as the body raising would; it reads no net and changes
+            fails the firing as the body raising would, but of kind
+            ``"placement_function"``; it reads no net and changes
             none (``ResultsByArc.placed``). Its answer is judged as the firing lands.
             Read once built as a ``PlacementFunction``. Drawn, and sent in the topology.
         kwargs: Optional constants handed to the body by keyword: plain data that JSON
@@ -5240,8 +5241,8 @@ class NetTimeDeadlines:
     the net's parameters as they are then: a parameter set later does not move it,
     and a reserved firing has none until it is launched. A deadline function that
     fails (raises, answers no aware datetime, or an instant the clock cannot keep)
-    fails the firing at its launch, before its body starts, as a body that raised:
-    ``Failed`` of kind ``"body"``, its tokens back, the error its cause. A deadline
+    fails the firing at its launch, before its body starts: ``Failed`` of kind
+    ``"net_function"``, its tokens back, the error its cause. A deadline
     at the launch (``after`` of length 0, or an answer at or before the launch) makes
     the firing late at once, by the same path: its body never starts, ``Launched``
     tells its ``deadline_at``, and it fails, ``"deadline_passed"``, its tokens back
@@ -5296,12 +5297,18 @@ class NetTimeDeadlines:
         return ms is not None and returned_at is not None and returned_at >= ms
 
     @staticmethod
-    def kind(firing_ids: FiringTokenIds) -> Literal["body", "timed_out", "deadline_passed"]:
+    def kind(
+        firing_ids: FiringTokenIds, function: Literal["transition_function", "placement_function", "net_function"],
+    ) -> Literal["transition_function", "placement_function", "net_function", "timed_out", "deadline_passed"]:
         """The kind of a firing that failed with an error: ``"timed_out"`` or
-        ``"deadline_passed"`` for one a limit ended, ``"body"`` else."""
+        ``"deadline_passed"`` for one a limit ended, ``"net_function"`` for one whose
+        deadline function failed at its launch, else ``function``, the kind of the
+        function that raised the error (``_FunctionFailed``)."""
         if firing_ids.timed_out:
             return "timed_out"
-        return "deadline_passed" if firing_ids.deadline_passed else "body"
+        if firing_ids.deadline_passed:
+            return "deadline_passed"
+        return "net_function" if firing_ids.deadline_failure is not None else function
 
     @staticmethod
     def how(firing_ids: FiringTokenIds) -> str:
@@ -5331,7 +5338,8 @@ class Retries:
 
     **A retry is the same firing trying again**: same id, tokens, binding and launch
     value, its tokens and room kept from its first moment until it lands or fails. A
-    try that fails while tries remain, its function failed (``"body"``) or past its
+    try that fails while tries remain, its transition function or its placement
+    function failed (``"transition_function"``, ``"placement_function"``) or past its
     real-time limit (``"timed_out"``), leaves nothing behind: what it produced and
     wrote goes nowhere, ``TryFailed`` is told and the firing waits **between tries**,
     as a firing reserved waits, until its next try is due; a call that lands then
@@ -5340,8 +5348,8 @@ class Retries:
     be placed is never tried again, and the last try's failure is the firing's.
 
     A wait that fails, or answers an instant that cannot be kept, fails the firing
-    as a deadline function that fails at a launch does: ``"body"``, its tokens back,
-    the wait's error its cause. A parameter the wait names that changes works the
+    as a deadline function that fails at a launch does: ``"net_function"``, its
+    tokens back, the wait's error its cause. A parameter the wait names that changes works the
     instant out again from the same start; where that fails, the firing is due at
     once and fails at the next call that lands, since a setting fails nothing."""
 
@@ -5421,10 +5429,13 @@ class Retries:
 
     @staticmethod
     def tried_again(kind: str, firing_ids: FiringTokenIds, tries: int) -> bool:
-        """Whether a try that failed as ``kind`` is tried again: its function failed or
-        ran past its real-time limit, a deadline function that failed at the launch
-        excepted, and a try remains."""
-        return kind in ("body", "timed_out") and firing_ids.deadline_failure is None and firing_ids.try_number < tries
+        """Whether a try that failed as ``kind`` is tried again: its transition function
+        or its placement function failed, or it ran past its real-time limit, a deadline
+        that failed at the launch excepted, and a try remains."""
+        return (
+            kind in ("transition_function", "placement_function", "timed_out")
+            and firing_ids.deadline_failure is None and firing_ids.try_number < tries
+        )
 
     @staticmethod
     def next_try(net: "Net", transition: "Transition", start: int, try_number: int) -> int:
@@ -11043,7 +11054,10 @@ class NetEvents:
         transition_name: TransitionName,
         firing_ids: FiringTokenIds,
         exception: BaseException,
-        kind: Literal["body", "result", "timed_out", "deadline_passed", "cancelled"],
+        kind: Literal[
+            "transition_function", "placement_function", "net_function", "result", "timed_out", "deadline_passed",
+            "cancelled",
+        ],
     ) -> None:
         """A firing failed: counted, what it read free (``HeldTokens._let_go``), and,
         where the net is observed, the inner events its body caused, then its
@@ -11217,7 +11231,7 @@ class Questions:
     The refusal is raised to the function and, when the function catches it, raised
     again when the function returns (``ask``), so whatever asked fails: a
     sequential step, a concurrent sweep, a query, a runner's request, or, for a
-    placement function, the firing, as for a body that raised. A body that
+    placement function, the firing, of kind ``"placement_function"``. A body that
     asked (a query's key function, say) fails its firing as for any refusal it meets.
 
     Reading is not restricted: a guard and a priority read the tokens they are
@@ -16766,6 +16780,20 @@ class _Refused:
     words: str
 
 
+class _FunctionFailed(Exception):
+    """What stands, where a firing's failure waits for it to land (``Flights``), for
+    what a function other than its transition function raised: ``error``, and
+    ``kind``, the kind its firing fails with, ``"placement_function"`` for its
+    placement function (``ResultsByArc.placed``) and ``"net_function"`` for its wait
+    between tries (``Retries.reasked``). Never raised out of the library: the firing
+    fails with ``error``."""
+
+    def __init__(self, error: BaseException, kind: Literal["placement_function", "net_function"]) -> None:
+        super().__init__(error)
+        self.error = error
+        self.kind = kind
+
+
 class ResultsByArc:
     """Functions that turn what a body returned into the form landing reads: its
     result by output arc name (``Results``), or a placement (``Placement``):
@@ -16797,7 +16825,8 @@ class ResultsByArc:
         (``Flights.start``, ``NetOperations._call_inline``). The two are one seat: the
         function's real-time limit counts the time of both, a slow placement function
         is abandoned as a function is, it is asked again at each try, and what it
-        raises fails the firing as the function raising would, of kind ``"body"``. It
+        raises fails the firing, or its try, as the function raising would, but of
+        kind ``"placement_function"``: it is handed on as ``_FunctionFailed``. It
         is asked even when the firing has meanwhile ended, cancelled or out of time,
         its answer then let go of as the function's result is.
 
@@ -16824,7 +16853,10 @@ class ResultsByArc:
             return returned
         if isinstance(returned, Placement):
             return _Refused(ResultsByArc.body_placement_words(transition))
-        answer = Questions.ask("placement", transition.name, placement.call, returned)
+        try:
+            answer = Questions.ask("placement", transition.name, placement.call, returned)
+        except Exception as error:
+            raise _FunctionFailed(error, "placement_function") from error
         hidden = AsyncFunctions.hidden(answer)
         if hidden is not None:
             return _Refused(
@@ -18034,17 +18066,18 @@ class NetOperations:
         exception: Exception,
         place_names_to_nodes: dict,
         firing_ids: FiringTokenIds,
+        kind: Literal[
+            "transition_function", "placement_function", "net_function", "timed_out", "deadline_passed",
+        ],
         net: Optional[Net] = None,
     ) -> NoReturn:
         """A firing failed after its launch took its tokens: put them back where they
-        were (``put_back_taken``), record the firing's ``Failed`` on ``net``, of kind
-        ``"timed_out"`` when it ran past its real-time limit (``RealTimeLimits``),
-        ``"deadline_passed"`` when past its net-time deadline (``NetTimeDeadlines``) and
-        ``"body"`` otherwise, and raise ``TransitionFailedError`` carrying the tokens it
-        took (``taken_by_arc``), ``exception`` its cause."""
+        were (``put_back_taken``), record the firing's ``Failed`` of ``kind`` on ``net``
+        (``NetTimeDeadlines.kind``), and raise ``TransitionFailedError`` carrying the
+        tokens it took (``taken_by_arc``), ``exception`` its cause."""
         NetOperations._put_back_taken(firing_ids, place_names_to_nodes, net)
         if net is not None:
-            NetEvents._record_failed(net, transition.name, firing_ids, exception, NetTimeDeadlines.kind(firing_ids))
+            NetEvents._record_failed(net, transition.name, firing_ids, exception, kind)
         raise TransitionFailedError(transition.name, NetOperations.taken_by_arc(transition, firing_ids)) from exception
 
     @staticmethod
@@ -18054,13 +18087,16 @@ class NetOperations:
         place_names_to_nodes: dict,
         net: Net,
         error: Optional[BaseException] = None,
-        kind: Literal["cancelled", "body", "timed_out", "deadline_passed"] = "cancelled",
+        kind: Literal[
+            "cancelled", "transition_function", "placement_function", "net_function", "timed_out",
+            "deadline_passed",
+        ] = "cancelled",
     ) -> None:
         """End a firing that will not land: its body was cancelled,
         or the run that launched it let go of it first. It is a failed firing: its
         holds are released, every token it took is put back where it was
         (``put_back_taken``), and ``Failed`` is recorded and counted, of kind
-        ``"cancelled"``, or with ``error`` of the kind given for a body that had
+        ``"cancelled"``, or with ``error`` of the kind given for a firing that had
         failed before it was let go of. The firing is marked ended, and its function,
         if it still runs, abandoned (``AbandonedFunctions._let_go``): it is refused every
         change to a net, what it returns goes nowhere, and no net in its tree
@@ -18095,10 +18131,11 @@ class NetOperations:
             try:
                 result = ResultsByArc.placed(transition, transition.function(**merged_kwargs))
             except Exception as error:
+                cause = error.error if isinstance(error, _FunctionFailed) else error
                 if firing_ids is not None and RealTimeLimits.past(firing_ids):
-                    raise NetOperations._timed_out(transition, firing_ids, net) from error
+                    raise NetOperations._timed_out(transition, firing_ids, net) from cause
                 if firing_ids is not None and NetTimeDeadlines.passed(firing_ids):
-                    raise NetOperations._deadline_passed(transition, firing_ids, net) from error
+                    raise NetOperations._deadline_passed(transition, firing_ids, net) from cause
                 raise
             if firing_ids is not None and RealTimeLimits.past(firing_ids):
                 raise NetOperations._timed_out(transition, firing_ids, net)

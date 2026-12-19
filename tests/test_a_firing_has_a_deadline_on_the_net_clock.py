@@ -322,7 +322,7 @@ def test_a_deadline_that_fails_fails_the_firing_at_its_launch_before_its_body_st
         if how in ("fire", "step"):
             [firing] = [await NetOperations.fire(net, "Work")] if how == "fire" else await NetOperations.step(net)
             outcome = firing.outcome
-            assert outcome is not None and outcome.kind == "body", "failed within the launching call, as a body"
+            assert outcome is not None and outcome.kind == "net_function", "failed within the launching call, as a function of the net"
             assert outcome.error is not None
             return outcome.error
         with pytest.raises(TransitionFailedError) as failed:
@@ -337,7 +337,7 @@ def test_a_deadline_that_fails_fails_the_firing_at_its_launch_before_its_body_st
     told = net.drain_events()
     [launched] = [event for event in told if isinstance(event, Launched)]
     [failed] = [event for event in told if isinstance(event, Failed)]
-    assert launched.deadline_at is None and failed.kind == "body" and not failed.abandoned
+    assert launched.deadline_at is None and failed.kind == "net_function" and not failed.abandoned
     assert re.search(said, failed.error)
 
 
@@ -351,7 +351,7 @@ def test_a_deadline_is_asked_as_a_question_so_a_change_it_makes_is_refused_and_f
     net = working(deadline=Timings.function(meddling))
     firing = asyncio.run(NetOperations.fire(net, "Work"))
     outcome = firing.outcome
-    assert outcome is not None and outcome.kind == "body" and outcome.error is not None
+    assert outcome is not None and outcome.kind == "net_function" and outcome.error is not None
     assert "the net-time deadline of transition 'Work' asked for it" in str(outcome.error.__cause__)
     assert other.params["n"] == 0 and net.place_named("In").tokens == [1]
 
@@ -1011,7 +1011,7 @@ def test_a_body_that_writes_such_a_net_into_the_net_its_token_carries_is_refused
         assert ENTERING in str(refusal) and "a firing of its transition 'Work'" in str(refusal), str(refusal)
         outcome = loading.outcome
         assert outcome is not None and not outcome.landed and outcome.error is not None
-        assert outcome.kind == "body", "a refused write fails the firing as a body's failure"
+        assert outcome.kind == "transition_function", "a refused write fails the firing as a body's failure"
         assert outcome.error.__cause__ is refusal, "the firing fails though the body caught the refusal"
         assert [box.net for box in outer.place_named("Depot").tokens] == [carried], "its token back"
         assert not outer.place_named("Away").tokens and not carried.place_named("Dock").tokens
