@@ -6696,13 +6696,14 @@ class HeldTokens:
         for item in (*binding.incoming, *binding.reads):
             place, ids = item.place, item.place._token_ids
             takes = item.arc.does == "take"
-            indices = HeldTokens.looked_at(item, binding)
+            chosen = set(item.indices)
+            looked = (
+                (f"a token it would {'take' if takes else 'read'}", item.indices),
+                ("a token its filter would be handed",
+                 [index for index in HeldTokens.looked_at(item, binding) if index not in chosen]),
+            )
             if takes:
-                chosen = set(item.indices)
-                handed = [index for index in indices if index not in chosen]
-                for what, among in (
-                    ("a token it would take", item.indices), ("a token its filter would be handed", handed),
-                ):
+                for what, among in looked:
                     held = HeldTokens.reader(
                         net, item.arc.place, [ids[index] for index in among if index < len(ids)],
                     ) if among else None
@@ -6721,26 +6722,25 @@ class HeldTokens:
                 if whole is None:
                     whole = PassingOn.whole(transition)
                 reserved = item.arc.name not in whole
-            for index in indices:
-                found = Containment.busy_firing(place.tokens[index], reserved)
-                if found is None:
-                    continue
-                carried, inner, firing, is_reserved = found
-                label = _Refusals.library_words(EncapsulatedNets.label(inner))[0]
-                within = "" if inner is carried else (
-                    f", a net inside {_Refusals.library_words(EncapsulatedNets.label(carried))[0]}"
-                )
-                if is_reserved:
-                    return _InUse(
-                        f"a firing of transition {firing!r} is reserved in {label}{within}, which a token it would "
-                        f"take at {_place_words(item.arc.place)} carries, until it lands or is cancelled",
-                        _RESERVED_WHY, firing, None, carrier=True,
+            for what, among in looked:
+                for index in among:
+                    found = Containment.busy_firing(place.tokens[index], reserved)
+                    if found is None:
+                        continue
+                    carried, inner, firing, is_reserved = found
+                    label = _Refusals.library_words(EncapsulatedNets.label(inner))[0]
+                    within = "" if inner is carried else (
+                        f", a net inside {_Refusals.library_words(EncapsulatedNets.label(carried))[0]}"
                     )
-                return _InUse(
-                    f"a firing of transition {firing!r} is in flight in {label}{within}, which a token it would "
-                    f"{'take' if takes else 'read'} at {_place_words(item.arc.place)} carries, until it lands",
-                    _BUSY_WHY, firing, None, carrier=True,
-                )
+                    stage, until, why = (
+                        ("reserved", "until it lands or is cancelled", _RESERVED_WHY) if is_reserved
+                        else ("in flight", "until it lands", _BUSY_WHY)
+                    )
+                    return _InUse(
+                        f"a firing of transition {firing!r} is {stage} in {label}{within}, which {what} at "
+                        f"{_place_words(item.arc.place)} carries, {until}",
+                        why, firing, None, carrier=True,
+                    )
         return None
 
     @staticmethod

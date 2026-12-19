@@ -1519,6 +1519,52 @@ async def test_fire_of_a_transition_that_fits_only_a_busy_carrier_is_refused_nam
     assert outer.place_named("Grabbed").tokens == [busy]
 
 
+def two_to_do(workers: list[Net]) -> list[Net]:
+    return [worker for worker in workers if len(worker.place_named("Todo").tokens) == 2]
+
+
+def sweep(yard: list[Net]) -> int:
+    return len(yard)
+
+
+@pytest.mark.parametrize("busy", [[0], [0, 1]], ids=["one it would not take", "and one it would take"])
+def test_a_reset_arc_whose_filter_is_over_all_waits_for_a_carrier_it_would_not_take(busy):
+    """Workers with 1, 3 and 2 jobs in a passive yard, a firing of ``Work`` reserved,
+    taking a job, in the first, and in the second where it is ``busy`` too.
+    ``Sweep``'s reset arc has a filter over all that returns the workers with two jobs
+    to do: its filter is handed no carrier in use, so it cannot say it would not take
+    the first, and ``Sweep`` waits for it, refused for the firing in its net, a token
+    its filter would be handed. Where the second, then with two to do, is busy too,
+    the refusal names it first, a token it would take. Once the reservations are
+    cancelled, ``Sweep`` takes the third alone."""
+    workers = [
+        NetOperations.build([
+            Place("Todo", int, list(range(jobs)), port=True), Place("Done", int),
+            Transition("Work", lambda n: n, inputs=[Arcs.take("n", "Todo")], outputs=[Arcs.output("m", "Done")],
+                       waits_for_launch=True),
+        ]) for jobs in (1, 3, 2)
+    ]
+    net = NetOperations.build([
+        Place("Yard", Net, workers, nested=True, stepping="passive"), Place("Swept", int),
+        Transition("Sweep", sweep, inputs=[Arcs.take("yard", "Yard", list_of="all", filter=Filters.over_all(two_to_do))],
+                   outputs=[Arcs.output("n", "Swept")]),
+    ], exposed=True)
+    for index in busy:
+        assert asyncio.run(NetOperations.fire(workers[index], "Work")).reserved
+    with pytest.raises(CarrierBusyError) as refused:
+        asyncio.run(NetOperations.fire(net, "Sweep"))
+    named, what = (workers[0], "its filter would be handed") if busy == [0] else (workers[1], "it would take")
+    assert (refused.value.transition, refused.value.holder) == ("Sweep", "Work")
+    assert (
+        f"transition 'Sweep' waits for a free token: a firing of transition 'Work' is reserved in net "
+        f"'#{named.net_id}', which a token {what} at place 'Yard' carries, until it lands or is cancelled, and "
+    ) in str(refused.value)
+    for index in busy:
+        asyncio.run(NetOperations.cancel(workers[index], "Work"))
+    asyncio.run(NetOperations.fire(net, "Sweep", wait=True))
+    assert net.place_named("Swept").tokens == [1] and net.place_named("Yard").tokens == workers[:2]
+
+
 def one_post(posts: list[Net]) -> bool:
     return len(posts) == 1
 
