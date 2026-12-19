@@ -253,8 +253,8 @@ Where to look: `NestedNets` and `NetParams` in
 - **The knobs of a net inside an encapsulated net stay with the program**, since a
   parameter puts no token anywhere.
 - **A question changes no net**: a guard, a priority, a key function and a selector are
-  refused every change to every net, their own and one they built included. An output
-  distribution function, which runs with the body, reads no net and changes none. Stricter than holding a
+  refused every change to every net, their own and one they built included. A
+  placement function, which runs with the body, reads no net and changes none. Stricter than holding a
   guard to an arc's `reaches`, and simpler: a drawing shows a guard as a condition, so
   there is no reach to permit. The second reason is the engine's own: these run between
   binding a firing and making it, where a moved token could already be promised. A

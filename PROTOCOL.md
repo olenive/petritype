@@ -332,9 +332,13 @@ once per generation and lays it out.
   one, in a filter's shape (§13.5): `{"function": "same_key", "arcs":
   [{"arc", "key"}, {"arc", "key"}]}`, `{"function": "all_of", "guards":
   [...]}`, or a designer's guard by its name alone, `{"function": "fits"}`,
-  what it reads not listed. `runs`, how its body runs: `"thread"`, on a
-  thread of its own; `"inline"`, on the engine's own thread; or `"async"`, as
-  a task of the runtime's executor (§6.3); `waits_for_launch`, whether a firing
+  what it reads not listed. `placement_function?`, present only when it has
+  one, its name alone in a function's shape, `{"function": "interleave"}`:
+  the function that answers, from what the body returned, an ordered list
+  of output arcs and tokens, the order in which they land (§6.3). `runs`,
+  how its body runs: `"thread"`, on a thread of its own; `"inline"`, on the
+  engine's own thread; or `"async"`, as a task of the runtime's executor
+  (§6.3); `waits_for_launch`, whether a firing
   chosen for it is reserved and waits for a `launch` (§6.3); `real_time_limit`,
   the seconds of real time one of its firings may take, its own or its net's (§6.3);
   `auto_concurrency`, the most of its firings that may be in flight at once, a
@@ -488,7 +492,8 @@ once per generation and lays it out.
   object, keeps the field as it came or leaves it out, and reads the rest of
   the topology. A reader refuses an arc whose `filter`, and a transition whose
   `guard`, `timing` or `net_time_deadline`, has no `function`, or members that
-  do not fit its function, as it
+  do not fit its function, and a `placement_function` with anything but its
+  `function`, as it
   refuses a `count` that is no number of tokens, an output arc's or a reach
   entry's number in no form of its own, a reach entry that is no object with
   a `place`, or a field this version always sends that is missing; it never refuses a topology for a value of
@@ -1040,8 +1045,8 @@ request when it arrives.
   with `kind: "cancelled"` and its `put_back`, before `reloaded`. A function
   of such a firing that still runs is abandoned, below.
 - **The real-time limit, the net-time deadline and abandoned functions.** A
-  firing's function is its body and, where the transition has one, the output
-  distribution function asked right after the body returns, where it ran: all
+  firing's function is its body and, where the transition has one, the
+  placement function asked right after the body returns, where it ran: all
   that follows holds for the two as one, and a failure of either is of kind
   `body`. Every
   transition has a `real_time_limit` (§5.1). A firing that runs past it fails:
@@ -1291,8 +1296,9 @@ every token the firing took or read, each with the `arc` that did it and
 what that arc `does`, `"take"` or `"read"`, input arc by input arc in the
 order of `arcs[]` and each arc's in the order taken (§5.1); an arc given
 no token, and an inhibitor arc, lists nothing. `landed.produced` lists
-every token placed, with the output `arc` it went along, its `label`, so a
-viewer can draw it without a fetch, its `fill` when it has one, and its
+every token placed, in the order they landed (output arc by output arc as
+declared, or in the order of a placement function's list), with the output
+`arc` it went along, its `label`, so a viewer can draw it without a fetch, its `fill` when it has one, and its
 `keys` (§13.1) when the place declares keys. `room_reserved` and
 `left_behind`, each when not empty, are those of its state entry (§5.2): a
 reader that follows the notifications adds a firing's room to `coming` in
@@ -1492,11 +1498,12 @@ enforces that by its own means (§13.4).
   stood on 2026-10-03 (`petritype_server/worker/net_ipc.py` and
   `net_runner.py`); its differences from version 1 are tabulated in the
   server's design doc.
-- Version 4 differs from version 3 in one point: a topology's transition
+- Version 4 differs from version 3 in two points: a topology's transition
   carries `runs`, `"thread"`, `"inline"` or `"async"`, in place of `inline`,
   so that a reader can tell an async body, which runs as a task of the
-  runtime's executor and uses no thread (§5.1, §6.3). No message carries
-  `inline`. A reader of version 4 does not read version 3.
+  runtime's executor and uses no thread (§5.1, §6.3), and no message carries
+  `inline`; and one with a placement function carries `placement_function`
+  (§5.1). A reader of version 4 does not read version 3.
 - Version 3 differs from version 2 in these points. Most are names, each
   now the Petri net literature's term or plain words:
   - `edges` and `edge`, as keys and values, are `arcs` and `arc`
@@ -1874,7 +1881,7 @@ in modules of their own.
 | `trays` | Py `tests/protocol_nets/trays.py`; Rs `nets.rs` | `18` | ports on a net a token carries and the `reaches` of the arcs that take it, one that passes on, one that only removes and one that removes 1 as it passes on; inner events between a firing's pieces; room reserved in a carried net (`room_reserved` with `nested_id`, and `held` with the place's `coming`), `held_back` naming a carried net's place in the state and in `enabled`, a named `fire` held back `not_enabled`; a swap at a full place that reserves no room, and a unit passed over with no order to remove, a named `fire` then `not_enabled` with no `held_back`; an `inject` refused `place_full` at a port |
 | `post-office` | Py `tests/protocol_nets/post_office.py`; Rs `nets.rs` | `19` | carried nets encapsulated and exposed: a body's refused write failing its firing, `inject` by path and by nested id landing or refused; a reservation taking a post, the held net told who holds it (`held`), read, and an `inject` into it refused `held_by_firing` until the launch lands; a `reset` cancelling a reservation, and a `cancel` letting the post go |
 | `ballroom` | Py `tests/protocol_nets/ballroom.py`; Rs `nets.rs` | `20` stepped; `21` running until a failure stops it | the order of `arcs[]` and of `launched.tokens` for two arcs that take from one place |
-| `kitchen` | Py `tests/protocol_nets/kitchen.py`; Rs `nets.rs` | `22`; `30` arcs sharing a place | inhibitor arcs (a count of 2, a filter, sharing a place), weights on a take and a read, leasts on reset and survey arcs; a named selector, `prefer_urgent`; input arcs of one transition sharing a place: a take and a read paired by `same_key`, a token never its own partner, and the enabling degree they allow; a take, a reset and a survey declared before them, with overlapping filters, the search going back for the survey's least, and a failure putting the tokens back where they stood; output arcs sharing a place: a token passed on and a new one, arriving in the order declared and held back by room for both, and two tokens passed back to their own place, each to its old position, needing no room; a batch whose survey's least limits `times` |
+| `kitchen` | Py `tests/protocol_nets/kitchen.py`; Rs `nets.rs` | `22`; `30` arcs sharing a place; `31` a placement function | inhibitor arcs (a count of 2, a filter, sharing a place), weights on a take and a read, leasts on reset and survey arcs; a named selector, `prefer_urgent`; input arcs of one transition sharing a place: a take and a read paired by `same_key`, a token never its own partner, and the enabling degree they allow; a take, a reset and a survey declared before them, with overlapping filters, the search going back for the survey's least, and a failure putting the tokens back where they stood; output arcs sharing a place: a token passed on and a new one, arriving in the order declared and held back by room for both, and two tokens passed back to their own place, each to its old position, needing no room; a batch whose survey's least limits `times`; a placement function, `soup_salad_soup`, listed by name, interleaving two arcs passed on into one place, the tokens landing and told in its order, and a placement that leaves a token out, refused as it lands, the tokens put back |
 | `depot` | Py `tests/protocol_nets/depot.py`; Rs `nets.rs` | `23` | eight standard filters, designer's filters, a filter over all, real and optional keys, a parameter in a filter changed while loaded, queries refused; the tie-break `last_declared`; a place's capacity: an arc of every token that fills it and leaves the rest (`left_behind`, `room`), `held_back` by room in the state and in `enabled`, a named `fire` held back `not_enabled` |
 | `crew` | Py `tests/protocol_nets/crew.py`; Rs `nets.rs` | `24` | the search for a binding going back, a weight and a take on one place, an `all_of` guard of `same_key` and a designer's guard, true/false keys |
 | `bakery` | Py `tests/protocol_nets/bakery.py`; Rs `nets.rs` | `25` timings; `26` a deadline; `27` runs | on a clock that stands still: `after` a length parameter, `every` from an anchor, `daily_at`, a designer's timing, a net-time deadline by a parameter; `enabled_since`, `due`, `next_due`; `not_due`; `advance {}` and `due_first`; a timed transition above an untimed one; a parameter that moves two due instants and the step that launches them in due order; a timed transition that waits for its launch; a body held open until another's lets it go; a deadline at the launch, `deadline_passed`; runs that stop `until_reached`, `waiting_for_launch` and `waiting_for_clock` |

@@ -211,7 +211,7 @@ async for step, diagram, fired in SimpleGraphvizVisualization.animate_execution_
 A body gives its result by output arc name with `Results`; a name that is not a Python identifier is given as `Results(**{"odd name": value})`. An arc left out, or given `None` or an empty list, gets no token, which its arc must allow ([arcs](#arcs)), but `None` along an arc that must carry a token into a place that admits `None` is that token:
 
 ```python
-from petritype import Results
+from petritype import Placement, Results
 
 def price(order: Order, promotions: list[Promotion]) -> Results:
     savings = [saving(p, order) for p in promotions if applies(p, order)]
@@ -221,19 +221,19 @@ Transition("Price", price, inputs=[Arcs.take("order", "Orders"), Arcs.read("prom
            outputs=[Arcs.output("priced", "Priced"), Arcs.output("savings", "Savings", at_least=0, at_most="any")])
 ```
 
-Anything else it returns goes by type, along the one output arc whose place it fits. A value that fits more than one is refused, as the firing lands, or at build where the return annotation shows it, and a tuple is always one token. `None` gives no arc a token, and a sink returns it, but along an arc that must carry a token into a place that admits `None` it is that token; such a body is refused when the net is built unless its return is annotated, and one annotated to exclude `None` fails the firing that returns it. For routing of your own, an output distribution function is handed what the body returned and answers with `Results`; each arc it may leave out declares `0..1`:
+Anything else it returns goes by type, along the one output arc whose place it fits. A value that fits more than one is refused, as the firing lands, or at build where the return annotation shows it, and a tuple is always one token. `None` gives no arc a token, and a sink returns it, but along an arc that must carry a token into a place that admits `None` it is that token; such a body is refused when the net is built unless its return is annotated, and one annotated to exclude `None` fails the firing that returns it. For routing of your own, a placement function is handed what the body returned and answers a `Placement`, an ordered list of output arc names and tokens in the order they land, so two arcs into one place may be interleaved; each arc it may leave out declares `0..1`:
 
 ```python
-def route_result(result) -> Results:
-    return Results(approved=result) if result.score > 0.9 else Results(needs_review=result)
+def route_result(result) -> Placement:
+    return Placement([("approved" if result.score > 0.9 else "needs_review", result)])
 
-Transition('Classify', classify, output_distribution_function=route_result,
+Transition('Classify', classify, placement_function=route_result,
            inputs=[Arcs.take('item', 'Items')],
            outputs=[Arcs.output('approved', 'Approved', at_least=0, at_most=1),
                     Arcs.output('needs_review', 'Needs Review', at_least=0, at_most=1)])
 ```
 
-It runs with the body, right after the body returns, on its thread, in its task or inline: the real-time limit counts both, a slow one is abandoned as a body is, it is asked again at each try, and what it raises fails the firing as the body raising would (`body`). It is handed the result as its one argument and nothing else, and one that asks for more is refused when the net is built. It reads no net and changes none (`NotCarriedError`, `ReadOnlyError`). What it answers is checked as the firing lands.
+It runs with the body, right after it returns, where it ran: the real-time limit counts both, a slow one is abandoned as a body is, it is asked again at each try, and what it raises fails the firing as the body raising would (`body`). It is handed the result alone; one that asks for more is refused when the net is built. It reads no net and changes none (`NotCarriedError`, `ReadOnlyError`). What it answers is checked as the firing lands, and only it may answer a `Placement`. It goes by its own name, drawn in the box as `placement route_result` and listed on the wire; a lambda, a partial or a callable object is named by `Placements.function(f, name="...")`.
 
 One object named for two arcs lands as itself along the first and as a deep copy along each other, unless its type is frozen; what a `Shared` field holds is shared by the copies.
 
@@ -414,7 +414,7 @@ Every net is **encapsulated** unless its definition declares it exposed: from ou
 
 An encapsulated net also **shields the nets inside it**, its [subnets](#subnet-places) and the nets its tokens carry, at any depth: the program and the runner write no place of theirs, a port included, unless every net around is declared exposed. So the drawing of an encapsulated net shows every way a token comes into it from outside, the nets inside it included: a hero reaches level 1's lobby by the world's `Enter`, the route the world draws, and not by addressing the level. A body writes in no net inside the net its token carries ([nets as tokens](#nets-as-tokens)), and at a net of another tree it is refused as the program is. Which net a net is inside is where the engine last saw it come to rest, a place that still holds it: a net the program took out of its place, or a firing moved elsewhere, is judged by where it is now, and one a body holds in flight counts as inside the net it was taken from until the firing lands.
 
-**Who is outside.** A body of a transition of the net around it, by any arc; the program and its drivers; and the [protocol runner](#net-protocol--run-a-net-as-a-process)'s requests. Inside are the net's own transitions, the controls it declares, the tokens its definition starts it with, and the engine's own moves (a firing's inputs and outputs, a failed firing's tokens put back, a deep step). A guard, a priority, a timing, a key function and a selector write nowhere, inside or outside ([questions change no net](#questions-change-no-net)), nor does an output distribution function ([what a body returns](#what-a-body-returns)).
+**Who is outside.** A body of a transition of the net around it, by any arc; the program and its drivers; and the [protocol runner](#net-protocol--run-a-net-as-a-process)'s requests. Inside are the net's own transitions, the controls it declares, the tokens its definition starts it with, and the engine's own moves (a firing's inputs and outputs, a failed firing's tokens put back, a deep step). A guard, a priority, a timing, a key function and a selector write nowhere, inside or outside ([questions change no net](#questions-change-no-net)), nor does a placement function ([what a body returns](#what-a-body-returns)).
 
 **A body changes no net of its own tree** but the nets a token its firing took carries, where what it writes lands with the firing. Its tree is the net its transition is in, every net around that, and every net inside any of those; a body whose firing another body launched is held to that body's tree too. Every change it asks of such a net is refused with `ReadOnlyError`, naming the net and the transition, before any rule below: a put, take, removal or replacement, a parameter, a switch, `record_events`, a `fire`, `step`, `wait`, `catch_up`, cancellation, turn or run, a load, draining its events, moving its cursor, a control, a `subnet_scope`. Nothing changes, and the firing fails with the error, its tokens back, also when the body caught it. So a net changes only inside the program's own calls, the order of events does not depend on timing, and the drawing shows every way a transition reaches a net: a body hands a result on through an output arc, or a port of a net its firing took. Nor does it read such a net but those a token its firing took or read carries, and the nets inside them: every reading the library offers, a place's tokens, the marking, what is enabled, the firings in flight, a saved form, a copy or a drawing, is refused with `NotCarriedError`, and the firing fails alike. A body is handed its tokens through its arcs, its parameters by name and its firing by `firing`; a plain attribute (`net.places`) and a thread the body starts itself are beyond the check. A net the body built, which it may fill and run to the end, and a net no place holds are in trees of their own: the program's business.
 
@@ -664,7 +664,7 @@ CI type-checks code written against the public API, as this README uses it, with
 See the [`examples/`](https://github.com/olenive/petritype/tree/main/examples) directory:
 
 - **Time Series** (`examples/time_series_stats/stats_net.py`) — statistical processing of time series data
-- **Rooms** (`examples/toy/state_machines/01_rooms.py`) — a state machine: a character moves between rooms, which are the places, and each room's way out is a transition whose distribution function sends the character to the room a **Go to** button names (a `SetParam` command)
+- **Rooms** (`examples/toy/state_machines/01_rooms.py`) — a state machine: a character moves between rooms, which are the places, and each room's way out is a transition whose placement function sends the character to the room a **Go to** button names (a `SetParam` command)
 - **Transit** (`examples/tokens_as_nets/transit_journey.py`) — nets as tokens: a city whose vehicles hold cabins that are nets of their own, running its journey under plain stepping (each vehicle's state is where its door tokens are, in its cabin's `Doors Open` or `Doors Closed`, which the city's guards read), with the followed bus's cabin drawn beside the city
 - **Levels** (`examples/subnet_places/levels_journey.py`): subnet places, a world with two levels built from one template, heroes entering each level through its `Lobby` port and leaving through its `Exit Hall` port, the world drawn with each level closed and, below it, each level's own net
 - **Hike** (`examples/groups/hike_day.py`): groups, a hiker's day in which walking, eating and resting each take one store of energy and put back a new one, each concern drawn as a dotted frame titled with its name and the shared energy outside them
