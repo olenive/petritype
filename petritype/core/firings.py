@@ -60,6 +60,7 @@ import asyncio
 import contextvars
 import datetime
 import functools
+import logging
 import math
 from dataclasses import dataclass
 from typing import Any, Callable, Literal, Optional, Sequence
@@ -116,6 +117,8 @@ FailureKind = Literal[
     "transition_function", "placement_function", "net_function", "token_copy", "result", "timed_out",
     "deadline_passed", "cancelled",
 ]
+
+_log = logging.getLogger(__name__)
 
 
 class FiringOutcome(BaseModel):
@@ -282,8 +285,10 @@ class _Flight:
     (``Flights._launch_reserved``), or between tries (``Retries``), as a firing
     reserved is, ``firing_ids.next_try_ms`` set; whether a cancel of it was asked for
     or declared (``drop``, ``cancel``): its failure as cancelled then ends no run;
-    and whether what it came to is its last failure whatever tries remain (``last``):
-    a deadline passed or a wait that failed while it was between tries."""
+    whether what it came to is its last failure whatever tries remain (``last``):
+    a deadline passed or a wait that failed while it was between tries; and the
+    failure its function came to as the firing was failed for time, told after that
+    (``later``, ``_end_overdue``)."""
 
     net: Net
     transition: Transition
@@ -303,6 +308,7 @@ class _Flight:
     reserved: bool = False
     cancelling: bool = False
     last: bool = False
+    later: Optional[_Later] = None
 
 
 class _Waiter:
@@ -668,6 +674,21 @@ class Flights:
                 outcome = (True, task.result(), ended, Flights._since(flight))
         Flights._returned(flight, outcome, running)
 
+    @staticmethod
+    def _log_stopped(flight: _Flight, error: BaseException, kind: str) -> None:
+        """Log at warning level, with its traceback, what an async body raised other
+        than its cancellation as the library stopped it, its firing out of time
+        (``kind``) or cancelled: it is told after the firing's failure (``later``), and
+        logged as an abandoned function's late error is
+        (``AbandonedFunctions._log_raised``)."""
+        why = {"timed_out": "it ran out of time", "deadline_passed": "its net-time deadline passed"}
+        _log.warning(
+            "the function of firing %d of transition %r of %s, stopped as %s, raised as it stopped, and nothing it "
+            "did lands: %s",
+            flight.handle.id, flight.transition.name, _Refusals.library_words(EncapsulatedNets.label(flight.net))[0],
+            why.get(kind, "it was cancelled"), NetEvents.error_words(error), exc_info=error,
+        )
+
     # --- what has ended ---
 
     @staticmethod
@@ -714,7 +735,10 @@ class Flights:
     @staticmethod
     async def _end_overdue(flight: _Flight, kind: Literal["timed_out", "deadline_passed"]) -> None:
         """End a firing whose limit ``kind`` has passed, its function abandoned or an
-        async body cancelled; it lands, failed, with what has returned."""
+        async body cancelled; it lands, failed, with what has returned. A failure its
+        function came to meanwhile, an async body's as it stopped or one on a thread
+        that ended before it could be abandoned, is told after the limit (``later``), and
+        an async body's logged at warning level, with its traceback (``_log_stopped``)."""
         transition, firing_ids, net = flight.transition, flight.firing_ids, flight.net
         task = flight.task
         cancelled = False
@@ -739,9 +763,14 @@ class Flights:
             flight.done = outcome
             return
         with running.lock:
+            # What its function came to first, under the lock it ends under, is told after the limit.
+            done = flight.done
+            flight.later = None if done is None or done[0] else Flights._function_failed(done[1])
             flight.done = outcome
         if task is not None and task.done() and not task.cancelled():
-            task.exception()  # retrieved: what a body ended with past its limit goes nowhere
+            task.exception()  # retrieved: told after the limit, if an error of its own
+        if cancelled and flight.later is not None:
+            Flights._log_stopped(flight, flight.later.error, kind)
 
     @staticmethod
     def _land_returned(net: Net) -> list[Firing]:
@@ -792,7 +821,7 @@ class Flights:
         place_nodes = flight.place_nodes
         outcome: FiringOutcome
         found = EncapsulatedNets.release(firing_ids)
-        later: Optional[_Later] = None
+        later = flight.later
         if found is not None and not limited and failure is own:
             then = None if ok else Flights._function_failed(value)
             if ok or then is not None:
@@ -915,6 +944,7 @@ class Flights:
         firing_ids.next_try_at = ClockStates.instant(at)
         flight.started = False
         flight.done = None
+        flight.later = None
         flight.returned_at = None
         flight.task = None
         flight.loop = None
@@ -1197,7 +1227,9 @@ class Flights:
         async body's task is cancelled, a body still running is abandoned, every token
         it took goes back and ``Failed`` is recorded, of kind ``"cancelled"``, or, unless
         ``cancelled``, of the kind of a failure it had come to before it was let go of,
-        after a refusal its function met as a landing tells it (``_after_refusal``). An
+        after a refusal its function met as a landing tells it (``_after_refusal``).
+        Cancelled, a failure its function came to meanwhile is told after the cancel
+        (``later``). An
         observer that raises as it is told is raised once the firing has ended. Its
         cancel was asked for (``cancelling``)."""
         flight.cancelling = True
@@ -1215,10 +1247,12 @@ class Flights:
             Flights._failure_of(done[1]) if not cancelled and done is not None and not done[0]
             else (None, "transition_function")
         )
-        later: Optional[_Later] = None
+        limited = firing_ids.timed_out or firing_ids.deadline_passed
+        later = flight.later if failure is not None else None
+        if cancelled and done is not None and not done[0] and not limited:
+            later = Flights._function_failed(done[1])
         found = EncapsulatedNets.release(firing_ids)
-        if found is not None and failure is not None and done is not None \
-                and not (firing_ids.timed_out or firing_ids.deadline_passed):
+        if found is not None and failure is not None and done is not None and not limited:
             then = Flights._function_failed(done[1])
             if then is not None:
                 failure, function, later = Flights._after_refusal(flight, found, then, None)
@@ -1232,11 +1266,11 @@ class Flights:
                     )
                     outcome = Flights._failed(transition, firing_ids, failure, kind, later)
                 else:
-                    NetOperations._drop_firing(transition.name, firing_ids, flight.place_nodes, net, error)
+                    NetOperations._drop_firing(transition.name, firing_ids, flight.place_nodes, net, error, later=later)
                     outcome = Flights._failed(
                         transition, firing_ids,
                         error if error is not None else asyncio.CancelledError("the firing was cancelled"),
-                        "cancelled",
+                        "cancelled", later,
                     )
         finally:
             Flights.let_go(flight)
@@ -1581,11 +1615,14 @@ class Flights:
         async body's task is cancelled and given one turn of the loop to stop; a body
         that still runs is abandoned (``AbandonedFunctions``); its tokens go back and
         ``Failed`` is recorded (``drop``), of kind ``"cancelled"`` whatever the body
-        came to meanwhile. Hands back the handles of those it ended."""
+        came to meanwhile, a failure of its function's told after the cancel and, for
+        an async body that raised as it stopped, logged at warning level, with its
+        traceback (``_log_stopped``). Hands back the handles of those it ended."""
         pending = [flight for flight in flights if flight.handle.outcome is None]
         for flight in pending:
             flight.cancelling = True  # whoever lands it while its task stops
-        tasks = [flight.task for flight in pending if flight.task is not None and not flight.task.done()]
+        stopping = [flight for flight in pending if flight.task is not None and not flight.task.done()]
+        tasks = [flight.task for flight in stopping if flight.task is not None]
         for task in tasks:
             task.cancel()
         if tasks:
@@ -1593,6 +1630,11 @@ class Flights:
             for flight in pending:
                 if flight.task is not None and flight.task.done() and flight.done is None:
                     Flights._task_ended(flight, flight.task)
+            for flight in stopping:
+                done = flight.done
+                raised = None if done is None or done[0] else Flights._function_failed(done[1])
+                if raised is not None:
+                    Flights._log_stopped(flight, raised.error, "cancelled")
         ended: list[Firing] = []
         for flight in pending:
             if flight.handle.outcome is not None:
