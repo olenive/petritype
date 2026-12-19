@@ -6677,8 +6677,8 @@ class HeldTokens:
         reads, or a token whose net, at any depth, has a firing in flight, or, for an
         arc that takes, does not pass on every token it takes and does not cancel what
         is reserved, one reserved (``_Node.passes_over``). An arc that takes all with
-        a filter over all is judged by every token the binding's other arcs leave
-        in its place (``looked_at``), those it would take first."""
+        a filter over all is judged by every token the binding's arcs of a number
+        leave in its place (``looked_at``), those it would take first."""
         whole: Optional[frozenset[str]] = None  # ``PassingOn.whole``, worked out where an arc needs it
         for item in (*binding.incoming, *binding.reads):
             place, ids = item.place, item.place._token_ids
@@ -6734,13 +6734,15 @@ class HeldTokens:
         """The tokens of ``item``'s place, by index, whose use bears on its arc in
         ``binding``: those it chose, or, for an arc that takes all with a filter
         over all, which cannot be asked of a token it is not handed, every token the
-        binding's other arcs on its place leave (``_Node.candidates``)."""
+        binding's arcs of a number on its place leave, a survey arc reading only what
+        it leaves (``_Node.candidates``)."""
         arc = item.arc
         if arc.does != "take" or arc.list_of != "all" or arc.filter is None or arc.filter.over is None:
             return item.indices
         chosen = {
             index for other in (*binding.incoming, *binding.reads)
-            if other is not item and other.place is item.place for index in other.indices
+            if other is not item and other.place is item.place and other.arc.list_of != "all"
+            for index in other.indices
         }
         return [index for index in range(len(item.place._tokens)) if index not in chosen]
 

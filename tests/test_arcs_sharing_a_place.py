@@ -940,18 +940,26 @@ def held_while_read(inputs: list[InputArc], body) -> Net:
     return net
 
 
-@pytest.mark.parametrize("beside", [False, True], ids=["alone", "beside a take"])
+@pytest.mark.parametrize("beside", [None, "take", "survey"], ids=["alone", "beside a take", "beside a survey"])
 def test_a_reset_arc_whose_filter_is_over_all_waits_while_a_token_it_is_not_handed_is_in_use(beside):
     """Its filter is handed no token in use and so cannot say it would not take
-    token 2, which it would refuse: the transition waits for it to be free."""
+    token 2, which it would refuse: the transition waits for it to be free. A survey
+    arc reads what the reset arc leaves, so it leaves its filter every token."""
     def alone(rest: list[int]) -> str:
         return f"{rest}"
 
-    def body(one: int, rest: list[int]) -> str:
+    def taking(one: int, rest: list[int]) -> str:
         return f"{one} {rest}"
 
+    def surveying(rest: list[int], left: list[int]) -> str:
+        return f"{rest} {left}"
+
     reset = Arcs.take("rest", "P", list_of="all", filter=ODD)
-    net = held_while_read([Arcs.take("one", "P"), reset] if beside else [reset], body if beside else alone)
+    net = held_while_read(*{
+        None: ([reset], alone),
+        "take": ([Arcs.take("one", "P"), reset], taking),
+        "survey": ([reset, Arcs.read("left", "P", list_of="all")], surveying),
+    }[beside])
     found = EnablingDegrees.of(net, net.transition_named("T"), NetOperations.maps(net))
     assert found.enabled and found.waiting_for_free_token
     with pytest.raises(
