@@ -292,7 +292,7 @@ class TestACancelledFiringIsAFailedFiring:
         assert outer._ring_cursor == inner.net_id
 
 
-def _thread_net(release: threading.Event, finished: threading.Event, calls: list) -> Net:
+def _thread_net(release: threading.Event, calls: list) -> Net:
     """``In -(Slow)-> Out`` whose body runs on a thread: the first call waits for
     ``release``, then tries to write into the net its token carries and raises."""
     box = NetOperations.build([Place('Port', int, port=True)])
@@ -300,15 +300,12 @@ def _thread_net(release: threading.Event, finished: threading.Event, calls: list
     def slow(box: Net) -> PassOn:
         calls.append(len(calls) + 1)
         if len(calls) == 1:
+            release.wait(10)
             try:
-                release.wait(10)
-                try:
-                    NestedNets.put(box, 'Port', [1])
-                except Exception as error:
-                    calls.append(error)
-                raise RuntimeError('late')
-            finally:
-                finished.set()
+                NestedNets.put(box, 'Port', [1])
+            except Exception as error:
+                calls.append(error)
+            raise RuntimeError('late')
         return PassOn(box)
 
     return NetOperations.build([
@@ -323,8 +320,8 @@ class TestABodyOnAThreadThatOutlivesItsRun:
 
     @pytest.mark.parametrize('mode', [ExecutionMode.SEQUENTIAL, ExecutionMode.CONCURRENT])
     def test_its_firing_fails_as_cancelled_and_what_it_does_later_lands_nowhere(self, mode):
-        release, finished, calls = threading.Event(), threading.Event(), []
-        net = _thread_net(release, finished, calls)
+        release, calls = threading.Event(), []
+        net = _thread_net(release, calls)
         [box] = net.place_named('In').tokens
 
         async def cancelled_run():
@@ -340,10 +337,7 @@ class TestABodyOnAThreadThatOutlivesItsRun:
             assert failed.kind == 'cancelled' and failed.put_back == (ArcToken('box', 'In', 1),)
             # The body runs on after the run has ended, and finishes now.
             release.set()
-            while not finished.is_set():
-                await asyncio.sleep(0.001)
-            for _ in range(10):
-                await asyncio.sleep(0)
+            await NetOperations.until_returned(net)
             await NetOperations.catch_up(net)  # the next call on the net tells its return
 
         asyncio.run(cancelled_run())
