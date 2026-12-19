@@ -21,7 +21,7 @@ from petritype import (
     ControlSpec,
     Extend,
     Firing,
-    HeldByBodyError,
+    HeldByFiringError,
     Net,
     NetJson,
     PassOn,
@@ -207,7 +207,7 @@ async def test_an_act_from_outside_is_refused_until_the_firing_on_the_port_ends(
     ASKED.clear()
     with pytest.raises(SubnetHeldError) as refusal:
         await called(ACTS[act], held.work)
-    assert isinstance(refusal.value, HeldByBodyError) and refusal.value.holder == "other"
+    assert isinstance(refusal.value, HeldByFiringError) and refusal.value.holder == "other"
     assert (refusal.value.place, refusal.value.transition_name, refusal.value.reserved) == (
         "Level", "Enter", held.reserved,
     )

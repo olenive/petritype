@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **A change that can break a program: the public names that said body are renamed**, with no alias kept.
+
+| Was | Now |
+|---|---|
+| `HeldByBodyError`, its `holder` `"body"` | `HeldByFiringError`, `"caller"` |
+
 - **A change that can alter how a program behaves: a run launches a try that comes due in the net of a passive place.** A try is its firing carrying on, as its landing is: a run launches the tries due wherever it lands, the nets of passive places included, at any depth, and still fires nothing new there. It sleeps to their due instants and deadlines, so it no longer ends, or says it is at rest (`RunSummary.quiesced`, `waiting`), while one is due there or still to come due. Such a try waits, due, as any does: while its transition is switched off, no thread is free for it, a function abandoned in the tree runs, or its net is held still. An unnamed fire and a step still launch only their own net's due tries.
 
 - **An observer that stops on failure no longer strands a try.** One attached with `stop_on_failure` that raised as it was told `TryLaunched` left the try in flight, its function never started, and no later call landed it. As at a first launch, the try now starts, an inline one lands, and the error goes on out of the call once the launch is whole.

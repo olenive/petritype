@@ -24,7 +24,7 @@ from petritype import (
     CarrierBusyError,
     Enabling,
     EnablingDegrees,
-    HeldByBodyError,
+    HeldByFiringError,
     Fire,
     Launch,
     NestedNets,
@@ -344,7 +344,7 @@ async def test_a_bodys_removal_of_a_carrier_whose_net_has_a_firing_reserved_fail
     firing = await NetOperations.fire(net, "Drop", wait=True)
     assert firing.outcome is not None and not firing.outcome.landed and firing.outcome.kind == "transition_function"
     error = firing.outcome.error
-    assert isinstance(error, TransitionFailedError) and isinstance(error.__cause__, HeldByBodyError)
+    assert isinstance(error, TransitionFailedError) and isinstance(error.__cause__, HeldByFiringError)
     refusal = error.__cause__
     assert refusal.holder == "in_flight" and refusal._carrier_busy
     where = "a firing of its transition 'Work'" if depth == 0 else "a firing of transition 'Work' of net 'Worker', inside it,"
@@ -405,7 +405,7 @@ async def test_a_launch_and_a_cancel_of_a_reservation_in_a_net_a_firing_holds_ar
     what = "the net" if depth == 0 else "a net it is inside"
     said = f"firing {holding_firing.id} of transition 'Hold' of net '#{net.net_id}' {verb} the token that carries {what}"
     for refused in (lambda: NetOperations.launch(work, "Work"), lambda: NetOperations.cancel(work, "Work")):
-        with pytest.raises(HeldByBodyError) as refusal:
+        with pytest.raises(HeldByFiringError) as refusal:
             await refused()
         assert said in str(refusal.value) and refusal.value.holder == "other"
     await let_go(net, work, holding_firing, holder, gate)
@@ -436,7 +436,7 @@ async def test_a_launch_and_a_cancel_command_in_a_net_a_firing_holds_are_refused
     holding_firing = await NetOperations.fire(net, "Hold")
     verb = "has" if does == "take" else "reads"
     for command, act in ((Launch("Work"), "launching 'Work'"), (Cancel("Work"), "cancelling 'Work'")):
-        with pytest.raises(HeldByBodyError) as refusal:
+        with pytest.raises(HeldByFiringError) as refusal:
             drain(work, command if given == "by the program" else by_control(command))
         assert refusal.value.holder == "other"
         if depth == 0:
@@ -471,14 +471,14 @@ async def test_a_fire_a_controls_write_and_a_press_in_a_net_inside_a_net_a_firin
     }
     for act, given in commands.items():
         for command in given:
-            with pytest.raises(HeldByBodyError) as refusal:
+            with pytest.raises(HeldByFiringError) as refusal:
                 drain(work, command)
             assert str(refusal.value).startswith(
                 f"{act} on net 'Worker' is refused: firing {holding_firing.id} of transition 'Hold' of net "
                 f"'#{net.net_id}' {verb} the token that carries a net it is inside, until it lands"
             ), str(refusal.value)
     ctx = RunContext(net=work, inbox=asyncio.Queue(), strict=True)
-    with pytest.raises(HeldByBodyError, match="pressing control 'Launch' on net 'Worker' is refused: firing"):
+    with pytest.raises(HeldByFiringError, match="pressing control 'Launch' on net 'Worker' is refused: firing"):
         apply_control(ctx, ControlSpec.launch("Work", "Launch"), None)
     assert ctx.inbox is not None and ctx.inbox.empty(), "the press is refused before its control is asked"
     await let_go(net, work, holding_firing, "in flight", gate)

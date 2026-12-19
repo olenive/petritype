@@ -1,7 +1,7 @@
 """A net inside a held net is held too: what is refused in a net while a firing holds
 it, by taking or reading the token that carries it, is refused at every depth inside
 it, nothing changed, until that firing lands (``EncapsulatedNets.ensure_not_held_still``,
-``HeldByBodyError``, holder ``"other"``, ``held_by_firing`` on the wire): its settings,
+``HeldByFiringError``, holder ``"other"``, ``held_by_firing`` on the wire): its settings,
 by the library and by the runtime's commands, the program's and a control's; a press
 of one of its controls, before the control is asked; a load into it.
 """
@@ -15,7 +15,7 @@ import pytest
 from petritype import (
     Arcs,
     ControlSpec,
-    HeldByBodyError,
+    HeldByFiringError,
     Net,
     NetJson,
     NetOperations,
@@ -85,7 +85,7 @@ async def refused_while_held(depth: int, does: str, acts: dict[str, Callable[[Ne
     verb = "has" if does == "take" else "reads"
     before = standing(work)
     for act, call in acts.items():
-        with pytest.raises(HeldByBodyError) as refusal:
+        with pytest.raises(HeldByFiringError) as refusal:
             call(work)
         assert refusal.value.holder == "other"
         assert str(refusal.value).startswith(

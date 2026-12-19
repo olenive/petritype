@@ -27,7 +27,7 @@ from petritype import (
     Arcs,
     CarrierBusyError,
     EnablingDegrees,
-    HeldByBodyError,
+    HeldByFiringError,
     NestedNets,
     Net,
     NotEnabledError,
@@ -401,7 +401,7 @@ class TestATokenAFiringOfTheTaxiHolds:
     @pytest.mark.parametrize("act", ["take", "remove", "Remove", "SetTokens"])
     def test_a_driver_a_reserved_firing_reads_is_refused_as_made_and_fails_the_firing(self, act):
         """A firing of the taxi, waiting for its launch, reads Ann. The body's removal
-        of her, however it is made, is refused as it is made with ``HeldByBodyError``
+        of her, however it is made, is refused as it is made with ``HeldByFiringError``
         naming that firing, as anyone's is, and fails the firing though the body caught
         it; Ann stays, and the firing that reads her lands. Before, the removal
         landed, and the firing that read her lost her."""
@@ -415,7 +415,7 @@ class TestATokenAFiringOfTheTaxiHolds:
             firing = await NetOperations.fire(net, "Change shift", wait=True)
             assert firing is not None and firing.outcome is not None
             [refusal] = caught
-            assert isinstance(refusal, HeldByBodyError)
+            assert isinstance(refusal, HeldByFiringError)
             assert f"firing {reservation.id} of transition 'Clock Off' reads a token there, until it lands" in str(
                 refusal,
             )

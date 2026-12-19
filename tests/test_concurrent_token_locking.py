@@ -17,7 +17,7 @@ from petritype.core.net_components import (
     Arcs,
     Counts,
     FiringCounts,
-    HeldByBodyError,
+    HeldByFiringError,
     HeldTokens,
     Net,
     NetCheck,
@@ -496,8 +496,8 @@ async def test_encapsulated_nets_note_is_scoped_to_offending_concurrent_body():
     """Two concurrent bodies of read arcs hold the same encapsulated inner net.
     Bad tries NestedNets.put on a private place, which a body that only read the
     token carrying the net may not write, and catches the
-    HeldByBodyError; Good does nothing illegal. Bad's firing must fail with
-    HeldByBodyError, while Good's firing completes cleanly without being tainted."""
+    HeldByFiringError; Good does nothing illegal. Bad's firing must fail with
+    HeldByFiringError, while Good's firing completes cleanly without being tainted."""
     both_started = asyncio.Event()
     good_done = asyncio.Event()
     started = 0
@@ -528,7 +528,7 @@ async def test_encapsulated_nets_note_is_scoped_to_offending_concurrent_body():
         await asyncio.wait_for(both_started.wait(), timeout=1.0)
         try:
             NestedNets.put(net, "Private", [999])
-        except HeldByBodyError:
+        except HeldByFiringError:
             pass
         # Wait until Good has finished and settled before Bad settles, so Good runs
         # its settle() AFTER Bad triggered EncapsulatedNets.note!
@@ -562,7 +562,7 @@ async def test_encapsulated_nets_note_is_scoped_to_offending_concurrent_body():
     assert outer.place_named("GoodOut").tokens == ["good_ok"]
     assert outer.place_named("BadOut").tokens == []
     assert exc_info.value.transition_name == "Bad"
-    assert isinstance(exc_info.value.__cause__, HeldByBodyError)
+    assert isinstance(exc_info.value.__cause__, HeldByFiringError)
     assert not inner._held_by_body
 
 
@@ -1320,10 +1320,10 @@ async def test_the_program_may_not_remove_or_replace_a_token_a_firing_reads(mode
     ctx = RunContext(net=net, mode=mode, inbox=asyncio.Queue(), strict=True)
     run = asyncio.ensure_future(Runner.run(ctx, stop_after_n_firings=1))
     await asyncio.wait_for(started.wait(), timeout=1.0)
-    with pytest.raises(HeldByBodyError) as take:
+    with pytest.raises(HeldByFiringError) as take:
         NestedNets.take(net, "P")
     ctx.inbox.put_nowait(SetTokens("P", []))
-    with pytest.raises(HeldByBodyError) as replace:
+    with pytest.raises(HeldByFiringError) as replace:
         Runner.drain_inbox(ctx)
     for refusal in (take.value, replace.value):
         assert refusal.holder == "other" and "transition 'Look' reads a token there, until it lands" in str(refusal)
@@ -1380,7 +1380,7 @@ async def test_the_program_may_not_reach_into_or_run_a_net_whose_token_a_firing_
         put, take, lambda: fire_and_land(inner, times=1),
         lambda: Runner.run(RunContext(net=inner), stop_after_n_firings=1),
     ):
-        with pytest.raises(HeldByBodyError) as refused:
+        with pytest.raises(HeldByFiringError) as refused:
             await act()
         assert f"transition 'Look' of net '#{outer.net_id}' {verb} the token that carries the net" in str(
             refused.value)

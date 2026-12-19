@@ -22,7 +22,7 @@ Every net is encapsulated unless it declares itself exposed (``build(...,
 exposed=True)``): from outside it, tokens are put, taken and replaced only at its
 ports (``EncapsulatedNetError`` otherwise), a body writes only the places its arc
 names in ``reaches`` (``UndeclaredReachError`` otherwise), and a body of the net around it may not set
-its knobs, fire it by name or load a marking into it (``HeldByBodyError``).
+its knobs, fire it by name or load a marking into it (``HeldByFiringError``).
 ``EncapsulatedNets`` says who is outside and what stays allowed.
 
 Everything here lives in ``petritype.core.net_components`` and
@@ -32,11 +32,11 @@ spelling.
 
 from petritype.core.events import InnerFiring, Nested, PathStep, Port
 from petritype.core.net_components import (
-    NESTED_NETS_METHOD, EncapsulatedNetError, EncapsulatedNets, HeldByBodyError, NestedNets, NetParams, Stepping,
+    NESTED_NETS_METHOD, EncapsulatedNetError, EncapsulatedNets, HeldByFiringError, NestedNets, NetParams, Stepping,
     SubnetHeldError, SubnetPlace, UndeclaredReachError,
 )
 
 __all__ = [
-    "NESTED_NETS_METHOD", "EncapsulatedNetError", "EncapsulatedNets", "HeldByBodyError", "InnerFiring", "Nested", "NestedNets",
+    "NESTED_NETS_METHOD", "EncapsulatedNetError", "EncapsulatedNets", "HeldByFiringError", "InnerFiring", "Nested", "NestedNets",
     "NetParams", "PathStep", "Port", "Stepping", "SubnetHeldError", "SubnetPlace", "UndeclaredReachError",
 ]

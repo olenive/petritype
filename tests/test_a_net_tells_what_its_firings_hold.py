@@ -43,7 +43,7 @@ from petritype.core.net_components import (
     AbandonedFunctions,
     ExternalState,
     FiringInFlight,
-    HeldByBodyError,
+    HeldByFiringError,
     Holder,
     NestedNets,
     OutrankedError,
@@ -347,7 +347,7 @@ def test_a_net_whose_token_an_abandoned_function_keeps_is_held_by_it_until_its_r
         assert NetOperations.firings_in_flight(net) == ()
         [inspect] = NetOperations.net_held_by(read)
         assert (inspect.firing, inspect.transition) == (1, "Inspect") and inspect.net is net
-        with pytest.raises(HeldByBodyError, match="abandoned when it was cancelled"):
+        with pytest.raises(HeldByFiringError, match="abandoned when it was cancelled"):
             NestedNets.put(read, "Hold", [8])
         gate.open.set()
         await told_returned(net)
@@ -406,7 +406,7 @@ def test_a_net_at_a_port_is_held_by_the_firings_of_both_nets_and_a_write_there_n
         assert [(held.firing, held.transition, held.net) for held in NetOperations.net_held_by(cargo)] == [
             (1, "Peek", level), (2, "Peek", level),
         ]
-        with pytest.raises(HeldByBodyError) as refused:
+        with pytest.raises(HeldByFiringError) as refused:
             NestedNets.put(cargo, "Hold", [8])
         assert f"firing 1 of transition 'Peek' of net '#{level.net_id}' reads the token that carries the net" in str(
             refused.value
@@ -418,7 +418,7 @@ def test_a_net_at_a_port_is_held_by_the_firings_of_both_nets_and_a_write_there_n
         assert [(held.firing, held.transition, held.net) for held in NetOperations.net_held_by(cargo)] == [
             (1, "Look", net), (1, "Peek", level), (2, "Peek", level),
         ], "a firing of the net around, at a port, first at one instant"
-        with pytest.raises(HeldByBodyError) as refused:
+        with pytest.raises(HeldByFiringError) as refused:
             NestedNets.put(cargo, "Hold", [8])
         said = str(refused.value)
         assert said.index("firing 1 of transition 'Look'") < said.index("firing 1 of transition 'Peek'") < said.index(

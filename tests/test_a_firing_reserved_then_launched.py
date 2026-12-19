@@ -32,7 +32,7 @@ from petritype.core.events import Failed, Landed, Launched, LaunchedToken, Neste
 
 NINE = datetime.datetime(2026, 12, 12, 9, 0, tzinfo=datetime.timezone.utc)
 from petritype.core.net_components import (
-    EnablingDegrees, FunctionStillRunningError, HeldByBodyError, NestedNets, NetHeldError, NetParams,
+    EnablingDegrees, FunctionStillRunningError, HeldByFiringError, NestedNets, NetHeldError, NetParams,
     NotEnabledError, UnknownTransitionError, WaitingForThreadError,
 )
 from petritype.plotting.rustworkx_to_graphviz import NodeLabel, RustworkxToGraphviz
@@ -317,9 +317,9 @@ def test_a_reserved_firing_holds_what_it_reads_and_the_net_its_token_carries():
         assert [(holder.firing, holder.transition) for holder in NetOperations.net_held_by(cargo)] == [
             (handle.id, "Load"),
         ]
-        with pytest.raises(HeldByBodyError):
+        with pytest.raises(HeldByFiringError):
             await NetOperations.fire(cargo)
-        with pytest.raises(HeldByBodyError):
+        with pytest.raises(HeldByFiringError):
             NestedNets.put(cargo, "Hold", [2])
         assert cargo.place("Hold").tokens == [1], "nothing is put into a held net"
 
@@ -665,7 +665,7 @@ def test_a_launch_in_a_net_a_firing_holds_is_refused_as_a_fire_there_is():
     async def go():
         await NetOperations.fire(inner, "Approve")
         await NetOperations.fire(outer, "Move")
-        with pytest.raises(HeldByBodyError):
+        with pytest.raises(HeldByFiringError):
             await NetOperations.launch(inner, "Approve")
         assert NetOperations.firings_reserved(inner), "the reservation stands"
         gate.open.set()

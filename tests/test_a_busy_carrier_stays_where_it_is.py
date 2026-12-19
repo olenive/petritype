@@ -2,7 +2,7 @@
 token carries has a firing reserved or in flight, in that net or in any net inside it,
 the token is not taken out, removed, replaced or set away, by the program or by a
 command, since the firing lands in the tree it began in. The refusal is the one a net
-with such a firing meets as it enters a tree on another clock (``HeldByBodyError``,
+with such a firing meets as it enters a tree on another clock (``HeldByFiringError``,
 ``holder`` ``"in_flight"``), after every refusal the write had before, and a control's
 command so refused answers ``carrier_busy`` on the wire (PROTOCOL.md §3). A load into
 the net around is refused until the firing has landed or is cancelled; the runner's load
@@ -23,7 +23,7 @@ from petritype import (
     Clock,
     ControlSpec,
     EncapsulatedNetError,
-    HeldByBodyError,
+    HeldByFiringError,
     NestedNets,
     Net,
     NetJson,
@@ -111,7 +111,7 @@ def test_a_token_whose_net_has_a_firing_reserved_or_in_flight_is_not_sent_away(w
 
     def refused(state: str) -> None:
         net.drain_events()
-        with pytest.raises(HeldByBodyError) as refusal:
+        with pytest.raises(HeldByFiringError) as refusal:
             WRITES[write](net, token, carried)
         assert refusal.value.holder == "in_flight"
         assert refusal.value.net == ("Worker" if depth == 0 else "Middle")
@@ -141,7 +141,7 @@ def test_a_carrier_whose_reservation_is_cancelled_is_free_to_go():
 
     async def go() -> None:
         await NetOperations.fire(work, "Work")
-        with pytest.raises(HeldByBodyError, match="Cancel the firing, or make the change once it has landed"):
+        with pytest.raises(HeldByFiringError, match="Cancel the firing, or make the change once it has landed"):
             NestedNets.remove(net, "Dock", token)
         await NetOperations.cancel_in_flight(work)
         assert NestedNets.remove(net, "Dock", token) is work
@@ -204,7 +204,7 @@ def test_every_refusal_a_write_had_comes_before_the_busy_carrier():
                 refused()
         with pytest.raises(ValueError, match="holds 1 token, not 2") as too_few:
             NestedNets.take(net, "Dock", 2)
-        assert not isinstance(too_few.value, HeldByBodyError)
+        assert not isinstance(too_few.value, HeldByFiringError)
         for refused in (
             lambda: NestedNets.take(net, "Dock"), lambda: NestedNets.remove(net, "Dock", token),
             lambda: strictly(net, Remove("Dock", token)), lambda: strictly(net, SetTokens("Dock", [])),
@@ -217,7 +217,7 @@ def test_every_refusal_a_write_had_comes_before_the_busy_carrier():
             lambda: NestedNets.replace(net, "Dock", token, stranger),
             lambda: strictly(net, Replace("Dock", token, stranger)),
         ):
-            with pytest.raises(HeldByBodyError, match="the net would go by the clock of the net it enters"):
+            with pytest.raises(HeldByFiringError, match="the net would go by the clock of the net it enters"):
                 refused()
         await NetOperations.fire(net, "Look")
         await NetOperations.launch(net, "Look")
@@ -226,7 +226,7 @@ def test_every_refusal_a_write_had_comes_before_the_busy_carrier():
             lambda: NestedNets.replace(net, "Dock", token, empty()), lambda: strictly(net, Remove("Dock", token)),
             lambda: strictly(net, Replace("Dock", token, empty())), lambda: strictly(net, SetTokens("Dock", [empty()])),
         ):
-            with pytest.raises(HeldByBodyError, match="reads a token there") as being_read:
+            with pytest.raises(HeldByFiringError, match="reads a token there") as being_read:
                 refused()
             assert being_read.value.holder == "other"
         assert net.place("Dock").token_ids == (token,)
@@ -234,7 +234,7 @@ def test_every_refusal_a_write_had_comes_before_the_busy_carrier():
         while NetOperations.firings_in_flight(net):
             await asyncio.wait_for(NetOperations.until_returned(net), 5)
             await NetOperations.catch_up(net)
-        with pytest.raises(HeldByBodyError, match="token .* there carries the net"):
+        with pytest.raises(HeldByFiringError, match="token .* there carries the net"):
             NestedNets.replace(net, "Dock", token, empty())
         for each in (net, stranger):
             await NetOperations.cancel_in_flight(each)
@@ -255,7 +255,7 @@ def test_a_load_of_the_net_around_a_busy_carrier_is_refused_until_its_firing_is_
     async def go() -> None:
         await NetOperations.fire(work, "Work")
         [token] = net.place("Dock").token_ids
-        with pytest.raises(HeldByBodyError) as refused:
+        with pytest.raises(HeldByFiringError) as refused:
             NetJson.import_marking(net, {"Dock": []})
         assert str(refused.value) == (
             f"loading a marking on net '#{net.net_id}' is refused: a firing of transition 'Work' is reserved in net "

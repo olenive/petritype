@@ -35,7 +35,7 @@ from petritype.core.net_components import (
     Arcs,
     EncapsulatedNetError,
     FiringCounts,
-    HeldByBodyError,
+    HeldByFiringError,
     InputArc,
     Net,
     NetOperations,
@@ -576,7 +576,7 @@ class TestTheReachIsEnforced:
         net = field_with(make(), body_doing(keep_and_put, body is every), net=unit_net)
         with pytest.raises(TransitionFailedError) as failed:
             run(net)
-        assert isinstance(failed.value.__cause__, HeldByBodyError), failed.value.__cause__
+        assert isinstance(failed.value.__cause__, HeldByFiringError), failed.value.__cause__
         [given] = handed
         assert given is unit_net and not unit_net._held_by_body
         assert tokens(unit_net, "Shots Out") == [] and tokens(net, "Done") == []

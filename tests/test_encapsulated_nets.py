@@ -42,7 +42,7 @@ from petritype.core.net_components import (
     Net,
     NetOperations,
     Transition,
-    HeldByBodyError,
+    HeldByFiringError,
     Place,
     NestedNets,
     NetParams,
@@ -323,7 +323,7 @@ class TestTheRuntimesCommands:
 
     def test_a_control_sets_no_parameter_of_a_net_a_body_holds_until_the_hold_ends(self):
         """While a body holds the net the program's command is refused with
-        ``HeldByBodyError`` and the body is not failed for it; once the hold ends it lands."""
+        ``HeldByFiringError`` and the body is not failed for it; once the hold ends it lands."""
         net = NetOperations.build(
             [Place("In", int, port=True)],
             params={"limit": 10},
@@ -333,7 +333,7 @@ class TestTheRuntimesCommands:
             for command in (SetParam("limit", 20), by_control(SetParam("limit", 25))):
                 ctx = RunContext(net=net, inbox=asyncio.Queue(), strict=True)
                 ctx.inbox.put_nowait(command)
-                with pytest.raises(HeldByBodyError) as refused:
+                with pytest.raises(HeldByFiringError) as refused:
                     Runner.drain_inbox(ctx)
                 assert refused.value.holder == "other" and net.params["limit"] == 10
             assert hold.refusal is None, "the program's refusal is its alone"
@@ -353,7 +353,7 @@ WHERE = Filters.equal("kind", "post")
 # with the ``reaches`` given, none by default, which only an arc that takes is given),
 # and whether the argument is a list and whether the arc consumes. A body that only
 # reads the token writes nothing in its net, and is refused every
-# write with ``HeldByBodyError``.
+# write with ``HeldByFiringError``.
 HANDING_ARCS = (
     ("take", lambda **reach: Arcs.take("unit", "Posts", **reach), False, True),
     ("take all, at least 1", lambda **reach: Arcs.take("units", "Posts", list_of="all", at_least=1, **reach), True, True),
@@ -376,7 +376,7 @@ def reaching(label: str, make, ports: tuple[str, ...]):
 def refused_a_write(label: str) -> type:
     """What a body handed a post by an arc of ``label`` meets when it writes where
     the post refuses it: a reader is refused every write, before the post's rule."""
-    return HeldByBodyError if label in READS else EncapsulatedNetError
+    return HeldByFiringError if label in READS else EncapsulatedNetError
 
 
 def body_doing(action, many: bool, asynchronous: bool = False):
@@ -466,7 +466,7 @@ class TestABodyByEachInputArc:
         net = office(reaching(label, make, ("Inbox",)),
                      body_doing(lambda net: NestedNets.put(net, "Inbox", ["Letter"]), many), unit)
         if label in READS:
-            failure = fails_with(net, HeldByBodyError)
+            failure = fails_with(net, HeldByFiringError)
             assert "only reads the net it carries" in str(failure.__cause__)
             assert tokens(unit, "Inbox") == [] and tokens(net, "Done") == []
         else:
@@ -490,7 +490,7 @@ class TestABodyByEachInputArc:
         def forge(net):
             try:
                 NestedNets.put(net, "Ledger", ["Forgery"])
-            except (EncapsulatedNetError, HeldByBodyError):
+            except (EncapsulatedNetError, HeldByFiringError):
                 pass
         fails_with(office(make(), body_doing(forge, many), post()), refused_a_write(label))
 
@@ -518,7 +518,7 @@ class TestABodyByEachInputArc:
                 by_name,
             ):
                 unit = post(ports=ports, steps=True)
-                failure = fails_with(office(make(), body_doing(action, many), unit), HeldByBodyError)
+                failure = fails_with(office(make(), body_doing(action, many), unit), HeldByFiringError)
                 assert "stay with the program and the runner" in str(failure.__cause__)
             assert unit.params["speed"] == 1 and unit.switched_off == frozenset()
             # Past the library, an edit is refused at once, as it is to the program.
@@ -543,8 +543,8 @@ class TestABodyByEachInputArc:
 
         unit = post(steps=True)
         failure = fails_with(office(reaching(label, make, ("Inbox",)), body_doing(step, many, asynchronous=True), unit),
-                             HeldByBodyError)
-        assert "fires on its own turn" in str(failure.__cause__) and failure.__cause__.holder == "body"
+                             HeldByFiringError)
+        assert "fires on its own turn" in str(failure.__cause__) and failure.__cause__.holder == "caller"
         assert FiringCounts.of_net(unit) == Counts() and not unit._held_by_body
 
     @pytest.mark.parametrize("label, make, many, consumes",
@@ -566,7 +566,7 @@ class TestABodyOnOtherNets:
         run(office_passing_on(lambda net: NestedNets.put(net, "Ledger", ["Entry"]), unit, ("Ledger",)))
         assert tokens(unit, "Ledger") == ["Entry"]
         fails_with(office_passing_on(lambda net: NestedNets.set_param(net, "speed", 9), post(exposed=True)),
-                   HeldByBodyError)
+                   HeldByFiringError)
 
     def test_a_net_that_marks_no_port_takes_no_token_from_a_body(self):
         """It has no port for an arc to name, and naming one of its places lets
@@ -667,7 +667,7 @@ class TestABodyOnOtherNets:
         refusal = fails_with(net, EncapsulatedNetError).__cause__
         assert refusal.deeper and refusal.place == "Inbox" and tokens(unit.subnet("Branch"), "Inbox") == []
         for action, kind in (
-            (lambda b: NestedNets.set_param(b, "speed", 9), HeldByBodyError),
+            (lambda b: NestedNets.set_param(b, "speed", 9), HeldByFiringError),
             (lambda b: b.place_named("Ledger").tokens.append("Forgery"), TypeError),
         ):
             fails_with(office_passing_on(through_scope(action), branch_office()), kind)
@@ -831,7 +831,7 @@ class TestTheWholeStateActs:
     @pytest.mark.parametrize("exposed", [False, True], ids=["encapsulated", "exposed"])
     def test_a_body_may_not_load_a_net_it_holds(self, load, exposed):
         unit = post(exposed=exposed)
-        refusal = fails_with(office_passing_on(load, unit, ("Inbox",)), HeldByBodyError).__cause__
+        refusal = fails_with(office_passing_on(load, unit, ("Inbox",)), HeldByFiringError).__cause__
         assert refusal.act.startswith("loading a") and refusal.net == "Test Post"
         assert tokens(unit, "Inbox") == [] and tokens(unit, "Ledger") == [], "nothing was loaded"
 
@@ -845,7 +845,7 @@ class TestTheWholeStateActs:
 
         for reach in (lambda net: load(tokens(net, "Sacks")[0]), lambda net: load(net.subnet("Branch")), in_scope):
             unit = holding_nets_inside()
-            fails_with(office_passing_on(reach, unit), HeldByBodyError)
+            fails_with(office_passing_on(reach, unit), HeldByFiringError)
             assert tokens(tokens(unit, "Sacks")[0], "Ledger") == [] and tokens(unit.subnet("Branch"), "Ledger") == []
 
     @pytest.mark.parametrize("load", LOADS.values(), ids=LOADS)
@@ -857,7 +857,7 @@ class TestTheWholeStateActs:
             unit = holding_nets_inside(exposed=unit_exposed)
             # Kept, and exposed with the unit: every net around the posts counts.
             around = office_passing_on(lambda net: load(net.subnet("Branch")), unit, exposed=unit_exposed)
-            fails_with(around, HeldByBodyError)
+            fails_with(around, HeldByFiringError)
             assert tokens(around, "Posts") == [unit], "the failed firing put the unit back"
             sack = tokens(unit, "Sacks")[0]
 
@@ -885,7 +885,8 @@ class TestWhoIsRefusedAndWhoIsFailedForIt:
         for reach in (lambda net: tokens(net, "Sacks")[0], lambda net: net.subnet("Branch")):
             unit = holding_nets_inside()
             refusal = fails_with(office_passing_on(
-                lambda net, reach=reach: NestedNets.set_param(reach(net), "speed", 9), unit), HeldByBodyError).__cause__
+                lambda net, reach=reach: NestedNets.set_param(reach(net), "speed", 9), unit),
+                HeldByFiringError).__cause__
             assert refusal.holder == "inside" and "inside a net that the running body holds" in str(refusal)
             assert reach(unit).params["speed"] == 1, "nothing was set"
 
@@ -907,9 +908,9 @@ class TestWhoIsRefusedAndWhoIsFailedForIt:
             net = office_passing_on(wait, unit, asynchronous=True, exposed=True)
             firing = asyncio.ensure_future(fire_and_land(net, times=1))
             await asyncio.wait_for(entered.wait(), 5)
-            with pytest.raises(HeldByBodyError) as knob:
+            with pytest.raises(HeldByFiringError) as knob:
                 NestedNets.set_param(unit, "speed", 9)
-            with pytest.raises(HeldByBodyError) as load:
+            with pytest.raises(HeldByFiringError) as load:
                 NetJson.import_marking(unit, {"Ledger": ["Forgery"]})
             assert knob.value.holder == load.value.holder == "other"
             assert load.value.whole_state and not knob.value.whole_state
@@ -971,7 +972,7 @@ class TestWhoIsRefusedAndWhoIsFailedForIt:
 
             before = (tokens(unit, "Inbox"), tokens(unit, "Ledger"), dict(unit.params))
             if how == "apply_control" or strict:
-                with pytest.raises(HeldByBodyError) as refused:
+                with pytest.raises(HeldByFiringError) as refused:
                     press()
                 assert refused.value.holder == "other" and "Press it again once the firing has landed" in str(
                     refused.value)
@@ -1006,7 +1007,7 @@ def caught(action):
     def attempt(net):
         try:
             action(net)
-        except HeldByBodyError:
+        except HeldByFiringError:
             pass
     return attempt
 
@@ -1040,7 +1041,7 @@ REACHES = {
 class TestWhatElseABodyLeavesToTheProgram:
     """A body leaves three more things of a net it holds, or of a
     net inside one, to the program and the runner: its events, its tie-break cursor
-    and its controls. Each refusal is a ``HeldByBodyError`` that fails the firing
+    and its controls. Each refusal is a ``HeldByFiringError`` that fails the firing
     when the body returns, also when the body caught it, as a knob's does. A body
     runs no net it took in either driver, whatever its ``RunContext`` switches off,
     and the program's run with switches waits for the body's firing to land."""
@@ -1049,7 +1050,7 @@ class TestWhatElseABodyLeavesToTheProgram:
     def test_a_body_drains_no_events_of_a_net_it_holds_nor_of_one_inside_it(self, reach):
         unit = holding_nets_inside() if reach is not REACHES["held"] else post()
         net = office_passing_on(caught(lambda net: reach(net).drain_events()), unit, record=True)
-        refusal = fails_with(net, HeldByBodyError).__cause__
+        refusal = fails_with(net, HeldByFiringError).__cause__
         assert refusal.act == "draining its events" and "the log of the net around it" in str(refusal)
 
     @pytest.mark.parametrize("reach", REACHES.values(), ids=REACHES)
@@ -1064,7 +1065,7 @@ class TestWhatElseABodyLeavesToTheProgram:
 
         unit = holding_nets_inside() if reach is not REACHES["held"] else two_desk_post()
         reach(unit)._last_pick = 0
-        refusal = fails_with(office_passing_on(caught(move), unit), HeldByBodyError).__cause__
+        refusal = fails_with(office_passing_on(caught(move), unit), HeldByFiringError).__cause__
         assert "tie-break cursor" in str(refusal) and reach(unit)._last_pick == 0, "the cursor did not move"
 
     @pytest.mark.parametrize("reach", REACHES.values(), ids=REACHES)
@@ -1092,7 +1093,7 @@ class TestWhatElseABodyLeavesToTheProgram:
         unit = holding_posts_inside() if reach is not REACHES["held"] else post(steps=True)
         reached = reach(unit)
         net = office_passing_on(caught(press), unit, ("Inbox",))
-        refusal = fails_with(net, HeldByBodyError).__cause__
+        refusal = fails_with(net, HeldByFiringError).__cause__
         assert "its controls are pressed by the program and the viewer" in str(refusal)
         assert tokens(reached, "Inbox") == tokens(reached, "Ledger") == [] and reached.params["speed"] == 1
 
@@ -1105,8 +1106,8 @@ class TestWhatElseABodyLeavesToTheProgram:
 
         unit = two_desk_post()
         net = office_passing_on(posting_two_then(drive), unit, ("Inbox",), asynchronous=True)
-        refusal = fails_with(net, HeldByBodyError).__cause__
-        assert refusal.act == "a run" and refusal.holder == "body" and "fires on its own turn" in str(refusal)
+        refusal = fails_with(net, HeldByFiringError).__cause__
+        assert refusal.act == "a run" and refusal.holder == "caller" and "fires on its own turn" in str(refusal)
         assert FiringCounts.of_net(unit) == Counts() and tokens(unit, "Inbox") == tokens(unit, "Ledger") == []
         assert tokens(net, "Posts")[0] is unit
 
@@ -1130,7 +1131,7 @@ class TestWhatElseABodyLeavesToTheProgram:
             await asyncio.wait_for(entered.wait(), 5)
             ctx = RunContext(net=unit, inbox=asyncio.Queue(), strict=True)
             ctx.inbox.put_nowait(command("File"))
-            with pytest.raises(HeldByBodyError) as refused:
+            with pytest.raises(HeldByFiringError) as refused:
                 Runner.drain_inbox(ctx)
             assert refused.value.holder == "other" and unit.switched_off == before
             gate.set()
@@ -1863,7 +1864,7 @@ class TestTheRecordOfItsKnobs:
         unit = post_keeping(params={"tags": ["a"]})
         net = office(Arcs.take("unit", "Posts"),
                        body_doing(lambda net: net.params["tags"].append("sneaky"), False), unit)
-        failure = fails_with(net, HeldByBodyError)
+        failure = fails_with(net, HeldByFiringError)
         assert "a change by a body to its parameters" in str(failure.__cause__)
         assert unit.params["tags"] == ["a", "sneaky"], "what the body did stays done"
 
@@ -1881,7 +1882,7 @@ class TestTheRecordOfItsKnobs:
     ])
     def test_an_edit_in_place_of_a_plain_container_is_found_at_any_depth(self, where, make, edit):
         keep, reach = KNOBS[where]
-        fails_with(held(keep(make()), lambda net: edit(reach(net))), HeldByBodyError)
+        fails_with(held(keep(make()), lambda net: edit(reach(net))), HeldByFiringError)
 
     def test_a_container_nested_deeper_than_python_recurses_is_kept_whole(self):
         def nest(depth: int) -> tuple[list, list]:
@@ -1894,7 +1895,7 @@ class TestTheRecordOfItsKnobs:
         top, _bottom = nest(5000)
         run(held(post_keeping(params={"knob": top}), lambda net: None))
         top, bottom = nest(5000)
-        fails_with(held(post_keeping(params={"knob": top}), lambda net: bottom.append("deep")), HeldByBodyError)
+        fails_with(held(post_keeping(params={"knob": top}), lambda net: bottom.append("deep")), HeldByFiringError)
 
     @pytest.mark.parametrize("where", KNOBS)
     def test_a_value_put_in_place_of_another_is_found_and_an_equal_one_is_not(self, where):
@@ -1908,7 +1909,7 @@ class TestTheRecordOfItsKnobs:
             return act
 
         for value in (2, "two", [1, 2, 3], (1, 2), Opaque()):
-            fails_with(held(keep([[1, 2]]), put(value)), HeldByBodyError)
+            fails_with(held(keep([[1, 2]]), put(value)), HeldByFiringError)
         for value in ([1, 2], [1.0, 2]):
             unit = keep([[1, 2]])
             run(held(unit, put(value)))
@@ -1942,7 +1943,7 @@ class TestTheRecordOfItsKnobs:
 
         net = ended(lambda: run(held(keep(cycle()), lambda net: None)))
         assert tokens(net, "Done") == ["Letter"]
-        ended(lambda: fails_with(held(keep(cycle()), lambda net: reach(net)["loop"].append(1)), HeldByBodyError))
+        ended(lambda: fails_with(held(keep(cycle()), lambda net: reach(net)["loop"].append(1)), HeldByFiringError))
 
 
 class TestTheConstantsOfANetItHolds:
@@ -2079,7 +2080,7 @@ class TestTheNetsARefusalNames:
             Questions.ask("guard", "File", lambda: NestedNets.put(world, "Desk", ["Letter"]))
         hold = EncapsulatedNets.hold(sack)
         try:
-            with pytest.raises(HeldByBodyError) as held:
+            with pytest.raises(HeldByFiringError) as held:
                 NestedNets.set_param(sack, "speed", 2)
         finally:
             EncapsulatedNets.unhold(hold)
@@ -2091,8 +2092,8 @@ class TestTheNetsARefusalNames:
 
     def test_a_refusal_the_library_did_not_raise_and_any_other_error_have_no_nets_to_name(self):
         for error in (EncapsulatedNetError("#1", "Ledger", "a put"), ReadOnlyError("a guard", "#1", "a put"),
-                      HeldByBodyError("#1", "a load"), UndeclaredReachError("#1", "Inbox", "a put", "Deliver", "post"),
-                      ValueError("no net")):
+                      HeldByFiringError("#1", "a load"),
+                      UndeclaredReachError("#1", "Inbox", "a put", "Deliver", "post"), ValueError("no net")):
             assert _Refusals.words(error, lambda net, around: ("a net", "it")) is None, error
 
     def test_the_failed_of_a_firing_a_refusal_failed_keeps_a_twin_of_it(self):

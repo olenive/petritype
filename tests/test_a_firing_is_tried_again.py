@@ -21,7 +21,7 @@ import pytest
 
 from petritype import (
     AbandonedFunctions, Added, Arcs, Clock, DueFirstError, ExecutionMode, Extend, Failed, FiringCounts, FiringInfo,
-    FunctionStillRunningError, HeldByBodyError, Landed, Launched, ManualTime, Net,
+    FunctionStillRunningError, HeldByFiringError, Landed, Launched, ManualTime, Net,
     NetOperations, NotEnabledError, NotReservedError, PassOn, Place, Results, RunContext, Runner, Switched,
     Timings, Transition, TransitionFailedError, TryFailed, TryLaunched,
 )
@@ -879,7 +879,7 @@ def test_a_clock_is_not_changed_while_a_firing_is_between_tries():
 
     async def go():
         await NetOperations.fire(net, "Charge")
-        with pytest.raises(HeldByBodyError, match="between tries"):
+        with pytest.raises(HeldByFiringError, match="between tries"):
             NetOperations.set_clock(net, Clock.simulated(NINE))
 
     asyncio.run(go())
@@ -1282,7 +1282,7 @@ def test_cancelling_between_tries_while_abandoned_try_runs_keeps_timed_out_reaso
         assert tokens(net, "Orders") == [7, 8]
         tid = net.place("Orders")._token_ids[0]
         assert len(NetOperations.token_held_by(net, "Orders", tid)) == 1
-        with pytest.raises(HeldByBodyError, match="abandoned when it ran out of time"):
+        with pytest.raises(HeldByFiringError, match="abandoned when it ran out of time"):
             NestedNets.remove(net, "Orders", tid)
 
         # Once try 1 returns, token 7 is free again and cached answers stay consistent.
@@ -1333,7 +1333,7 @@ def test_a_taken_carried_net_stays_held_while_between_tries_after_an_abandoned_t
         # While try 1 is still abandoned and the firing sits between tries, carrier is still held.
         holders = NetOperations.net_held_by(carrier)
         assert len(holders) == 1 and holders[0].firing == firing.id and holders[0].between_tries
-        with pytest.raises(HeldByBodyError):
+        with pytest.raises(HeldByFiringError):
             NestedNets.put(carrier, "Box", [2])
 
         # Once try 1 returns (still between tries), carrier remains held until the firing ends.
@@ -1343,7 +1343,7 @@ def test_a_taken_carried_net_stays_held_while_between_tries_after_an_abandoned_t
         assert firing.between_tries
         holders = NetOperations.net_held_by(carrier)
         assert len(holders) == 1 and holders[0].firing == firing.id and holders[0].between_tries
-        with pytest.raises(HeldByBodyError):
+        with pytest.raises(HeldByFiringError):
             NestedNets.put(carrier, "Box", [2])
 
         await NetOperations.cancel_in_flight(outer)

@@ -31,7 +31,7 @@ import pytest
 from pydantic import BaseModel
 
 from petritype import (
-    Counts, FiringCounts, HeldByBodyError, NotEnabledError, PassOn, Placement, Results, TokensBeingReadError,
+    Counts, FiringCounts, HeldByFiringError, NotEnabledError, PassOn, Placement, Results, TokensBeingReadError,
 )
 from petritype.core.events import (
     Added, ArcToken, Failed, InnerFiring, Landed, Launched, LaunchedToken, Nested, PathStep, Port, Removed,
@@ -681,7 +681,7 @@ def test_a_port_token_a_subnet_firing_reads_waits_for_a_taker_of_the_net_around(
         "would take, until it lands"
     )):
         run(NetOperations.fire(w, "Leave"))
-    with pytest.raises(HeldByBodyError, match="firing 1 of transition 'Look' of net 'Level' reads a token there"):
+    with pytest.raises(HeldByFiringError, match="firing 1 of transition 'Look' of net 'Level' reads a token there"):
         NestedNets.remove(w, LOBBY, ids(w, LOBBY)[0])
     assert deep_step(w) == "Greet", "Leave waits for Ada, and nothing else is held back"
     assert deep_step(w) is None

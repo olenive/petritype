@@ -426,7 +426,7 @@ class UndeclaredReachError(PetritypeError, ValueError):
         super().__init__(_Refusals.undeclared_reach_words(_Refusals.library_words(net)[0], place, act, transition, arc))
 
 
-class HeldByBodyError(PetritypeError, ValueError):
+class HeldByFiringError(PetritypeError, ValueError):
     """A body of the net around a net asked to work one of its knobs, or to fire
     one of its transitions by name, while it held the net (``EncapsulatedNets``):
     setting a parameter (``NetParams.set``, ``NestedNets.set_param``), the
@@ -469,7 +469,7 @@ class HeldByBodyError(PetritypeError, ValueError):
     Attributes:
         net: The net, as for ``EncapsulatedNetError``.
         act: What was refused, in a few words (``"setting parameter 'speed'"``).
-        holder: ``"body"``, ``"inside"``, ``"other"`` (``EncapsulatedNets.standing``), or
+        holder: ``"caller"``, ``"inside"``, ``"other"`` (``EncapsulatedNets.standing``), or
             ``"in_flight"`` for an act under a firing reserved or in flight.
     """
 
@@ -485,7 +485,7 @@ class HeldByBodyError(PetritypeError, ValueError):
     _carrier_busy: bool = False
 
     def __init__(
-        self, net: str, act: str, holder: str = "body", whole_state: bool = False,
+        self, net: str, act: str, holder: str = "caller", whole_state: bool = False,
         why: Optional[str] = None, who: Optional[str] = None,
     ):
         self.net = net
@@ -926,7 +926,7 @@ class NotCarriedError(PetritypeError, RuntimeError):
 
 class _Refusals:
     """The refusals that name a net (``EncapsulatedNetError``, ``UndeclaredReachError``,
-    ``HeldByBodyError``, ``ReadOnlyError``, ``NotCarriedError``) and their sentences, with each net named as
+    ``HeldByFiringError``, ``ReadOnlyError``, ``NotCarriedError``) and their sentences, with each net named as
     the caller names it. The library names a net ``net`` and its label
     (``EncapsulatedNets.label``). The protocol runner names it as its requests address
     it, through ``words``, from the nets a refusal keeps when the library raises it
@@ -971,14 +971,14 @@ class _Refusals:
 
     @staticmethod
     def held_by_body(
-        net: "Net", act: str, holder: str = "body", whole_state: bool = False,
+        net: "Net", act: str, holder: str = "caller", whole_state: bool = False,
         why: Optional[str] = None, who: Union[None, str, Callable[[Callable[["Net"], str]], str]] = None,
-    ) -> HeldByBodyError:
-        """The ``HeldByBodyError`` the rule raises, keeping the net, and ``who`` when it
+    ) -> HeldByFiringError:
+        """The ``HeldByFiringError`` the rule raises, keeping the net, and ``who`` when it
         is a function of how a net is named, so that a caller names the nets it names
         as it names them (``words``)."""
         named = who(lambda each: _Refusals.library_words(EncapsulatedNets.label(each))[0]) if callable(who) else who
-        refusal = HeldByBodyError(EncapsulatedNets.label(net), act, holder, whole_state, why, named)
+        refusal = HeldByFiringError(EncapsulatedNets.label(net), act, holder, whole_state, why, named)
         refusal._nets = (net,)
         if callable(who):
             refusal._who_of = who
@@ -1124,7 +1124,7 @@ class _Refusals:
     def keeping(error: BaseException) -> bool:
         """Whether ``error`` is a refusal the library raised, which keeps its nets."""
         return (
-            isinstance(error, (EncapsulatedNetError, UndeclaredReachError, HeldByBodyError, ReadOnlyError, NotCarriedError))
+            isinstance(error, (EncapsulatedNetError, UndeclaredReachError, HeldByFiringError, ReadOnlyError, NotCarriedError))
             and bool(error._nets)
         )
 
@@ -1147,7 +1147,7 @@ class _Refusals:
                 exception._nets[0], exception.act, exception.place, exception.transition_name, exception.reserved,
                 exception._inside,
             )
-        elif isinstance(exception, HeldByBodyError):
+        elif isinstance(exception, HeldByFiringError):
             twin = _Refusals.held_by_body(
                 exception._nets[0], exception.act, exception.holder, exception.whole_state, exception._why,
                 exception._who if exception._who_of is None else exception._who_of,
@@ -1203,10 +1203,10 @@ class _Refusals:
     def held_by_body_words(
         net: str, act: str, holder: str, whole_state: bool, why: Optional[str], who: Optional[str],
     ) -> str:
-        """``HeldByBodyError``'s sentence, ``net`` as named."""
+        """``HeldByFiringError``'s sentence, ``net`` as named."""
         if who is None:
             who = {
-                "body": "a body of the net around it holds the net",
+                "caller": "a body of the net around it holds the net",
                 "inside": "the net is inside a net that the running body holds",
                 "other": "a body holds the net until its firing lands",
                 "in_flight": "a firing is in flight there until it lands",
@@ -1289,7 +1289,7 @@ class _Refusals:
         first = name(error._nets[0], False)[0]
         if isinstance(error, UndeclaredReachError):
             return _Refusals.undeclared_reach_words(first, error.place, act, error.transition, error.arc)
-        if isinstance(error, HeldByBodyError):
+        if isinstance(error, HeldByFiringError):
             who = error._who if error._who_of is None else error._who_of(lambda each: name(each, False)[0])
             return _Refusals.held_by_body_words(first, act, error.holder, error.whole_state, error._why, who)
         if isinstance(error, NotCarriedError):
@@ -1332,7 +1332,7 @@ class TransitionFailedError(PetritypeError, RuntimeError):
         )
 
 
-class SubnetHeldError(HeldByBodyError, RuntimeError):
+class SubnetHeldError(HeldByFiringError, RuntimeError):
     """A subnet, or a net inside one at any depth, is held still while a firing of
     the net around the subnet, reserved or in flight, has an arc other than an
     inhibitor arc on one of its ports (``NestedNets.held_subnets``): from outside,
@@ -1340,7 +1340,7 @@ class SubnetHeldError(HeldByBodyError, RuntimeError):
     write (at its port through the net around included), a setting, a clock act, a
     control's press, a load and a scope (``NestedNets.subnet_scope``), nothing
     changed, until that firing ends (``EncapsulatedNets.ensure_not_held_at_a_port``).
-    A ``HeldByBodyError``, holder ``"other"``, which the wire answers
+    A ``HeldByFiringError``, holder ``"other"``, which the wire answers
     ``held_by_firing``.
 
     Attributes:
@@ -3790,7 +3790,7 @@ class Net(BaseModel):
     ``EncapsulatedNetError``, and a body writes only the places its arc names in
     ``reaches``, ports of an encapsulated net (``UndeclaredReachError``). A body of the net around a net cannot set its knobs, fire it by
     name, load a marking into it, drain its events, move its tie-break cursor or
-    press its controls while it holds it (``HeldByBodyError``). A guard,
+    press its controls while it holds it (``HeldByFiringError``). A guard,
     a priority, a timing, a key function, a selector and a placement function change
     no net at all (``ReadOnlyError``, ``Questions``), and a placement function reads
     none either (``NotCarriedError``). Reading
@@ -4317,7 +4317,7 @@ class Net(BaseModel):
         this net recorded before they were gathered.
 
         A body is refused this on a net it holds, or a net inside one, with
-        ``HeldByBodyError``: the net around it gathers those
+        ``HeldByFiringError``: the net around it gathers those
         events into its own log when the firing lands."""
         EncapsulatedNets.ensure_not_by_its_holder(
             self, "draining its events",
@@ -4340,7 +4340,7 @@ class Net(BaseModel):
         """Start the round-robin tie-break and the ring of the deep step afresh, as
         a freshly built net does. Loading a saved form does this: the cursors are
         kept in memory only. A body is refused this on a net it holds, or a net
-        inside one, with ``HeldByBodyError``, as it is the
+        inside one, with ``HeldByFiringError``, as it is the
         tie-break."""
         EncapsulatedNets.ensure_not_by_its_holder(self, "forgetting its cursors", _CURSOR_WHY)
         self._last_pick = None
@@ -6467,7 +6467,7 @@ class HeldTokens:
       firable meanwhile unless outranked, and holds lower ones back (``Firable``), so
       a taker that must not be overtaken by readers is given a higher priority.
     - **Nothing else changes it.** The program, its drivers and every other body
-      are refused, with ``HeldByBodyError`` naming the firing, a removal or a
+      are refused, with ``HeldByFiringError`` naming the firing, a removal or a
       replacement of a token being read, and any write into or run of a net such a
       token carries, or a net inside one (``held_still``); deep stepping passes over
       such a net. So what a firing read is still true when it lands."""
@@ -6762,7 +6762,7 @@ class HeldTokens:
 
     @staticmethod
     def ensure_free(net: "Net", place: PlaceKey, token_ids: Iterable[int], act: str) -> None:
-        """Refuse with ``HeldByBodyError``, naming the firing, ``act``, which removes or
+        """Refuse with ``HeldByFiringError``, naming the firing, ``act``, which removes or
         replaces ``token_ids`` at ``place`` of ``net``, while a firing holds one of
         them (``holds``)."""
         found = HeldTokens.reader(net, place, token_ids)
@@ -9780,7 +9780,7 @@ class NetClocks:
 
     @staticmethod
     def ensure_between_firings(net: Net, act: str) -> None:
-        """Refuse ``act``, a new clock for ``net``, with ``HeldByBodyError`` while a
+        """Refuse ``act``, a new clock for ``net``, with ``HeldByFiringError`` while a
         firing anywhere in its tree is reserved or in flight, as a load into the net
         is then (``EncapsulatedNets.ensure_whole_state``): a new clock starts every
         wait over, so it is given between firings. The first such firing is named:
@@ -9799,7 +9799,7 @@ class NetClocks:
     @staticmethod
     def ensure_may_enter(net: Net, tokens: Iterable[Any], act: str) -> None:
         """Refuse ``act``, which puts ``tokens`` into a place of ``net``, with
-        ``HeldByBodyError``, as ``set_clock`` refuses a new clock, where a net one of
+        ``HeldByFiringError``, as ``set_clock`` refuses a new clock, where a net one of
         them carries goes by another clock and a firing is reserved or in flight
         anywhere in that net's tree: once in, it would go by ``net``'s clock, which
         starts every wait in it over (``_give``), so it enters between firings. A net
@@ -9823,7 +9823,7 @@ class NetClocks:
     @staticmethod
     def ensure_may_leave(place: Place, token_ids: Iterable[int], act: str) -> None:
         """Refuse ``act``, which takes the tokens ``token_ids`` out of ``place``, with
-        ``HeldByBodyError``, as ``ensure_may_enter`` refuses a net that enters, while
+        ``HeldByFiringError``, as ``ensure_may_enter`` refuses a net that enters, while
         one of them is a busy carrier: a net it carries has a firing reserved or in
         flight, in it or in a net inside it. A firing lands in the tree it began in, so
         its carrier leaves between firings. The first such token is named, oldest
@@ -9889,7 +9889,7 @@ class NetClocks:
 
     @staticmethod
     def _refuse(net: Net, act: str, found: tuple[Net, str, bool], why: str, carrier_busy: bool = False) -> NoReturn:
-        """Raise the ``HeldByBodyError`` that refuses ``act`` on ``net`` for the firing
+        """Raise the ``HeldByFiringError`` that refuses ``act`` on ``net`` for the firing
         ``found`` (``_first_firing``), marked ``carrier_busy`` when the token that
         carries ``net`` would leave its place (``ensure_may_leave``)."""
         where, transition, reserved = found
@@ -11106,7 +11106,7 @@ class NetParams:
         """Set a declared parameter and record ``ParamChanged(name)``. A name
         the net did not declare at construction is a ``KeyError``: parameters are
         part of what a net is, not a free store. A body of the net around a net,
-        holding it, is refused with ``HeldByBodyError`` (``EncapsulatedNets``), and a
+        holding it, is refused with ``HeldByFiringError`` (``EncapsulatedNets``), and a
         value of another kind than the parameter's with ``TypeError`` (``_kept_kind``)."""
         if name not in net.params:
             raise KeyError(f"the net declares no parameter {name!r}")
@@ -11414,14 +11414,14 @@ class EncapsulatedNets:
     - **Knobs and firing by name.** Setting a parameter, a transition's switch or
       keywords, and firing by name (``Fire``) stay with the program, its drivers and
       the runner. A body of the net around a net, while it
-      holds the net, is refused them with ``HeldByBodyError`` (``ensure_controls``),
+      holds the net, is refused them with ``HeldByFiringError`` (``ensure_controls``),
       on an encapsulated net and on one declared exposed alike: ``exposed`` exposes the places, not
       the knobs; and so is a body on a net inside one it holds. A net whose state a
       body changes gives the change to a transition of its own, or leaves it to the
       program. While a body holds a net the program is refused them too, until the
       firing lands: a change made meanwhile would be found as the body's own.
     - **Events, cursor and controls**. A body is refused, on a
-      net it holds or a net inside one, with ``HeldByBodyError``
+      net it holds or a net inside one, with ``HeldByFiringError``
       (``ensure_not_by_its_holder``): draining its events, which the net around
       gathers as the firing lands; moving its tie-break cursor without firing it
       (``default_transition_selector`` called directly, ``forget_cursors``); and a
@@ -11442,7 +11442,7 @@ class EncapsulatedNets:
     - **Whole-state acts** (``import_marking``, ``NetJson.load_into`` and
       ``restore``, a duplicate, saving) reach every place. Loading is the program's: a
       body is refused loading a marking or a saved form into a net it holds or a net
-      inside one, exposed or encapsulated, with ``HeldByBodyError`` (``ensure_whole_state``),
+      inside one, exposed or encapsulated, with ``HeldByFiringError`` (``ensure_whole_state``),
       and so is the program while a body holds the net. Everyone is refused a load
       while a firing is reserved or in flight in the net or a net inside it, or of
       the net around it at its ports (``firing_in_flight``).
@@ -11611,7 +11611,7 @@ class EncapsulatedNets:
 
     @staticmethod
     def ensure_not_driven(net: Net, act: str, *, landing: bool = False) -> None:
-        """Refuse with ``HeldByBodyError`` a running body's firing or step of a net
+        """Refuse with ``HeldByFiringError`` a running body's firing or step of a net
         it took or read with its token, or of a net inside one: a
         carried net fires on its own turn, so a failed firing leaves nothing behind
         in it. A body still steps a net it built, and is refused any other net of its
@@ -11622,7 +11622,7 @@ class EncapsulatedNets:
         hold = EncapsulatedNets.holding(net)
         if hold is not None and hold.does in ("take", "read"):
             refusal = _Refusals.held_by_body(
-                net, act, "body" if hold.net is net else "inside", why=_DRIVEN_WHY,
+                net, act, "caller" if hold.net is net else "inside", why=_DRIVEN_WHY,
             )
             EncapsulatedNets.note(net, refusal)
             raise refusal
@@ -11630,7 +11630,7 @@ class EncapsulatedNets:
 
     @staticmethod
     def ensure_not_held_still(net: Net, act: str, *, landing: bool = False) -> None:
-        """Refuse with ``HeldByBodyError`` ``act`` on a net a firing holds
+        """Refuse with ``HeldByFiringError`` ``act`` on a net a firing holds
         (``HeldTokens.held_still``): a write or a run by the program, its drivers or a
         body other than that firing's. The refusal names every firing that holds it.
         Then, unless the act only lands what has returned (``landing``), refuse it with
@@ -11696,21 +11696,21 @@ class EncapsulatedNets:
 
     @staticmethod
     def ensure_not_read(net: Net, act: str) -> None:
-        """Refuse with ``HeldByBodyError`` a running body's write into a net it only
+        """Refuse with ``HeldByFiringError`` a running body's write into a net it only
         read with its token, or into a net inside one, exposed or encapsulated:
         a body that reads a token reads its net."""
         hold = EncapsulatedNets.holding(net)
         if hold is None or hold.does != "read":
             return
         refusal = _Refusals.held_by_body(
-            net, act, "body" if hold.net is net else "inside", why=_READ_WHY,
+            net, act, "caller" if hold.net is net else "inside", why=_READ_WHY,
         )
         EncapsulatedNets.note(net, refusal)
         raise refusal
 
     @staticmethod
     def standing(net: Net) -> Optional[str]:
-        """How an act on the net meets the holds bodies have: ``"body"`` when the
+        """How an act on the net meets the holds bodies have: ``"caller"`` when the
         body running in this context holds the net; ``"inside"`` when it holds a net
         this net is inside; ``"other"`` when some other body holds the net now (the
         caller is the program, or a body that does not hold it); ``None`` when no
@@ -11718,14 +11718,14 @@ class EncapsulatedNets:
         active = _ACTIVE_FIRING_IDS.get()
         if active is not None:
             if any(hold.net is net for hold in active.held):
-                return "body"
+                return "caller"
             if EncapsulatedNets.inside_a_net_the_running_body_holds(net):
                 return "inside"
         return "other" if net._holds else None
 
     @staticmethod
     def ensure_whole_state(net: Net, act: str) -> None:
-        """Refuse with ``HeldByBodyError`` a whole-state act (loading a marking or a
+        """Refuse with ``HeldByFiringError`` a whole-state act (loading a marking or a
         saved form) on a net a body holds now, or, by a running body, on a net inside
         one it holds: such an act replaces the tokens of every place, the ports no
         arc names among them. It is the program's and the runner's, between
@@ -11894,13 +11894,13 @@ class EncapsulatedNets:
         EncapsulatedNets.ensure_body_may_change(net, f"{act} at {_place_words(place)}")
         EncapsulatedNets.ensure_not_read(net, f"{act} at {_place_words(place)}")
         holder = EncapsulatedNets.standing(net)
-        if holder == "inside" or (holder == "body" and isinstance(place, Port)):
+        if holder == "inside" or (holder == "caller" and isinstance(place, Port)):
             inner, inner_place = (net, place) if holder == "inside" else (net.subnet(place.place), place.port)
             refusal = _Refusals.encapsulated_net(inner if inner is not None else net, inner_place, act, deeper=True)
             EncapsulatedNets.note(net, refusal)
             raise refusal
         EncapsulatedNets._ensure_by_its_own_rule(net, place, act, holder)
-        if holder == "body":
+        if holder == "caller":
             return  # the body's arc handed it this net: its reach is the arc's, judged above
         # The net's own rule lets the write land, and every net around it must too:
         # for the program and the runner, and for a body that does not hold the
@@ -11935,7 +11935,7 @@ class EncapsulatedNets:
                 refusal = _Refusals.encapsulated_net(net, place, act)
                 EncapsulatedNets.note(net, refusal)
                 raise refusal
-            if holder == "body":
+            if holder == "caller":
                 EncapsulatedNets._ensure_reached(net, place, act, taking=not net.is_encapsulated)
             return
         if not net.is_encapsulated:
@@ -11967,7 +11967,7 @@ class EncapsulatedNets:
 
     @staticmethod
     def ensure_controls(net: Net, act: str) -> None:
-        """Refuse with ``HeldByBodyError`` a knob or a firing by name on a net that a
+        """Refuse with ``HeldByFiringError`` a knob or a firing by name on a net that a
         body holds now, exposed or encapsulated, or, by a running body, on a net inside one
         it holds; and, by anyone else, on a net inside one a firing holds, at any depth,
         as a write there is (``ensure_not_held_still``). A body is refused it on any other
@@ -11984,7 +11984,7 @@ class EncapsulatedNets:
 
     @staticmethod
     def ensure_not_by_its_holder(net: Net, act: str, why: str) -> None:
-        """Refuse with ``HeldByBodyError`` ``act`` by a running body on a net it holds
+        """Refuse with ``HeldByFiringError`` ``act`` by a running body on a net it holds
         or a net inside one: draining its events, moving its
         tie-break cursor without firing it, a control of it. ``why`` says why. The
         program and the runner are not refused, nor is a body on a net of another
@@ -11993,7 +11993,7 @@ class EncapsulatedNets:
             return
         EncapsulatedNets.ensure_body_may_change(net, act)
         holder = EncapsulatedNets.standing(net)
-        if holder not in ("body", "inside"):
+        if holder not in ("caller", "inside"):
             return
         refusal = _Refusals.held_by_body(net, act, holder, why=why)
         EncapsulatedNets.note(net, refusal)
@@ -12001,7 +12001,7 @@ class EncapsulatedNets:
 
     @staticmethod
     def ensure_press(net: Net, act: str, why: str) -> None:
-        """Refuse with ``HeldByBodyError`` a control of the net, pressed or applied,
+        """Refuse with ``HeldByFiringError`` a control of the net, pressed or applied,
         while a body holds the net. A running body is refused it on a net it holds
         or a net inside one, ``why`` saying why (``ensure_not_by_its_holder``). The
         program, its drivers and any other body are refused it while some body
@@ -12113,7 +12113,7 @@ class EncapsulatedNets:
     @staticmethod
     def difference(hold: BodyHold) -> Optional[Exception]:
         """What changed under the hold since its record, as the refusal it would
-        have been: ``HeldByBodyError`` for knobs that differ."""
+        have been: ``HeldByFiringError`` for knobs that differ."""
         if not _KnobRecords.same_controls(hold.controls, EncapsulatedNets.record(hold.net)):
             return _Refusals.held_by_body(
                 hold.net, "a change by a body to its parameters' values, stepping rules or keywords",
@@ -12883,7 +12883,7 @@ class NestedNets:
     @staticmethod
     def set_param(inner: Net, name: str, value: Any) -> None:
         """``NetParams.set`` on an inner net: the program's, refused to a body that
-        holds the net (``HeldByBodyError``)."""
+        holds the net (``HeldByFiringError``)."""
         NetParams.set(inner, name, value)
 
     @staticmethod
@@ -14991,7 +14991,7 @@ def default_transition_selector(net: Net, offered: list[Transition]) -> Optional
 
     Called by the engine as it chooses (a ``"selector"`` question), it moves the cursor
     of any net. Called otherwise by a body, on a net it holds or a net inside one, it
-    is refused with ``HeldByBodyError``, since it would move the
+    is refused with ``HeldByFiringError``, since it would move the
     cursor without a firing; a step of the net that the body makes still chooses with
     it."""
     asked = _ASKED.get()
@@ -17347,7 +17347,7 @@ class NetOperations:
         of and whether it is reserved (``Holder``). Empty for a net no firing holds, a
         subnet reached through a port among them.
         A held net shows what it held at the launch: a body's writes into it land
-        with its firing, and any other write is refused with ``HeldByBodyError``,
+        with its firing, and any other write is refused with ``HeldByFiringError``,
         naming each of these firings."""
         EncapsulatedNets.ensure_body_may_read(net, "reading who holds it")
         return tuple(HeldTokens.net_holders(net))
@@ -17427,7 +17427,7 @@ class NetOperations:
         when the switch moves, and nothing when it was on already.
         ``UnknownTransitionError`` for a name the net has no transition by; refused to
         a body holding the net, and to the program while one does, with
-        ``HeldByBodyError``, and to a question with ``ReadOnlyError``
+        ``HeldByFiringError``, and to a question with ``ReadOnlyError``
         (``EncapsulatedNets.ensure_controls``). The runtime's ``SwitchOn`` does the same."""
         NetOperations._switch_checked(net, transition, True)
 
@@ -17581,7 +17581,7 @@ class NetOperations:
         Refused, with nothing changed: ``TypeError`` for anything but a ``Clock``;
         ``ReadOnlyError`` to a question and to a body of the net's tree, as any change
         is; ``ValueError`` for a net inside another, as ``advance`` is; and
-        ``HeldByBodyError`` while a firing anywhere in the tree is reserved or in
+        ``HeldByFiringError`` while a firing anywhere in the tree is reserved or in
         flight, as a load into the net is then."""
         if not isinstance(clock, Clock):
             raise TypeError(f"a net's clock is a Clock (Clock.real(), Clock.simulated(...)), not {type(clock).__name__}")
@@ -18650,7 +18650,7 @@ class NetOperations:
         ``wait`` once it has ended.
 
         Refused with the first reason that applies, the reservation left standing:
-        ``HeldByBodyError`` for a body's call on a net of its own tree or for a net a
+        ``HeldByFiringError`` for a body's call on a net of its own tree or for a net a
         firing holds; ``UnknownTransitionError``; ``FunctionStillRunningError``;
         ``NetHeldError``; ``NotReservedError`` when nothing is reserved for the
         transition, the firing is not reserved, or the transition does not wait for its
@@ -18680,7 +18680,7 @@ class NetOperations:
         off.
 
         Refused with the first reason that applies, nothing changed, as ``launch`` is
-        in the like case: ``HeldByBodyError``; ``UnknownTransitionError``;
+        in the like case: ``HeldByFiringError``; ``UnknownTransitionError``;
         ``NotReservedError``. What keeps a body from starting, a function still
         running, the net held still or no thread, does not refuse it. A reservation in
         a net inside is cancelled on that net, as ``launch`` launches one there. A

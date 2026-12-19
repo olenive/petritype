@@ -262,7 +262,7 @@ class Failed:
     (``"TypeName: message"``).
 
     When that exception was a refusal that names a net (``EncapsulatedNetError``,
-    ``UndeclaredReachError``, ``HeldByBodyError``, ``ReadOnlyError``), the library keeps it on the event too,
+    ``UndeclaredReachError``, ``HeldByFiringError``, ``ReadOnlyError``), the library keeps it on the event too,
     in a private attribute, so that the protocol runner names the net in ``error``
     as its requests address it. It is no field: it takes no part
     in equality or the repr, and a copy or a pickle leaves it out."""

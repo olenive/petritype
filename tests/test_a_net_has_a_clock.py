@@ -18,7 +18,7 @@ import pytest
 from pydantic import PrivateAttr
 
 from petritype import (
-    Arcs, Clock, ClockNotSimulatedError, FiringCounts, FiringInfo, HeldByBodyError, ManualTime, Net, NetJson,
+    Arcs, Clock, ClockNotSimulatedError, FiringCounts, FiringInfo, HeldByFiringError, ManualTime, Net, NetJson,
     NetOperations, NotCarriedError, Place, ReadOnlyError, RealTime, SubnetPlace, Templates, Transition,
 )
 from petritype.core.net_components import NestedNets
@@ -616,8 +616,8 @@ def test_a_new_clock_is_refused_while_a_firing_anywhere_in_the_tree_is_reserved_
             Transition("Work", held, inputs=[Arcs.take("x", "In")], outputs=[Arcs.output("y", "Out")], **transition),
         ], clock=Clock.simulated(NINE))
 
-    def refusal(act) -> HeldByBodyError:
-        with pytest.raises(HeldByBodyError) as refused:
+    def refusal(act) -> HeldByFiringError:
+        with pytest.raises(HeldByFiringError) as refused:
             act()
         assert refused.value.holder == "in_flight"
         return refused.value

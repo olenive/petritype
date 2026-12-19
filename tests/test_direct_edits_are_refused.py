@@ -21,7 +21,7 @@ from petritype.core.events import Mutated, Removed
 from petritype.core.net_components import (
     Arcs,
     EncapsulatedNetError,
-    HeldByBodyError,
+    HeldByFiringError,
     Key,
     Net,
     NetOperations,
@@ -535,7 +535,7 @@ class TestRemoveAndReplace:
         ], exposed=True)
         firing = asyncio.run(NetOperations.fire(net, "Look"))
         for act in (lambda: NestedNets.remove(net, "Shelf", 1), lambda: NestedNets.replace(net, "Shelf", 1, Item(name="b", size=2))):
-            with pytest.raises(HeldByBodyError):
+            with pytest.raises(HeldByFiringError):
                 act()
         gate.set()
         asyncio.run(NetOperations.wait(net, [firing]))

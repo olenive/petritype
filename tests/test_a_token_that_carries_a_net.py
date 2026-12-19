@@ -26,7 +26,7 @@ from petritype.core.events import Added, Landed, Launched, Nested, Port, Removed
 from petritype.core.net_components import (
     Arcs,
     EncapsulatedNetError,
-    HeldByBodyError,
+    HeldByFiringError,
     Net,
     NetOperations,
     NetParams,
@@ -693,9 +693,9 @@ class TestWhatABodyMayDoWithACarriedNet:
     @pytest.mark.parametrize("act", ACTS)
     def test_a_body_does_none_of_these_with_a_net_it_took_or_read(self, act, does):
         refusal, _, _ = self.refused(ACTS[act], does)
-        assert isinstance(refusal, HeldByBodyError)
+        assert isinstance(refusal, HeldByFiringError)
         if act in ("a firing", "a step", "a sequential run", "a concurrent run", "a runner's step", "a turn"):
-            assert "fires on its own turn" in str(refusal) and refusal.holder == "body"
+            assert "fires on its own turn" in str(refusal) and refusal.holder == "caller"
         if act == "a firing of a net inside":
             assert refusal.holder == "inside"
 
@@ -703,13 +703,13 @@ class TestWhatABodyMayDoWithACarriedNet:
     @pytest.mark.parametrize("write", WRITES_BY_A_READER)
     def test_a_body_that_read_the_token_writes_nothing_in_its_net(self, write, exposed):
         refusal, _, _ = self.refused(WRITES_BY_A_READER[write], "read", exposed=exposed)
-        assert isinstance(refusal, HeldByBodyError) and "only reads the net it carries" in str(refusal)
+        assert isinstance(refusal, HeldByFiringError) and "only reads the net it carries" in str(refusal)
 
     def test_a_body_that_read_the_token_writes_nothing_in_a_net_inside_it(self):
         refusal, _, _ = self.refused(
             lambda vehicle: NestedNets.put(vehicle.cabin.subnet("Engine"), "Door", ["Bram"]), "read", exposed=True,
         )
-        assert isinstance(refusal, HeldByBodyError) and refusal.holder == "inside"
+        assert isinstance(refusal, HeldByFiringError) and refusal.holder == "inside"
 
     def test_a_body_that_took_the_token_writes_at_the_ports_its_arc_reaches_and_a_refusal_lands_nothing(self):
         def body(vehicle: Vehicle) -> PassOn[Vehicle]:

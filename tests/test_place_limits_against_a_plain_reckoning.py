@@ -32,7 +32,7 @@ from typing import Any, Callable, Optional
 import pytest
 
 from petritype import (
-    Arcs, BelowMinimumError, Filters, Guards, HeldByBodyError, Net, NetOperations, NestedNets, NotEnabledError, PassOn, Place,
+    Arcs, BelowMinimumError, Filters, Guards, HeldByFiringError, Net, NetOperations, NestedNets, NotEnabledError, PassOn, Place,
     PlaceFullError, PlaceLimits, Placement, PlacementFunction, Placements, Results, TokensBeingReadError, Transition,
 )
 from petritype.core.net_components import EnablingDegrees, FiringCounts
@@ -771,7 +771,7 @@ async def _acts(net: Net, specs: dict[str, Spec], seed: int) -> tuple[int, int, 
                 below = bool(place.minimum) and present - number < place.minimum
                 try:
                     NestedNets.take(net, place.name, number)
-                except HeldByBodyError:
+                except HeldByFiringError:
                     continue  # a firing reads the token: no limit's business
                 except BelowMinimumError:
                     assert below, f"net {seed}: a take from {place.name} refused for its minimum"

@@ -131,7 +131,7 @@ from petritype.core.net_components import (
     NotReservedError,
     Transition,
     NetEvents,
-    HeldByBodyError,
+    HeldByFiringError,
     NestedNets,
     NetClocks,
     OutrankedError,
@@ -250,7 +250,7 @@ class Remove:
     """Remove the token whose id is ``token`` (``Place.token_ids``) from a place, telling
     ``Removed``; the place's other tokens keep their ids. Refused as
     ``NestedNets.remove`` refuses: a token the place does not hold, one a firing took
-    included (``KeyError``), one a firing in flight reads (``HeldByBodyError``) and one
+    included (``KeyError``), one a firing in flight reads (``HeldByFiringError``) and one
     whose leaving would break the place's minimum (``BelowMinimumError``). ``place`` is a
     ``PlaceKey``, and an encapsulated net takes it at a port only, as for ``Extend``."""
 
@@ -331,7 +331,7 @@ class Cancel:
     id is ``firing``, one of the two. It fails as cancelled, its tokens back, as
     ``NetOperations.cancel`` cancels it, its transition switched on or off, and counts
     as failed; or it is refused with the reason, as that is: ``UnknownTransitionError``,
-    ``HeldByBodyError``, ``NotReservedError``; raised under ``strict``, else logged at
+    ``HeldByFiringError``, ``NotReservedError``; raised under ``strict``, else logged at
     warning level. What a ``cancel`` control's press produces."""
 
     transition: Optional[str] = None
@@ -626,9 +626,9 @@ def apply_control(ctx: RunContext, spec: ControlSpec, value: Any) -> Optional[Co
     A control is the net's own, so the command it gives is applied as from inside the net
     (``by_control``): an ``Extend`` it gives lands at any place of an
     encapsulated net, as a ``press`` of the protocol runner does. The program and a viewer press it; a body
-    that holds the net, or a net it is inside, is refused with ``HeldByBodyError``, which fails
+    that holds the net, or a net it is inside, is refused with ``HeldByFiringError``, which fails
     its firing. While a body holds the net the program is refused it too,
-    with ``HeldByBodyError``, until the firing lands, and the body is not failed for it: it is
+    with ``HeldByFiringError``, until the firing lands, and the body is not failed for it: it is
     refused the net's knobs and a load into it likewise (``EncapsulatedNets.ensure_press``).
     So it is while a firing holds a net it is inside, at any depth
     (``EncapsulatedNets.ensure_not_held_still``). A refused press asks the control nothing
@@ -677,7 +677,7 @@ _CONTROL_WHY = (
 
 
 def _ensure_pressable(net: Net, act: str) -> None:
-    """Refuse with ``HeldByBodyError`` a control of ``net`` pressed or applied by a
+    """Refuse with ``HeldByFiringError`` a control of ``net`` pressed or applied by a
     running body that holds it, or a net it is inside, and by anyone while a body holds
     it (``EncapsulatedNets.ensure_press``)."""
     EncapsulatedNets.ensure_press(net, act, _CONTROL_WHY)
@@ -715,7 +715,7 @@ def _fire_now(ctx: RunContext, cmd: Fire) -> bool:
     ``CarrierBusyError`` or ``WaitingForThreadError``, raised under ``strict`` and
     otherwise logged at warning level (``_refuse``): the reason is not lost, and a
     run goes on. While a body holds the net, the program is refused with
-    ``HeldByBodyError`` the same way, and so is anyone while a firing holds a net it is
+    ``HeldByFiringError`` the same way, and so is anyone while a firing holds a net it is
     inside, at any depth (``_controls_allowed``). A guard, a filter or a
     priority that raises, and no thread to be had (``ThreadUnavailableError``), raise
     as they are. An observer that raises when told of the launch does not stop it;
@@ -762,7 +762,7 @@ def _launch_now(ctx: RunContext, cmd: Launch) -> bool:
     and a text, is rejected (``_reject``); one the net cannot take now is refused with
     the reason, ``UnknownTransitionError``, ``FunctionStillRunningError``,
     ``NetHeldError``, ``NotReservedError`` or ``WaitingForThreadError``, as ``Fire`` is
-    (``_refuse``), and with ``HeldByBodyError`` while a body holds the net or a firing
+    (``_refuse``), and with ``HeldByFiringError`` while a body holds the net or a firing
     holds it still, at any depth, as ``Fire`` is."""
     net = ctx.net
     if (cmd.transition is None) == (cmd.firing is None):
@@ -798,7 +798,7 @@ def _cancel_now(ctx: RunContext, cmd: Cancel) -> bool:
     by its id, by the rules ``NetOperations.cancel`` cancels by, counted as failed.
     Returns True iff it cancelled. A ``Cancel`` that names both or neither is rejected
     (``_reject``); one the net cannot take now is refused with the reason,
-    ``UnknownTransitionError``, ``HeldByBodyError``, while a body holds the net or a
+    ``UnknownTransitionError``, ``HeldByFiringError``, while a body holds the net or a
     firing holds it still at any depth, or ``NotReservedError``, as a ``Launch`` is
     (``_refuse``)."""
     net = ctx.net
@@ -870,7 +870,7 @@ def _controls_allowed(ctx: RunContext, cmd: Command, act: str) -> bool:
         return _control_allowed(ctx, act) and _not_held_still(ctx, act)
     try:
         EncapsulatedNets.ensure_controls(ctx.net, act)
-    except HeldByBodyError as refusal:
+    except HeldByFiringError as refusal:
         return _refuse(ctx, refusal)
     return True
 
@@ -882,7 +882,7 @@ def _control_allowed(ctx: RunContext, act: str) -> bool:
     The program's and a viewer's land while no body holds the net."""
     try:
         _ensure_pressable(ctx.net, f"{act} by a control")
-    except HeldByBodyError as refusal:
+    except HeldByFiringError as refusal:
         return _refuse(ctx, refusal)
     return True
 
@@ -899,7 +899,7 @@ def _not_held_still(ctx: RunContext, act: str, place: Optional[PlaceKey] = None)
         EncapsulatedNets.ensure_not_held_still(ctx.net, act)
         if isinstance(place, Port):
             EncapsulatedNets.ensure_not_held_at_a_port(ctx.net, act, place)
-    except HeldByBodyError as refusal:
+    except HeldByFiringError as refusal:
         return _refuse(ctx, refusal)
     return True
 
@@ -925,7 +925,7 @@ def _apply(ctx: RunContext, cmd: Command) -> bool:
     changed; ``Fire`` tells the firing's events when it fires (``_fire_now``) and
     nothing when it does not, which is not a rejection (False, nothing logged). A ``SetTokens`` that would remove a token a
     firing reads (a body's failing its firing), and a ``Fire`` of a transition that fits only such tokens, are
-    refused with ``HeldByBodyError`` naming the firing (``HeldTokens``), raised under
+    refused with ``HeldByFiringError`` naming the firing (``HeldTokens``), raised under
     ``strict``, else dropped and logged; so are an ``Extend`` and a ``SetTokens``, a body's
     included, whose token carries a net on another clock with a firing reserved or in
     flight in its tree (``NetClocks.ensure_may_enter``), and a body's firing then fails.
@@ -934,7 +934,7 @@ def _apply(ctx: RunContext, cmd: Command) -> bool:
     and fewer than its minimum (``BelowMinimumError``, ``PlaceLimits``), nothing
     changed, a body's counted with its earlier writes and failing its firing; and,
     last, a ``SetTokens`` while a token of the place carries a net with a firing
-    reserved or in flight, at any depth (``HeldByBodyError``,
+    reserved or in flight, at any depth (``HeldByFiringError``,
     ``NetClocks.ensure_may_leave``), a body's failing its firing.
 
     Encapsulated nets (``EncapsulatedNets``): a command the program makes is outside the net, so
@@ -943,11 +943,11 @@ def _apply(ctx: RunContext, cmd: Command) -> bool:
     every context, strict or not, and so is a body's at a place its arc's reach does not
     name (``UndeclaredReachError``); and while a body of the net around it holds the
     net, or a firing holds a net it is inside, at any depth, the knobs, ``Fire``,
-    ``Launch`` and ``Cancel`` with ``HeldByBodyError``: raised under ``strict``,
+    ``Launch`` and ``Cancel`` with ``HeldByFiringError``: raised under ``strict``,
     else dropped and logged, as any command the net cannot take at that moment. A command a control of the net gives
     (``by_control``) is inside, and the rule does not refuse it, unless a body that holds the net applies it,
     or anyone applies it while a body holds the net or a firing holds a net it is inside
-    (``HeldByBodyError``, raised or dropped likewise)."""
+    (``HeldByFiringError``, raised or dropped likewise)."""
     net = ctx.net
 
     if isinstance(cmd, Fire):
@@ -986,7 +986,7 @@ def _apply(ctx: RunContext, cmd: Command) -> bool:
             return False
         try:
             NetClocks.ensure_may_enter(net, cmd.tokens, f"{act} at {_place_words(cmd.place)}")
-        except HeldByBodyError as refusal:
+        except HeldByFiringError as refusal:
             return _refuse(ctx, refusal)
         # A body's write into a net it took with its token lands with its firing.
         firing = BodyWrites.recording(net)
@@ -1004,7 +1004,7 @@ def _apply(ctx: RunContext, cmd: Command) -> bool:
                 )
                 if isinstance(cmd, SetTokens):
                     NetClocks.ensure_may_leave(place, place.token_ids, f"{act} at {_place_words(cmd.place)}")
-            except (PlaceFullError, BelowMinimumError, ValueError, HeldByBodyError) as refusal:
+            except (PlaceFullError, BelowMinimumError, ValueError, HeldByFiringError) as refusal:
                 return _refuse(ctx, refusal)
             if isinstance(cmd, SetTokens):
                 BodyWrites.remove(firing, net, cmd.place, place, list(place._token_ids))
@@ -1015,13 +1015,13 @@ def _apply(ctx: RunContext, cmd: Command) -> bool:
         if isinstance(cmd, SetTokens):
             try:
                 HeldTokens.ensure_free(net, cmd.place, place.token_ids, "a SetTokens")
-            except HeldByBodyError as refusal:
+            except HeldByFiringError as refusal:
                 return _refuse(ctx, refusal)
         try:
             PlaceLimits.ensure_write(place, cmd.place, len(cmd.tokens), removing, f"{act} at {_place_words(cmd.place)}")
             if isinstance(cmd, SetTokens):
                 NetClocks.ensure_may_leave(place, place.token_ids, f"{act} at {_place_words(cmd.place)}")
-        except (PlaceFullError, BelowMinimumError, HeldByBodyError) as refusal:
+        except (PlaceFullError, BelowMinimumError, HeldByFiringError) as refusal:
             return _refuse(ctx, refusal)
         if isinstance(cmd, SetTokens):
             if NetEvents.observed(net):
@@ -1118,9 +1118,9 @@ def _remove_now(ctx: RunContext, cmd: Remove) -> bool:
     """Apply a ``Remove``: the token ``cmd.token`` leaves its place, telling ``Removed``,
     by the refusals ``NestedNets.remove`` gives, in its order, the rule on encapsulated
     nets judged as for ``Extend``: a token the place does not hold, one a firing took
-    included (``KeyError``), one a firing reads (``HeldByBodyError``), the
+    included (``KeyError``), one a firing reads (``HeldByFiringError``), the
     place's minimum (``BelowMinimumError``) and a token whose net has a firing reserved
-    or in flight (``HeldByBodyError``), each raised under ``strict`` and otherwise
+    or in flight (``HeldByFiringError``), each raised under ``strict`` and otherwise
     logged (``_refuse``). A body's removal from a net its firing took lands with its
     firing (``BodyWrites``), and is refused first where its arc's reach does not allow
     it (``BodyWrites.ensure_removal_reached``), then for a token the place does not
@@ -1149,7 +1149,7 @@ def _remove_now(ctx: RunContext, cmd: Remove) -> bool:
             HeldTokens.ensure_free(net, cmd.place, [cmd.token], "a Remove")
             BodyWrites.ensure_fits(firing, net, cmd.place, place, 0, 1, act)
             NetClocks.ensure_may_leave(place, [cmd.token], act)
-        except (PlaceFullError, BelowMinimumError, ValueError, HeldByBodyError) as refusal:
+        except (PlaceFullError, BelowMinimumError, ValueError, HeldByFiringError) as refusal:
             return _refuse(ctx, refusal)
         BodyWrites.remove(firing, net, cmd.place, place, [cmd.token])
         return True
@@ -1157,7 +1157,7 @@ def _remove_now(ctx: RunContext, cmd: Remove) -> bool:
         HeldTokens.ensure_free(net, cmd.place, [cmd.token], "a Remove")
         PlaceLimits.ensure_write(place, cmd.place, 0, 1, act)
         NetClocks.ensure_may_leave(place, [cmd.token], act)
-    except (HeldByBodyError, BelowMinimumError) as refusal:
+    except (HeldByFiringError, BelowMinimumError) as refusal:
         return _refuse(ctx, refusal)
     TokenIds._remove_told(net, cmd.place, place, cmd.token)
     return True
@@ -1171,7 +1171,7 @@ def _replace_now(ctx: RunContext, cmd: Replace) -> bool:
     ``Extend``'s is (``_reject``), then a token the place does not hold (``KeyError``), one
     a firing in flight reads, a net the new token carries with a firing reserved or in
     flight on another clock, and a net the old token carries with one
-    (``HeldByBodyError``), each raised under ``strict`` and otherwise
+    (``HeldByFiringError``), each raised under ``strict`` and otherwise
     logged (``_refuse``). Returns True if applied."""
     net = ctx.net
     place = _one_token(ctx, cmd)
@@ -1202,7 +1202,7 @@ def _replace_now(ctx: RunContext, cmd: Replace) -> bool:
         HeldTokens.ensure_free(net, cmd.place, [cmd.token], "a Replace")
         NetClocks.ensure_may_enter(net, [token], act)
         NetClocks.ensure_may_leave(place, [cmd.token], act)
-    except HeldByBodyError as refusal:
+    except HeldByFiringError as refusal:
         return _refuse(ctx, refusal)
     TokenIds._replace_told(net, cmd.place, place, cmd.token, token, keys)
     return True

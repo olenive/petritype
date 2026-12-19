@@ -21,7 +21,7 @@ from petritype import (
     BelowMinimumError,
     ControlSpec,
     EncapsulatedNetError,
-    HeldByBodyError,
+    HeldByFiringError,
     Key,
     Mutated,
     NestedNets,
@@ -182,7 +182,7 @@ class TestTheCommands:
             firing = await NetOperations.fire(net, "Look")
             assert firing is not None
             for command in (Remove("Seen", seen), Replace("Seen", seen, 8)):
-                with pytest.raises(HeldByBodyError, match=f"firing {firing.id} of transition 'Look' reads a token there"):
+                with pytest.raises(HeldByFiringError, match=f"firing {firing.id} of transition 'Look' reads a token there"):
                     drained(net, by_control(command))
             assert marking(net)["Seen"] == [(seen, 7)]
             await NetOperations.wait(net, [firing])

@@ -132,7 +132,7 @@ from petritype.core.net_components import (
     Firable,
     FiringCounts,
     FiringIds,
-    HeldByBodyError,
+    HeldByFiringError,
     HeldTokens,
     Net,
     NetCheck,
@@ -205,7 +205,7 @@ OUTER_ONLY = frozenset({
 
 # A launch's refusal, by the library's error, as the wire codes it (§3), in the library's order.
 REFUSALS: tuple[tuple[type, ErrorCode], ...] = (
-    (HeldByBodyError, ErrorCode.HELD_BY_FIRING),
+    (HeldByFiringError, ErrorCode.HELD_BY_FIRING),
     (UnknownTransitionError, ErrorCode.UNKNOWN_TRANSITION),
     (FunctionStillRunningError, ErrorCode.FUNCTION_STILL_RUNNING),
     (NetHeldError, ErrorCode.NET_HELD),
@@ -913,7 +913,7 @@ class Owner:
         NetParams._declare(net, entry.factory)
         try:
             NetOperations.set_clock(net, clock)
-        except HeldByBodyError as error:
+        except HeldByFiringError as error:
             raise ProtocolError(
                 ErrorCode.INVALID_PARAMS,
                 f"the clock cannot be given to the net factory {entry.name!r} built: a firing of the net is reserved "
@@ -2299,7 +2299,7 @@ class Owner:
         except EncapsulatedNetError as error:  # the rule on encapsulated nets (``EncapsulatedNets``)
             # The command the inject is applied as names itself; the answer names the request.
             raise ProtocolError(ErrorCode.ENCAPSULATED_NET, self._said(error, "an inject")) from error
-        except HeldByBodyError as error:  # a net a firing holds (``NetOperations.net_held_by``)
+        except HeldByFiringError as error:  # a net a firing holds (``NetOperations.net_held_by``)
             # The library's act names the place; the answer names the request.
             said = self._said(error, f"an inject at {_place_words(key)}")
             raise ProtocolError(ErrorCode.HELD_BY_FIRING, said) from error
@@ -2457,7 +2457,7 @@ class Owner:
             code = ErrorCode.PLACE_FULL if isinstance(error, PlaceFullError) else ErrorCode.BELOW_MINIMUM
             return ProtocolError(code, _limit_said(error, act))
         tokens = isinstance(command, (Extend, SetTokens, Remove, Replace))
-        if isinstance(error, HeldByBodyError):
+        if isinstance(error, HeldByFiringError):
             code = (
                 ErrorCode.CARRIER_BUSY if error._carrier_busy
                 else ErrorCode.TOKENS_BEING_READ if error._token_in_use else ErrorCode.HELD_BY_FIRING

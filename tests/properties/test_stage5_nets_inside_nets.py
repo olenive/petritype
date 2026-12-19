@@ -31,7 +31,7 @@ from petritype import (
     EnablingDegrees,
     EncapsulatedNetError,
     FiringCounts,
-    HeldByBodyError,
+    HeldByFiringError,
     Net,
     NetJson,
     NetOperations,
@@ -395,7 +395,7 @@ class PortLimitsMachine(RuleBasedStateMachine):
         before = _marking_and_ids(self.sub)
         try:
             asyncio.run(NetOperations.fire(self.sub, tname, wait=True))
-        except (SubnetHeldError, HeldByBodyError):
+        except (SubnetHeldError, HeldByFiringError):
             assert outer_holds_port
             assert _marking_and_ids(self.sub) == before
             return
@@ -415,7 +415,7 @@ class PortLimitsMachine(RuleBasedStateMachine):
                 asyncio.run(NetOperations.cancel(self.sub, tname))
             else:
                 asyncio.run(NetOperations.launch(self.sub, tname, wait=True))
-        except (SubnetHeldError, HeldByBodyError):
+        except (SubnetHeldError, HeldByFiringError):
             assert outer_holds_port
             assert _marking_and_ids(self.sub) == before
             return
@@ -433,7 +433,7 @@ class PortLimitsMachine(RuleBasedStateMachine):
                 NestedNets.put(self.sub, "PortP", [5])
             else:
                 NestedNets.take(self.sub, "PortP", 1)
-        except (SubnetHeldError, HeldByBodyError):
+        except (SubnetHeldError, HeldByFiringError):
             assert outer_holds_port
             assert _marking_and_ids(self.sub) == before
             return

@@ -22,7 +22,7 @@ import pytest
 
 from petritype import (
     Arcs, Clock, DeadlinePassedError, DueFirstError, ExecutionMode, ExternalState, Failed, FiringInfo,
-    FunctionStillRunningError, Guards, HeldByBodyError, Launched, ManualTime, Net, NetOperations, Parameter, Place,
+    FunctionStillRunningError, Guards, HeldByFiringError, Launched, ManualTime, Net, NetOperations, Parameter, Place,
     Reserved, RunContext, Runner, SubnetPlace, TimedOutError, Timings, Transition, TransitionFailedError, petri_net,
 )
 from petritype.runtime import Extend, Replace, SetTokens
@@ -461,7 +461,7 @@ def test_a_firing_held_open_past_its_deadline_fails_once_the_holder_has_advanced
         assert (record.kind, record.transition, record.launched_at) == ("deadline_passed", "Work", NINE)
         with pytest.raises(FunctionStillRunningError):
             await NetOperations.fire(net, "Work")
-        with pytest.raises(HeldByBodyError, match=(
+        with pytest.raises(HeldByFiringError, match=(
             "the function of firing 1 of transition 'Work', abandoned when its net-time deadline passed, was handed "
             "a token there, until it returns"
         )):
@@ -905,7 +905,7 @@ def test_a_net_with_a_firing_reserved_or_in_flight_does_not_enter_a_tree_on_anot
         firing = await NetOperations.fire(inner, "Work")
         if not reserved:
             await gate.entered_by(1)
-        with pytest.raises(HeldByBodyError, match="a new clock starts every wait in the tree over"):
+        with pytest.raises(HeldByFiringError, match="a new clock starts every wait in the tree over"):
             NetOperations.set_clock(inner, Clock.simulated(NINE + HOUR))
         outer.drain_events()
         before = (list(outer.place_named("Dock").tokens), list(outer.place_named("Hand").tokens))
@@ -913,9 +913,9 @@ def test_a_net_with_a_firing_reserved_or_in_flight_does_not_enter_a_tree_on_anot
             brought = await NetOperations.fire(outer, "Bring")
             assert brought.outcome is not None and brought.outcome.kind == "result"
             cause = brought.outcome.error.__cause__
-            assert isinstance(cause, HeldByBodyError) and ENTERING in str(cause)
+            assert isinstance(cause, HeldByFiringError) and ENTERING in str(cause)
         else:
-            with pytest.raises(HeldByBodyError, match=ENTERING) as refused:
+            with pytest.raises(HeldByFiringError, match=ENTERING) as refused:
                 if how == "put":
                     NestedNets.put(outer, "Dock", [inner])
                 elif how == "replace":
@@ -990,7 +990,7 @@ def test_a_body_that_writes_such_a_net_into_the_net_its_token_carries_is_refused
     def load(box: Box) -> Box:
         try:
             BODY_WRITES[write](box.net, inner)
-        except HeldByBodyError as refusal:
+        except HeldByFiringError as refusal:
             caught.append(refusal)
         return box
 

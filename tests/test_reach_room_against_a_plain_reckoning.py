@@ -29,7 +29,7 @@ from typing import Any, Optional
 import pytest
 
 from petritype import (
-    Arcs, CarriedPlace, EnablingDegrees, Filters, HeldByBodyError, Launched, LeftBehind, Net, NetOperations,
+    Arcs, CarriedPlace, EnablingDegrees, Filters, HeldByFiringError, Launched, LeftBehind, Net, NetOperations,
     NestedNets, NotEnabledError, PassOn, PathStep, Place, PlaceFullError, PlaceLimits, Reserved, Results, Transition,
 )
 from petritype.core.events import LaunchedToken
@@ -401,7 +401,7 @@ async def _acts(net: Net, specs: dict[str, Spec], seed: int) -> Counter:
             write = partial(NestedNets.put, token, "Bays", [5] * number) if put else partial(
                 NestedNets.take, token, "Bays", number,
             )
-            refusal = HeldByBodyError if held else PlaceFullError if put and left is not None and number > left else None
+            refusal = HeldByFiringError if held else PlaceFullError if put and left is not None and number > left else None
             if refusal is None:
                 write()
             else:

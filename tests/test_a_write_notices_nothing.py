@@ -20,7 +20,7 @@ import pytest
 
 from petritype import (
     AbandonedFunctions, Arcs, Clock, ControlSpec, DueFirstError, ExecutionMode, Failed, Firing, FunctionReturned,
-    FunctionStillRunningError, HeldByBodyError, ManualTime, NestedNets, Net, NetJson, NetOperations, Place,
+    FunctionStillRunningError, HeldByFiringError, ManualTime, NestedNets, Net, NetJson, NetOperations, Place,
     PlaceFullError, RunContext, Runner, Timings, Transition, TransitionFailedError, apply_control, petri_net,
 )
 from petritype.core.net_components import NetParams
@@ -189,7 +189,7 @@ def test_the_kitchen_cook_stays_in_flight_through_a_put_a_refused_put_and_a_refu
             with pytest.raises(PlaceFullError):
                 NestedNets.put(net, "Orders", [3])
             assert in_flight(net, cook) and orders(net) == [2]
-            with pytest.raises(HeldByBodyError) as refused:
+            with pytest.raises(HeldByFiringError) as refused:
                 NetJson.import_marking(net, {"Orders": [5]})
             assert refused.value.holder == "in_flight"
             assert in_flight(net, cook) and orders(net) == [2]
@@ -306,7 +306,7 @@ def test_a_load_is_refused_while_a_firing_out_of_time_is_in_flight_and_goes_ahea
     async def go() -> None:
         try:
             cook = await out_of_time(net, gate, source, limit)
-            with pytest.raises(HeldByBodyError) as refused:
+            with pytest.raises(HeldByFiringError) as refused:
                 WHOLE[act](net)
             assert refused.value.holder == "in_flight"
             assert "a firing of its transition 'Cook' is in flight" in str(refused.value)
@@ -459,7 +459,7 @@ def test_an_abandoned_function_that_returned_is_told_by_no_write_load_or_setting
         NetParams.set(net, "heat", 2)
         switched(net)
         NetJson.save(net)
-        with pytest.raises(HeldByBodyError, match="was handed a token there, until it returns"):
+        with pytest.raises(HeldByFiringError, match="was handed a token there, until it returns"):
             NestedNets.take(net, "Orders")
         assert orders(net) == [1, 2, 3]
         NetJson.import_marking(net, {"Orders": [5]})

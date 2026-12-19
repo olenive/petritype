@@ -24,7 +24,7 @@ from petritype import (
 )
 from petritype.core.events import Failed, Landed, Nested, Reserved
 from petritype.core.net_components import (
-    FunctionStillRunningError, HeldByBodyError, NetHeldError, NotEnabledError, PlaceLimits, UnknownTransitionError,
+    FunctionStillRunningError, HeldByFiringError, NetHeldError, NotEnabledError, PlaceLimits, UnknownTransitionError,
     WaitingForThreadError,
 )
 from petritype.runtime import CONTROL_ACTIONS
@@ -270,9 +270,9 @@ def test_a_cancel_in_a_net_a_firing_holds_is_refused_as_a_launch_there_is():
     async def go():
         await NetOperations.fire(inner, "Load")
         await NetOperations.fire(outer, "Move")
-        with pytest.raises(HeldByBodyError):
+        with pytest.raises(HeldByFiringError):
             await NetOperations.launch(inner, "Load")
-        with pytest.raises(HeldByBodyError, match="cancelling 'Load'"):
+        with pytest.raises(HeldByFiringError, match="cancelling 'Load'"):
             await NetOperations.cancel(inner, "Load")
         assert NetOperations.firings_reserved(inner), "the reservation stands"
         gate.open.set()

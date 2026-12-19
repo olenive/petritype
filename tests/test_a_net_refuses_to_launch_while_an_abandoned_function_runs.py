@@ -29,7 +29,7 @@ from petritype import (
     FiringCounts,
     FunctionReturned,
     FunctionStillRunningError,
-    HeldByBodyError,
+    HeldByFiringError,
     ManualTime,
     Net,
     NestedNets,
@@ -405,7 +405,7 @@ class TestEveryTokenItWasHandedStaysInUse:
             assert standing(net, "Work") == WAITING, "the token it took and put back is in use"
             assert standing(net, "Wipe") == WAITING, "the token it read is in use"
             for place in ("In", "Board"):
-                with pytest.raises(HeldByBodyError) as refused:
+                with pytest.raises(HeldByFiringError) as refused:
                     NestedNets.take(net, place)
                 assert (
                     "the function of firing 1 of transition 'Work', abandoned when it was cancelled, was handed a "
@@ -438,7 +438,7 @@ class TestEveryTokenItWasHandedStaysInUse:
             assert standing(net, "Work") == WAITING, "the token it took and put back is in use"
             assert standing(net, "Wipe") == WAITING, "the token it read is in use"
             for place in ("In", "Board"):
-                with pytest.raises(HeldByBodyError) as refused:
+                with pytest.raises(HeldByFiringError) as refused:
                     NestedNets.take(net, place)
                 assert (
                     "the function of firing 1 of transition 'Work', abandoned when it ran out of time, was handed a "
@@ -446,7 +446,7 @@ class TestEveryTokenItWasHandedStaysInUse:
                 ) in str(refused.value)
             ctx = RunContext(net=net, inbox=asyncio.Queue(), strict=True)
             ctx.inbox.put_nowait(SetTokens("In", []))
-            with pytest.raises(HeldByBodyError):
+            with pytest.raises(HeldByFiringError):
                 Runner.drain_inbox(ctx)
             assert net.place("In").tokens == [1]
             gate.open.set()

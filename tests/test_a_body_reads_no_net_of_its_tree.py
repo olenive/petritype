@@ -27,7 +27,7 @@ from petritype.core.net_components import (
     EnablingDegrees,
     Firable,
     FiringCounts,
-    HeldByBodyError,
+    HeldByFiringError,
     KeptAnswers,
     Net,
     NetCheck,
@@ -515,7 +515,7 @@ HOLD_STEPS: dict[str, tuple[Callable[[Net, Net, Net], Any], type]] = {
     "a write at a port of the garage its arc does not reach": (
         lambda _depot, garage, _plan: NestedNets.put(garage, "Bays", [5]), UndeclaredReachError,
     ),
-    "a write into the map it read": (lambda _depot, _garage, plan: NestedNets.put(plan, "Streets", ["Low"]), HeldByBodyError),
+    "a write into the map it read": (lambda _depot, _garage, plan: NestedNets.put(plan, "Streets", ["Low"]), HeldByFiringError),
 }
 HOLD_ORDERS = [
     ("a reading of its own net", "a write at a port of the garage its arc does not reach"),
@@ -537,7 +537,7 @@ def test_the_first_refusal_is_kept_beside_one_on_a_net_it_holds(order: tuple[str
         for name in order:
             try:
                 HOLD_STEPS[name][0](depots[0], garage, plan)
-            except (NotCarriedError, UndeclaredReachError, HeldByBodyError) as refusal:
+            except (NotCarriedError, UndeclaredReachError, HeldByFiringError) as refusal:
                 met.append(refusal)
 
     depots.append(depot(kind, attempt, reaches=()))

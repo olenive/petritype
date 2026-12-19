@@ -757,7 +757,8 @@ class TestHowTheTextOfAFailureNamesANet:
             "program or the runner, between firings, or give the net a transition of its own that makes it."
         )
         assert said == [
-            ("failed", f"HeldByBodyError: {text}"), ("execution_stopped", text), ("log", f"HeldByBodyError: {text}"),
+            ("failed", f"HeldByFiringError: {text}"), ("execution_stopped", text),
+            ("log", f"HeldByFiringError: {text}"),
         ]
 
     async def test_a_placement_function_and_a_selector_that_write(self):
@@ -809,8 +810,8 @@ class TestHowTheTextOfAFailureNamesANet:
             "take what a body needs from one of its ports once it is at rest."
         )
         assert said == [
-            ("failed", f"HeldByBodyError: {text}"), ("answer", f"HeldByBodyError: {text}"),
-            ("log", f"HeldByBodyError: {text}"),
+            ("failed", f"HeldByFiringError: {text}"), ("answer", f"HeldByFiringError: {text}"),
+            ("log", f"HeldByFiringError: {text}"),
         ]
 
     async def test_a_factory_that_writes_a_net_it_built_at_a_load_and_a_reset(self):
