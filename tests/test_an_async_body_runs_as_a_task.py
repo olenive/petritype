@@ -30,6 +30,7 @@ from petritype import (
     Counts,
     Enabling,
     EnablingDegrees,
+    ExecutionMode,
     Fire,
     FiringCounts,
     FunctionReturned,
@@ -392,10 +393,11 @@ class TestATaskCancelledFromOutsideTheLibrary:
         assert len(body.calls) == 1 and net.place("In").tokens == [1] and AbandonedFunctions.of(net) == ()
 
     @pytest.mark.asyncio
-    async def test_ends_a_run_since_no_cancel_was_asked_for(self):
+    @pytest.mark.parametrize("mode", list(ExecutionMode))
+    async def test_ends_a_run_since_no_cancel_was_asked_for(self, mode):
         body = Stubborn(stops=True)
         net = lane(body)
-        run = asyncio.ensure_future(Runner.run(RunContext(net=net)))
+        run = asyncio.ensure_future(Runner.run(RunContext(net=net, mode=mode)))
         await until(lambda: bool(body.calls))
         [(task, _token)] = body.calls
         assert task is not None
