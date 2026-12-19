@@ -954,7 +954,9 @@ def test_a_reset_arc_whose_filter_is_over_all_waits_while_a_token_it_is_not_hand
     net = held_while_read([Arcs.take("one", "P"), reset] if beside else [reset], body if beside else alone)
     found = EnablingDegrees.of(net, net.transition_named("T"), NetOperations.maps(net))
     assert found.enabled and found.waiting_for_free_token
-    with pytest.raises(TokensBeingReadError, match="firing 1 of transition 'Hold' reads a token it would take"):
+    with pytest.raises(
+        TokensBeingReadError, match="firing 1 of transition 'Hold' reads a token its filter would be handed, until",
+    ):
         asyncio.run(NetOperations.fire(net, "T"))
 
 
@@ -1007,7 +1009,8 @@ def test_a_reset_arc_whose_filter_is_over_all_waits_under_a_limit_while_any_toke
         net.transition_named("T"), incoming, places, reads, net.params, held=HeldTokens.by_place(net, places), net=net,
     )
     assert launch is None and all(read not in tokens for tokens in handed), handed
-    with pytest.raises(TokensBeingReadError):
+    what = "a token it would take" if read == 1 else "a token its filter would be handed"
+    with pytest.raises(TokensBeingReadError, match=f"firing 1 of transition 'Hold' reads {what}, until"):
         asyncio.run(NetOperations.fire(net, "T"))
     assert net.place_named("P").tokens == [1, 2, 3, 5]
     asyncio.run(NetOperations.cancel(net, "Hold"))

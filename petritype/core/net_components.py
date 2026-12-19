@@ -669,7 +669,8 @@ class TokensBeingReadError(PetritypeError, ValueError):
     """A ``fire`` naming a transition that is enabled and firable but waits for a
     free token: each binding it has takes a token that a firing in
     flight reads, or that the abandoned function of a failed firing was handed
-    (``HeldTokens``). Readers share, takers are alone. Nothing changed.
+    (``HeldTokens``); for a reset arc whose filter is handed the tokens, any token
+    the other arcs leave counts. Readers share, takers are alone. Nothing changed.
 
     Attributes:
         transition: The transition named.
@@ -6677,23 +6678,28 @@ class HeldTokens:
         arc that takes, does not pass on every token it takes and does not cancel what
         is reserved, one reserved (``_Node.passes_over``). An arc that takes all with
         a filter over all is judged by every token the binding's other arcs leave
-        in its place (``looked_at``)."""
+        in its place (``looked_at``), those it would take first."""
         whole: Optional[frozenset[str]] = None  # ``PassingOn.whole``, worked out where an arc needs it
         for item in (*binding.incoming, *binding.reads):
             place, ids = item.place, item.place._token_ids
             takes = item.arc.does == "take"
             indices = HeldTokens.looked_at(item, binding)
             if takes:
-                held = HeldTokens.reader(
-                    net, item.arc.place, [ids[index] for index in indices if index < len(ids)],
-                )
-                if held is not None:
-                    transition, firing_ids, side = held
-                    of = HeldTokens.side_words(net, side)
-                    return (
-                        HeldTokens.holder_words(transition, firing_ids, "a token it would take", of),
-                        _ABANDONED_TOKEN_WHY if HeldTokens.keeps(firing_ids) else _TAKER_WHY,
-                    )
+                chosen = set(item.indices)
+                handed = [index for index in indices if index not in chosen]
+                for what, among in (
+                    ("a token it would take", item.indices), ("a token its filter would be handed", handed),
+                ):
+                    held = HeldTokens.reader(
+                        net, item.arc.place, [ids[index] for index in among if index < len(ids)],
+                    ) if among else None
+                    if held is not None:
+                        transition, firing_ids, side = held
+                        of = HeldTokens.side_words(net, side)
+                        return (
+                            HeldTokens.holder_words(transition, firing_ids, what, of),
+                            _ABANDONED_TOKEN_WHY if HeldTokens.keeps(firing_ids) else _TAKER_WHY,
+                        )
             if not place.nested:
                 continue
             reserved = takes and not item.arc.cancels_reserved
