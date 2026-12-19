@@ -123,7 +123,6 @@ from petritype.core.net_components import (
     AbandonedFunction,
     AbandonedFunctions,
     BelowMinimumError,
-    BodyThreads,
     CarrierBusyError,
     ClockNotSimulatedError,
     Counts,
@@ -147,6 +146,7 @@ from petritype.core.net_components import (
     PlaceFullError,
     PlaceLimits,
     Holder,
+    ThreadCapacities,
     Transition,
     Place,
     MapPlaceNames,
@@ -1801,21 +1801,21 @@ class Owner:
         for flying in loaded.flying.values():
             if flying.on_thread:
                 bodies[flying.per_thread] = bodies.get(flying.per_thread, 0) + 1
-        return ThreadCapacity(cap=loaded.threads, bodies=bodies, refused=loaded.outer.net._thread_refused)
+        return ThreadCapacity(cap=loaded.threads, in_flight=bodies, refused=loaded.outer.net._thread_refused)
 
     def _in_use(self) -> list[tuple[int, int]]:
         """What is in use, ``(per_thread, bodies)`` pairs in ascending ``per_thread``,
         each with bodies above 0 (§5)."""
-        return sorted(self._capacity_now().bodies.items())
+        return sorted(self._capacity_now().in_flight.items())
 
     def _waiting_for_thread(self, record: _NetRecord, standings: dict[str, Standing]) -> set[str]:
         """The transitions of ``record`` that wait for a thread (§5.2): firable, their
-        tokens free, and their body does not fit the capacity (``BodyThreads.fits``)."""
+        tokens free, and their body does not fit the capacity (``ThreadCapacities.fits``)."""
         capacity = self._capacity_now()
         return {
             transition.name for transition, standing in zip(record.net.transitions, standings.values())
             if standing.firable and standing.enabling.enabling_degree > 0
-            and not BodyThreads.fits(capacity, transition)
+            and not ThreadCapacities.fits(capacity, transition)
         }
 
     # --- launching ---
@@ -2994,7 +2994,7 @@ class Owner:
                 read=_read(event.tokens) if event.tokens is not None else reserved.read if reserved is not None else (),
             )
             if transition is not None:
-                flying.on_thread = BodyThreads.needs_one(transition)
+                flying.on_thread = ThreadCapacities.needs_one(transition)
                 flying.per_thread = transition.per_thread
             loaded.flying[(net_id, event.firing)] = flying
             return
@@ -3784,11 +3784,11 @@ def _flag(params: dict, key: str) -> bool:
 
 def _threads(params: dict) -> int:
     """``load``'s ``threads``, the capacity in threads: a whole number of 1 or more,
-    16 when left out (``BodyThreads.available``); anything else is
+    16 when left out (``ThreadCapacities.available``); anything else is
     ``invalid_params``."""
     value = params.get("threads")
     if value is None:
-        return BodyThreads.available()
+        return ThreadCapacities.available()
     if isinstance(value, bool) or not isinstance(value, int) or value < 1:
         raise ProtocolError(
             ErrorCode.INVALID_PARAMS,

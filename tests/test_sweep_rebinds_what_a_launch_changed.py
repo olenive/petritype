@@ -33,7 +33,7 @@ from petritype.core.net_components import (
     Transition,
     Place,
     NestedNets,
-    BodyThreads,
+    ThreadCapacities,
     Firable,
     Selection,
 )
@@ -92,7 +92,7 @@ def _reference_sweep(net, capacity, *, limit=None, before_launch=None, after_lau
             binding = _reference_launchable(net, transition, maps, held)
             if binding is None or Firable.priority(net, transition, binding) != level:
                 continue
-            if not BodyThreads.fits(capacity, transition):
+            if not ThreadCapacities.fits(capacity, transition):
                 continue
             candidates.append(transition)
             bindings[transition.name] = binding

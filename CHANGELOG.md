@@ -7,6 +7,8 @@
 | Was | Now |
 |---|---|
 | `HeldByBodyError`, its `holder` `"body"` | `HeldByFiringError`, `"caller"` |
+| `BodyThreads`, its `fits_body` and `bodies_in` | `ThreadCapacities`, `fits_function` and `in_flight_of` |
+| `ThreadCapacity.bodies` | `ThreadCapacity.in_flight` |
 
 - **A change that can alter how a program behaves: a run launches a try that comes due in the net of a passive place.** A try is its firing carrying on, as its landing is: a run launches the tries due wherever it lands, the nets of passive places included, at any depth, and still fires nothing new there. It sleeps to their due instants and deadlines, so it no longer ends, or says it is at rest (`RunSummary.quiesced`, `waiting`), while one is due there or still to come due. Such a try waits, due, as any does: while its transition is switched off, no thread is free for it, a function abandoned in the tree runs, or its net is held still. An unnamed fire and a step still launch only their own net's due tries.
 

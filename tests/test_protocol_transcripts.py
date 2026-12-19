@@ -316,10 +316,10 @@ async def test_the_failures_transcript_holds_however_late_a_body_begins(monkeypa
     the workshop reads real time from a source only that body moves, so a body that
     begins long after its launch, as on a loaded machine, changes nothing. Each body
     here begins four of ``Dry``'s limits late."""
-    from petritype.core.net_components import BodyThreads
+    from petritype.core.net_components import ThreadCapacities
     from tests.protocol_nets.workshop import DRY_LIMIT
 
-    hand = BodyThreads.hand
+    hand = ThreadCapacities.hand
 
     def late(thread, run) -> None:
         def after_a_while() -> None:
@@ -328,7 +328,7 @@ async def test_the_failures_transcript_holds_however_late_a_body_begins(monkeypa
 
         hand(thread, after_a_while)
 
-    monkeypatch.setattr(BodyThreads, "hand", staticmethod(late))
+    monkeypatch.setattr(ThreadCapacities, "hand", staticmethod(late))
     await test_transcript_holds(ROOT / "tests" / "protocol" / "12_failures.json")
 
 

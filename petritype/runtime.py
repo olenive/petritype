@@ -111,7 +111,6 @@ from petritype.core.net_components import (
     AbandonedFunction,
     AbandonedFunctions,
     BelowMinimumError,
-    BodyThreads,
     BodyWrites,
     CarrierBusyError,
     Counts,
@@ -129,6 +128,7 @@ from petritype.core.net_components import (
     NotDueError,
     NotEnabledError,
     NotReservedError,
+    ThreadCapacities,
     Transition,
     NetEvents,
     HeldByFiringError,
@@ -355,14 +355,14 @@ class RunContext:
     - ``strict``    — if True, a malformed command raises; otherwise it is dropped-and-logged.
                       A write an encapsulated net refuses raises either way (``EncapsulatedNetError``).
     - ``threads``   — a concurrent run's capacity in threads, its cap: a whole
-                      number, at least 1, 16 unless given (``BodyThreads.available``);
+                      number, at least 1, 16 unless given (``ThreadCapacities.available``);
                       0, a negative, a number that is not whole, a boolean and text
                       are refused. One number for the net and every net inside it.
                       Each body in flight on a thread uses ``1 / per_thread`` of it
                       (``Transition.per_thread``); an inline or async body uses none.
                       A firing launches only when its body can start now, else its
                       transition waits for a thread, its tokens in their places
-                      (``BodyThreads``). Each synchronous body that is not inline
+                      (``ThreadCapacities``). Each synchronous body that is not inline
                       runs on a daemon thread of its own, had before the firing takes any
                       token; one the system refuses is a wait while a body of the run is
                       in flight, and with none ``ThreadUnavailableError``. A sequential run
@@ -391,7 +391,7 @@ class RunContext:
     inbox: Optional[asyncio.Queue] = None
     stop: Optional[asyncio.Event] = None
     strict: bool = False
-    threads: int = field(default_factory=BodyThreads.available)
+    threads: int = field(default_factory=ThreadCapacities.available)
     error_after_n_firings: Optional[int] = None
     n_launched: int = 0
     capacity: Optional[ThreadCapacity] = field(default=None, init=False)
@@ -419,7 +419,7 @@ class RunContext:
     _failures: Optional[list[Firing]] = field(default=None, init=False, repr=False)
 
     def __post_init__(self) -> None:
-        BodyThreads.checked_cap(self.threads)
+        ThreadCapacities.checked_cap(self.threads)
 
 
 # The widgets a control may be, and what its press does (for a viewer's lighting rule).
@@ -2268,7 +2268,7 @@ class Runner:
         net = ctx.net
         maps = _prepare(net)
         place_nodes, incoming, read = maps
-        cap = BodyThreads.checked_cap(ctx.threads)
+        cap = ThreadCapacities.checked_cap(ctx.threads)
         held: list[Command] = []
         later: list[_Flight] = []
         at_start = ctx.n_launched
@@ -2359,10 +2359,10 @@ class Runner:
         (``_launches_left``). The capacity in threads
         (``ctx.threads``, ``ctx.capacity``) bounds every launch, inner ones included,
         and counts every body in flight in the net and the nets inside it, whoever
-        launched it (``BodyThreads``)."""
+        launched it (``ThreadCapacities``)."""
         net = ctx.net
         maps = _prepare(net)
-        cap = BodyThreads.checked_cap(ctx.threads)
+        cap = ThreadCapacities.checked_cap(ctx.threads)
         # The round's inner firing once its body has returned, until it lands.
         later: list[_Flight] = []
         held: list[Command] = []

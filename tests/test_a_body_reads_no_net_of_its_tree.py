@@ -23,7 +23,6 @@ from petritype import Firing, FiringOutcome, Guards, NotCarriedError, PassOn, Qu
 from petritype.core.net_components import (
     AbandonedFunctions,
     Arcs,
-    BodyThreads,
     EnablingDegrees,
     Firable,
     FiringCounts,
@@ -36,6 +35,7 @@ from petritype.core.net_components import (
     Place,
     ReadOnlyError,
     SubnetPlace,
+    ThreadCapacities,
     ThreadCapacity,
     Transition,
     UndeclaredReachError,
@@ -190,16 +190,16 @@ READS: dict[str, tuple[Callable[[Net], Any], str]] = {
     "NetCheck.enabled_binding": (
         lambda net: NetCheck.enabled_binding(idle(net), net, {}, {}), "reading the binding of a transition",
     ),
-    "BodyThreads.waiting": (
-        lambda net: BodyThreads.waiting(net, ThreadCapacity(cap=1)), "reading what waits for a thread",
+    "ThreadCapacities.waiting": (
+        lambda net: ThreadCapacities.waiting(net, ThreadCapacity(cap=1)), "reading what waits for a thread",
     ),
     "NetOperations.recheck_in": (lambda net: NetOperations.recheck_in(net), "reading when it looks again"),
     # firings in flight and functions abandoned
     "NetOperations.firings_in_flight": (lambda net: NetOperations.firings_in_flight(net), "reading the firings in flight"),
     "NetOperations.in_flight_summary": (lambda net: NetOperations.in_flight_summary(net), "reading the firings in flight"),
     "Firable.in_flight": (lambda net: Firable.in_flight(net), "reading the firings in flight"),
-    "BodyThreads.bodies_in": (lambda net: BodyThreads.bodies_in(net), "reading its bodies on threads"),
-    "BodyThreads.of_net": (lambda net: BodyThreads.of_net(net), "reading its capacity in threads"),
+    "ThreadCapacities.in_flight_of": (lambda net: ThreadCapacities.in_flight_of(net), "reading its bodies on threads"),
+    "ThreadCapacities.of_net": (lambda net: ThreadCapacities.of_net(net), "reading its capacity in threads"),
     "AbandonedFunctions.of": (lambda net: AbandonedFunctions.of(net), "reading its abandoned functions"),
     "AbandonedFunctions.in_tree": (
         lambda net: AbandonedFunctions.in_tree(net), "reading the abandoned functions of its tree",

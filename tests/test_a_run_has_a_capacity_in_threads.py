@@ -20,7 +20,6 @@ import pytest
 
 from petritype import (
     Arcs,
-    BodyThreads,
     Counts,
     ExecutionMode,
     Fire,
@@ -33,6 +32,7 @@ from petritype import (
     RunContext,
     Runner,
     Selectors,
+    ThreadCapacities,
     ThreadCapacity,
     Transition,
     WaitingForThreadError,
@@ -120,9 +120,9 @@ class TestTheCap:
     def test_it_is_16_whatever_the_machine_unless_the_program_states_another(self, monkeypatch, processors):
         a_machine_of(monkeypatch, processors)
         net = work_net(keep, 1)
-        assert BodyThreads.available() == 16
+        assert ThreadCapacities.available() == 16
         assert RunContext(net=net).threads == 16
-        assert BodyThreads.of_net(net).cap == 16, "before any call has launched in the net"
+        assert ThreadCapacities.of_net(net).cap == 16, "before any call has launched in the net"
         assert RunContext(net=net, threads=3).threads == 3
         assert RunContext(net=net, threads=processors).threads == processors
 
@@ -137,16 +137,16 @@ class TestTheCap:
         firings = await NetOperations.step(net)
         try:
             assert len(firings) == 16
-            capacity = BodyThreads.of_net(net)
-            assert capacity.cap == 16 and BodyThreads.in_use(capacity) == 16
-            assert BodyThreads.waiting(net, capacity) == ["Work"] and len(net.place("In").tokens) == 4
+            capacity = ThreadCapacities.of_net(net)
+            assert capacity.cap == 16 and ThreadCapacities.in_use(capacity) == 16
+            assert ThreadCapacities.waiting(net, capacity) == ["Work"] and len(net.place("In").tokens) == 4
         finally:
             held.release.set()
         await NetOperations.wait(net, firings)
         stated = await NetOperations.step(net, threads=2, wait=True)
-        assert len(stated) == 2 and BodyThreads.of_net(net).cap == 2, "the cap it states wins"
+        assert len(stated) == 2 and ThreadCapacities.of_net(net).cap == 2, "the cap it states wins"
         assert await NetOperations.fire(net, "Work", wait=True) is not None
-        assert BodyThreads.of_net(net).cap == 16, "left out again, it is 16"
+        assert ThreadCapacities.of_net(net).cap == 16, "left out again, it is 16"
 
     @MACHINES
     @pytest.mark.asyncio
@@ -248,29 +248,29 @@ class TestTheArithmetic:
 
     def test_bodies_of_one_share_fill_the_cap_exactly(self):
         ninth = Transition("T", keep, per_thread=9)
-        assert BodyThreads.fits(ThreadCapacity(cap=1, bodies={9: 8}), ninth)
-        assert not BodyThreads.fits(ThreadCapacity(cap=1, bodies={9: 9}), ninth)
-        assert BodyThreads.in_use(ThreadCapacity(cap=1, bodies={9: 9})) == 1
+        assert ThreadCapacities.fits(ThreadCapacity(cap=1, in_flight={9: 8}), ninth)
+        assert not ThreadCapacities.fits(ThreadCapacity(cap=1, in_flight={9: 9}), ninth)
+        assert ThreadCapacities.in_use(ThreadCapacity(cap=1, in_flight={9: 9})) == 1
 
     def test_bodies_of_several_shares_add_up_exactly(self):
         sixth = Transition("T", keep, per_thread=6)
-        capacity = ThreadCapacity(cap=1, bodies={3: 2, 6: 1})
-        assert BodyThreads.in_use(capacity) == Fraction(5, 6)
-        assert BodyThreads.fits(capacity, sixth)
-        BodyThreads.took(capacity, sixth)
-        assert capacity.bodies == {3: 2, 6: 2} and BodyThreads.in_use(capacity) == 1
-        assert not BodyThreads.fits(capacity, sixth)
-        BodyThreads.returned(capacity, sixth)
-        assert capacity.bodies == {3: 2, 6: 1}
+        capacity = ThreadCapacity(cap=1, in_flight={3: 2, 6: 1})
+        assert ThreadCapacities.in_use(capacity) == Fraction(5, 6)
+        assert ThreadCapacities.fits(capacity, sixth)
+        ThreadCapacities.took(capacity, sixth)
+        assert capacity.in_flight == {3: 2, 6: 2} and ThreadCapacities.in_use(capacity) == 1
+        assert not ThreadCapacities.fits(capacity, sixth)
+        ThreadCapacities.returned(capacity, sixth)
+        assert capacity.in_flight == {3: 2, 6: 1}
 
     def test_a_body_on_no_thread_always_fits_and_counts_nothing(self):
-        full = ThreadCapacity(cap=1, bodies={1: 1}, refused=True)
+        full = ThreadCapacity(cap=1, in_flight={1: 1}, refused=True)
         for quick in (Transition("T", keep, inline=True), Transition("T", keep_async)):
-            assert BodyThreads.fits(full, quick) and BodyThreads.share(quick) == 0
-            BodyThreads.took(full, quick)
-            assert full.bodies == {1: 1}
-        assert not BodyThreads.fits(full, Transition("T", keep, per_thread=100)), "a refused thread holds all back"
-        assert BodyThreads.fits(None, Transition("T", keep)), "outside a run there is no cap"
+            assert ThreadCapacities.fits(full, quick) and ThreadCapacities.share(quick) == 0
+            ThreadCapacities.took(full, quick)
+            assert full.in_flight == {1: 1}
+        assert not ThreadCapacities.fits(full, Transition("T", keep, per_thread=100)), "a refused thread holds all back"
+        assert ThreadCapacities.fits(None, Transition("T", keep)), "outside a run there is no cap"
 
 
 # --- what a run launches --------------------------------------------------------------------------
@@ -294,9 +294,9 @@ class TestARunLaunchesOnlyWhatCanStartNow:
             assert held.running == fits and FiringCounts.of_net(net) == Counts(reserved=fits, launched=fits)
             assert net.place("In").tokens == [fits, fits + 1], "the tokens of the firings not launched stay"
             capacity = ctx.capacity
-            assert capacity is not None and (capacity.cap, capacity.bodies) == (threads, {per_thread: fits})
-            assert BodyThreads.in_use(capacity) == threads
-            assert BodyThreads.waiting(net, capacity) == ["Work"] and Firable.of_net(net)["Work"].firable
+            assert capacity is not None and (capacity.cap, capacity.in_flight) == (threads, {per_thread: fits})
+            assert ThreadCapacities.in_use(capacity) == threads
+            assert ThreadCapacities.waiting(net, capacity) == ["Work"] and Firable.of_net(net)["Work"].firable
         finally:
             held.release.set()
         summary = await asyncio.wait_for(run, 5)
@@ -356,7 +356,7 @@ class TestARunLaunchesOnlyWhatCanStartNow:
             assert net.place("H").tokens == [2] and net.place("L").tokens == [4], "Low is held back"
             standing = Firable.of_net(net)
             assert standing["High"].firable and not standing["Low"].firable
-            assert ctx.capacity is not None and BodyThreads.waiting(net, ctx.capacity) == ["High"]
+            assert ctx.capacity is not None and ThreadCapacities.waiting(net, ctx.capacity) == ["High"]
         finally:
             held.release.set()
         await asyncio.wait_for(run, 5)
@@ -433,7 +433,7 @@ async def test_a_thread_refused_while_a_body_is_in_flight_is_a_wait(indefinitely
     def each_round() -> None:
         capacity = ctx.capacity
         if capacity is not None and capacity.refused:
-            seen.append((BodyThreads.waiting(net, capacity), list(net.place("In").tokens)))
+            seen.append((ThreadCapacities.waiting(net, capacity), list(net.place("In").tokens)))
             release.set()
 
     def stop_once_both_landed(event, _path, observed: Net) -> None:
@@ -496,7 +496,7 @@ async def test_the_cap_counts_the_bodies_of_the_nets_inside(threads, inner_inlin
         assert ctx.capacity is not None
         if inner_waits:
             assert inner.place("In").tokens == [5] and inner.place("Out").tokens == []
-            assert BodyThreads.waiting(inner, ctx.capacity) == ["Inner"]
+            assert ThreadCapacities.waiting(inner, ctx.capacity) == ["Inner"]
         else:
             assert inner.place("Out").tokens == [5]
     finally:

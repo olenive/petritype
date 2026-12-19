@@ -65,7 +65,7 @@ modes) and `examples/interactive/`.
   `RunContext` the caller owns. The lifecycle is the caller's: `run_indefinitely` is a
   coroutine the caller launches and cancels, and the queue, event and task are the
   caller's; the library starts only the thread each synchronous body runs on
-  (`BodyThreads`).
+  (`ThreadCapacities`).
 - **Observers get the live net by reference** (zero copy); not mutating it is a
   contract. Immutable per-step snapshots were rejected as the default: a copy per step
   costs too much at high firing rates, and tokens are not guaranteed serializable. A

@@ -718,7 +718,7 @@ class CarrierBusyError(PetritypeError, ValueError):
 
 class WaitingForThreadError(PetritypeError, RuntimeError):
     """A ``fire`` naming a transition whose body needs a thread when the net's
-    capacity in threads is reached (``BodyThreads``), or when the
+    capacity in threads is reached (``ThreadCapacities``), or when the
     system refused a thread while a body of the net was in flight. Nothing changed;
     asked again once a body has returned, it may launch.
 
@@ -1478,7 +1478,7 @@ class ThreadUnavailableError(PetritypeError, RuntimeError):
     """A launch refused because no thread could be had for its body.
     A synchronous body runs on a thread unless its transition is
     declared inline, and the thread is had before the firing takes any token
-    (``BodyThreads``): a thread the library cannot start refuses the launch. It is an
+    (``ThreadCapacities``): a thread the library cannot start refuses the launch. It is an
     error before launch: no token is taken, no firing is recorded, no firing id is
     spent, and a run stops on it. The body is never run inline in its place. Every
     way of launching: a firing, a step, a run, the runtime's ``Fire``, and the
@@ -3111,7 +3111,7 @@ class Transition(PositionalArgsBaseModel):
             each thread of a run's capacity, each running on a thread of its own: a
             whole number, at least 1, 1 by default, checked as ``auto_concurrency`` is. Each of its bodies in
             flight on a thread uses ``1 / per_thread`` of the run's capacity
-            (``BodyThreads``), so ``per_thread=10`` suits a body that mostly waits on
+            (``ThreadCapacities``), so ``per_thread=10`` suits a body that mostly waits on
             the world outside. An inline body and an async body use no thread, and
             declaring another number for one is refused when it is built.
         guard: Optional ``Guard`` made by ``Guards``, never a bare function: a
@@ -3425,7 +3425,7 @@ class Transition(PositionalArgsBaseModel):
                 f"transition {self.name!r} declares its body inline, but the body is async: an async body runs on "
                 f"the event loop, where its limit can be kept, and cannot be declared inline"
             )
-        if self.per_thread != 1 and not BodyThreads.needs_one(self):
+        if self.per_thread != 1 and not ThreadCapacities.needs_one(self):
             how = "inline, on the engine's own thread" if self.inline else "async, on the event loop"
             raise ValueError(
                 f"transition {self.name!r} declares per_thread={self.per_thread}, but its body runs {how}, using no "
@@ -3904,7 +3904,7 @@ class Net(BaseModel):
     # that fails in the net or a net inside it (``Flights.watch``); every change assigns
     # a fresh list. Kept in memory only: neither saved, copied nor pickled.
     _runs: list = PrivateAttr(default_factory=list)
-    # The cap stated by the last call that launched in this net (``BodyThreads``), and
+    # The cap stated by the last call that launched in this net (``ThreadCapacities``), and
     # whether the system refused a thread while one of its bodies was in flight, until a
     # firing of it ends. Kept in memory only.
     _threads: Optional[int] = PrivateAttr(default=None)
@@ -5847,7 +5847,7 @@ class _Running:
 
 
 class _BodyThread:
-    """A thread had for one body before its firing takes any token (``BodyThreads``),
+    """A thread had for one body before its firing takes any token (``ThreadCapacities``),
     waiting on ``slot`` for the body, or for ``None`` when there is none.
     ``release`` puts ``None`` there once: when the firing lets it go, or when this
     record is collected without having handed a body over."""
@@ -5862,20 +5862,20 @@ class _BodyThread:
 @dataclass(eq=False)
 class ThreadCapacity:
     """A net's capacity in threads as a launching call judges by it
-    (``BodyThreads.of_net``): ``cap``, how many threads the call may use, one number for
-    the net and every net inside it, at any depth; ``bodies``, how many bodies are in
+    (``ThreadCapacities.of_net``): ``cap``, how many threads the call may use, one number for
+    the net and every net inside it, at any depth; ``in_flight``, how many bodies are in
     flight on a thread in them at each ``per_thread`` value, from launch until the
     firing lands or fails, so that the capacity in use is an exact fraction
-    (``BodyThreads.in_use``); and ``refused``, set when the system refused a thread
+    (``ThreadCapacities.in_use``); and ``refused``, set when the system refused a thread
     while a body was in flight, which holds every body that needs one back until a
     body returns. ``RunContext.capacity`` while a run goes."""
 
     cap: int
-    bodies: dict[int, int] = field(default_factory=dict)
+    in_flight: dict[int, int] = field(default_factory=dict)
     refused: bool = False
 
 
-class BodyThreads:
+class ThreadCapacities:
     """Functions of the thread a synchronous body runs on. Where no
     thread can be had the launch is refused (``ThreadUnavailableError``), so the
     thread is had before the firing takes any token: ``make_sure`` starts one, and
@@ -5890,7 +5890,7 @@ class BodyThreads:
     (``available``) unless the program states another. What is in use is a fact about
     the net, whoever launched them: each body of a firing in flight on a thread, in the
     net and in every net inside it, uses ``1 / per_thread`` of it (``share``,
-    ``bodies_in``) until it returns; an inline body and an async body use none. A firing
+    ``in_flight_of``) until it returns; an inline body and an async body use none. A firing
     launches only when its body can start now (``fits``): one whose body needs a thread
     only while the capacity in use plus its share is no more than the cap, compared
     exactly, and a thread is had for it. A transition that would
@@ -5920,12 +5920,12 @@ class BodyThreads:
         with that error its cause. In a run (``capacity``) that has a body in flight
         on a thread, the capacity is marked ``refused`` first, so that the run takes
         the error as a wait for a thread."""
-        if not BodyThreads.needs_one(transition):
+        if not ThreadCapacities.needs_one(transition):
             return None
         try:
-            return BodyThreads.start(transition)
+            return ThreadCapacities.start(transition)
         except ThreadUnavailableError:
-            if capacity is not None and BodyThreads.busy(capacity):
+            if capacity is not None and ThreadCapacities.busy(capacity):
                 capacity.refused = True
             raise
 
@@ -5945,7 +5945,7 @@ class BodyThreads:
         if isinstance(threads, bool) or not isinstance(threads, int) or threads < 1:
             raise ValueError(
                 f"a run's threads is {threads!r}; it is a whole number, at least 1: how many threads the run's "
-                f"bodies may use at once. Left out, it is {BodyThreads.available()}"
+                f"bodies may use at once. Left out, it is {ThreadCapacities.available()}"
             )
         return threads
 
@@ -5953,60 +5953,60 @@ class BodyThreads:
     def share(transition: "Transition") -> Fraction:
         """The part of a run's capacity one body of ``transition`` uses while it is in
         flight: ``1 / per_thread`` for a body on a thread, none for one on no thread."""
-        return Fraction(1, transition.per_thread) if BodyThreads.needs_one(transition) else Fraction(0)
+        return Fraction(1, transition.per_thread) if ThreadCapacities.needs_one(transition) else Fraction(0)
 
     @staticmethod
     def in_use(capacity: ThreadCapacity) -> Fraction:
         """The capacity the run's bodies in flight use now, exactly: each count of
-        ``bodies`` over its ``per_thread``, summed."""
-        return sum((Fraction(count, per_thread) for per_thread, count in capacity.bodies.items()), Fraction(0))
+        ``in_flight`` over its ``per_thread``, summed."""
+        return sum((Fraction(count, per_thread) for per_thread, count in capacity.in_flight.items()), Fraction(0))
 
     @staticmethod
     def busy(capacity: ThreadCapacity) -> bool:
         """Whether a body of the run is in flight on a thread."""
-        return any(capacity.bodies.values())
+        return any(capacity.in_flight.values())
 
     @staticmethod
     def fits(capacity: Optional[ThreadCapacity], transition: "Transition") -> bool:
         """Whether a firing of ``transition`` chosen now fits the run's capacity: one
         whose transition waits for its launch always, since it is reserved and takes no
-        thread until its launch; any other as its body does (``fits_body``)."""
-        return transition.waits_for_launch or BodyThreads.fits_body(capacity, transition)
+        thread until its launch; any other as its body does (``fits_function``)."""
+        return transition.waits_for_launch or ThreadCapacities.fits_function(capacity, transition)
 
     @staticmethod
-    def fits_body(capacity: Optional[ThreadCapacity], transition: "Transition") -> bool:
+    def fits_function(capacity: Optional[ThreadCapacity], transition: "Transition") -> bool:
         """Whether a body of ``transition`` can start now as far as the run's capacity
         goes: one on no thread always; one on a thread while the capacity in use plus
         its share is no more than the cap and no thread has been refused since a body
         last returned. Always outside a run (``capacity`` ``None``)."""
-        if capacity is None or not BodyThreads.needs_one(transition):
+        if capacity is None or not ThreadCapacities.needs_one(transition):
             return True
         if capacity.refused:
             return False
-        return BodyThreads.in_use(capacity) + Fraction(1, transition.per_thread) <= capacity.cap
+        return ThreadCapacities.in_use(capacity) + Fraction(1, transition.per_thread) <= capacity.cap
 
     @staticmethod
     def took(capacity: Optional[ThreadCapacity], transition: "Transition") -> None:
         """A firing of ``transition`` launched in the run: its body, on a thread, is
         counted in flight."""
-        if capacity is not None and BodyThreads.needs_one(transition):
-            capacity.bodies[transition.per_thread] = capacity.bodies.get(transition.per_thread, 0) + 1
+        if capacity is not None and ThreadCapacities.needs_one(transition):
+            capacity.in_flight[transition.per_thread] = capacity.in_flight.get(transition.per_thread, 0) + 1
 
     @staticmethod
     def returned(capacity: Optional[ThreadCapacity], transition: "Transition") -> None:
         """A firing of ``transition`` that ``took`` counted landed or failed: its share
         is free, and a thread the system refused is asked for again."""
-        if capacity is None or not BodyThreads.needs_one(transition):
+        if capacity is None or not ThreadCapacities.needs_one(transition):
             return
-        left = capacity.bodies.get(transition.per_thread, 0) - 1
+        left = capacity.in_flight.get(transition.per_thread, 0) - 1
         if left > 0:
-            capacity.bodies[transition.per_thread] = left
+            capacity.in_flight[transition.per_thread] = left
         else:
-            capacity.bodies.pop(transition.per_thread, None)
+            capacity.in_flight.pop(transition.per_thread, None)
         capacity.refused = False
 
     @staticmethod
-    def bodies_in(net: "Net") -> dict[int, int]:
+    def in_flight_of(net: "Net") -> dict[int, int]:
         """The bodies on threads of the firings in flight in ``net`` and in every net
         inside it, at any depth, how many at each ``per_thread`` value: what is in use is
         a fact about the net, whoever launched them. A body counts
@@ -6026,13 +6026,13 @@ class BodyThreads:
         """``net``'s capacity in threads as a launching call judges by it, and as part
         two of step 7 reads it: ``cap``, or the cap in force at the last call that
         launched in it (16 before any, ``available``), the bodies in flight on threads
-        in it and in the nets inside it (``bodies_in``), and whether the system refused
+        in it and in the nets inside it (``in_flight_of``), and whether the system refused
         a thread since a body last returned. A value: launches made with it count in it
         (``took``) and in the net."""
         EncapsulatedNets.ensure_body_may_read(net, "reading its capacity in threads")
         if cap is None:
-            cap = net._threads if net._threads is not None else BodyThreads.available()
-        return ThreadCapacity(cap=cap, bodies=BodyThreads.bodies_in(net), refused=net._thread_refused)
+            cap = net._threads if net._threads is not None else ThreadCapacities.available()
+        return ThreadCapacity(cap=cap, in_flight=ThreadCapacities.in_flight_of(net), refused=net._thread_refused)
 
     @staticmethod
     def waiting(net: "Net", capacity: ThreadCapacity) -> list[str]:
@@ -6049,7 +6049,7 @@ class BodyThreads:
         slot: queue.SimpleQueue = queue.SimpleQueue()
         try:
             threading.Thread(
-                target=BodyThreads._wait, args=(slot,), name=f"petritype body of {transition.name!r}", daemon=True,
+                target=ThreadCapacities._wait, args=(slot,), name=f"petritype body of {transition.name!r}", daemon=True,
             ).start()
         except Exception as error:
             raise ThreadUnavailableError(transition.name, error) from error
@@ -8201,7 +8201,7 @@ class Offer:
     them that can launch now, in declared order, each with the binding it launches
     with in ``bindings``; ``waiting`` those that wait for a free token, each with its
     oldest binding counting tokens in use; ``waiting_for_thread`` those that could
-    launch but for a run's capacity (``BodyThreads.fits``), in declared order, each
+    launch but for a run's capacity (``ThreadCapacities.fits``), in declared order, each
     with the binding it would launch with in ``waiting_for_thread_bindings``;
     ``priorities`` the priority of every enabled transition that holds others back,
     by name: a timed transition only once due. ``due_later`` holds each timed
@@ -8234,7 +8234,7 @@ class Firable:
     priority, the highest among the enabled transitions and the firings in flight.
     A transition that waits for a free token is firable, if nothing outranks it, and
     holds lower ones back, but cannot launch; so does one that waits for a thread
-    in a concurrent run (``BodyThreads``). Where the firable ones all wait, nothing
+    in a concurrent run (``ThreadCapacities``). Where the firable ones all wait, nothing
     launches. Firable is worked out as usual while the net refuses every launch
     (``AbandonedFunctions``).
 
@@ -8399,7 +8399,7 @@ class Firable:
         first (``TimedTransitions``). A guard, a filter, a priority function or a
         timing that fails raises here: an error before launch. A net held still
         (``holder``) offers nothing. In a run (``capacity``), a transition whose
-        body would not fit the run's capacity (``BodyThreads.fits``) waits for a
+        body would not fit the run's capacity (``ThreadCapacities.fits``) waits for a
         thread: firable, holding lower ones back, and not offered. Read from what the
         net keeps (``KeptAnswers``)."""
         EncapsulatedNets.ensure_body_may_read(net, "reading what it could launch")
@@ -8454,7 +8454,7 @@ class Firable:
                 offer.waiting.append((transition, binding))
             elif held_still:
                 continue
-            elif not BodyThreads.fits(capacity, transition):
+            elif not ThreadCapacities.fits(capacity, transition):
                 offer.waiting_for_thread.append(transition)
                 offer.waiting_for_thread_bindings[transition.name] = binding
             else:
@@ -12632,7 +12632,7 @@ class NestedNets:
         fire. Refused as a ``step`` is (``EncapsulatedNets.ensure_not_driven``)."""
         from petritype.core.firings import Launching, inner_firing
         EncapsulatedNets.ensure_not_driven(net, "a turn")
-        handle = await Launching.turn(net, part, BodyThreads.of_net(net), land=True)
+        handle = await Launching.turn(net, part, ThreadCapacities.of_net(net), land=True)
         if handle is None:
             return None
         outcome = handle.outcome
@@ -18615,7 +18615,7 @@ class NetOperations:
         when nothing could fire, which is no error; refused only while a function the
         engine abandoned still runs or the net is held still.
 
-        ``threads`` is the capacity in threads the call is judged by (``BodyThreads``),
+        ``threads`` is the capacity in threads the call is judged by (``ThreadCapacities``),
         16 unless given: a body on a thread launches only while what is in use in the
         net and the nets inside it, whoever launched them, leaves room for it. A guard,
         a filter, a priority or a selector that fails raises as it is, before anything

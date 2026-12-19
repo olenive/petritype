@@ -54,7 +54,7 @@ from petritype import (
     apply_control,
 )
 from petritype.core.events import Resynced
-from petritype.core.net_components import BodyThreads
+from petritype.core.net_components import ThreadCapacities
 
 construct = NetOperations.build
 
@@ -375,12 +375,12 @@ class TestTheCapacity:
         with pytest.raises(WaitingForThreadError) as refused:
             await NetOperations.fire(net, "Work", threads=2)
         assert (refused.value.transition, refused.value.cap, refused.value.in_use) == ("Work", 2, 2)
-        capacity = BodyThreads.of_net(net)
-        assert (capacity.cap, capacity.bodies, capacity.refused) == (2, {1: 2}, False), "the cap in force"
-        assert BodyThreads.waiting(net, capacity) == ["Work"]
+        capacity = ThreadCapacities.of_net(net)
+        assert (capacity.cap, capacity.in_flight, capacity.refused) == (2, {1: 2}, False), "the cap in force"
+        assert ThreadCapacities.waiting(net, capacity) == ["Work"]
         gate.open.set()
         await NetOperations.wait(net, firings)
-        assert BodyThreads.of_net(net).bodies == {}
+        assert ThreadCapacities.of_net(net).in_flight == {}
 
     @pytest.mark.asyncio
     async def test_a_fire_naming_none_passes_over_a_transition_that_does_not_fit_which_holds_lower_ones_back(self):
@@ -413,7 +413,7 @@ class TestTheCapacity:
         inside = await NetOperations.fire(inner, "Work")
         with pytest.raises(WaitingForThreadError):
             await NetOperations.fire(outer, "Own", threads=1)
-        assert BodyThreads.of_net(outer, 1).bodies == {1: 1}
+        assert ThreadCapacities.of_net(outer, 1).in_flight == {1: 1}
         gate.open.set()
         assert inside is not None
         await NetOperations.wait(inner, [inside])
@@ -441,13 +441,13 @@ class TestTheCapacity:
         monkeypatch.setattr(threading.Thread, "start", once)
         firings = await NetOperations.step(net, threads=8)
         assert len(firings) == 1, "the second was refused a thread, a wait"
-        assert BodyThreads.of_net(net).refused
+        assert ThreadCapacities.of_net(net).refused
         with pytest.raises(WaitingForThreadError, match="the system refused a thread"):
             await NetOperations.fire(net, "Work", threads=8)
         monkeypatch.undo()
         gate.open.set()
         await NetOperations.wait(net, firings)
-        assert not BodyThreads.of_net(net).refused, "asked again once a body returned"
+        assert not ThreadCapacities.of_net(net).refused, "asked again once a body returned"
 
     @pytest.mark.asyncio
     async def test_a_step_that_launched_something_keeps_it_when_no_thread_can_be_had(self, monkeypatch):

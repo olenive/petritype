@@ -13,7 +13,7 @@ from typing import Callable, Optional, Union
 
 import pytest
 
-from petritype import BodyThreads, Firing, InnerFiring, Net, NetOperations, RunContext, Runner
+from petritype import Firing, InnerFiring, Net, NetOperations, RunContext, Runner, ThreadCapacities
 
 
 class HeldStarts:
@@ -26,7 +26,7 @@ class HeldStarts:
         self.open = threading.Event()
         self.reached = threading.Semaphore(0)
         self.gone_on = threading.Semaphore(0)
-        hand = BodyThreads.hand
+        hand = ThreadCapacities.hand
 
         def held(thread, run) -> None:
             def after_the_gate() -> None:
@@ -39,7 +39,7 @@ class HeldStarts:
 
             hand(thread, after_the_gate)
 
-        monkeypatch.setattr(BodyThreads, "hand", staticmethod(held))
+        monkeypatch.setattr(ThreadCapacities, "hand", staticmethod(held))
 
     async def at_the_gate(self, count: int = 1) -> None:
         """Wait until ``count`` more threads have come to the gate."""

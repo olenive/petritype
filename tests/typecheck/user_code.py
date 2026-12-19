@@ -28,7 +28,6 @@ from petritype import (
     AbandonedFunctions,
     ArcToken,
     Arcs,
-    BodyThreads,
     CarrierBusyError,
     Clock,
     ClockNotSimulatedError,
@@ -76,6 +75,7 @@ from petritype import (
     Priorities,
     Selectors,
     Standing,
+    ThreadCapacities,
     Timing,
     Timings,
     Transition,
@@ -854,8 +854,9 @@ async def drive() -> RunSummary:
     print(failures)
     capacity: Optional[ThreadCapacity] = ctx.capacity
     if capacity is not None:
-        print(capacity.cap, capacity.bodies, BodyThreads.in_use(capacity), BodyThreads.waiting(ctx.net, capacity))
-    cap: int = RunContext(net=scaler()).threads + BodyThreads.available()
+        in_use = ThreadCapacities.in_use(capacity)
+        print(capacity.cap, capacity.in_flight, in_use, ThreadCapacities.waiting(ctx.net, capacity))
+    cap: int = RunContext(net=scaler()).threads + ThreadCapacities.available()
     inbox.put_nowait(Extend("Input", [4]))
     inbox.put_nowait(SwitchOff("Scale"))
     inbox.put_nowait(SwitchOn("Scale"))
