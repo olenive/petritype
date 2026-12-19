@@ -25,6 +25,7 @@ from petritype import (
 from petritype.core.filters import Filters
 from petritype.core.net_components import (
     Arcs,
+    HeldTokens,
     InputArc,
     NestedNets,
     Net,
@@ -965,6 +966,52 @@ def test_a_reset_arc_whose_filter_is_over_all_fires_where_another_arc_reads_the_
     )
     fire(net, "T")
     assert net.place_named("Seen").tokens == ["2 [1, 3, 5]"]
+
+
+@pytest.mark.parametrize("read", [1, 2, 5], ids=["one it would take", "one its filter refuses", "one the limit cuts"])
+@pytest.mark.parametrize("limits", [{"P": {"minimum": 2}}, {"Out": {"capacity": 2}}], ids=["minimum", "capacity"])
+def test_a_reset_arc_whose_filter_is_over_all_waits_under_a_limit_while_any_token_is_in_use(limits, read):
+    """``T``'s reset arc on ``P``, [1, 2, 3, 5], has a filter over all that returns the
+    odd tokens, and a limit holds it to the oldest two: a minimum of 2 on ``P``, or a
+    capacity of 2 on ``Out``, which it passes all it takes on to. A reserved firing
+    reads 1, which it would take, 2, which its filter refuses, or 5, which the limit
+    cuts. Its filter is handed no token in use, so it waits for that token; once the
+    reader is cancelled it takes 1 and 3."""
+    handed: list[list[int]] = []
+
+    def odd(tokens: list[int]) -> list[int]:
+        handed.append(list(tokens))
+        return [n for n in tokens if n % 2]
+
+    def look(seen: int) -> None:
+        return None
+
+    def keep(rest: list[int]) -> list[PassOn]:
+        return [PassOn(n) for n in rest]
+
+    net = NetOperations.build([
+        Place("P", int, [1, 2, 3, 5], **limits.get("P", {})), Place("Out", int, **limits.get("Out", {})),
+        Transition("Hold", look, inputs=[Arcs.read("seen", "P", filter=Filters.function(lambda n: n == read, name="it"))],
+                   waits_for_launch=True),
+        Transition("T", keep, inputs=[Arcs.take("rest", "P", list_of="all", filter=Filters.over_all(odd, name="odd"))],
+                   outputs=[Arcs.output("out", "Out", passes_on="rest")]),
+    ])
+    held = asyncio.run(NetOperations.fire(net, "Hold"))
+    assert held is not None and held.reserved
+    found = EnablingDegrees.of(net, net.transition_named("T"), NetOperations.maps(net))
+    assert found.enabled and found.waiting_for_free_token
+    handed.clear()
+    places, incoming, reads = NetOperations.maps(net)
+    launch = NetOperations.bind_stage_1(
+        net.transition_named("T"), incoming, places, reads, net.params, held=HeldTokens.by_place(net, places), net=net,
+    )
+    assert launch is None and all(read not in tokens for tokens in handed), handed
+    with pytest.raises(TokensBeingReadError):
+        asyncio.run(NetOperations.fire(net, "T"))
+    assert net.place_named("P").tokens == [1, 2, 3, 5]
+    asyncio.run(NetOperations.cancel(net, "Hold"))
+    fire(net, "T")
+    assert net.place_named("Out").tokens == [1, 3] and net.place_named("P").tokens == [2, 5]
 
 
 # --- the drawing ----------------------------------------------------------------------------------------
