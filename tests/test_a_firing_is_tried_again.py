@@ -1408,3 +1408,53 @@ def test_cancel_in_flight_descends_into_subnet_and_carried_net_with_only_between
         assert tokens(sub, "In") == [1] and tokens(carried, "In") == [2]
 
     asyncio.run(go())
+
+
+CALLS = ["catch up", "sequential run", "concurrent run"]
+
+
+async def lands_due_tries(net: Net, call: str) -> None:
+    """A call on ``net`` that launches the tries due: a catch-up, or a run in either mode."""
+    if call == "catch up":
+        await NetOperations.catch_up(net)
+        return
+    mode = ExecutionMode.SEQUENTIAL if call == "sequential run" else ExecutionMode.CONCURRENT
+    await Runner.run(RunContext(net, mode=mode), until=NINE + 5 * SECOND)
+
+
+@pytest.mark.parametrize("call", CALLS)
+@pytest.mark.parametrize("inline", [True, False], ids=["inline", "on a thread"])
+def test_an_observer_that_stops_at_a_try_launched_raises_once_the_launch_is_whole(inline: bool, call: str):
+    """As at a first launch: an observer attached with ``stop_on_failure`` that raises
+    as it is told ``TryLaunched`` stops nothing. The try starts, an inline one lands,
+    and the error goes on out of the call; one on a thread lands at a later call."""
+    script = Script("fail")
+    called_again = threading.Event()
+
+    def charge(order: int) -> int:
+        try:
+            return script(order)
+        finally:
+            if len(script.handed) == 2:
+                called_again.set()
+
+    net = till(charge, tries=2, inline=inline)
+
+    def fail_at_try(event: Any, _path: Any, _net: Any) -> None:
+        if isinstance(event, TryLaunched):
+            raise KeyError("seen")
+
+    async def go():
+        firing = await NetOperations.fire(net, "Charge", wait=not inline)
+        assert firing is not None and firing.between_tries
+        NetOperations.observe(net, fail_at_try, stop_on_failure=True)
+        NetOperations.advance(net)
+        with pytest.raises(KeyError, match="seen"):
+            await lands_due_tries(net, call)
+        assert not firing.between_tries and firing.try_number == 2
+        assert await asyncio.to_thread(called_again.wait, 5), "the try started"
+        await NetOperations.wait(net, [firing])
+        assert firing.outcome is not None and firing.outcome.landed
+        assert script.handed == [7, 7] and tokens(net, "Paid") == [7] and net.observer_failures == 1
+
+    asyncio.run(go())

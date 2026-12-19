@@ -916,17 +916,21 @@ class Flights:
         return None
 
     @staticmethod
-    def _launch_try(flight: _Flight, capacity: Optional[ThreadCapacity]) -> None:
+    def _launch_try(flight: _Flight, capacity: Optional[ThreadCapacity]) -> Optional[Exception]:
         """Launch the next try of ``flight``, between tries: the thread its body runs
         on taken (``BodyThreads``), its tokens handed afresh as the first try had them
         (``NetOperations._handed_again``), its real-time limit started anew, in flight
         again holding lower transitions back, its body counted in the capacity, told
         ``TryLaunched``, and its body started (``start``). Its deadline is the one
         worked out at its first launch. Raises, nothing changed, for an async body with
-        no running event loop and for no thread to be had (``ThreadUnavailableError``)."""
+        no running event loop and for no thread to be had (``ThreadUnavailableError``).
+        An observer that raised when told of the launch does not stop it, as at a
+        first launch: its error is handed back, for the caller to raise once the
+        launch is whole (``NetEvents.tell_launched``)."""
         net, transition, firing_ids = flight.net, flight.transition, flight.firing_ids
         Flights._ensure_loop(transition)
         flight.thread = BodyThreads.make_sure(transition, capacity)
+        observer_error: Optional[Exception] = None
         with TimedTransitions.event():
             firing_ids.try_number += 1
             firing_ids.next_try_ms = None
@@ -946,11 +950,12 @@ class Flights:
                 BodyThreads.took(capacity, transition)
             KeptAnswers.changed(net)
             if NetEvents.observed(net):
-                NetEvents.tell(net, TryLaunched(
+                observer_error = NetEvents.tell_launched(net, TryLaunched(
                     firing=flight.handle.id, transition=transition.name, try_number=firing_ids.try_number,
                     launched_at=launched_at,
                 ))
         Flights.start(flight)
+        return observer_error
 
     @staticmethod
     def _end_between(flight: _Flight, error: BaseException) -> Firing:
@@ -983,7 +988,9 @@ class Flights:
         wait failed when a parameter changed fails with its error. An inline try lands
         here, and one that fails with its next due at once is tried again in the same
         call. Hands back the tries launched whose bodies run on; when ``ended`` is
-        given, appends every firing that ended here, in order."""
+        given, appends every firing that ended here, in order. What an observer
+        attached with ``stop_on_failure`` raised as a try's launch was told is raised
+        once that launch is whole, an inline try landed, and no other try launches."""
         launched: list[_Flight] = []
         while True:
             between = Flights.between_tries(net)
@@ -1033,7 +1040,7 @@ class Flights:
                 if not BodyThreads.fits_body(capacity, flight.transition):
                     continue
                 try:
-                    Flights._launch_try(flight, capacity)
+                    observer_error = Flights._launch_try(flight, capacity)
                 except ThreadUnavailableError:
                     if not capacity.refused:
                         raise
@@ -1046,6 +1053,8 @@ class Flights:
                     again = again or flight.firing_ids.next_try_ms is not None
                 else:
                     launched.append(flight)
+                if observer_error is not None:
+                    raise observer_error
             if not again:
                 return launched
 

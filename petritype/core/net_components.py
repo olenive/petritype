@@ -11000,6 +11000,14 @@ class NetEvents:
         event, firing_ids.to_tell = firing_ids.to_tell, None
         if event is None:
             return None
+        return NetEvents.tell_launched(net, event)
+
+    @staticmethod
+    def tell_launched(net: Net, event: Event) -> Optional[Exception]:
+        """Tell ``event``, a firing's reservation, launch or try's launch, once it is
+        done, as ``tell_reserved_or_launched`` does: returns what an observer attached
+        with ``stop_on_failure`` raised, for the caller to raise once the launch is
+        whole."""
         NetEvents.keep(net, event)
         raised: list[Exception] = []
         token = _TELLING.set(raised)
