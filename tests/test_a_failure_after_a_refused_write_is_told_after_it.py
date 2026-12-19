@@ -7,9 +7,11 @@ not be placed. So on ``Failed``, on ``TryFailed`` and on the protocol runner's `
 and ``execution_stopped``, which name the nets in both in their own words.
 
 A refused write alone, and a later failure alone, are told as before; and so is a
-function that passes the refusal on, raising it or raising its own error from it: it
-failed once. The firing's outcome keeps the refusal as the cause of its
-``TransitionFailedError``. The nets and names are those of the Rust library's tests."""
+function that passes the refusal on, raising it, raising its own error from it or while
+handling it: it failed once, decided by the exceptions themselves, never by their words.
+A second refusal the function raises as its own error is a later failure. The firing's
+outcome keeps the refusal as the cause of its ``TransitionFailedError``. The net and
+names are those of the Rust library's tests, with more ways a result cannot be placed."""
 
 import asyncio
 import copy
@@ -37,6 +39,10 @@ LATER = {
     ),
 }
 ALONE = {"errs": "transition_function", "placement_raises": "placement_function", "strays": "result"}
+# Each way a result cannot be placed that the landing checks: an arc that is not the
+# transition's, a number along an arc it does not allow, a token passed on that the firing
+# did not take, a key that cannot be read, and writes that leave a place below its minimum.
+UNPLACED = ("strays", "counts", "passes_on_a_stranger", "keys", "removes")
 
 
 class Broke(Exception):
@@ -44,21 +50,30 @@ class Broke(Exception):
 
 
 def unit() -> Net:
-    """A unit, encapsulated: ``Orders In``, a port, and ``Notes``, which is none."""
-    return NetOperations.build([Place("Orders In", str, port=True), Place("Notes", str)])
+    """A unit, encapsulated: ``Orders In``, a port holding an order, of capacity 2,
+    which keeps 1, and ``Notes``, which is no port."""
+    return NetOperations.build([
+        Place("Orders In", str, ["Order"], port=True, capacity=2, minimum=1), Place("Notes", str),
+    ], template="Unit")
 
 
 def filing(writes: bool, then: str, tries: int = 1, runs: str = "thread") -> Net:
     """``Field`` holding an encapsulated unit, ``Receipts``, ``Elsewhere`` and an empty
-    ``Pens``. ``File`` takes the unit, reaching its port ``Orders In``, and, where
-    ``writes``, puts a note into its ``Notes``, which is no port, and goes on from the
-    refusal; then does as ``then`` says, its placement function placing the unit back
-    along ``field`` and its receipt, 7, along ``receipt``: ``"files"``; ``"errs"``, the
-    pen broke; ``"placement_raises"``, no tray for the receipt; ``"strays"``, its receipt
-    along ``stray``, an output arc of ``Stray`` and not of ``File``; ``"passes_on"``,
-    raising the refusal; ``"raises_from"``, raising its own error from it. ``Stray``
-    takes a pen and never fires. ``File`` has ``tries``, the next at once, and runs on a
-    thread, inline or as a task, as ``runs`` says."""
+    ``Pens``. ``File`` takes the unit, reaching its port ``Orders In`` to put one order
+    and remove any, and, where ``writes``, puts a note into its ``Notes``, which is no
+    port, and goes on from the refusal; then does as ``then`` says, its placement
+    function placing the unit back along ``field`` and its receipt, 7, along
+    ``receipt``: ``"files"``; ``"errs"``, the pen broke; ``"placement_raises"``, no tray
+    for the receipt; ``"strays"``, its receipt along ``stray``, an output arc of
+    ``Stray`` and not of ``File``; ``"counts"``, the receipt twice; ``"passes_on_a_stranger"``,
+    7 passed on; ``"keys"``, a receipt whose key cannot be read; ``"removes"``, the
+    unit's order taken; ``"puts"``, another order put; ``"passes_on"``, raising the
+    refusal; ``"raises_from"``, raising its own error from it; ``"raises_in_except"``,
+    raising its own error while handling it; ``"second_refusal"`` and
+    ``"second_refusal_in_except"``, a take from ``Notes``, refused too and let go on, after
+    handling the first or while. ``Stray`` takes a pen and never fires. ``File`` has
+    ``tries``, the next at once, and runs on a thread, inline or as a task, as ``runs``
+    says."""
 
     def go_on(field: Net) -> tuple[PassOn[Net], int]:
         if writes:
@@ -69,8 +84,18 @@ def filing(writes: bool, then: str, tries: int = 1, runs: str = "thread") -> Net
                     raise
                 if then == "raises_from":
                     raise Broke("could not file") from refusal
+                if then == "raises_in_except":
+                    raise Broke("could not file")  # noqa: B904, raised while handling the refusal
+                if then == "second_refusal_in_except":
+                    NestedNets.take(field, "Notes")
+        if then == "second_refusal":
+            NestedNets.take(field, "Notes")
         if then == "errs":
             raise Broke("the pen broke")
+        if then == "removes":
+            NestedNets.take(field, "Orders In")
+        if then == "puts":
+            NestedNets.put(field, "Orders In", ["Rush order"])
         return PassOn(field), 7
 
     def file(field: Net) -> tuple[PassOn[Net], int]:
@@ -83,17 +108,26 @@ def filing(writes: bool, then: str, tries: int = 1, runs: str = "thread") -> Net
         field, receipt = returned
         if then == "placement_raises":
             raise Broke(f"no tray for receipt {receipt}")
+        if then == "counts":
+            return Placement([("field", field), ("receipt", receipt), ("receipt", receipt)])
+        if then == "passes_on_a_stranger":
+            return Placement([("field", field), ("receipt", PassOn(receipt))])
         return Placement([("field", field), ("stray" if then == "strays" else "receipt", receipt)])
+
+    def odd(receipt: int) -> bool:
+        if then == "keys":
+            raise Broke(f"no key for receipt {receipt}")
+        return receipt % 2 == 1
 
     tried: dict[str, Any] = {"tries": tries, "wait_between_tries": Timings.after(datetime.timedelta(0))} \
         if tries > 1 else {}
     return NetOperations.build([
-        Place("Field", Net, [unit()], nested=True), Place("Receipts", int), Place("Elsewhere", int),
-        Place("Pens", int),
+        Place("Field", Net, [unit()], nested=True), Place("Receipts", int, keys={"odd": odd}),
+        Place("Elsewhere", int), Place("Pens", int),
         Transition("Stray", stray, inputs=[Arcs.take("pen", "Pens")], outputs=[Arcs.output("stray", "Elsewhere")]),
         Transition(
             "File", file_async if runs == "async" else file,
-            inputs=[Arcs.take("field", "Field", reaches=("Orders In",))],
+            inputs=[Arcs.take("field", "Field", reaches=[Arcs.reach("Orders In", at_most=1, removes_at_most="any")])],
             outputs=[Arcs.output("field", "Field", passes_on="field"), Arcs.output("receipt", "Receipts")],
             placement_function=place, inline=runs == "inline", **tried,
         ),
@@ -112,6 +146,7 @@ async def file_once(net: Net) -> tuple[Firing, list[Any]]:
     told = [event for event in net.drain_events() if isinstance(event, (TryFailed, Failed))]
     assert len(net.place("Field").tokens) == 1 and net.place("Receipts").tokens == []
     assert net.place("Elsewhere").tokens == [] and net.place("Field").tokens[0].place("Notes").tokens == []
+    assert net.place("Field").tokens[0].place("Orders In").tokens == ["Order"], "nothing it wrote landed"
     return firing, told
 
 
@@ -183,13 +218,60 @@ def test_a_refused_write_alone_and_a_failure_alone_are_told_alone(then: str):
     asyncio.run(go())
 
 
-@pytest.mark.parametrize("then", ["passes_on", "raises_from"])
+@pytest.mark.parametrize("then", UNPLACED)
+def test_every_way_a_result_cannot_be_placed_is_told_after_the_refusal(then: str):
+    """What follows the refusal is what the result's landing would have said alone, the
+    landing judged with nothing changed: the unit's order still there, nothing placed."""
+    async def go() -> None:
+        _firing, [alone] = await file_once(filing(False, then))
+        assert alone.kind == "result"
+        firing, [failed] = await file_once(filing(True, then))
+        assert failed.kind == "transition_function"
+        assert failed.error == f"{words(refusal_of(firing))}; then its result could not be placed: {alone.error}"
+
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize("tries", [1, 2])
+def test_writes_within_the_room_the_firing_holds_are_no_later_failure(tries: int):
+    """A put within its reach fills room its firing reserved, which the landing's judge
+    counts as the firing's own, so the refusal is told alone, on each try."""
+    async def go() -> None:
+        firing, told = await file_once(filing(True, "puts", tries=tries))
+        refusal = words(refusal_of(firing))
+        assert [(event.kind, event.error) for event in told] == [("transition_function", refusal)] * tries
+
+        net = filing(False, "puts", tries=tries)
+        landed = await NetOperations.fire(net, "File", wait=True)
+        assert landed is not None and landed.outcome is not None and landed.outcome.landed
+        assert net.place("Field").tokens[0].place("Orders In").tokens == ["Order", "Rush order"]
+
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize("then", ["passes_on", "raises_from", "raises_in_except"])
 def test_a_function_that_passes_the_refusal_on_fails_with_it_alone(then: str):
     async def go() -> None:
         firing, [failed] = await file_once(filing(True, then))
         refusal = refusal_of(firing)
         assert (failed.kind, failed.error) == ("transition_function", words(refusal))
         assert _Refusals.later_on(failed) is None
+
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize("then", ["second_refusal", "second_refusal_in_except"])
+def test_a_second_refusal_it_raises_is_its_own_failure_told_after_the_first(then: str):
+    """Only the first refusal fails the firing; one the function raises as its own error
+    after it, or while handling it, is a later failure of the function's."""
+    async def go() -> None:
+        firing, [failed] = await file_once(filing(True, then))
+        first = words(refusal_of(firing))
+        assert first.startswith("EncapsulatedNetError: a put at place 'Notes'")
+        assert failed.kind == "transition_function"
+        assert failed.error == (
+            f"{first}; then its transition function failed: {first.replace('a put at', 'a take at', 1)}"
+        )
 
     asyncio.run(go())
 
@@ -283,10 +365,9 @@ def test_the_runner_tells_both_in_its_own_words(method: str):
         [failed] = [line["params"] for line in lines if line.get("method") == "failed"]
         assert failed["kind"] == "transition_function"
         first, then = failed["error"].split("; then ", 1)
-        assert first.startswith("EncapsulatedNetError: a put at place 'Notes' of the net with nested_id "), (
+        assert first.startswith("EncapsulatedNetError: a put at place 'Notes' of net 'Unit' (nested_id "), (
             "the net named as the runner's requests address it"
         )
-        assert "#" not in first
         assert then == LATER["errs"]
         [log] = (await wire.send("get_log"))[-1]["result"]["entries"]
         assert log["error"] == failed["error"]

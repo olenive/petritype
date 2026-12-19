@@ -1195,6 +1195,18 @@ class _Refusals:
         return getattr(event, "_later", None)
 
     @staticmethod
+    def met(refusal: BaseException) -> None:
+        """Mark ``refusal`` as one a running function met (``EncapsulatedNets.note``,
+        ``Questions``): raised by the function, it is a failure of its own, whatever
+        it was raised from or while handling (``was_met``)."""
+        refusal._petritype_met = True  # pyright: ignore[reportAttributeAccessIssue]
+
+    @staticmethod
+    def was_met(error: BaseException) -> bool:
+        """Whether ``met`` marked ``error``."""
+        return getattr(error, "_petritype_met", False) is True
+
+    @staticmethod
     def library_words(label: str) -> tuple[str, str]:
         """A net as the library's message names it, first and again after that."""
         return f"net {label!r}", repr(label)
@@ -11413,6 +11425,8 @@ class Questions:
                 asked.refusal = refusal
             asked = asked.around
         active = _ACTIVE_FIRING_IDS.get()
+        if active is not None:
+            _Refusals.met(refusal)
         if active is not None and (active.held or placing):
             Questions.kept_on_firing(active, refusal, placing)
             for hold in active.held:
@@ -11425,7 +11439,9 @@ class Questions:
         """Keep ``refusal``, met by a question asked in the running body's context, on
         its firing, unless it keeps one already: a placement function's (``placing``)
         as its own, so that a failure of its after it is told after the refusal
-        (``Flights``), else as its transition function's."""
+        (``Flights``), else as its transition function's. It is marked met
+        (``_Refusals.met``)."""
+        _Refusals.met(refusal)
         if active.refusal is None:
             active.refusal = refusal
             active.refusal_kind = "placement_function" if placing else "transition_function"
@@ -11958,10 +11974,12 @@ class EncapsulatedNets:
         net (the net is inside one it holds), on all its holds. A refusal met by the
         program, outside any running body, is the program's alone and is kept on no
         hold: a body that holds the net is not failed for it. The firing keeps the
-        first it met (``FiringTokenIds.refusal``), whichever hold it is kept on."""
+        first it met (``FiringTokenIds.refusal``), whichever hold it is kept on, and
+        each is marked met (``_Refusals.met``)."""
         active = _ACTIVE_FIRING_IDS.get()
         if active is None:
             return
+        _Refusals.met(refusal)
         scoped = [hold for hold in active.held if hold.net is net] or active.held
         if scoped and active.refusal is None:
             active.refusal = refusal

@@ -1165,15 +1165,22 @@ class Flights:
 
     @staticmethod
     def _passes_on(error: BaseException, refusal: BaseException) -> bool:
-        """Whether ``error``, what a function raised, passes on ``refusal``, a refusal
-        it met: is it, or was raised from it (``raise ... from``), at any remove."""
+        """Whether ``error``, what a function raised, passes on ``refusal``, the refusal
+        its firing keeps: is it, or was raised from it or while handling it, at any
+        remove, along the chain a traceback shows (``__cause__``, else ``__context__``
+        unless suppressed), no other refusal the function met coming first
+        (``_Refusals.was_met``), which is a failure of its own. By identity, never by
+        the words."""
         seen: set[int] = set()
         cause: Optional[BaseException] = error
         while cause is not None and id(cause) not in seen:
             if cause is refusal:
                 return True
+            if _Refusals.was_met(cause):
+                return False
             seen.add(id(cause))
-            cause = cause.__cause__
+            cause = cause.__cause__ if cause.__cause__ is not None \
+                else None if cause.__suppress_context__ else cause.__context__
         return False
 
     @staticmethod
