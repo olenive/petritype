@@ -34,7 +34,8 @@ surveys the plates left, at least one. Each of these but ``Plate Up`` writes int
 placement function ``soup_salad_soup`` places them: the first soup, the salad,
 then the second soup. A soup gone cold, named ``cold ...``, it leaves out, which
 the arc that passes on the soups does not allow, so that firing fails and its
-dishes go back.
+dishes go back. A salad dropped, named ``dropped ...``, it raises for, so that
+firing fails as its placement function's and its dishes go back too.
 
 Its names, places, transitions, keys and seed match its Rust twin's (PROTOCOL.md §11), so that both
 runners replay ``tests/protocol/22_inhibitor_arcs_and_weights.json``,
@@ -158,10 +159,17 @@ def line_up(soups: list[str], salad: str) -> tuple[list[PassOn[str]], PassOn[str
     return [PassOn(soup) for soup in soups], PassOn(salad)
 
 
+class Dropped(Exception):
+    """A dish dropped on its way to the counter."""
+
+
 def soup_salad_soup(dishes: tuple[list[PassOn[str]], PassOn[str]]) -> Placement:
     """The first soup, the salad, then the second soup, each along its arc into
-    ``Counter``; a soup gone cold, named ``"cold ..."``, left out."""
+    ``Counter``; a soup gone cold, named ``"cold ..."``, left out; a salad dropped,
+    named ``"dropped ..."``, has no place: ``Dropped``."""
     (first, second), salad = dishes
+    if salad.token.startswith("dropped"):
+        raise Dropped(f"{salad.token} is on the floor")
     pairs = [("soups_out", first), ("salad_out", salad), ("soups_out", second)]
     return Placement([(arc, dish) for arc, dish in pairs if not dish.token.startswith("cold")])
 
