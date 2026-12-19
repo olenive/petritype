@@ -5774,19 +5774,20 @@ class _Running:
 
     def finish(self) -> None:
         """The function returned, or raised: called on its own thread, or on the loop
-        for a task. Whoever waits for it is woken, each on its own loop; for an
-        abandoned one, whoever waits on the loop it ran under (``AbandonedFunctions.returned``).
-        Its return is told by the next call on its net, never from here."""
+        for a task. An abandoned one's return is recorded on its record first, so that
+        a wait it ends finds it recorded; then whoever waits for it is woken, each on
+        its own loop, and for an abandoned one, whoever waits on the loop it ran under
+        (``AbandonedFunctions.returned``). Its return is told by the next call on its
+        net, never from here."""
         with self.lock:
             self.returned = True
             record = self.abandoned
             wakers, self.wakers = self.wakers, []
+        if record is not None:
+            record.returned.set()
         for loop, future in wakers:
             _Running.wake(loop, future)
-        if record is None:
-            return
-        record.returned.set()
-        if record.loop is not None and record._future is not None:
+        if record is not None and record.loop is not None and record._future is not None:
             _Running.wake(record.loop, record._future)
 
     @staticmethod

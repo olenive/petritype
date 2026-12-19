@@ -182,6 +182,52 @@ async def test_it_ends_when_an_abandoned_function_returns():
     assert again is not None and again.outcome is not None and again.outcome.landed
 
 
+class HeldReturn(threading.Event):
+    """What an abandoned function's record sets as its function returns
+    (``AbandonedFunction.returned``), held open: ``set`` says it has begun, then
+    waits until the test lets it go on."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.setting = threading.Event()
+        self.go_on = threading.Event()
+
+    def set(self) -> None:
+        self.setting.set()
+        self.go_on.wait(5)
+        super().set()
+
+
+async def test_a_wait_begun_before_its_function_was_abandoned_ends_once_the_return_is_recorded():
+    """The wait begins while the firing is in flight, and a cancellation then abandons
+    its function. The function's return ends the wait only once it is recorded, held
+    open here, so the next call on the net tells it and launches."""
+    gate = Gate()
+    net = lane(gate.body, tokens=(1, 2))
+    firing = await NetOperations.fire(net, "Work")
+    assert firing is not None
+    await gate.is_entered()
+    waiting = asyncio.ensure_future(NetOperations.until_returned(net))
+    await still_waiting(waiting)
+    assert await NetOperations.cancel_in_flight(net) == [firing]
+    [record] = AbandonedFunctions.of(net)
+    held = HeldReturn()
+    record.returned = held
+    await still_waiting(waiting)
+    gate.open.set()
+    try:
+        assert await asyncio.to_thread(held.setting.wait, 5), "the function's return was never recorded"
+        for _ in range(5):
+            await asyncio.sleep(0)
+        assert not waiting.done(), "the wait ended before the function's return was recorded"
+    finally:
+        held.go_on.set()
+    await asyncio.wait_for(waiting, 5)
+    again = await NetOperations.fire(net, "Work", wait=True)
+    assert AbandonedFunctions.of(net) == ()
+    assert again is not None and again.outcome is not None and again.outcome.landed
+
+
 async def test_a_net_waited_on_is_copied_and_pickled_without_its_waits():
     net = lane(double)
     waiting = asyncio.ensure_future(NetOperations.until_returned(net))
