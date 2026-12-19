@@ -236,16 +236,22 @@ async def test_the_hold_ends_once_a_choice_finds_sweep_no_longer_firable(how):
 
 @pytest.mark.asyncio
 async def test_a_fire_of_sweep_by_name_neither_begins_nor_ends_the_hold():
-    """Refused while it waits, it begins no hold; refused again while a step's hold
-    lasts, it does not end it; and once ``Work`` has landed it fires, taking the
+    """Refused while it waits, saying why, it begins no hold; refused again while a
+    step's hold lasts, it does not end it; and once ``Work`` has landed it fires, taking the
     second worker, and the first stays held until the next choice, which offers
     ``Sweep`` again and so ends the hold."""
     gates = (threading.Event(), threading.Event())
     first, second = worker(gates[0]), worker(gates[1])
     net = depot(first, second)
     flying = await busy(first)
-    with pytest.raises(CarrierBusyError):
+    with pytest.raises(CarrierBusyError) as refused:
         await NetOperations.fire(net, "Sweep")
+    assert str(refused.value) == (
+        "firing 'Sweep' by name is refused: transition 'Sweep' waits for a free token: a firing of transition "
+        "'Work' is in flight in net 'Worker', which a token its filter would be handed at place 'Yard' carries, "
+        "until it lands, and its filter is handed every token the other arcs leave, none in use, so it waits "
+        "while one is. Fire it again once that firing has landed."
+    )
     assert free(first) and free(second), "it begins no hold"
     await choose(net, "step")
     with pytest.raises(CarrierBusyError):

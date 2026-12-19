@@ -44,7 +44,8 @@ from petritype import (
     Transition,
     TransitionFailedError,
 )
-from petritype.core.net_components import AbandonedFunctions
+from petritype.core.filters import Filters
+from petritype.core.net_components import AbandonedFunctions, HeldTokens
 from firing_helpers import fire_and_land, fire_one, run_one
 
 LIMIT = 0.03
@@ -452,6 +453,53 @@ class TestEveryTokenItWasHandedStaysInUse:
             await told(net)
             assert standing(net, "Work") == ONE and standing(net, "Wipe") == ONE
             assert NestedNets.take(net, "Board") == ["note"]
+
+        asyncio.run(go())
+
+    def test_a_reset_arc_whose_filter_is_over_all_waits_for_it_saying_why(self):
+        """``Sweep`` resets ``Board`` with a filter over all that returns every note but
+        the first: it is handed no token in use, so it waits for the note the
+        function keeps, and why it is held back is why such an arc waits, until the
+        function returns."""
+
+        def not_the_note(notes: list[str]) -> list[str]:
+            return [note for note in notes if note != "note"]
+
+        def sweep(notes: list[str]) -> int:
+            return len(notes)
+
+        gate = Gate()
+
+        def work(note: str, x: int) -> int:
+            return gate.body(x)
+
+        net = NetOperations.build([
+            Place("Board", str, ["note", "other"]), Place("In", int, [1]), Place("Out", int),
+            Transition("Work", work, real_time_limit=LIMIT,
+                       inputs=[Arcs.read("note", "Board"), Arcs.take("x", "In")], outputs=[Arcs.output("y", "Out")]),
+            Transition("Sweep", sweep, outputs=[Arcs.output("n", "Out")], inputs=[
+                Arcs.take("notes", "Board", list_of="all", filter=Filters.over_all(not_the_note)),
+            ]),
+        ], clock=Clock.real(gate.source))
+
+        async def go():
+            await abandon(net, gate)
+            sweeping = net.transition_named("Sweep")
+            assert sweeping is not None
+            binding, launchable = EnablingDegrees.oldest(net, sweeping)
+            assert binding is not None and not launchable
+            found = HeldTokens.in_use(net, sweeping, binding)
+            assert found is not None and (found.holder, found.firing, found.carrier) == ("Work", 1, False)
+            assert found.who == (
+                "the function of firing 1 of transition 'Work', abandoned when it ran out of time, was handed a "
+                "token its filter would be handed, until it returns"
+            )
+            assert found.why == (
+                "its filter is handed every token the other arcs leave, none in use, so it waits while one is. Fire "
+                "it again once the function has returned."
+            )
+            gate.open.set()
+            await told(net)
 
         asyncio.run(go())
 

@@ -152,11 +152,9 @@ _TAKER_WHY = (
     "Fire it again once that firing has landed."
 )
 
-# Why a reset arc whose filter is handed the tokens waits while one it would not take is read.
-_HANDED_WHY = (
-    "its filter is handed every token the other arcs leave, none in use, so it waits while one is. Fire it "
-    "again once that firing has landed."
-)
+# Why a reset arc whose filter is handed the tokens waits while one it may not take is in use; followed
+# by when to fire it again.
+_HANDED_WHY = "its filter is handed every token the other arcs leave, none in use, so it waits while one is"
 
 # Why no arc takes or reads a token whose net, at any depth, has a firing in flight.
 _BUSY_WHY = (
@@ -677,7 +675,8 @@ class TokensBeingReadError(PetritypeError, ValueError):
     free token: each binding it has takes a token that a firing in
     flight reads, or that the abandoned function of a failed firing was handed
     (``HeldTokens``); for a reset arc whose filter is handed the tokens, any token
-    the other arcs leave counts. Readers share, takers are alone. Nothing changed.
+    the other arcs leave counts. Readers share, takers are alone. It names the
+    first token in use (``HeldTokens.in_use``). Nothing changed.
 
     Attributes:
         transition: The transition named.
@@ -700,7 +699,9 @@ class CarrierBusyError(PetritypeError, ValueError):
     carries a net with a firing in flight, at any depth, or takes one that carries a
     net with a firing reserved, at any depth, by an arc that does not pass on every
     token it takes (``HeldTokens``); for a reset arc whose filter is handed the
-    tokens, any token the other arcs leave counts. Nothing changed.
+    tokens, any token the other arcs leave counts, and so does one at its places
+    left out of what a filter over all is handed, where that changes its answer. It
+    names the first token in use (``HeldTokens.in_use``). Nothing changed.
 
     Attributes:
         transition: The transition named.
@@ -6744,63 +6745,88 @@ class HeldTokens:
 
     @staticmethod
     def in_use(net: "Net", transition: "Transition", binding: "Stage1Binding") -> Optional[_InUse]:
-        """Why a launch of ``transition`` passes over a token ``binding`` chooses
-        (``_InUse``), naming the firing that holds it; ``None`` when it passes over
-        none. A token an arc that takes would take and a firing in flight
-        reads, or a token whose net, at any depth, has a firing in flight, or, for an
-        arc that takes, does not pass on every token it takes and does not cancel what
-        is reserved, one reserved (``_Node.passes_over``). An arc that takes all with
-        a filter over all is judged by every token the binding's arcs of a number
-        leave in its place (``looked_at``), those it would take first."""
+        """Why a launch of ``transition`` passes over a token (``_InUse``), naming the
+        firing that holds it: the first token in use, its arcs in declaration order,
+        each arc's tokens oldest first, those it chose and then, for an arc that takes all
+        with a filter over all, the others the binding's arcs of a number leave in its
+        place, which its filter would be handed (``looked_at``). A token is in use to an
+        arc that takes while a firing reads it or an abandoned function keeps it
+        (``reader``); to any arc while its net, at any depth, has a firing in flight; and
+        to an arc that takes, does not pass on every token it takes and does not cancel
+        what is reserved, while its net has one reserved (``_Node.passes_over``). Where
+        none of those is in use, as where one left out of what a filter over all is
+        handed changes its answer, the first in use among the other tokens of those
+        arcs' places; ``None`` where none is."""
         whole: Optional[frozenset[str]] = None  # ``PassingOn.whole``, worked out where an arc needs it
-        for item in (*binding.incoming, *binding.reads):
-            place, ids = item.place, item.place._token_ids
-            takes = item.arc.does == "take"
-            chosen = set(item.indices)
-            looked = (
-                (f"a token it would {'take' if takes else 'read'}", item.indices, _TAKER_WHY),
-                ("a token its filter would be handed",
-                 [index for index in HeldTokens.looked_at(item, binding) if index not in chosen], _HANDED_WHY),
-            )
-            if takes:
-                for what, among, why in looked:
-                    held = HeldTokens.reader(
-                        net, item.arc.place, [ids[index] for index in among if index < len(ids)],
-                    ) if among else None
-                    if held is not None:
-                        holder, firing_ids, side = held
-                        of = HeldTokens.side_words(net, side)
-                        return _InUse(
-                            HeldTokens.holder_words(holder, firing_ids, what, of),
-                            _ABANDONED_TOKEN_WHY if HeldTokens.keeps(firing_ids) else why,
-                            holder, firing_ids.firing, carrier=False,
-                        )
-            if not place.nested:
-                continue
-            reserved = takes and not item.arc.cancels_reserved
+        position = {arc.name: index for index, arc in enumerate(transition.inputs)}
+        arcs: list[tuple[Union["BoundIncoming", "BoundRead"], bool]] = []
+        for item in sorted((*binding.incoming, *binding.reads), key=lambda each: position[each.arc.name]):
+            reserved = item.place.nested and item.arc.does == "take" and not item.arc.cancels_reserved
             if reserved:
                 if whole is None:
                     whole = PassingOn.whole(transition)
                 reserved = item.arc.name not in whole
-            for what, among, _why in looked:
-                for index in among:
-                    found = Containment.busy_firing(place.tokens[index], reserved)
-                    if found is None:
-                        continue
-                    carried, inner, firing, is_reserved = found
-                    label = _Refusals.library_words(EncapsulatedNets.label(inner))[0]
-                    within = "" if inner is carried else (
-                        f", a net inside {_Refusals.library_words(EncapsulatedNets.label(carried))[0]}"
-                    )
-                    stage, until, why = (
-                        ("reserved", "until it lands or is cancelled", _RESERVED_WHY) if is_reserved
-                        else ("in flight", "until it lands", _BUSY_WHY)
-                    )
-                    return _InUse(
-                        f"a firing of transition {firing!r} is {stage} in {label}{within}, which {what} at "
-                        f"{_place_words(item.arc.place)} carries, {until}",
-                        why, firing, None, carrier=True,
-                    )
+            arcs.append((item, reserved))
+            chosen = set(item.indices)
+            found = HeldTokens._first_in_use(
+                net, item, reserved, f"a token it would {'take' if item.arc.does == 'take' else 'read'}",
+                sorted(item.indices),
+            ) or HeldTokens._first_in_use(
+                net, item, reserved, "a token its filter would be handed",
+                [index for index in HeldTokens.looked_at(item, binding) if index not in chosen], handed=True,
+            )
+            if found is not None:
+                return found
+        for item, reserved in arcs:
+            found = HeldTokens._first_in_use(net, item, reserved, "a token", range(len(item.place._tokens)))
+            if found is not None:
+                return found
+        return None
+
+    @staticmethod
+    def _first_in_use(
+        net: "Net", item: Union["BoundIncoming", "BoundRead"], reserved: bool, what: str, among: Iterable[int],
+        handed: bool = False,
+    ) -> Optional[_InUse]:
+        """The first of the tokens ``among`` of ``item``'s place, by index, in use to
+        its arc (``in_use``), ``reserved`` saying whether a firing reserved in its net
+        counts, named as ``what``; ``handed`` where its filter over all would be
+        handed them, so that why it holds the launch back is why such an arc waits."""
+        place, ids = item.place, item.place._token_ids
+        takes = item.arc.does == "take"
+        for index in among:
+            held = HeldTokens.reader(net, item.arc.place, [ids[index]]) if takes and index < len(ids) else None
+            if held is not None:
+                holder, firing_ids, side = held
+                keeps = HeldTokens.keeps(firing_ids)
+                once = "the function has returned" if keeps else "that firing has landed"
+                why = f"{_HANDED_WHY}. Fire it again once {once}." if handed else (
+                    _ABANDONED_TOKEN_WHY if keeps else _TAKER_WHY
+                )
+                return _InUse(
+                    HeldTokens.holder_words(holder, firing_ids, what, HeldTokens.side_words(net, side)),
+                    why, holder, firing_ids.firing, carrier=False,
+                )
+            found = Containment.busy_firing(place.tokens[index], reserved) if place.nested else None
+            if found is None:
+                continue
+            carried, inner, firing, is_reserved = found
+            label = _Refusals.library_words(EncapsulatedNets.label(inner))[0]
+            within = "" if inner is carried else (
+                f", a net inside {_Refusals.library_words(EncapsulatedNets.label(carried))[0]}"
+            )
+            stage, until, once = (
+                ("reserved", "until it lands or is cancelled", "that firing has landed or has been cancelled")
+                if is_reserved else ("in flight", "until it lands", "that firing has landed")
+            )
+            why = f"{_HANDED_WHY}. Fire it again once {once}." if handed else (
+                _RESERVED_WHY if is_reserved else _BUSY_WHY
+            )
+            return _InUse(
+                f"a firing of transition {firing!r} is {stage} in {label}{within}, which {what} at "
+                f"{_place_words(item.arc.place)} carries, {until}",
+                why, firing, None, carrier=True,
+            )
         return None
 
     @staticmethod
