@@ -698,7 +698,8 @@ class CarrierBusyError(PetritypeError, ValueError):
     free token: each binding it has takes or reads a token that
     carries a net with a firing in flight, at any depth, or takes one that carries a
     net with a firing reserved, at any depth, by an arc that does not pass on every
-    token it takes (``HeldTokens``). Nothing changed.
+    token it takes (``HeldTokens``); for a reset arc whose filter is handed the
+    tokens, any token the other arcs leave counts. Nothing changed.
 
     Attributes:
         transition: The transition named.
