@@ -28,6 +28,7 @@ from petritype import (
     EncapsulatedNetError,
     Extend,
     Failed,
+    Filters,
     LeftBehind,
     NestedNets,
     Net,
@@ -46,6 +47,7 @@ from petritype import (
     SetTokens,
     SubnetPlace,
     Templates,
+    TokensBeingReadError,
     Transition,
     UndeclaredReachError,
 )
@@ -563,6 +565,37 @@ class TestRoomInACarriedNet:
 
         asyncio.run(go())
         assert tokens(the_garage, "Bays") == [1, 7, 8] and tokens(net, "Buses") == [9, 10]
+
+    @pytest.mark.parametrize("capacity", [None, 5], ids=["no capacity", "a capacity"])
+    def test_an_arc_that_takes_all_that_an_entry_follows_waits_while_a_token_it_would_take_is_read(self, capacity):
+        """A reserved firing of ``Hold`` reads bus 2. ``Park``'s arc that takes all the
+        buses, which the entry's most follows, waits for it, whether ``Bays`` has a
+        capacity, which bounds the arc, or none, and takes every bus once the reader is
+        cancelled."""
+        def look(bus: int) -> None:
+            return None
+
+        the_garage = garage(capacity=capacity)
+        net = NetOperations.build([
+            Place("Garages", Net, [the_garage], nested=True, stepping="passive"),
+            Place("Buses", int, [1, 2, 3]),
+            Transition("Hold", look, waits_for_launch=True,
+                       inputs=[Arcs.read("bus", "Buses", filter=Filters.function(lambda n: n == 2, name="two"))]),
+            Transition("Park", park_buses, inline=True, inputs=[
+                Arcs.take("garage", "Garages", reaches=[Arcs.reach("Bays", at_most=Arcs.as_many_as("buses"))]),
+                Arcs.take("buses", "Buses", list_of="all"),
+            ], outputs=[Arcs.output("garage", "Garages", passes_on="garage")]),
+        ], exposed=True)
+        held = asyncio.run(NetOperations.fire(net, "Hold"))
+        assert held is not None and held.reserved
+        found = EnablingDegrees.of(net, net.transition_named("Park"), NetOperations.maps(net))
+        assert found.enabled and found.waiting_for_free_token and found.enabling_degree == 0
+        with pytest.raises(TokensBeingReadError, match="firing 1 of transition 'Hold' reads a token it would take"):
+            fire(net)
+        assert tokens(net, "Buses") == [1, 2, 3]
+        asyncio.run(NetOperations.cancel(net, "Hold"))
+        assert fire(net).landed
+        assert tokens(the_garage, "Bays") == [1, 2, 3] and tokens(net, "Buses") == []
 
     def test_the_reaching_arc_takes_the_oldest_token_whose_net_has_room_for_the_least(self):
         full, roomy = garage(1, capacity=1, template="Full"), garage(capacity=2, template="Roomy")
