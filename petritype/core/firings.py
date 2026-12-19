@@ -1365,7 +1365,7 @@ class Flights:
                     each.cancel()
 
     @staticmethod
-    async def body_ended(flight: _Flight) -> None:
+    async def function_ended(flight: _Flight) -> None:
         """Wait, without landing, until the body of ``flight`` has come to something,
         failing it at its real-time limit or its net-time deadline; at once for a reserved firing, on which no
         wait waits. A cancellation of the wait drops the firing as cancelled (``drop``)
@@ -1887,7 +1887,7 @@ class Launching:
                 Flights.launch_due(inner, capacity)
             return flight.handle
         try:
-            await Flights.body_ended(flight)
+            await Flights.function_ended(flight)
         except asyncio.CancelledError:
             NestedNets.drain(inner)
             raise

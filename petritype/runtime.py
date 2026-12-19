@@ -111,7 +111,7 @@ from petritype.core.net_components import (
     AbandonedFunction,
     AbandonedFunctions,
     BelowMinimumError,
-    BodyWrites,
+    CarriedWrites,
     CarrierBusyError,
     Counts,
     FiringCounts,
@@ -989,17 +989,17 @@ def _apply(ctx: RunContext, cmd: Command) -> bool:
         except HeldByFiringError as refusal:
             return _refuse(ctx, refusal)
         # A body's write into a net it took with its token lands with its firing.
-        firing = BodyWrites.recording(net)
+        firing = CarriedWrites.recording(net)
         removing = len(place.tokens) if isinstance(cmd, SetTokens) else 0
         if firing is not None:
             try:
-                BodyWrites.ensure_reached(
+                CarriedWrites.ensure_reached(
                     firing, net, cmd.place, place, len(cmd.tokens), f"{act} at {_place_words(cmd.place)}",
                 )
-                BodyWrites.ensure_removal_reached(firing, net, cmd.place, removing, f"{act} at {_place_words(cmd.place)}")
+                CarriedWrites.ensure_removal_reached(firing, net, cmd.place, removing, f"{act} at {_place_words(cmd.place)}")
                 if isinstance(cmd, SetTokens):
                     HeldTokens.ensure_free(net, cmd.place, place.token_ids, "a SetTokens")
-                BodyWrites.ensure_fits(
+                CarriedWrites.ensure_fits(
                     firing, net, cmd.place, place, len(cmd.tokens), removing, f"{act} at {_place_words(cmd.place)}",
                 )
                 if isinstance(cmd, SetTokens):
@@ -1007,8 +1007,8 @@ def _apply(ctx: RunContext, cmd: Command) -> bool:
             except (PlaceFullError, BelowMinimumError, ValueError, HeldByFiringError) as refusal:
                 return _refuse(ctx, refusal)
             if isinstance(cmd, SetTokens):
-                BodyWrites.remove(firing, net, cmd.place, place, list(place._token_ids))
-            BodyWrites.put(firing, net, cmd.place, cmd.tokens, keys)
+                CarriedWrites.remove(firing, net, cmd.place, place, list(place._token_ids))
+            CarriedWrites.put(firing, net, cmd.place, cmd.tokens, keys)
             return True
         # Told by this net, under the place as it names it (a port by its pair);
         # a port's new ids are its subnet's.
@@ -1122,8 +1122,8 @@ def _remove_now(ctx: RunContext, cmd: Remove) -> bool:
     place's minimum (``BelowMinimumError``) and a token whose net has a firing reserved
     or in flight (``HeldByFiringError``), each raised under ``strict`` and otherwise
     logged (``_refuse``). A body's removal from a net its firing took lands with its
-    firing (``BodyWrites``), and is refused first where its arc's reach does not allow
-    it (``BodyWrites.ensure_removal_reached``), then for a token the place does not
+    firing (``CarriedWrites``), and is refused first where its arc's reach does not allow
+    it (``CarriedWrites.ensure_removal_reached``), then for a token the place does not
     hold, one a firing reads and one whose net has a firing reserved or in flight as
     the program's is, failing its firing; the place's minimum is judged as the firing
     lands, on the whole of the body's writes there.
@@ -1133,10 +1133,10 @@ def _remove_now(ctx: RunContext, cmd: Remove) -> bool:
     if place is None:
         return False
     act = f"a Remove at {_place_words(cmd.place)}"
-    firing = BodyWrites.recording(net)
+    firing = CarriedWrites.recording(net)
     if firing is not None:
         try:
-            BodyWrites.ensure_removal_reached(firing, net, cmd.place, 1, act)
+            CarriedWrites.ensure_removal_reached(firing, net, cmd.place, 1, act)
         except ValueError as refusal:
             return _refuse(ctx, refusal)
     if cmd.token not in place._token_ids:
@@ -1147,11 +1147,11 @@ def _remove_now(ctx: RunContext, cmd: Remove) -> bool:
     if firing is not None:
         try:
             HeldTokens.ensure_free(net, cmd.place, [cmd.token], "a Remove")
-            BodyWrites.ensure_fits(firing, net, cmd.place, place, 0, 1, act)
+            CarriedWrites.ensure_fits(firing, net, cmd.place, place, 0, 1, act)
             NetClocks.ensure_may_leave(place, [cmd.token], act)
         except (PlaceFullError, BelowMinimumError, ValueError, HeldByFiringError) as refusal:
             return _refuse(ctx, refusal)
-        BodyWrites.remove(firing, net, cmd.place, place, [cmd.token])
+        CarriedWrites.remove(firing, net, cmd.place, place, [cmd.token])
         return True
     try:
         HeldTokens.ensure_free(net, cmd.place, [cmd.token], "a Remove")
@@ -1178,7 +1178,7 @@ def _replace_now(ctx: RunContext, cmd: Replace) -> bool:
     if place is None:
         return False
     act = f"a Replace at {_place_words(cmd.place)}"
-    if BodyWrites.recording(net) is not None:
+    if CarriedWrites.recording(net) is not None:
         refusal = ValueError(
             f"{act} by a body: a body changes a token of a net it took by taking it and putting a new one, "
             f"which land with its firing"

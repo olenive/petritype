@@ -216,7 +216,7 @@ Where to look: `NestedNets` and `NetParams` in
   transit city states `"outer_first"`, the order its guards were written for.
 - **Inner events are wrapped in one `Nested` record**, not a path field on every record
   (the reason is in `petritype/core/events.py`).
-- **A body's writes into a net it holds land with its firing** (`BodyWrites`), so a
+- **A body's writes into a net it holds land with its firing** (`CarriedWrites`), so a
   failed firing leaves that net as it was.
 - **A body changes no other net of its own tree**: not its own net, a net around it or
   any net inside those, nor one of the tree of a body whose call launched its firing.

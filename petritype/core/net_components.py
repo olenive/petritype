@@ -1316,7 +1316,7 @@ class TransitionFailedError(PetritypeError, RuntimeError):
     The body was handed copies of what it took unless their type is frozen
     (``Copies``), so a change it made to a copy before failing is not in the place,
     and what it wrote into a net it took with its token lands only with the firing
-    (``BodyWrites``). Putting the tokens back undoes nothing
+    (``CarriedWrites``). Putting the tokens back undoes nothing
     else the body did outside the net, a file it wrote say.
     """
 
@@ -2369,7 +2369,7 @@ class InputArc(BaseModel):
     A take or a read hands the body copies of the tokens unless they are frozen, a
     copy sharing the nets a token carries (``Copies``), so a change the body makes
     to what it is handed never reaches the place. What a body that took the token
-    writes into its nets lands with its firing (``BodyWrites``), and a body that
+    writes into its nets lands with its firing (``CarriedWrites``), and a body that
     read it only reads them (``EncapsulatedNets.ensure_not_read``).
 
     The body's annotation of its argument agrees with ``list_of``, checked when the
@@ -3932,7 +3932,7 @@ class Net(BaseModel):
     # over to it (``AbandonedFunctions._carry_over``): they hold it, unlisted, until
     # they return. Kept in memory only: neither saved nor copied.
     _elsewhere: list = PrivateAttr(default_factory=list)
-    # The holds of the bodies that hold this net now (``BodyHold``, ``EncapsulatedNets``): set
+    # The holds of the bodies that hold this net now (``Hold``, ``EncapsulatedNets``): set
     # when a firing of the net around it launches and released when the body returns or
     # the firing ends. Kept in memory only: neither saved nor copied.
     _holds: list = PrivateAttr(default_factory=list)
@@ -4278,7 +4278,7 @@ class Net(BaseModel):
 
     @property
     def _held_by_body(self) -> bool:
-        """Whether a body of the net around this net holds it now (``BodyHold``):
+        """Whether a body of the net around this net holds it now (``Hold``):
         from that firing's launch until its body returns or the firing ends."""
         return bool(self._holds)
 
@@ -5062,7 +5062,7 @@ class FiringTokenIds:
     is the holds its launch set on the nets the body was handed
     (``EncapsulatedNets.lend``), which the firing releases when the body returns.
     ``writes`` is what the body wrote into the nets it took with
-    their tokens, in order, which lands with the firing (``BodyWrites``), and
+    their tokens, in order, which lands with the firing (``CarriedWrites``), and
     ``memo`` the memo of every copy the firing hands its body (``Copies``).
     ``ended`` is set when the firing ends without landing while
     its body may still run, cancelled (``NetOperations._drop_firing``) or out of time
@@ -5107,7 +5107,7 @@ class FiringTokenIds:
     take all left behind for a place's limit (``PlaceLimits``). ``reaching`` is each
     net a token it took carries, with the arc that took the token, where that arc
     declares a reach: its body's puts there are checked against the reach as the
-    firing lands (``BodyWrites.planned``), and ``lent`` each net its body is handed,
+    firing lands (``CarriedWrites.planned``), and ``lent`` each net its body is handed,
     with the arc that hands it, held again for each try (``EncapsulatedNets.lend``).
     ``try_number`` is the number of its try, 1 for the first; while it is between
     tries (``Retries``), ``try_failed_at`` is the instant, whole milliseconds on its
@@ -5127,7 +5127,7 @@ class FiringTokenIds:
     produced: list[ArcToken] = field(default_factory=list)
     read: list[PlaceTokenId] = field(default_factory=list)
     held: list = field(default_factory=list)
-    writes: list["BodyWrite"] = field(default_factory=list)
+    writes: list["CarriedWrite"] = field(default_factory=list)
     memo: dict[int, Any] = field(default_factory=dict)
     ended: bool = False
     limit: Optional[float] = None
@@ -11031,7 +11031,7 @@ class NetEvents:
     ) -> None:
         """A firing landed: counted and named in ``net.last_landed``, what it read
         free (``HeldTokens._let_go``), and, where the net is observed, what it wrote
-        into the nets it took (``BodyWrites``), the inner events its body caused
+        into the nets it took (``CarriedWrites``), the inner events its body caused
         (``NestedNets``), then its ``Landed``. Every event goes into its record
         before any observer is called, so an observer that raises leaves no record
         short."""
@@ -11328,7 +11328,7 @@ class Questions:
 
 
 @dataclass(eq=False)
-class BodyHold:
+class Hold:
     """One body's hold on a net it was handed (``EncapsulatedNets``).
     A launch sets one on every net carried by a token it hands a body, by an arc that
     takes or reads; the firing releases it
@@ -11343,7 +11343,7 @@ class BodyHold:
     places the body may change, the ports of an encapsulated net, any place of an
     exposed one (``EncapsulatedNets.ensure_tokens``), each with its ``Reach``.
     ``does`` is what that arc does: ``"take"``, whose body's
-    writes land with its firing (``BodyWrites``), ``"read"``, whose body writes
+    writes land with its firing (``CarriedWrites``), ``"read"``, whose body writes
     nothing, or ``""`` for a subnet lent by ``subnet_scope``. ``transition`` is the
     transition whose firing holds the net, which a refusal names, ``""`` for a subnet
     lent by ``subnet_scope``, and ``arc`` the arc that handed it over, ``""`` likewise."""
@@ -11373,7 +11373,7 @@ class EncapsulatedNets:
     - **A body's own tree.** A body changes no net of the tree its own net is in,
       that net, every net around it and every net inside any of those, nor of the
       tree of a body whose call launched its firing, but the nets a token its firing
-      took carries, where what it writes lands with the firing (``BodyWrites``). Each
+      took carries, where what it writes lands with the firing (``CarriedWrites``). Each
       act below that changes a net is refused it with ``ReadOnlyError`` before any
       other rule judges it (``ensure_may_change``), and its firing fails. Nor
       does it read such a net but those a token its firing took or read carries: a
@@ -11434,7 +11434,7 @@ class EncapsulatedNets:
       net fires on its own turn. It reads a net it holds, and steps a net it built.
     - **A body that read a token** writes nothing in the nets it carries, nor in a net
       inside one, exposed or encapsulated (``ensure_not_read``), and
-      a body that took it writes there as its firing lands (``BodyWrites``).
+      a body that took it writes there as its firing lands (``CarriedWrites``).
     - **Questions.** A guard, a priority, a timing, a key function, a transition
       selector and a placement function change no net at all, at a port or anywhere
       else, whichever side of it they are on: each of the three checks here refuses
@@ -11497,7 +11497,7 @@ class EncapsulatedNets:
         return False
 
     @staticmethod
-    def holding(net: Net) -> Optional[BodyHold]:
+    def holding(net: Net) -> Optional[Hold]:
         """The hold under which the body running in this context reaches the net:
         its hold on the net itself, else its hold on a net the
         net is inside; ``None`` when no body runs or it holds neither."""
@@ -12038,11 +12038,11 @@ class EncapsulatedNets:
     @staticmethod
     def hold(
         net: Net, reaches: Iterable[Reach] = (), does: str = "", transition: str = "", arc: str = "",
-    ) -> BodyHold:
+    ) -> Hold:
         """A new hold on the net, with its before-record, set on the net; ``reaches``
         is what the arc that hands the net over names, ``does`` what it does, ``arc``
         its name, and ``transition`` the transition whose firing holds it."""
-        hold = BodyHold(
+        hold = Hold(
             net, EncapsulatedNets.record(net), reaches={reach.place: reach for reach in reaches}, does=does,
             transition=transition, arc=arc,
         )
@@ -12103,7 +12103,7 @@ class EncapsulatedNets:
             raise found
 
     @staticmethod
-    def unhold(hold: BodyHold) -> None:
+    def unhold(hold: Hold) -> None:
         holds = hold.net._holds
         for index, held in enumerate(holds):
             if held is hold:
@@ -12111,7 +12111,7 @@ class EncapsulatedNets:
                 return
 
     @staticmethod
-    def difference(hold: BodyHold) -> Optional[Exception]:
+    def difference(hold: Hold) -> Optional[Exception]:
         """What changed under the hold since its record, as the refusal it would
         have been: ``HeldByFiringError`` for knobs that differ."""
         if not _KnobRecords.same_controls(hold.controls, EncapsulatedNets.record(hold.net)):
@@ -12140,13 +12140,13 @@ class EncapsulatedNets:
                 hold.controls = EncapsulatedNets.record(net)
 
     @staticmethod
-    def pass_on(net: Net, subnet: Net) -> list[BodyHold]:
+    def pass_on(net: Net, subnet: Net) -> list[Hold]:
         """``subnet_scope`` on a net a body holds lends the body its subnet: hold
         the subnet for the block's time."""
         return [EncapsulatedNets.hold(subnet)] if net._holds else []
 
     @staticmethod
-    def hand_back(net: Net, holds: list[BodyHold]) -> None:
+    def hand_back(net: Net, holds: list[Hold]) -> None:
         """The block of ``subnet_scope`` ended: release the subnet's holds, and keep
         any refusal or difference found there on the holds of the net around it."""
         for hold in holds:
@@ -12325,7 +12325,7 @@ class NestedNets:
       the path to the net they happened in and the net's stable ``net_id``;
     - lets an outer body reach inside the tokens it holds (``put``, ``take``), at
       the ports of an encapsulated net its arc names in ``reaches`` (``EncapsulatedNets``),
-      a body that took the token writing as its firing lands (``BodyWrites``), and
+      a body that took the token writing as its firing lands (``CarriedWrites``), and
       its arcs reach a subnet's port places, which is the
       only coupling: the one place a net shares is a port, with its own subnet,
       and no inner transition sees the outer net.
@@ -12722,7 +12722,7 @@ class NestedNets:
         try:
             return NestedNets.token_place(net, place)
         except KeyError as refusal:
-            if BodyWrites.recording(net) is not None:
+            if CarriedWrites.recording(net) is not None:
                 EncapsulatedNets.note(net, refusal)
             raise
 
@@ -12738,14 +12738,14 @@ class NestedNets:
         body is held to the places its arc reaches (``UndeclaredReachError``, ``EncapsulatedNets``).
 
         A body's put into a net it took with its token, or a net inside one, is
-        checked here and lands with its firing (``BodyWrites``): it
+        checked here and lands with its firing (``CarriedWrites``): it
         returns no ids, and a token the firing took is moved in by passing it on,
         ``PassOn(token)``, which nothing else may put. A body that only read the
         token is refused (``EncapsulatedNets.ensure_not_read``), and so is a body's
         put into any other net of its own tree (``ReadOnlyError``)."""
         place = NestedNets._written_place(inner, place_name)
         EncapsulatedNets.ensure_tokens(inner, place_name, "a put")
-        firing = BodyWrites.recording(inner)
+        firing = CarriedWrites.recording(inner)
         bare = [PassingOn.bare(token) for token in tokens]
         if firing is None and any(isinstance(token, PassOn) for token in tokens):
             raise ValueError(
@@ -12759,9 +12759,9 @@ class NestedNets:
         act = f"a put into {_place_words(place_name)}"
         NetClocks.ensure_may_enter(inner, bare, act)
         if firing is not None:
-            BodyWrites.ensure_reached(firing, inner, place_name, place, len(tokens), act)
-            BodyWrites.ensure_fits(firing, inner, place_name, place, len(tokens), 0, act)
-            BodyWrites.put(firing, inner, place_name, tokens, keys)
+            CarriedWrites.ensure_reached(firing, inner, place_name, place, len(tokens), act)
+            CarriedWrites.ensure_fits(firing, inner, place_name, place, len(tokens), 0, act)
+            CarriedWrites.put(firing, inner, place_name, tokens, keys)
             return []
         PlaceLimits.ensure_write(place, place_name, len(tokens), 0, act)
         return TokenIds._put_told(inner, place_name, place, list(tokens), keys)
@@ -12776,16 +12776,16 @@ class NestedNets:
 
         A body's take from a net it took with its token, or a net inside one, hands
         it copies of the tokens at once and removes them as its firing lands
-        (``BodyWrites``); a take at a place whose reach entry states no removal, or
+        (``CarriedWrites``); a take at a place whose reach entry states no removal, or
         beyond its most, is refused first, whatever the place holds
-        (``BodyWrites.ensure_removal_reached``); then a take of more tokens than the
+        (``CarriedWrites.ensure_removal_reached``); then a take of more tokens than the
         place holds, as a removal of a token it does not hold; then a take of a token
         a firing of that net reads, reserved or in flight (``HeldTokens.ensure_free``), as anyone's
         is; a second take of a token it removed already is refused, and so is one of a
         token whose net has a firing reserved or in flight, at any depth
         (``NetClocks.ensure_may_leave``), each failing its firing. The place's minimum
         is judged as the firing lands, on the whole of the body's writes there
-        (``BodyWrites.planned``). A body that only read the token is refused
+        (``CarriedWrites.planned``). A body that only read the token is refused
         (``EncapsulatedNets.ensure_not_read``). Anyone else's take of a token a firing
         reads is refused (``HeldTokens.ensure_free``), then one below the place's
         minimum, then one of a token whose net has a firing reserved or in flight."""
@@ -12793,10 +12793,10 @@ class NestedNets:
             raise ValueError(f"count must be a non-negative integer, got {count!r}")
         place = NestedNets._written_place(inner, place_name)
         EncapsulatedNets.ensure_tokens(inner, place_name, "a take")
-        firing = BodyWrites.recording(inner)
+        firing = CarriedWrites.recording(inner)
         act = f"a take from {_place_words(place_name)}"
         if firing is not None:
-            BodyWrites.ensure_removal_reached(firing, inner, place_name, count, act)
+            CarriedWrites.ensure_removal_reached(firing, inner, place_name, count, act)
         if len(place.tokens) < count:
             held = len(place.tokens)
             refusal = ValueError(f"{place_name!r} holds {held} token{'' if held == 1 else 's'}, not {count}")
@@ -12805,9 +12805,9 @@ class NestedNets:
             raise refusal
         HeldTokens.ensure_free(inner, place_name, place._token_ids[:count], "a take")
         if firing is not None:
-            BodyWrites.ensure_fits(firing, inner, place_name, place, 0, count, act)
+            CarriedWrites.ensure_fits(firing, inner, place_name, place, 0, count, act)
             NetClocks.ensure_may_leave(place, place._token_ids[:count], act)
-            return BodyWrites.take(firing, inner, place_name, place, count)
+            return CarriedWrites.take(firing, inner, place_name, place, count)
         PlaceLimits.ensure_write(place, place_name, 0, count, act)
         NetClocks.ensure_may_leave(place, place._token_ids[:count], act)
         return TokenIds._remove_oldest_told(inner, place_name, place, count)
@@ -12826,15 +12826,15 @@ class NestedNets:
 
         A body's removal from a net it took with its token, or a net inside one,
         hands it a copy of the token at once and removes it as its firing lands, as
-        its ``take`` does (``BodyWrites``), and is refused as its ``take`` is, failing
+        its ``take`` does (``CarriedWrites``), and is refused as its ``take`` is, failing
         its firing: what its reach allows first, then a token the place does not hold,
         then one a firing reads."""
         place = NestedNets._written_place(inner, place_name)
         EncapsulatedNets.ensure_tokens(inner, place_name, "a removal")
-        firing = BodyWrites.recording(inner)
+        firing = CarriedWrites.recording(inner)
         act = f"a removal from {_place_words(place_name)}"
         if firing is not None:
-            BodyWrites.ensure_removal_reached(firing, inner, place_name, 1, act)
+            CarriedWrites.ensure_removal_reached(firing, inner, place_name, 1, act)
         if token_id not in place._token_ids:
             refusal = KeyError(f"{_place_words(place_name)} holds no token {token_id}")
             if firing is not None:
@@ -12842,9 +12842,9 @@ class NestedNets:
             raise refusal
         HeldTokens.ensure_free(inner, place_name, [token_id], "a removal")
         if firing is not None:
-            BodyWrites.ensure_fits(firing, inner, place_name, place, 0, 1, act)
+            CarriedWrites.ensure_fits(firing, inner, place_name, place, 0, 1, act)
             NetClocks.ensure_may_leave(place, [token_id], act)
-            BodyWrites.remove(firing, inner, place_name, place, [token_id])
+            CarriedWrites.remove(firing, inner, place_name, place, [token_id])
             return Copies.handed(place.tokens[place._token_ids.index(token_id)], inner._frozen, firing.memo)
         PlaceLimits.ensure_write(place, place_name, 0, 1, act)
         NetClocks.ensure_may_leave(place, [token_id], act)
@@ -12861,7 +12861,7 @@ class NestedNets:
         the token and puts a new one, which land with its firing."""
         place = NestedNets._written_place(inner, place_name)
         EncapsulatedNets.ensure_tokens(inner, place_name, "a replacement")
-        if BodyWrites.recording(inner) is not None:
+        if CarriedWrites.recording(inner) is not None:
             refusal = ValueError(
                 f"a replacement at {_place_words(place_name)} by a body: a body changes a token of a net it took by "
                 f"taking it and putting a new one, which land with its firing"
@@ -14446,7 +14446,7 @@ class NetCheck:
         body removed from the place of ``entry`` of ``net``, a net a token ``arc``
         took carries, is one the entry allows (``Arcs.removals``): fewer than its
         least, or other than its exact number, fails the firing as it lands. More
-        than its most was refused as it was made (``BodyWrites.ensure_removal_reached``).
+        than its most was refused as it was made (``CarriedWrites.ensure_removal_reached``).
         ``transition`` names the arc's transition, for the message."""
         least, most = Arcs.removals(entry)
         if least <= removed and (most is None or removed <= most):
@@ -16392,9 +16392,9 @@ class CancelsReserved:
 
 
 @dataclass(eq=False)
-class BodyWrite:
+class CarriedWrite:
     """One write a body made into a net it took with its token, recorded on its
-    firing and applied as the firing lands (``BodyWrites``): a put
+    firing and applied as the firing lands (``CarriedWrites``): a put
     of ``tokens``, new tokens and ``PassOn``s of tokens the firing took, or a removal
     of the tokens whose ids ``removed`` lists, oldest first. ``net`` is the net
     written and ``place`` its place as the write named it, a port of one of its
@@ -16409,7 +16409,7 @@ class BodyWrite:
     keys: list[_Kept] = field(default_factory=list)
 
 
-class BodyWrites:
+class CarriedWrites:
     """Functions of the rule that what a body writes into a net it took with its
     token lands with its firing.
 
@@ -16504,7 +16504,7 @@ class BodyWrites:
         capacity, for which the firing reserved no room. ``ValueError``, kept on the
         body's holds so that it fails the firing. A place no entry names is refused
         before (``EncapsulatedNets.ensure_tokens``)."""
-        found = BodyWrites._entry(firing, net, place_name)
+        found = CarriedWrites._entry(firing, net, place_name)
         if found is None or not adding:
             return
         hold, entry = found
@@ -16549,7 +16549,7 @@ class BodyWrites:
         than the entry's most. ``ValueError``, kept on the body's holds so that it
         fails the firing. Judged before whether the tokens are there: a place no
         entry names is refused before (``EncapsulatedNets.ensure_tokens``)."""
-        found = BodyWrites._entry(firing, net, place_name)
+        found = CarriedWrites._entry(firing, net, place_name)
         if found is None or not removing:
             return
         hold, entry = found
@@ -16574,7 +16574,7 @@ class BodyWrites:
         raise refusal
 
     @staticmethod
-    def _entry(firing: FiringTokenIds, net: Net, place_name: PlaceKey) -> Optional[tuple[BodyHold, Reach]]:
+    def _entry(firing: FiringTokenIds, net: Net, place_name: PlaceKey) -> Optional[tuple[Hold, Reach]]:
         """The hold of ``firing`` on ``net`` set by an arc that takes, and its reach
         entry for ``place_name``; ``None`` where there is none."""
         if isinstance(place_name, Port):
@@ -16589,7 +16589,7 @@ class BodyWrites:
     def put(firing: FiringTokenIds, net: Net, place_name: PlaceKey, tokens: list, keys: Sequence[_Kept]) -> None:
         """Record a put of ``tokens`` at ``place_name`` of the net, checked already,
         with ``keys``, what the check worked out."""
-        firing.writes.append(BodyWrite(net, place_name, tokens=list(tokens), keys=list(keys)))
+        firing.writes.append(CarriedWrite(net, place_name, tokens=list(tokens), keys=list(keys)))
 
     @staticmethod
     def remove(firing: FiringTokenIds, net: Net, place_name: PlaceKey, place: Place, ids: list[int]) -> None:
@@ -16611,13 +16611,13 @@ class BodyWrites:
             )
             EncapsulatedNets.note(net, refusal)
             raise refusal
-        firing.writes.append(BodyWrite(net, place_name, removed=list(ids)))
+        firing.writes.append(CarriedWrite(net, place_name, removed=list(ids)))
 
     @staticmethod
     def take(firing: FiringTokenIds, net: Net, place_name: PlaceKey, place: Place, count: int) -> list:
         """Record a removal of the ``count`` oldest tokens of ``place`` (``remove``)
         and hand the body copies of them (``Copies``)."""
-        BodyWrites.remove(firing, net, place_name, place, list(place._token_ids[:count]))
+        CarriedWrites.remove(firing, net, place_name, place, list(place._token_ids[:count]))
         return [Copies.handed(token, net._frozen, firing.memo) for token in place.tokens[:count]]
 
     @staticmethod
@@ -16625,7 +16625,7 @@ class BodyWrites:
         firing_ids: FiringTokenIds,
         handed: dict[int, list[tuple[ArgumentName, int]]],
         claimed: set[tuple[ArgumentName, int]],
-    ) -> list[tuple[BodyWrite, Place, list[Any]]]:
+    ) -> list[tuple[CarriedWrite, Place, list[Any]]]:
         """Each write of the firing as it will land, checked with nothing changed:
         its place, and for a put the tokens that land, a token passed on by the
         token the engine kept (``PassingOn.claim``, sharing ``handed`` and
@@ -16641,7 +16641,7 @@ class BodyWrites:
         place, all together, would leave fewer tokens present than before and fewer
         than its minimum, judged only here, so a removal may be made good by a later
         put."""
-        plan: list[tuple[BodyWrite, Place, list[Any]]] = []
+        plan: list[tuple[CarriedWrite, Place, list[Any]]] = []
         # What the writes add to each place with a limit, all together, by its ``id``,
         # with the net the first of them named it in.
         changes: dict[int, tuple[Place, PlaceKey, Net, int]] = {}
@@ -16742,7 +16742,7 @@ class BodyWrites:
                     )
 
     @staticmethod
-    def _apply(plan: list[tuple[BodyWrite, Place, list[Any]]], firing_ids: FiringTokenIds) -> None:
+    def _apply(plan: list[tuple[CarriedWrite, Place, list[Any]]], firing_ids: FiringTokenIds) -> None:
         """Make the writes of ``plan`` (``planned``), in order: a removal takes its
         tokens out of their place, and a put adds its tokens as the newest of the
         place, with ids from the net whose place it is (``TokenIds.minter``). Each is
@@ -16869,7 +16869,7 @@ class ResultsByArc:
         if placement is None:
             return returned
         if isinstance(returned, Placement):
-            return _Refused(ResultsByArc.body_placement_words(transition))
+            return _Refused(ResultsByArc.transition_function_placement_words(transition))
         try:
             answer = Questions.ask("placement", transition.name, placement.call, returned)
         except Exception as error:
@@ -16883,7 +16883,7 @@ class ResultsByArc:
         return answer
 
     @staticmethod
-    def body_placement_words(transition: Transition) -> str:
+    def transition_function_placement_words(transition: Transition) -> str:
         """Why a ``Placement`` the body of ``transition`` returned is refused."""
         remedy = (
             "Return what the placement function needs, and have it answer the Placement"
@@ -16915,7 +16915,7 @@ class ResultsByArc:
                 )
             return result
         if isinstance(result, Placement):
-            raise TypeError(ResultsByArc.body_placement_words(transition))
+            raise TypeError(ResultsByArc.transition_function_placement_words(transition))
         if isinstance(result, Results):
             return result
         if not transition.outputs:
@@ -18013,7 +18013,7 @@ class NetOperations:
         This conserves the tokens; it undoes nothing else. The body was handed
         copies unless a token is frozen (``Copies``), so a change to a copy is not
         here, and what it wrote into the nets it took lands only with the firing
-        (``BodyWrites``); a change made anywhere else stays done."""
+        (``CarriedWrites``); a change made anywhere else stays done."""
         for name, (key, ids) in firing_ids.consumed.items():
             tokens = firing_ids.taken.get(name, [])
             stamps = firing_ids.arrivals.get(name, [])
@@ -18306,8 +18306,8 @@ class NetOperations:
 
         What the body wrote into the nets it took with their tokens
         (``firing_ids.writes``) is checked with the outputs and lands before them, in
-        the order written (``BodyWrites``), and every net a landing token carries
-        lands once (``BodyWrites.ensure_nets_land_once``). Once everything fits, and
+        the order written (``CarriedWrites``), and every net a landing token carries
+        lands once (``CarriedWrites.ensure_nets_land_once``). Once everything fits, and
         before anything lands, every firing reserved in the nets of the tokens an arc
         of ``inputs`` that cancels what is reserved took is cancelled
         (``CancelsReserved``).
@@ -18371,14 +18371,14 @@ class NetOperations:
                              NetOperations._landing_keys(arc, place, deposited, landing_state)))
 
         if firing_ids is not None:
-            writes = BodyWrites.planned(firing_ids, handed, claimed)
+            writes = CarriedWrites.planned(firing_ids, handed, claimed)
             landing = [token for _arc, _name, _place, deposited, *_rest in deposits for token in deposited]
             landing += [token for _write, _place, put in writes for token in put]
-            BodyWrites.ensure_nets_land_once(landing, firing_ids, writes)
+            CarriedWrites.ensure_nets_land_once(landing, firing_ids, writes)
             if net is not None:
                 # Everything fits: what is reserved in the tokens taken to be cancelled ends first.
                 CancelsReserved.cancel(net, inputs, firing_ids)
-            BodyWrites._apply(writes, firing_ids)
+            CarriedWrites._apply(writes, firing_ids)
 
         updated_places = {}
         for arc_name, place_name, place, deposited, kept, stamps, keys in deposits:

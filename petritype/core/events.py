@@ -333,7 +333,7 @@ class Added:
     """A token arrived from outside a firing (``Extend``, ``SetTokens``, a put).
     ``place`` is a ``PlaceKey``. ``firing`` is the id of the firing whose body made
     the write, a firing of the net around that took the token carrying this net,
-    whose ``Landed`` follows (``BodyWrites``); ``None`` for a write by a program's
+    whose ``Landed`` follows (``CarriedWrites``); ``None`` for a write by a program's
     call."""
 
     place: PlaceKey

@@ -443,7 +443,7 @@ class TestTheEnginesWritersArePrivate:
         ("NetOperations", "handle_failed_firing"), ("NetOperations", "drop_firing"),
         ("TokenIds", "append"), ("TokenIds", "put_told"), ("TokenIds", "insert"), ("TokenIds", "remove_oldest_told"),
         ("TokenIds", "allocate"), ("TokenIds", "stamps"), ("TokenIds", "seed"),
-        ("BodyWrites", "apply"), ("FiringCounts", "count"), ("FiringCounts", "load"),
+        ("CarriedWrites", "apply"), ("FiringCounts", "count"), ("FiringCounts", "load"),
         ("HeldTokens", "hold"), ("HeldTokens", "let_go"), ("HeldTokens", "let_go_abandoned"),
         ("NetEvents", "record_launched"), ("NetEvents", "record_landed"), ("NetEvents", "record_failed"),
         ("Firable", "hold"), ("AbandonedFunctions", "let_go"), ("AbandonedFunctions", "sweep"),
