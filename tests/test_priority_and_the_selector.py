@@ -693,7 +693,7 @@ class TestHoldingANetStill:
         # A choice of the net around, an unnamed fire: a run would wait for the clerk's firing.
         assert await NetOperations.fire(outer) is None and Firable.of_net(outer)["Grab"].firable
         assert Firable.holder(clerk) == (
-            f"transition 'Grab' of net '#{outer.net_id}' is firable and waits for the token that carries it"
+            f"transition 'Grab' of net '#{outer.net_id}' is firable and waits"
         )
         gate.set()
         assert await asyncio.wait_for(stepping, 2) == 1
@@ -736,7 +736,7 @@ class TestHoldingANetStill:
         # A choice of the net around, an unnamed fire: a run would wait for the clerk's firing.
         assert await NetOperations.fire(outer) is None and Firable.of_net(outer)["Grab"].firable
         assert Firable.holder(clerk) == (
-            f"transition 'Grab' of net '#{outer.net_id}' is firable and waits for the token that carries it"
+            f"transition 'Grab' of net '#{outer.net_id}' is firable and waits"
         )
         gate.set()
         assert await asyncio.wait_for(stepping, 2) == 1
@@ -808,7 +808,7 @@ class TestHoldingANetStill:
             ctx.inbox.put_nowait(Extend("Pokes", [1]))
             await turns_until(lambda: bool(seen))
             holder, offered = seen[0]
-            assert holder == f"transition 'Grab' of net '#{outer.net_id}' is firable and waits for the token that carries it"
+            assert holder == f"transition 'Grab' of net '#{outer.net_id}' is firable and waits"
             assert offered == [], "the clerk is held still while Grab waits for a thread"
         finally:
             release.set()

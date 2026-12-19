@@ -540,15 +540,16 @@ class UnknownTransitionError(PetritypeError, LookupError):
 
 
 class NetHeldError(PetritypeError, RuntimeError):
-    """A launch in a net held still (``Firable``): a firable
-    transition of a net around it waits for the token that carries it while a firing
-    in it is in flight, so it launches nothing until that transition has its turn, is
-    no longer firable or waits only for firings reserved. A ``fire`` or a ``step`` of
-    the net, and a run of it as it starts, are refused. Nothing changed.
+    """A launch in a net held still (``Firable``): a firable transition of a net
+    around it waits for a token in use, and the token that carries this net, or a net
+    it is inside, is of its binding or one a reset arc's filter over all would be
+    handed; so it launches nothing until that transition has its turn, is no longer
+    firable or waits only for firings reserved. A ``fire`` or a ``step`` of the net,
+    and a run of it as it starts, are refused. Nothing changed.
 
     Attributes:
         act: What was refused, in a few words.
-        transition: The transition of the net around that waits for the token.
+        transition: The transition of the net around that waits.
         around: That net, by the template that built it, or ``#`` and its ``net_id``.
     """
 
@@ -1043,8 +1044,8 @@ class _Refusals:
         """``NetHeldError``'s sentence, the net ``around`` named as first named."""
         return (
             f"{act} is refused: the net is held still, since transition {transition!r} of {around} is firable "
-            f"and waits for the token that carries it; it launches nothing until that transition has its turn in "
-            f"its net, is no longer firable or waits only for firings reserved"
+            f"and waits; it launches nothing until that transition has its turn in its net, is no longer firable "
+            f"or waits only for firings reserved"
         )
 
     @staticmethod
@@ -8181,7 +8182,8 @@ class Firable:
 
     **Holding a net still.** While a firable transition waits for a token whose net,
     at any depth, has a firing in flight, the nets the tokens of its oldest binding
-    carry launch nothing new, at any depth, until the transition has been offered to
+    carry, and those of every token a reset arc's filter over all would be handed,
+    launch nothing new, at any depth, until the transition has been offered to
     the selector, stops being firable or waits only for firings reserved (``hold``,
     ``holder``), so that a net which never rests cannot keep its token for good. The
     hold lasts while the transition, its tokens come free, waits for a thread in a
@@ -8413,11 +8415,12 @@ class Firable:
     @staticmethod
     def _hold(net: Net, offer: Offer) -> None:
         """Record which nets ``net``'s choice holds still (``Net._holding``): those the
-        tokens of the oldest binding of each firable transition that waits carry, where
-        one of those tokens' nets, at any depth, has a firing in flight; and, for a
-        transition that held at the choice before and still waits for a token a
-        launched firing reads or an abandoned function keeps (``_read``), or for a
-        thread, those its binding's tokens carry. A wait that only the launch or the
+        tokens of the oldest binding of each firable transition that waits carry, and
+        those of every token a reset arc's filter over all would be handed
+        (``_carried``), where one of those tokens' nets, at any depth, has a firing in
+        flight; and, for a transition that held at the choice before and still waits
+        for a token a launched firing reads or an abandoned function keeps (``_read``),
+        or for a thread, those same nets. A wait that only the launch or the
         cancel of a firing reserved can end holds nothing. Called at each
         choice of ``net``, an unnamed ``fire``, a ``step`` or a step of a run, never at
         a firing by name; so a transition offered, chosen or not, no longer firable or
@@ -8438,15 +8441,16 @@ class Firable:
 
     @staticmethod
     def _carried(binding: "Stage1Binding") -> tuple[set[int], bool]:
-        """The ``net_id`` of every net the tokens of ``binding`` carry on its arcs on
-        places of nets, and whether one of those nets, at any depth, has a firing in
-        flight."""
+        """The ``net_id`` of every net carried by the tokens of ``binding`` on its arcs
+        on places of nets, and by every token a reset arc's filter over all would be
+        handed (``HeldTokens.looked_at``), and whether one of those nets, at any depth,
+        has a firing in flight."""
         carried: set[int] = set()
         busy = False
         for item in (*binding.incoming, *binding.reads):
             if not item.place.nested:
                 continue
-            for index in item.indices:
+            for index in HeldTokens.looked_at(item, binding):
                 token = item.place.tokens[index]
                 carried.update(inner.net_id for inner in Containment.carried(token))
                 busy = busy or Containment.firing_in_flight(token) is not None
@@ -8455,13 +8459,14 @@ class Firable:
     @staticmethod
     def _read(net: Net, binding: "Stage1Binding") -> bool:
         """Whether a launched firing reads, or an abandoned function keeps, a token an
-        arc of ``binding`` that takes would take (``HeldTokens.reader``): a wait that
-        the launch or the cancel of a firing reserved cannot end alone."""
+        arc of ``binding`` that takes would take, or its filter over all would be
+        handed (``HeldTokens.reader``, ``looked_at``): a wait that the launch or the
+        cancel of a firing reserved cannot end alone."""
         for item in binding.incoming:
             if item.arc.does != "take":
                 continue
             ids = item.place._token_ids
-            wanted = [ids[index] for index in item.indices if index < len(ids)]
+            wanted = [ids[index] for index in HeldTokens.looked_at(item, binding) if index < len(ids)]
             if HeldTokens.reader(net, item.arc.place, wanted, reserved=False) is not None:
                 return True
         return False
@@ -8469,22 +8474,24 @@ class Firable:
     @staticmethod
     def holder(net: Net) -> Optional[str]:
         """Who holds ``net`` still now (``hold``), in words, or ``None``: a firable
-        transition of a net it is inside, at any depth, that waits for a token
-        carrying it or a net it is inside."""
+        transition that waits, of a net it is inside, at any depth, whose binding, or
+        a reset arc's filter over all, has a token carrying it or a net it is
+        inside."""
         EncapsulatedNets.ensure_body_may_read(net, "reading who holds it")
         found = Firable.holding_it(net)
         if found is None:
             return None
         name, outer = found
         label = _Refusals.library_words(EncapsulatedNets.label(outer))[0]
-        return f"transition {name!r} of {label} is firable and waits for the token that carries it"
+        return f"transition {name!r} of {label} is firable and waits"
 
     @staticmethod
     def holding_it(net: Net) -> Optional[tuple[str, Net]]:
         """The transition that holds ``net`` still now (``hold``) and the net it is
-        in, or ``None``: a firable transition of a net it is inside, at any depth, that
-        waits for a token carrying it or a net it is inside. The hold is the nets' own
-        state, whoever drives them."""
+        in, or ``None``: a firable transition that waits, of a net it is inside, at
+        any depth, whose binding, or a reset arc's filter over all, has a token
+        carrying it or a net it is inside. The hold is the nets' own state, whoever
+        drives them."""
         EncapsulatedNets.ensure_body_may_read(net, "reading who holds it")
         inner, seen = net, set()
         while id(inner) not in seen:

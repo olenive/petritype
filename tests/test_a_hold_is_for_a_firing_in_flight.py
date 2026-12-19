@@ -66,7 +66,7 @@ def around(carried: Net, *places: Place, eat: Optional[Transition] = None, more:
 
 
 def held_by(net: Net) -> str:
-    return f"transition 'Eat' of net '#{net.net_id}' is firable and waits for the token that carries it"
+    return f"transition 'Eat' of net '#{net.net_id}' is firable and waits"
 
 
 def standing(net: Net, name: str) -> Enabling:
