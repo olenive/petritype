@@ -303,6 +303,22 @@ async def test_a_run_cancelled_as_input_arrives_leaves_the_command_in_the_inbox(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("mode", MODES, ids=MODE_IDS)
+async def test_a_run_stopped_as_input_arrives_leaves_the_command_in_the_inbox(mode):
+    """The wait takes the command as the stop wakes it too; the run ends before a round
+    applies it, so it goes back to the inbox."""
+    net = idle_net()
+    ctx = RunContext(net=net, mode=mode, inbox=asyncio.Queue(), stop=asyncio.Event())
+    run = asyncio.ensure_future(Runner.run_indefinitely(ctx))
+    await turns()
+    assert ctx.inbox is not None and ctx.stop is not None
+    ctx.inbox.put_nowait(Extend("In", [1]))
+    ctx.stop.set()
+    await asyncio.wait_for(run, 5)
+    assert ctx.inbox.qsize() == 1 and net.place("In").tokens == []
+
+
+@pytest.mark.asyncio
 async def test_input_wakes_a_run_that_ends_while_a_body_is_in_flight():
     """A run that ends waits for its bodies, and input wakes it too: the input is taken,
     and what it enables fires, while the body is still in flight."""

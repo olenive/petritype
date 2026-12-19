@@ -1288,9 +1288,16 @@ class Flights:
             if not pending:
                 return
             flying = [flight for flight in pending if not flight.reserved]
-            timers: list[asyncio.Future] = []
-            also: list[asyncio.Future] = []
             reading = ClockStates.reading(net._clock)
+            held = [
+                flight for flight in pending
+                if flight.reserved and (at := Retries.due_at(net, flight)) is not None and at <= reading
+            ]
+            # A try due that an abandoned function holds: the wait ends with the error, or waits for the return of
+            # functions whose transitions are switched off when they fail, as a run does. Nothing is started yet.
+            waited = Retries.ensure_run_may_launch(net, f"a wait for firing {held[0].handle.id}") \
+                if held and AbandonedFunctions.in_tree(net) else []
+            timers: list[asyncio.Future] = []
             if not ClockStates.stands_still(net._clock):
                 ahead = [
                     at for flight in pending if flight.reserved
@@ -1299,16 +1306,7 @@ class Flights:
                 ]
                 if ahead:
                     timers.append(asyncio.ensure_future(ClockStates.until_reading(net._clock, min(ahead))))
-            held = [
-                flight for flight in pending
-                if flight.reserved and (at := Retries.due_at(net, flight)) is not None and at <= reading
-            ]
-            if held and AbandonedFunctions.in_tree(net):
-                # Its try is due and an abandoned function holds it: the wait ends with the error, or waits for
-                # the return of functions whose transitions are switched off when they fail, as a run does.
-                waited = Retries.ensure_run_may_launch(net, f"a wait for firing {held[0].handle.id}")
-                if waited:
-                    also = [asyncio.ensure_future(AbandonedFunctions._until_one_returns(waited))]
+            also = [asyncio.ensure_future(AbandonedFunctions._until_one_returns(waited))] if waited else []
             if not flying and not timers and not also:
                 return
             try:

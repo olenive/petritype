@@ -20,11 +20,12 @@ from typing import Any, Callable, Optional
 import pytest
 
 from petritype import (
-    AbandonedFunctions, Arcs, Clock, DueFirstError, ExecutionMode, Failed, FiringCounts, FiringInfo, FunctionStillRunningError,
-    HeldByBodyError, Landed, Launched, ManualTime, Net,
+    AbandonedFunctions, Added, Arcs, Clock, DueFirstError, ExecutionMode, Extend, Failed, FiringCounts, FiringInfo,
+    FunctionStillRunningError, HeldByBodyError, Landed, Launched, ManualTime, Net,
     NetOperations, NotEnabledError, NotReservedError, PassOn, Place, Results, RunContext, Runner, Switched,
     Timings, Transition, TransitionFailedError, TryFailed, TryLaunched,
 )
+from petritype import runtime
 from petritype.core.net_components import NestedNets, NetParams, Retries
 from petritype.runtime import Cancel
 
@@ -294,6 +295,40 @@ def test_a_run_waits_for_a_failed_firings_function_then_fires_what_is_enabled(mo
     asyncio.run(go())
 
 
+@pytest.mark.parametrize("mode", MODES)
+def test_a_run_whose_function_returned_as_its_wait_began_still_takes_the_next_command(mode: ExecutionMode, monkeypatch):
+    """The function the run waits for returns as its wait begins: the wait ends at once
+    and leaves nothing behind that takes the next command from the inbox."""
+    net, gate = hanging_till(switched_off=True, refund=True)
+    wait = runtime._wait_for_a_change
+
+    async def returning_first(ctx: RunContext, held: list, **keywords: Any) -> None:
+        for record in keywords.get("returns", ()):
+            gate.open.set()
+            assert record.returned.wait(5), "the function returns"
+        await wait(ctx, held, **keywords)
+
+    monkeypatch.setattr(runtime, "_wait_for_a_change", returning_first)
+
+    async def go():
+        refunded = told(net, Landed)
+        ctx = RunContext(net, mode=mode, inbox=asyncio.Queue(), stop=asyncio.Event())
+        run = asyncio.ensure_future(Runner.run_indefinitely(ctx))
+        await asyncio.wait_for(refunded.wait(), 5)
+        for _ in range(100):
+            await asyncio.sleep(0)
+        assert not run.done() and tokens(net, "Rest") == [] and "Charge" in net.switched_off
+        added = told(net, Added)
+        assert ctx.inbox is not None and ctx.stop is not None
+        ctx.inbox.put_nowait(Extend("Rest", [5]))
+        await asyncio.wait_for(added.wait(), 5)
+        ctx.stop.set()
+        await asyncio.wait_for(run, 5)
+        assert tokens(net, "Rest") == [] and ctx.inbox.empty()
+
+    asyncio.run(go())
+
+
 def abandoned_under_a_loop_of_its_own(net: Net, gate: Gate):
     """Fire ``Charge`` and have a call fail its first try, past its limit, under an
     event loop of its own, which then closes: its function, still running on its
@@ -372,6 +407,33 @@ def test_a_wait_for_a_try_held_by_a_function_abandoned_under_another_loop_waits_
         [outcome] = await asyncio.wait_for(waiting, 5)
         assert outcome is not None and outcome.landed and tokens(net, "Paid") == [7]
         assert AbandonedFunctions.of(net) == () and gate.left == [1.0, 1.0]
+
+    asyncio.run(go())
+
+
+def test_a_wait_refused_for_a_try_held_by_an_abandoned_function_leaves_nothing_waiting_on_the_clock():
+    """On a clock that moves, the firing between tries has a deadline ahead, which the
+    wait would wake for; it is refused first, and starts nothing."""
+    source = ManualTime(NINE)
+    gate = Gate(source, 2 * SECOND)
+    net = till(
+        gate, clock=Clock.simulated(NINE, rate=1, source=source), inline=False, real_time_limit=1.0, tries=2,
+        net_time_deadline=Timings.after(60 * SECOND),
+    )
+
+    async def go():
+        firing = await NetOperations.fire(net, "Charge")
+        assert firing is not None
+        assert await asyncio.to_thread(gate.entered.acquire, True, 5)
+        await NetOperations.catch_up(net)
+        assert firing.between_tries and AbandonedFunctions.of(net)
+        source.move_on(5 * SECOND)  # its next try is due, held by the function
+        with pytest.raises(FunctionStillRunningError):
+            await NetOperations.wait(net, [firing])
+        for _ in range(10):
+            await asyncio.sleep(0)
+        assert net._clock.wakes == []
+        gate.open.set()
 
     asyncio.run(go())
 

@@ -1973,11 +1973,13 @@ async def _wait_for_a_change(
     that stands still comes to an instant only when moved. One wake serves for the
     earliest instant, however many wait. No polling: with none of these to wait on,
     only a cancellation ends the wait. A command the wait takes from the inbox is put
-    in ``held``, for the next round to take first; one taken as the run is cancelled
-    goes back at the end of the inbox."""
+    in ``held``, for the next round to take first, or back in the inbox if the run ends
+    first (``_give_back``)."""
     inbox, stop = ctx.inbox, ctx.stop if stoppable else None
     if (inbox is not None and not inbox.empty()) or (stop is not None and stop.is_set()) or ctx._failures:
         return
+    if any(record.returned.is_set() for record in returns):
+        return  # one returned already: the next round tells it
     flying = _started_in_tree(ctx.net)
     if any(flight.done is not None for flight in flying):
         return
@@ -1992,37 +1994,31 @@ async def _wait_for_a_change(
                default=None)
     if wake is not None and wake != recheck and reading >= wake:
         return  # due already: the next round looks
+    # Started only once no way out is left but the wait, which cancels them as it ends.
     getter = asyncio.ensure_future(inbox.get()) if inbox is not None else None
     stopper = asyncio.ensure_future(stop.wait()) if stop is not None else None
     timer = asyncio.ensure_future(ClockStates.until_reading(clock, wake)) if wake is not None else None
-    if any(record.returned.is_set() for record in returns):
-        return  # one returned already: the next round tells it
     returned = asyncio.ensure_future(AbandonedFunctions._until_one_returns(returns)) if returns else None
-    also = [helper for helper in (getter, stopper, timer, returned) if helper is not None]
-    cancelled = False
     try:
-        await Flights.until_any_returns_or_starts(ctx.net, flying, also)
-    except asyncio.CancelledError:
-        cancelled = True
-        raise
+        await Flights.until_any_returns_or_starts(
+            ctx.net, flying, [helper for helper in (getter, stopper, timer, returned) if helper is not None],
+        )
     finally:
-        if returned is not None and not returned.done():
-            returned.cancel()
-        if timer is not None and not timer.done():
-            timer.cancel()
-        if stopper is not None and not stopper.done():
-            stopper.cancel()
-        if getter is not None:
-            if not getter.done():
-                getter.cancel()  # a command it had not taken stays in the inbox
-            elif not getter.cancelled() and getter.exception() is None:
-                if cancelled:
-                    try:
-                        inbox.put_nowait(getter.result())  # type: ignore[union-attr]
-                    except asyncio.QueueFull:
-                        _log.warning("dropping a command taken from a full inbox as the run was cancelled")
-                else:
-                    held.append(getter.result())
+        for helper in (returned, timer, stopper, getter):
+            if helper is not None and not helper.done():
+                helper.cancel()  # a command the getter had not taken stays in the inbox
+        if getter is not None and getter.done() and not getter.cancelled() and getter.exception() is None:
+            held.append(getter.result())
+
+
+def _give_back(ctx: RunContext, held: list[Command]) -> None:
+    """As a run ends, put each command a wait took (``_wait_for_a_change``) that no
+    round applied back at the end of the inbox, in the order taken."""
+    while held and ctx.inbox is not None:
+        try:
+            ctx.inbox.put_nowait(held.pop(0))
+        except asyncio.QueueFull:
+            _log.warning("dropping a command taken from a full inbox as the run ended")
 
 
 async def _between_rounds(ctx: RunContext, started: float, pace: Optional[float], stoppable: bool) -> None:
@@ -2319,6 +2315,7 @@ class Runner:
                 await _end_run(ctx, later, sys.exception())
             finally:
                 ctx.capacity = None
+                _give_back(ctx, held)
                 _unwatching(ctx, net, watch)
 
     @staticmethod
@@ -2417,4 +2414,5 @@ class Runner:
                 await _end_run(ctx, later, sys.exception())
             finally:
                 ctx.capacity = None
+                _give_back(ctx, held)
                 _unwatching(ctx, net, watch)
