@@ -681,3 +681,40 @@ def test_a_placement_function_s_refused_write_is_told_after_the_limit_in_its_wor
     assert failed.error == refusal_after(firing, words(cause_of(firing)), "placement")
     assert "the placement function of transition 'Load'" in failed.error.split("; then ", 1)[1]
     assert net.place("Rack").tokens == ["Teapot"] and shelf.place("Shelf").tokens == []
+
+
+@pytest.mark.parametrize("how", ["task_cancelled", "system_exit"])
+def test_a_refused_write_is_told_after_a_cancel_from_outside_the_library(how: str):
+    """A function whose task the program cancels, or that raises what no firing catches,
+    after its refused write, fails its firing as cancelled as it lands: then the refused
+    write."""
+    tasks: list[asyncio.Task] = []
+    entered = threading.Event()
+
+    async def waits() -> None:
+        task = asyncio.current_task()
+        assert task is not None
+        tasks.append(task)
+        entered.set()
+        await asyncio.Event().wait()
+
+    def exits() -> None:
+        raise SystemExit("the clerk went home")
+
+    cancelled = how == "task_cancelled"
+    net = filing(True, "files", runs="async" if cancelled else "thread", meanwhile=waits if cancelled else exits)
+
+    async def go() -> Firing:
+        firing = await NetOperations.fire(net, "File")
+        assert firing is not None
+        if cancelled:
+            assert await asyncio.to_thread(entered.wait, 5), "the function never began"
+            [task] = tasks
+            task.cancel()
+        await NetOperations.wait(net, [firing])
+        return firing
+
+    firing = asyncio.run(go())
+    [failed] = [event for event in net.drain_events() if isinstance(event, Failed)]
+    first = "CancelledError: the body's task was cancelled" if cancelled else "SystemExit: the clerk went home"
+    assert failed.kind == "cancelled" and failed.error == refusal_after(firing, first)
