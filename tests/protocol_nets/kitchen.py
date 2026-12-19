@@ -29,14 +29,21 @@ no room. ``Clear Pass``, a batch of three at most, takes one plate a time and
 surveys the plates left, at least one. Each of these but ``Plate Up`` writes into
 ``Log`` too.
 
+``Line Up``, declared last, takes two soups from ``Soups`` and a salad from
+``Salads`` and passes all three on into ``Counter``, along two arcs, as its
+placement function ``soup_salad_soup`` places them: the first soup, the salad,
+then the second soup. A soup gone cold, named ``cold ...``, it leaves out, which
+the arc that passes on the soups does not allow, so that firing fails and its
+dishes go back.
+
 Its names, places, transitions, keys and seed match its Rust twin's (PROTOCOL.md §11), so that both
-runners replay ``tests/protocol/22_inhibitor_arcs_and_weights.json`` and
-``30_arcs_sharing_a_place.json``. Each place the transcripts write into from outside is a port.
+runners replay ``tests/protocol/22_inhibitor_arcs_and_weights.json``,
+``30_arcs_sharing_a_place.json`` and ``31_a_placement_function.json``. Each place the transcripts write into from outside is a port.
 """
 
 from pydantic import BaseModel
 
-from petritype import Guards, PassOn, Results, Selectors, petri_net
+from petritype import Guards, PassOn, Placement, Results, Selectors, petri_net
 from petritype.core.net_components import (
     Arcs,
     Net,
@@ -146,6 +153,19 @@ def clear_pass(plates: list[str], left: list[str]) -> list[str]:
     return [f"{plate} served, {', '.join(left)} left" for plate in plates]
 
 
+def line_up(soups: list[str], salad: str) -> tuple[list[PassOn[str]], PassOn[str]]:
+    """The soups and the salad, each passed on."""
+    return [PassOn(soup) for soup in soups], PassOn(salad)
+
+
+def soup_salad_soup(dishes: tuple[list[PassOn[str]], PassOn[str]]) -> Placement:
+    """The first soup, the salad, then the second soup, each along its arc into
+    ``Counter``; a soup gone cold, named ``"cold ..."``, left out."""
+    (first, second), salad = dishes
+    pairs = [("soups_out", first), ("salad_out", salad), ("soups_out", second)]
+    return Placement([(arc, dish) for arc, dish in pairs if not dish.token.startswith("cold")])
+
+
 def prefer_urgent(names: list[str]) -> str:
     """``Serve Urgent`` when it is offered, else the first offered."""
     return "Serve Urgent" if "Serve Urgent" in names else names[0]
@@ -169,6 +189,9 @@ def kitchen() -> Net:
         Place("Hob", str, port=True),
         Place("Pass", str, port=True, capacity=3),
         Place("Checks", str, port=True),
+        Place("Soups", str, port=True),
+        Place("Salads", str, port=True),
+        Place("Counter", str),
         Transition(
             "Open", open_kitchen,
             inputs=[Arcs.take("sign", "Closed")],
@@ -246,5 +269,13 @@ def kitchen() -> Net:
             inputs=[Arcs.take("plates", "Pass", list_of=1), Arcs.read("left", "Pass", list_of="all", at_least=1)],
             outputs=[Arcs.output("served", "Log")],
             batch_at_most=3,
+        ),
+        Transition(
+            "Line Up", line_up, placement_function=soup_salad_soup,
+            inputs=[Arcs.take("soups", "Soups", list_of=2), Arcs.take("salad", "Salads")],
+            outputs=[
+                Arcs.output("soups_out", "Counter", passes_on="soups"),
+                Arcs.output("salad_out", "Counter", passes_on="salad"),
+            ],
         ),
     ], transition_selector=Selectors.function(prefer_urgent))
