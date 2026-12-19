@@ -136,7 +136,7 @@ def test_a_run_starts_a_daemon_thread_for_each_body(mode):
     net = one_step(recording(threads), tokens=(1, 2))
     asyncio.run(Runner.run(RunContext(net=net, mode=mode, threads=1)))
     assert len(threads) == 2 and threads[0] is not threads[1]
-    assert all(thread.daemon and thread.name == "petritype body of 'Work'" for thread in threads)
+    assert all(thread.daemon and thread.name == "petritype call of 'Work'" for thread in threads)
 
 
 @pytest.mark.parametrize("way", ["a firing", "a run of the library"])
@@ -149,4 +149,4 @@ def test_a_firing_fired_one_at_a_time_runs_its_body_on_a_daemon_thread_the_libra
         else:
             asyncio.run(fire_and_land(net, times=1))
     assert len(threads) == 2 and threads[0] is not threads[1] and threading.main_thread() not in threads
-    assert all(thread.daemon and thread.name == "petritype body of 'Work'" for thread in threads)
+    assert all(thread.daemon and thread.name == "petritype call of 'Work'" for thread in threads)

@@ -6049,7 +6049,7 @@ class ThreadCapacities:
         slot: queue.SimpleQueue = queue.SimpleQueue()
         try:
             threading.Thread(
-                target=ThreadCapacities._wait, args=(slot,), name=f"petritype body of {transition.name!r}", daemon=True,
+                target=ThreadCapacities._wait, args=(slot,), name=f"petritype call of {transition.name!r}", daemon=True,
             ).start()
         except Exception as error:
             raise ThreadUnavailableError(transition.name, error) from error

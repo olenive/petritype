@@ -398,7 +398,7 @@ def refusing_the_second_start(monkeypatch, log: list) -> None:
     starts: list = []
 
     def counted(self):
-        if self.name.startswith("petritype body of"):
+        if self.name.startswith("petritype call of"):
             starts.append(self)
             log.append(("start", len(starts)))
             if len(starts) == 2:
