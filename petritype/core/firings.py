@@ -1639,13 +1639,30 @@ class Flights:
         pending = [flight for flight in flights if flight.handle.outcome is None]
         for flight in pending:
             flight.cancelling = True  # whoever lands it while its task stops
-        stopping = [flight for flight in pending if flight.task is not None and not flight.task.done()]
+        await Flights.stop(pending)
+        ended: list[Firing] = []
+        for flight in pending:
+            if flight.handle.outcome is not None:
+                continue
+            ended.append(Flights.drop(flight, cancelled=True))
+        return ended
+
+    @staticmethod
+    async def stop(flights: Sequence[_Flight]) -> list[_Flight]:
+        """Cancel the task of each of ``flights`` whose async body still runs, for a
+        cancel of its firing, and give them one turn of the loop to stop: what each of
+        ``flights`` whose task is done came to is kept (``_task_ended``), and what a
+        body raised other than its cancellation as it stopped is logged at warning
+        level, with its traceback (``_log_stopped``). Hands back those whose task it
+        cancelled: their firings are cancelled whatever they came to, a failure of
+        their function's told after the cancel (``drop``)."""
+        stopping = [flight for flight in flights if flight.task is not None and not flight.task.done()]
         tasks = [flight.task for flight in stopping if flight.task is not None]
         for task in tasks:
             task.cancel()
         if tasks:
             await asyncio.wait(tasks, timeout=0)
-            for flight in pending:
+            for flight in flights:
                 if flight.task is not None and flight.task.done() and flight.done is None:
                     Flights._task_ended(flight, flight.task)
             for flight in stopping:
@@ -1653,12 +1670,7 @@ class Flights:
                 raised = None if done is None or done[0] else Flights._function_failed(done[1])
                 if raised is not None:
                     Flights._log_stopped(flight, raised.error, "cancelled")
-        ended: list[Firing] = []
-        for flight in pending:
-            if flight.handle.outcome is not None:
-                continue
-            ended.append(Flights.drop(flight, cancelled=True))
-        return ended
+        return stopping
 
 
 class Launching:

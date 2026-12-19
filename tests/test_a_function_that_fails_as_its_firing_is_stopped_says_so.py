@@ -28,8 +28,8 @@ from typing import Optional
 import pytest
 
 from petritype import (
-    Arcs, Clock, DeadlinePassedError, Failed, Firing, FunctionReturned, ManualTime, Net, NetOperations, Place,
-    Placement, TimedOutError, Timings, Transition, TryFailed,
+    Arcs, Clock, DeadlinePassedError, ExecutionMode, Failed, Firing, FunctionReturned, ManualTime, Net, NetOperations,
+    Place, Placement, RunContext, Runner, TimedOutError, Timings, Transition, TryFailed,
 )
 from petritype.core.firings import Flights
 from petritype.core.net_components import AbandonedFunctions
@@ -239,6 +239,46 @@ def test_a_function_on_a_thread_that_raises_as_its_cancel_is_made_is_told_after_
         "Teapot cracked as it cooled"
     )
     assert warnings_of(caplog) == []
+
+
+@pytest.mark.parametrize("mode", list(ExecutionMode))
+@pytest.mark.parametrize("ends, then", [
+    ("raises", "its transition function failed: Cracked: Teapot cracked as it was stopped"),
+    ("places", "its placement function failed: Cracked: no room on the shelf for Teapot"),
+    ("stops", None), ("returns", None),
+], ids=["raises", "places", "stops", "returns"])
+def test_a_run_cancelled_cancels_its_async_function_and_tells_what_it_raised_as_it_stopped_after(
+    caplog: pytest.LogCaptureFixture, mode: ExecutionMode, ends: str, then: Optional[str],
+):
+    """A run cancelled from outside stops the async function in flight, as a cancel of
+    what is in flight does: the firing is cancelled, what the function raised as it
+    stopped told after the cancel and logged, and one that stopped or returned as it was
+    stopped is told by the cancel alone."""
+    kiln = Kiln(ends)
+
+    async def go() -> None:
+        run = asyncio.ensure_future(Runner.run(RunContext(net=kiln.net, mode=mode)))
+        assert await asyncio.to_thread(kiln.entered.wait, 5), "the function never began"
+        run.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await run
+
+    with caplog.at_level(logging.WARNING):
+        asyncio.run(go())
+    [failed] = [event for event in kiln.net.drain_events() if isinstance(event, Failed)]
+    cancel = "CancelledError: the firing was cancelled before it landed"
+    assert (failed.kind, failed.abandoned) == ("cancelled", False)
+    assert failed.error == (cancel if then is None else f"{cancel}; then {then}")
+    logged = warnings_of(caplog)
+    if then is None:
+        assert logged == []
+    else:
+        [record] = logged
+        assert record.getMessage() == (
+            f"the function of firing 1 of transition 'Dry' of net '#{kiln.net.net_id}', stopped as it was cancelled, "
+            f"raised as it stopped, and nothing it did lands: {then.split(': ', 1)[1]}"
+        )
+    assert kiln.net.place("Rack").tokens == ["Teapot"] and AbandonedFunctions.of(kiln.net) == ()
 
 
 class Cooling:
