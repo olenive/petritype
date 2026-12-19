@@ -2,10 +2,10 @@
 call launched its firing, but a net a token its firing took or read carries, or a net
 inside one (``EncapsulatedNets.ensure_body_may_read``). Every reading the library
 offers as a function or a method is refused with ``NotCarriedError`` naming the net,
-the transition and the reading; the firing fails with it, kind ``body``, its tokens
-back, also when the body caught it, and the refused reading keeps nothing. A body on a
-thread, an async body and an inline body alike, and a body whose firing has ended,
-which holds nothing.
+the transition and the reading; the firing fails with it, kind
+``transition_function``, its tokens back, also when the body caught it, and the
+refused reading keeps nothing. A body on a thread, an async body and an inline body
+alike, and a body whose firing has ended, which holds nothing.
 
 A net the body built, a net no place holds and a net of another tree stay the body's
 to read; so do the library's own readings as it serves the body's call, and the

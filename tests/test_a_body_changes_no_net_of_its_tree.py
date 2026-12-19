@@ -5,9 +5,9 @@ every net around it and every net inside any of those: two nets are in one tree 
 they have one outermost net (``Containment.outermost``). A body on a thread, an async
 body and an inline body alike: every change it asks of such a net is refused with
 ``ReadOnlyError`` naming the net and its transition, nothing changes, no event but its
-firing's own is told, and the firing fails with that error, kind ``body``, its tokens
-back, also when the body caught it. A body whose firing a body launched is held to
-that body's tree too.
+firing's own is told, and the firing fails with that error, kind
+``transition_function``, its tokens back, also when the body caught it. A body whose
+firing a body launched is held to that body's tree too.
 
 A net in a tree of its own is the program's business: a net the body built, which it
 fills and runs to the end, and a net no place holds, such as one the program took

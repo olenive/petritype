@@ -3,8 +3,8 @@ the timing functions: handed the instant of a firing's launch, it answers the in
 on the net's clock by which that firing must have landed. It is part of the net's
 definition, kept by a copy, joins the one-name-per-function check and the parameters
 a function asks for, and is drawn. It is worked out once, at the launch, and told
-wherever the launch is; one that fails fails the firing at its launch, as a body
-that raised, and one at the launch fails it there as past it. A firing whose
+wherever the launch is; one that fails fails the firing at its launch,
+``net_function``, and one at the launch fails it there as past it. A firing whose
 function has not returned when the clock reads its deadline fails,
 ``deadline_passed``, as a firing that ran out of its real-time limit does; the first
 of the two limits reached ends it. On a clock that moves a run wakes for the earliest
