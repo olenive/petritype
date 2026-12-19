@@ -1065,8 +1065,8 @@ class FiringEntry(Wire):
     produced: Optional[list["ProducedToken"]] = None
     note: Optional[str] = None
     kind: Optional[Literal[
-        "transition_function", "placement_function", "net_function", "token_copy", "result", "timed_out",
-        "deadline_passed", "cancelled",
+        "transition_function", "placement_function", "net_function", "token_copy", "parameter_copy", "result",
+        "timed_out", "deadline_passed", "cancelled",
     ]] = None
     error: Optional[str] = None
 
@@ -1257,7 +1257,8 @@ class Landed(PortChange):
 class Failed(PortChange):
     """A firing failed: ``kind`` ``"transition_function"``, ``"placement_function"``
     or ``"net_function"`` (that function failed, §6.3), ``"token_copy"`` (a copy of
-    its token failed as a later try launched), ``"result"`` (its result could
+    its token failed as a later try launched), ``"parameter_copy"`` (a copy of a net
+    parameter did, which a Rust net alone tells), ``"result"`` (its result could
     not be placed), ``"timed_out"`` (it ran past its real-time limit),
     ``"deadline_passed"`` (past its deadline) or ``"cancelled"`` (its body was
     cancelled, or let go of); the tokens it took are
@@ -1270,8 +1271,8 @@ class Failed(PortChange):
     firing: int
     transition: str
     kind: Literal[
-        "transition_function", "placement_function", "net_function", "token_copy", "result", "timed_out",
-        "deadline_passed", "cancelled",
+        "transition_function", "placement_function", "net_function", "token_copy", "parameter_copy", "result",
+        "timed_out", "deadline_passed", "cancelled",
     ]
     error: str
     put_back: list[PutBackToken]

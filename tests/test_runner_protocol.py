@@ -77,14 +77,16 @@ def test_the_error_codes_are_the_closed_set():
 
 
 FAILURE_KINDS = (
-    "transition_function", "placement_function", "net_function", "token_copy", "result", "timed_out",
-    "deadline_passed", "cancelled",
+    "transition_function", "placement_function", "net_function", "token_copy", "parameter_copy", "result",
+    "timed_out", "deadline_passed", "cancelled",
 )
 
 
-def test_the_failure_kinds_are_the_closed_set_the_library_tells():
-    """A ``failed`` and a firing's end in an answer read the kinds a firing of the
-    library fails with (§7.1), ``token_copy`` among them, and no other."""
+@pytest.mark.parametrize("copied", ["token_copy", "parameter_copy"])
+def test_the_failure_kinds_are_the_closed_set_the_two_libraries_tell(copied: str):
+    """A ``failed`` and a firing's end in an answer read the kinds a firing of either
+    library fails with (§7.1), ``token_copy`` and ``parameter_copy`` among them, the
+    second told by a Rust net alone, and no other; the library's own kinds are the same."""
     for kinds in (
         get_args(FailureKind), get_args(core_events.Failed.__annotations__["kind"]),
         get_args(wire.Failed.model_fields["kind"].annotation),
@@ -93,9 +95,10 @@ def test_the_failure_kinds_are_the_closed_set_the_library_tells():
         assert kinds == FAILURE_KINDS
     failed = {"firing": 1, "transition": "Charge", "error": "RuntimeError: no copy", "put_back": [],
               "marking_version": 4, "running": False}
-    assert wire.Failed.model_validate({**failed, "kind": "token_copy"}).kind == "token_copy"
+    read = wire.Failed.model_validate({**failed, "kind": copied})
+    assert read.kind == copied and Lines.notification(read)["params"]["kind"] == copied, "read and written back"
     entry = {"firing": 1, "transition": "Charge", "status": "failed", "error": "RuntimeError: no copy"}
-    assert wire.FiringEntry.model_validate({**entry, "kind": "token_copy"}).kind == "token_copy"
+    assert wire.FiringEntry.model_validate({**entry, "kind": copied}).kind == copied
     with pytest.raises(ValidationError):
         wire.Failed.model_validate({**failed, "kind": "copy"})
 

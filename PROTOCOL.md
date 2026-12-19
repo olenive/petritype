@@ -1051,7 +1051,9 @@ request when it arrives.
   it made refused as it returns, is of kind `transition_function`; of the
   placement function, `placement_function`; of a function the net is given,
   its deadline at the launch or its wait between tries, `net_function`; of a
-  copy of a token as a later try launches, `token_copy`. A firing that fails
+  copy of a token as a later try launches, `token_copy`, and of a net
+  parameter its function reads, `parameter_copy`, which only a Rust net
+  tells. A firing that fails
   again before it ends, a change refused to its function, or its limit
   passed, and then the function's own failure say, is told by the first,
   whenever the net looks; a limit or a cancel goes first of all, then a
@@ -1322,8 +1324,9 @@ port into another net, as it is in the firing's log entry (§8). A
 `landed`'s `note` is data: no part of the marking, and read by nothing in a
 net; a firing that fails tells none. A `failed`'s
 `kind` is `"transition_function"`, `"placement_function"` or `"net_function"`
-when that function failed, `"token_copy"` when a copy of its token failed as a
-later try launched (§6.3), `"result"` when its result
+when that function failed, `"token_copy"` or `"parameter_copy"` when a copy of
+its token, or of a net parameter its function reads, failed as a later try
+launched (§6.3), `"result"` when its result
 could not be placed (given along an arc the transition does not have, of
 the wrong type, with a key that could not be worked out, and the like),
 `"timed_out"` when it ran past its transition's `real_time_limit` (§6.3),
@@ -1518,7 +1521,7 @@ enforces that by its own means (§13.4).
   `inline`; one with a placement function carries `placement_function`
   (§5.1); a failure's `kind` `"body"` is `"transition_function"`,
   `"placement_function"` or `"net_function"`, by the function that failed
-  (§6.3, §7.1); `"token_copy"` is a new kind; and `function_returned` may
+  (§6.3, §7.1); `"token_copy"` and `"parameter_copy"` are new kinds; and `function_returned` may
   carry `error` (§7.1). A reader of version 4 does not read version 3.
 - Version 3 differs from version 2 in these points. Most are names, each
   now the Petri net literature's term or plain words:

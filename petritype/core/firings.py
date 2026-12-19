@@ -114,8 +114,8 @@ from petritype.core.net_components import (
 )
 
 FailureKind = Literal[
-    "transition_function", "placement_function", "net_function", "token_copy", "result", "timed_out",
-    "deadline_passed", "cancelled",
+    "transition_function", "placement_function", "net_function", "token_copy", "parameter_copy", "result",
+    "timed_out", "deadline_passed", "cancelled",
 ]
 
 _log = logging.getLogger(__name__)
@@ -127,8 +127,8 @@ class FiringOutcome(BaseModel):
     in the order deposited, and ``note``, the note its body handed back
     (``FiringInfo.note``), ``None`` when it set none; or failed, with ``kind``,
     ``"transition_function"``, ``"placement_function"``, ``"net_function"``,
-    ``"token_copy"``, ``"result"``, ``"timed_out"``, ``"deadline_passed"`` or ``"cancelled"`` as its
-    ``Failed`` says, and ``error``, the ``TransitionFailedError`` it failed with, which names the
+    ``"token_copy"``, ``"parameter_copy"`` (which a Python net never tells), ``"result"``, ``"timed_out"``,
+    ``"deadline_passed"`` or ``"cancelled"`` as its ``Failed`` says, and ``error``, the ``TransitionFailedError`` it failed with, which names the
     tokens put back and has the error met as its cause, and no note. A frozen value."""
 
     model_config = ConfigDict(frozen=True, arbitrary_types_allowed=True)
