@@ -9590,27 +9590,33 @@ class TimedTransitions:
             raise refusal
 
     @staticmethod
-    def earliest(net: Net, after: int) -> Optional[tuple[int, Net, str]]:
+    def earliest(net: Net, after: int, passive: bool = False) -> Optional[tuple[int, Net, str]]:
         """The earliest due instant later than ``after`` of a timed transition noted
         enabled, or of the next try or the deadline of a firing between tries
         (``Retries``), in ``net`` or a net its deep step enters now (``NestedNets.members``),
         with its net and its transition, the first met in the order the tree is
         walked (``KeptAnswers.depth_first``) among equal instants; ``None`` when there
-        is none. With ``after`` the clock's reading: what the net waits for."""
+        is none. With ``after`` the clock's reading: what the net waits for. With
+        ``passive``, what a run waits for: the tries and deadlines in the nets of
+        passive places too, at any depth, which a run launches and fails though it
+        fires nothing there, but for a net a firing holds (``members``)."""
         found: Optional[tuple[int, Net, str]] = None
         entered = KeptAnswers.depth_first(
             net,
-            lambda current: (member.net for member in NestedNets.members(current)) if NestedNets.any_nested(current) else (),
+            lambda current: (
+                (member.net for member in NestedNets.members(current, passive)) if NestedNets.any_nested(current) else ()
+            ),
             lambda inner: KeptAnswers.tree(inner).timed or KeptAnswers.tree(inner).between,
         )
         for current in entered:
-            TimedTransitions.settled(current)
-            for transition in current.transitions:
-                state = current._timed.get(transition.name)
-                if state is None or state.due is None or state.due <= after:
-                    continue
-                if found is None or state.due < found[0]:
-                    found = (state.due, current, transition.name)
+            if not passive or not NestedNets.in_passive(current, net):
+                TimedTransitions.settled(current)
+                for transition in current.transitions:
+                    state = current._timed.get(transition.name)
+                    if state is None or state.due is None or state.due <= after:
+                        continue
+                    if found is None or state.due < found[0]:
+                        found = (state.due, current, transition.name)
             for flight in Retries.between(current):
                 for at in (Retries.due_at(current, flight), flight.firing_ids.deadline_ms):
                     if at is not None and at > after and (found is None or at < found[0]):
@@ -12495,14 +12501,14 @@ class NestedNets:
     # --- deep stepping (the stepping rule of each place) ---
 
     @staticmethod
-    def members(net: Net) -> list[Member]:
+    def members(net: Net, passive: bool = False) -> list[Member]:
         """Every net in a place of this net that deep stepping enters, in walk
         order, each with its place's rule: a passive place's nets are left out,
-        and so are the nets of a token a firing of this net holds (``HeldTokens``),
-        which no inner firing may touch meanwhile, and the subnet of a subnet place
-        one of whose ports a transition of this net with a firing reserved or in
-        flight has an arc on, other than an inhibitor arc (``held_subnets``): until
-        that firing ends, the subnet takes no turn."""
+        unless ``passive``, and so are the nets of a token a firing of this net holds
+        (``HeldTokens``), which no inner firing may touch meanwhile, and the subnet of
+        a subnet place one of whose ports a transition of this net with a firing
+        reserved or in flight has an arc on, other than an inhibitor arc
+        (``held_subnets``): until that firing ends, the subnet takes no turn."""
         EncapsulatedNets.ensure_body_may_read(net, "reading the nets inside it")
         rules = {
             place.name: place.stepping for place in net.places if NestedNets.holds_nets_in(place)
@@ -12512,7 +12518,8 @@ class NestedNets:
         return [
             Member(step, inner, rules[step.place])
             for step, inner in NestedNets.walk(net)
-            if rules[step.place] != "passive" and (step.place, step.token) not in held and step.place not in still
+            if (passive or rules[step.place] != "passive") and (step.place, step.token) not in held
+            and step.place not in still
         ]
 
     @staticmethod

@@ -14,7 +14,8 @@ Layers built so far:
   or a deadline, never on a fixed time. In sequential mode a round is one firing, launched
   and landed. The firings in flight are the nets' (``petritype.core.firings``): a run lands
   every firing in flight in its net and every net inside it, at any depth, whoever
-  launched it, the nets of passive places included, and a ``Fire`` given as input
+  launched it, the nets of passive places included, and launches the tries due there
+  too, and a ``Fire`` given as input
   launches in the input step and lands with the round's firings.
 - **Observation:** an observer belongs to the net, not the run
   (``NetOperations.observe``): it is called at every change, each input
@@ -1387,10 +1388,11 @@ def _abandoned_waited_for(
 
 def _launch_due(ctx: RunContext, net: Optional[Net] = None) -> int:
     """Launch the tries that are due in ``net``, or in every net of the run's tree
-    (``Flights.launch_due``), judged against the run's capacity in threads: what a
-    round does once it has landed and before it chooses anything new. An inline try
-    lands as it launches, and a failure told then ends the run. Returns how many
-    tries launched or ended."""
+    (``Flights.launch_due``), the nets of passive places included, where the run fires
+    nothing new: a try is its firing carrying on, as its landing is. Judged against
+    the run's capacity in threads: what a round does once it has landed and before it
+    chooses anything new. An inline try lands as it launches, and a failure told then
+    ends the run. Returns how many tries launched or ended."""
     capacity = ctx.capacity
     count = 0
     for each in [net] if net is not None else Flights.tree(ctx.net):
@@ -1398,7 +1400,7 @@ def _launch_due(ctx: RunContext, net: Optional[Net] = None) -> int:
             continue
         before = {flight.handle.id: flight.firing_ids.try_number for flight in Flights.between_tries(each)}
         try:
-            Flights.launch_due(each, capacity, launch=not NestedNets.in_passive(each, ctx.net))
+            Flights.launch_due(each, capacity)
         finally:
             if each is not ctx.net:
                 NestedNets.drain(ctx.net)
@@ -1696,7 +1698,7 @@ def _why_waiting(
     reserved = waiting_for_launch(net)
     if reserved is not None:
         return reserved
-    clock = waiting_for_clock(net) if stuck is None else _clock_words(net, *stuck)
+    clock = waiting_for_clock(net, passive=True) if stuck is None else _clock_words(net, *stuck)
     if clock is not None:
         return clock
     switched = waiting_switched_off(net)
@@ -1741,16 +1743,17 @@ def waiting_for_launch(net: Net) -> Optional[str]:
     return None
 
 
-def waiting_for_clock(net: Net) -> Optional[str]:
+def waiting_for_clock(net: Net, passive: bool = False) -> Optional[str]:
     """The timed transition ``net`` waits for, in words, or ``None``: the one due
     first of those enabled and not yet due in the net or a net its deep step enters
     (``TimedTransitions.earliest``), or the next try or deadline of a firing between
-    tries there (``Retries``), ``"transition 'Ping' waits for the clock, due at
+    tries there (``Retries``), and with ``passive``, as for a run, in the nets of
+    passive places too, ``"transition 'Ping' waits for the clock, due at
     2026-12-12T09:00:10.000Z"``, and ``"transition 'Ping' in a net inside waits for
     the clock, due at ..."``. A net waits for the clock when, besides, nothing is
     firable and nothing is in flight: on a clock that stands still it is then at
     rest, and on one that moves a run sleeps until the instant."""
-    found = TimedTransitions.earliest(net, after=ClockStates.reading(net._clock))
+    found = TimedTransitions.earliest(net, after=ClockStates.reading(net._clock), passive=passive)
     if found is None:
         return None
     at, where, name = found
@@ -1819,10 +1822,11 @@ async def _at_rest(
 
     On a clock that moves, a net that waits for the clock is not at rest. Without
     ``until`` the run sleeps until the next due instant of a timed transition in a
-    net its step enters, or a recheck there if sooner, and goes on; with nothing
-    timed due later it ends. With ``until`` it ends once the clock reads ``until``
-    (``_until_reached``) and not before: it sleeps until the next due instant or
-    recheck in a net its step enters, or ``until`` if sooner, and goes on.
+    net its step enters, or of a try in such a net or a passive place's
+    (``TimedTransitions.earliest``), or a recheck there if sooner, and goes on; with
+    nothing timed due later it ends. With ``until`` it ends once the clock reads
+    ``until`` (``_until_reached``) and not before: it sleeps until the next such due
+    instant or recheck, or ``until`` if sooner, and goes on.
 
     The wake is worked out from the answers the round's choice asked for, which
     hold within it (``KeptAnswers``). Working out why the run ends asks external
@@ -1843,7 +1847,7 @@ async def _at_rest(
         if until is not None and stuck is None and until > ClockStates.exact(clock):
             NetOperations.advance(net, to=ClockStates.instant(math.ceil(until)))
         return _ends(ctx, maps, stuck)
-    waits = TimedTransitions.earliest(net, after=reading)
+    waits = TimedTransitions.earliest(net, after=reading, passive=True)
     recheck = KeptAnswers.earliest(net, after=reading)
     if until is not None and reading < until:
         wakes = [math.ceil(until), *(() if waits is None else (waits[0],)), *(() if recheck is None else (recheck,))]
@@ -1963,8 +1967,9 @@ async def _wait_for_a_change(
     (``Flights.until_any_returns_or_starts``), or a firing there fails, which ends the
     run (``Flights.watch``), at once if one has; a real-time limit or a net-time
     deadline of one passes; input arrives in ``ctx.inbox``;
-    the net's clock reads the due instant of a timed transition that the last round
-    found not yet due (``TimedTransitions.earliest``), or ``at``; for a run that
+    the net's clock reads the due instant of a timed transition, or of a try, the
+    nets of passive places' included, that the last round found not yet due
+    (``TimedTransitions.earliest``), or ``at``; for a run that
     ``ctx.stop`` ends, the stop is set, or an answer the net keeps for a time stops
     holding, a transition that reads external state rechecked after a time
     (``NetOperations.recheck_in``), when the net's clock reads its instant; or one of
@@ -1989,7 +1994,7 @@ async def _wait_for_a_change(
     if recheck is not None and reading >= recheck:
         ctx._rechecked_at = recheck
         return
-    timed = TimedTransitions.earliest(ctx.net, after=ctx._looked_at)
+    timed = TimedTransitions.earliest(ctx.net, after=ctx._looked_at, passive=True)
     wake = min((each for each in (recheck, timed[0] if timed is not None else None, at) if each is not None),
                default=None)
     if wake is not None and wake != recheck and reading >= wake:
@@ -2082,9 +2087,11 @@ class Runner:
 
         A run lands every firing in flight in its net and in every net inside it, at
         any depth, whoever launched it, the nets of passive places included, where
-        it launches nothing: one in flight as it starts, and one the program launches
-        while it goes. It waits for such a firing as for one of its own, waking as its
-        body returns and at its real-time limit or deadline, when it fails it. The
+        it launches nothing new: one in flight as it starts, and one the program
+        launches while it goes. It waits for such a firing as for one of its own,
+        waking as its body returns and at its real-time limit or deadline, when it
+        fails it. A try is its firing carrying on, so the run launches the tries due
+        there too, as in its own net, and sleeps to their due instants. The
         program's handle on it tells the outcome afterwards. The run counts every
         reservation, launch, landing and failure in its tree while it goes, whoever
         made it (``RunSummary.counts``): one launched before it started counts as

@@ -972,16 +972,14 @@ class Flights:
         capacity: Optional[ThreadCapacity] = None,
         *,
         ended: Optional[list[Firing]] = None,
-        launch: bool = True,
     ) -> list[_Flight]:
         """Launch each try of ``net`` that is due, what a call that lands does once it
         has landed and failed and before it chooses anything new (``Retries``): the
         earliest due first, then the lower firing id. A try waits, due, while its
         transition is switched off, while a function abandoned in its tree runs, while
         the net is held still (at a port, by a carrier's firing, or for a waiting
-        transition), when ``launch`` is false (a run on an outer net whose place is
-        passive), and while its body does not fit ``capacity``, the cap in force unless
-        given. A firing whose deadline the clock reads fails as past it, and one whose
+        transition), and while its body does not fit ``capacity``, the cap in force
+        unless given. A firing whose deadline the clock reads fails as past it, and one whose
         wait failed when a parameter changed fails with its error. An inline try lands
         here, and one that fails with its next due at once is tried again in the same
         call. Hands back the tries launched whose bodies run on; when ``ended`` is
@@ -1022,8 +1020,7 @@ class Flights:
             if not pending:
                 return launched
             if (
-                not launch
-                or AbandonedFunctions.in_tree(net)
+                AbandonedFunctions.in_tree(net)
                 or Firable.holding_it(net) is not None
                 or EncapsulatedNets.held_at_a_port(net) is not None
                 or HeldTokens.held_still(net) is not None

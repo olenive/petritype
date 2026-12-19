@@ -1045,7 +1045,7 @@ def test_a_due_try_does_not_launch_inside_a_carried_net_read_by_a_firing():
     asyncio.run(go())
 
 
-def test_a_run_does_not_launch_a_due_try_inside_a_passive_subnet_but_still_lands_deadlines():
+def test_a_run_launches_a_due_try_inside_a_passive_subnet_and_fails_one_past_its_deadline():
     from petritype import SubnetPlace
 
     script = Script("fail", "charge")
@@ -1075,15 +1075,11 @@ def test_a_run_does_not_launch_a_due_try_inside_a_passive_subnet_but_still_lands
         inner_firing = await NetOperations.fire(inner, "Work")
         assert inner_firing is not None and inner_firing.between_tries
 
+        # The run fires nothing in the passive subnet, but its try is the firing carrying on.
         summary = await Runner.run(RunContext(outer, strict=True), until=NINE + 2 * SECOND)
-        assert not summary.quiesced
-        assert inner_firing.between_tries and len(script.handed) == 1
-        assert NetOperations.now(outer) == NINE + SECOND
-
-        # The program itself may still catch up the passive subnet and launch its retry.
-        ended = await NetOperations.catch_up(inner)
-        assert ended == [inner_firing]
-        assert inner_firing.outcome is not None and inner_firing.outcome.landed
+        assert summary.quiesced and summary.counts.landed == 1
+        assert inner_firing.outcome is not None and inner_firing.outcome.landed and len(script.handed) == 2
+        assert NetOperations.now(outer) == NINE + 2 * SECOND
 
     asyncio.run(go())
 
