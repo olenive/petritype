@@ -1458,3 +1458,92 @@ def test_an_observer_that_stops_at_a_try_launched_raises_once_the_launch_is_whol
         assert script.handed == [7, 7] and tokens(net, "Paid") == [7] and net.observer_failures == 1
 
     asyncio.run(go())
+
+
+class CopiedOnce:
+    """An order whose copy raises from the second on: the first try is handed one,
+    the next try cannot be."""
+
+    def __init__(self, number: int) -> None:
+        self.number = number
+        self.copies = 0
+
+    def __deepcopy__(self, memo: dict) -> "CopiedOnce":
+        self.copies += 1
+        if self.copies > 1:
+            raise RuntimeError("this order cannot be copied again")
+        return CopiedOnce(self.number)
+
+
+def fragile_till(script: Script, inline: bool) -> Net:
+    """``Till`` whose orders, 7 and 8, are copied once only; ``Refund`` takes 9 from
+    ``Rest``, inline."""
+    return NetOperations.build([
+        Place("Orders", CopiedOnce, [CopiedOnce(7), CopiedOnce(8)]), Place("Paid", int), Place("Rest", int, [9]),
+        Transition(
+            "Charge", lambda order: script(order.number), inputs=[Arcs.take("order", "Orders")],
+            outputs=[Arcs.output("paid", "Paid")], inline=inline, tries=2,
+        ),
+        Transition("Refund", lambda order: None, inputs=[Arcs.take("order", "Rest")], outputs=[], inline=True),
+    ], clock=Clock.simulated(NINE), record_events=True, exposed=True)
+
+
+def failed_at_the_copy(net: Net, firing: Any, orders: list, ids: list) -> None:
+    """The firing failed as its second try launched, of kind ``net_function``, with the
+    copy's error, told as any failure is; its order is back where it stood."""
+    assert firing.outcome is not None and not firing.outcome.landed and firing.outcome.kind == "net_function"
+    assert firing.try_number == 1, "the second try never launched"
+    cause = firing.outcome.error.__cause__ if firing.outcome.error is not None else None
+    assert isinstance(cause, RuntimeError) and str(cause) == "this order cannot be copied again"
+    assert cause.__notes__ == [
+        f"Try 2 of firing {firing.id} of transition 'Charge' did not launch: copying the token {ids[0]} of place "
+        f"'Orders', which its arc 'order' takes, raised this, so the firing failed and every token it took went back."
+    ]
+    assert tokens(net, "Orders") == orders and net.place("Orders").token_ids == ids, "back where it stood"
+    told = [
+        event for event in net.drain_events()
+        if isinstance(event, (Launched, TryFailed, TryLaunched, Landed, Failed)) and event.transition == "Charge"
+    ]
+    assert [type(event).__name__ for event in told] == ["Launched", "TryFailed", "Failed"]
+    failed = told[-1]
+    assert isinstance(failed, Failed) and failed.kind == "net_function"
+    assert failed.error == "RuntimeError: this order cannot be copied again"
+    counts = FiringCounts.of_transition(net, "Charge")
+    assert (counts.launched, counts.landed, counts.failed) == (1, 0, 1)
+
+
+@pytest.mark.parametrize("inline", [True, False], ids=["inline", "on a thread"])
+def test_a_copy_that_raises_at_a_tries_launch_fails_the_firing_at_a_fire_that_finds_it_due(inline: bool):
+    script = Script("fail")
+    net = fragile_till(script, inline)
+    orders, ids = tokens(net, "Orders"), net.place("Orders").token_ids
+
+    async def go():
+        firing = await NetOperations.fire(net, "Charge", wait=not inline)
+        assert firing is not None and firing.between_tries
+        NetOperations.advance(net)
+        refund = await NetOperations.fire(net, "Refund")
+        assert refund is not None and refund.outcome is not None and refund.outcome.landed, "the fire goes on"
+        failed_at_the_copy(net, firing, orders, ids)
+        assert script.handed == [7] and tokens(net, "Paid") == []
+
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize("inline", [True, False], ids=["inline", "on a thread"])
+@pytest.mark.parametrize("mode", MODES)
+def test_a_copy_that_raises_at_a_tries_launch_fails_the_firing_and_ends_a_run(mode: ExecutionMode, inline: bool):
+    script = Script("fail")
+    net = fragile_till(script, inline)
+    orders, ids = tokens(net, "Orders"), net.place("Orders").token_ids
+
+    async def go():
+        firing = await NetOperations.fire(net, "Charge", wait=not inline)
+        assert firing is not None and firing.between_tries
+        with pytest.raises(TransitionFailedError) as raised:
+            await Runner.run(RunContext(net, mode=mode), until=NINE + 5 * SECOND)
+        assert isinstance(raised.value.__cause__, RuntimeError), "the run ends with the firing's failure"
+        failed_at_the_copy(net, firing, orders, ids)
+        assert script.handed == [7] and tokens(net, "Paid") == []
+
+    asyncio.run(go())

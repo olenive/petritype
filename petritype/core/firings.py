@@ -115,6 +115,10 @@ FailureKind = Literal[
     "transition_function", "placement_function", "net_function", "result", "timed_out", "deadline_passed", "cancelled",
 ]
 
+# The kind of a firing that fails as a later try launches, a copy of a token raising
+# (``Flights._launch_try``): named in this one place, so that the word can change here.
+_COPY_FAILED: Literal["net_function"] = "net_function"
+
 
 class FiringOutcome(BaseModel):
     """How a firing ended (``Firing.outcome``): ``landed``, with what it
@@ -924,12 +928,21 @@ class Flights:
         ``TryLaunched``, and its body started (``start``). Its deadline is the one
         worked out at its first launch. Raises, nothing changed, for an async body with
         no running event loop and for no thread to be had (``ThreadUnavailableError``).
-        An observer that raised when told of the launch does not stop it, as at a
-        first launch: its error is handed back, for the caller to raise once the
+        A copy of a token that raises fails the firing here, whatever tries remain, as
+        ``_COPY_FAILED``, its tokens back, the try never launched: the caller finds it
+        ended. An observer that raised when told of the launch does not stop it, as at
+        a first launch: its error is handed back, for the caller to raise once the
         launch is whole (``NetEvents.tell_launched``)."""
         net, transition, firing_ids = flight.net, flight.transition, flight.firing_ids
         Flights._ensure_loop(transition)
         flight.thread = BodyThreads.make_sure(transition, capacity)
+        try:
+            arguments = NetOperations._handed_again(net, transition, firing_ids)
+        except Exception as error:
+            BodyThreads.let_go(flight.thread)
+            flight.thread = None
+            Flights._end_between(flight, _FunctionFailed(error, _COPY_FAILED))
+            return None
         observer_error: Optional[Exception] = None
         with TimedTransitions.event():
             firing_ids.try_number += 1
@@ -939,7 +952,7 @@ class Flights:
             firing_ids.wait_failure = None
             firing_ids.ended = False
             firing_ids.running = None
-            flight.arguments = NetOperations._handed_again(net, transition, firing_ids)
+            flight.arguments = arguments
             flight.reserved = False
             launched_at = ClockStates.now(net._clock)
             RealTimeLimits.start(net, transition, firing_ids)
@@ -985,7 +998,8 @@ class Flights:
         the net is held still (at a port, by a carrier's firing, or for a waiting
         transition), and while its body does not fit ``capacity``, the cap in force
         unless given. A firing whose deadline the clock reads fails as past it, and one whose
-        wait failed when a parameter changed fails with its error. An inline try lands
+        wait failed when a parameter changed fails with its error, and so does one a
+        copy of whose tokens raises as its try launches (``_launch_try``). An inline try lands
         here, and one that fails with its next due at once is tried again in the same
         call. Hands back the tries launched whose bodies run on; when ``ended`` is
         given, appends every firing that ended here, in order. What an observer
@@ -1046,7 +1060,11 @@ class Flights:
                         raise
                     net._thread_refused = True
                     return launched
-                if Flights._at_once(flight):
+                if flight.handle.outcome is not None:
+                    # It failed as its try launched, a copy of a token raising.
+                    if ended is not None:
+                        ended.append(flight.handle)
+                elif Flights._at_once(flight):
                     handle = Flights.land(flight)
                     if ended is not None and handle.ended:
                         ended.append(handle)

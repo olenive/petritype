@@ -16011,7 +16011,8 @@ class Copies:
 
     A class is judged once per net and remembered there (``Net._frozen``). Anything
     else is copied, and a copy that raises is an error before launch, which takes
-    nothing and fails no firing.
+    nothing and fails no firing; as a later try launches, it fails the firing, of kind
+    ``"net_function"``, its tokens back (``Flights._launch_try``).
     A copy of a ``Shared`` is the ``Shared`` itself, so a copied token shares its
     shared fields with the original, and a value that cannot be copied, a lock say,
     can travel in one. A frozen class is judged by its annotations: a value of
@@ -16800,8 +16801,9 @@ class _FunctionFailed(Exception):
     what a function other than its transition function raised: ``error``, and
     ``kind``, the kind its firing fails with, ``"placement_function"`` for its
     placement function (``ResultsByArc.placed``) and ``"net_function"`` for its wait
-    between tries (``Retries.reasked``). Never raised out of the library: the firing
-    fails with ``error``."""
+    between tries (``Retries.reasked``) or a copy of a token as a later try launches
+    (``Flights._launch_try``). Never raised out of the library: the firing fails with
+    ``error``."""
 
     def __init__(self, error: BaseException, kind: Literal["placement_function", "net_function"]) -> None:
         super().__init__(error)
@@ -17191,7 +17193,9 @@ class NetOperations:
         """What the next try of a firing (``Retries``) is handed by argument name, as
         its first try was: a fresh copy of each token it took (``firing_ids.taken``),
         and of each token it reads as it stands in its place, unless frozen
-        (``Copies``), with a fresh memo; ``firing_ids.given`` holds the copies taken."""
+        (``Copies``), with a fresh memo; ``firing_ids.given`` holds the copies taken.
+        A copy that raises goes on with a note naming the token and the try, which
+        does not launch: the firing fails (``Flights._launch_try``)."""
         judged = net._frozen
         memo: dict[int, Any] = {}
         firing_ids.memo = memo
@@ -17202,21 +17206,43 @@ class NetOperations:
         handed: dict[ArgumentName, Any] = {}
         for arc in transition.inputs:
             if arc.does == "take" and arc.name in firing_ids.taken:
-                copies = [Copies.handed(token, judged, memo) for token in firing_ids.taken[arc.name]]
+                taken = firing_ids.consumed.get(arc.name)
+                ids: Sequence[int] = taken[1] if taken is not None else ()
+                try:
+                    copies = [Copies.handed(token, judged, memo) for token in firing_ids.taken[arc.name]]
+                except Exception as error:
+                    NetOperations._note_try_not_launched(error, transition.name, firing_ids, arc, ids)
+                    raise
                 firing_ids.given[arc.name] = copies
             elif arc.does == "read" and arc.name in read:
                 node = net.place(arc.place)
-                ids = node._token_ids
-                copies = [
-                    Copies.handed(node.tokens[ids.index(token_id)], judged, memo)
-                    for token_id in read[arc.name] if token_id in ids
-                ]
+                ids = [token_id for token_id in read[arc.name] if token_id in node._token_ids]
+                try:
+                    copies = [
+                        Copies.handed(node.tokens[node._token_ids.index(token_id)], judged, memo) for token_id in ids
+                    ]
+                except Exception as error:
+                    NetOperations._note_try_not_launched(error, transition.name, firing_ids, arc, ids)
+                    raise
             elif arc.does == "read" and arc.list_of == "all":
                 copies = []
             else:
                 continue
             handed[arc.name] = copies if NetCheck.hands_a_list(arc) else copies[0]
         return handed
+
+    @staticmethod
+    def _note_try_not_launched(
+        error: Exception, transition_name: str, firing_ids: FiringTokenIds, arc: InputArc, ids: Sequence[int],
+    ) -> None:
+        """Note on ``error``, which a copy of the tokens ``ids`` handed along ``arc``
+        raised as the next try of a firing launched (``_handed_again``), that the try
+        did not launch and the firing failed, every token it took back."""
+        error.add_note(
+            f"Try {firing_ids.try_number + 1} of firing {firing_ids.firing} of transition {transition_name!r} did not "
+            f"launch: {NetOperations._copying(arc, ids)} raised this, so the firing failed and every token it took "
+            f"went back."
+        )
 
     @staticmethod
     def _values(

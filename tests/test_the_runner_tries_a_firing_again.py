@@ -71,13 +71,44 @@ def hanging_till() -> Net:
     ], exposed=True)
 
 
+class CopiedOnce:
+    """An order whose copy raises from the second on: the first try is handed one,
+    the next try cannot be."""
+
+    def __init__(self, number: int) -> None:
+        self.number = number
+        self.copies = 0
+
+    def __deepcopy__(self, memo: dict) -> "CopiedOnce":
+        self.copies += 1
+        if self.copies > 1:
+            raise RuntimeError("this order cannot be copied again")
+        return CopiedOnce(self.number)
+
+
+@petri_net(name="fragile-till")
+def fragile_till() -> Net:
+    return NetOperations.build([
+        Place("Orders", CopiedOnce, [CopiedOnce(7)]), Place("Paid", int), Place("Rest", int, [9]),
+        Transition("Charge", charge_once_declined_of_number(), inputs=[Arcs.take("order", "Orders")],
+                   outputs=[Arcs.output("paid", "Paid")], inline=True, tries=3),
+        Transition("Refund", lambda order: None, inputs=[Arcs.take("order", "Rest")], outputs=[], inline=True),
+    ], exposed=True)
+
+
+def charge_once_declined_of_number():
+    """``charge_once_declined`` for an order that carries its number."""
+    charge = charge_once_declined()
+    return lambda order: charge(order.number)
+
+
 class Harness:
     """Feeds the owner, follows every launch it hands out, and keeps what it hands
     over to await as functions are abandoned. Real time is moved by hand (``source``)."""
 
     def __init__(self) -> None:
         self.source = ManualTime(datetime.datetime(2026, 12, 14, 9, tzinfo=datetime.timezone.utc))
-        self.owner = Owner(Registry.from_factories([till, hanging_till]), real_time=self.source)
+        self.owner = Owner(Registry.from_factories([till, hanging_till, fragile_till]), real_time=self.source)
         self.next_id = 0
         self.returning: list = []
 
@@ -157,3 +188,23 @@ async def test_a_started_net_waits_for_a_function_of_a_transition_switched_off_w
     told = methods(lines)
     assert told.index("function_returned") < told.index("launched")
     assert next(line for line in lines if line.get("method") == "launched")["params"]["transition"] == "Refund"
+
+
+async def test_a_copy_that_raises_at_a_tries_launch_is_told_as_the_firings_failure():
+    h = Harness()
+    await h.send("load", {"net": "fragile-till", "clock": {"kind": "simulated", "start": NINE}})
+    lines = await h.send("fire", {"transition": "Charge", "wait": True})
+    assert methods(lines)[:2] == ["launched", "try_failed"]
+    await h.send("advance")
+    lines = await h.send("fire", {"transition": "Refund", "wait": True})
+    assert methods(lines)[0] == "failed" and "try_launched" not in methods(lines)
+    failed = lines[0]["params"]
+    assert (failed["firing"], failed["transition"], failed["kind"], failed["error"]) == (
+        1, "Charge", "net_function", "RuntimeError: this order cannot be copied again",
+    )
+    assert [(token["place"], token["id"]) for token in failed["put_back"]] == [("Orders", "1")]
+    assert "result" in answer(lines), "the fire goes on"
+    state = answer(await h.send("get_state"))["result"]
+    charge = state["transitions"]["Charge"]
+    assert (charge["reserved"], charge["in_flight"], charge["between_tries"]) == ([], [], [])
+    assert charge["counts"] == {"reserved": 1, "launched": 1, "landed": 0, "failed": 1}
