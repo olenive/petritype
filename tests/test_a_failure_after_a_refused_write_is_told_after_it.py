@@ -5,7 +5,9 @@ after it, ``"<the refusal>; then <what failed>: <what it would have said alone>"
 refusal less the full stop that ends it, what failed being its transition function, its
 placement function or its result, which could not be placed. So on ``Failed``, on
 ``TryFailed`` and on the protocol runner's ``failed`` and ``execution_stopped``, which
-name the nets in both in their own words.
+name the nets in both in their own words. A try is tried again only where each of the
+two alone would be: a result that cannot be placed, a passed deadline and a cancel end
+the firing whatever tries remain.
 
 A firing ended by the clock, out of time or past its deadline, or by a cancel, after its
 function met a refused write, is told by the limit or the cancel, which sets the kind, and
@@ -211,17 +213,39 @@ def test_a_failure_after_a_refused_write_is_told_after_the_refusal(then: str, ru
     asyncio.run(go())
 
 
-def test_a_try_that_fails_after_a_refused_write_tells_both():
-    """Both tries ran; each try's failure and the firing's tell both, and nothing either
-    try produced is placed."""
+@pytest.mark.parametrize("then", ["errs", "placement_raises"])
+def test_a_try_that_fails_after_a_refused_write_tells_both(then: str):
+    """Both tries ran, each of the two failures alone being one a try is tried again
+    for; each try's failure and the firing's tell both, and nothing either try produced
+    is placed."""
     async def go() -> None:
-        net = filing(True, "strays", tries=2)
+        net = filing(True, then, tries=2)
         firing, told = await file_once(net)
-        both = f"{leading(refusal_of(firing))}; then {LATER['strays']}"
+        both = f"{leading(refusal_of(firing))}; then {LATER[then]}"
         assert [(type(event).__name__, event.kind, event.error) for event in told] == [
             ("TryFailed", "transition_function", both), ("Failed", "transition_function", both),
         ]
         assert firing.try_number == 2
+
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize("runs", ["thread", "inline", "async"])
+@pytest.mark.parametrize("then", UNPLACED)
+def test_a_result_that_cannot_be_placed_after_a_refused_write_ends_the_firing_whatever_tries_remain(
+    then: str, runs: str,
+):
+    """Alone, a result that cannot be placed ends the firing whatever tries remain; told
+    after a refused write, it does the same: one ``Failed`` at the first try, no
+    ``TryFailed``, the kind and the text as with one try."""
+    async def go() -> None:
+        _firing, [once] = await file_once(filing(True, then, runs=runs))
+        firing, told = await file_once(filing(True, then, tries=2, runs=runs))
+        assert [(type(event).__name__, event.kind, event.error) for event in told] == [
+            ("Failed", "transition_function", once.error),
+        ]
+        assert "; then its result could not be placed: " in once.error
+        assert firing.try_number == 1
 
     asyncio.run(go())
 
@@ -556,6 +580,26 @@ def test_a_try_past_its_limit_after_a_refused_write_tells_both():
         ("TryFailed", "timed_out", both), ("Failed", "timed_out", both),
     ]
     assert firing.try_number == 2
+
+
+@pytest.mark.parametrize("ends", ["deadline_passed", "cancelled"])
+def test_a_refused_write_after_a_deadline_or_a_cancel_ends_the_firing_whatever_tries_remain(ends: str):
+    """A passed deadline and a cancel each end the firing alone, whatever tries remain,
+    and so they do with a refused write told after them."""
+    overrun = Overrun("thread", "deadline_passed" if ends == "deadline_passed" else "timed_out", tries=2)
+
+    async def go() -> Firing:
+        if ends == "deadline_passed":
+            return await overrun.ended_late()
+        firing = await overrun.begun()
+        await NetOperations.cancel_in_flight(overrun.net)
+        await overrun.let_go()
+        return firing
+
+    firing = asyncio.run(go())
+    [failed] = overrun.told()
+    assert isinstance(failed, Failed) and failed.kind == ends and firing.try_number == 1
+    assert failed.error.split("; then ", 1)[1].startswith("its transition function failed: EncapsulatedNetError")
 
 
 @pytest.mark.parametrize("limit", ["timed_out", "deadline_passed"])

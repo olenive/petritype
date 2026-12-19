@@ -1106,7 +1106,8 @@ request when it arrives.
   it by; a `cancel` by its id cancels it, and one naming its transition passes
   it by. A firing cancelled, past its `deadline_at`, a deadline found passed
   between tries included, or whose result cannot be placed is never tried
-  again, and its last try's failure is its `failed`. An F of a firing between
+  again, also where that failure is told after another, and its last try's
+  failure is its `failed`. An F of a firing between
   tries carries no status. `wait: true` on a clock that stands still answers
   with it between tries; on one that moves the answer waits through its tries,
   the runner waking at each `next_try_at`, running or not. Where its transition

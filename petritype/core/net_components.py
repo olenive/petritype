@@ -5396,7 +5396,8 @@ class Retries:
     as a firing reserved waits, until its next try is due; a call that lands then
     launches it (``TryLaunched``), the next try handed its tokens as the first was.
     A firing cancelled, past its deadline on the net's clock, or whose result cannot
-    be placed is never tried again, and the last try's failure is the firing's.
+    be placed is never tried again, also where that failure is told after another
+    (``_Later``), and the last try's failure is the firing's.
 
     A wait that fails, or answers an instant that cannot be kept, fails the firing
     as a deadline function that fails at a launch does: ``"net_function"``, its
@@ -5479,12 +5480,16 @@ class Retries:
             )
 
     @staticmethod
-    def tried_again(kind: str, firing_ids: FiringTokenIds, tries: int) -> bool:
-        """Whether a try that failed as ``kind`` is tried again: its transition function
-        or its placement function failed, or it ran past its real-time limit, a deadline
-        that failed at the launch excepted, and a try remains."""
+    def tried_again(kind: str, firing_ids: FiringTokenIds, tries: int, later: Optional[str] = None) -> bool:
+        """Whether a try that failed as ``kind``, and then as ``later`` where another
+        failure followed (``_Later``), is tried again: each of the two, alone, would be,
+        its transition function or its placement function failed, or it ran past its
+        real-time limit, a deadline that failed at the launch excepted, and a try
+        remains. So a result that cannot be placed after a refused write ends the
+        firing, as it does alone."""
+        again = ("transition_function", "placement_function", "timed_out")
         return (
-            kind in ("transition_function", "placement_function", "timed_out")
+            kind in again and (later is None or later in again)
             and firing_ids.deadline_failure is None and firing_ids.try_number < tries
         )
 

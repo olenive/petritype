@@ -805,7 +805,8 @@ class Flights:
         after the limit and is the limit error's cause, as when a call finds the firing
         out of time first (``_end_overdue``). After a limit or a cancel, a refusal its
         function met and went on from is told in place of that, the earlier of the two
-        (``_refused``). Either
+        (``_refused``). A failed try is tried again only where each failure it tells
+        would be alone (``Retries.tried_again``). Either
         way it leaves the net's firings in flight, and its outcome is set on its handle,
         which is handed back. An observer that raises as it is told is raised once the
         landing is whole (``NetEvents.one_change``)."""
@@ -845,7 +846,8 @@ class Flights:
         if isinstance(failure, Exception) and not isinstance(failure, asyncio.CancelledError) \
                 and not flight.cancelling and not flight.last:
             kind = NetTimeDeadlines.kind(firing_ids, function)
-            if Retries.tried_again(kind, firing_ids, Retries.tries_of(net, transition)):
+            tries = Retries.tries_of(net, transition)
+            if Retries.tried_again(kind, firing_ids, tries, None if later is None else later.kind):
                 wait_failure = Flights._try_failed(flight, failure, kind, later)
                 if wait_failure is None:
                     if NetTimeDeadlines.passed(firing_ids):
