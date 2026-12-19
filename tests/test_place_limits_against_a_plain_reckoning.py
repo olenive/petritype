@@ -15,10 +15,12 @@ again. On nets built from a fixed seed, after each of a run of random acts (firi
 by name, reservations and their launches, cancellations, and puts and takes from
 outside), the engine and the reckoning must agree on what each place holds, on the
 room each firing reserved, on which transitions are enabled, on the tokens the
-binding a launch would take hands each arc, and on the enabling degree; a write
-from outside is refused exactly where the reckoning says it breaks a limit; and no
-place ever holds more than its capacity, nor, once it has reached its minimum,
-fewer."""
+binding a launch would take hands each arc, and on the enabling degree; a
+transition that waits for a token in use is refused, nothing changed, for the token
+the reckoning says, one it would take or, for a reset arc whose filter is over all,
+one its filter would be handed, naming a firing that reads it; a write from outside
+is refused exactly where the reckoning says it breaks a limit; and no place ever
+holds more than its capacity, nor, once it has reached its minimum, fewer."""
 
 import asyncio
 import inspect
@@ -31,7 +33,7 @@ import pytest
 
 from petritype import (
     Arcs, BelowMinimumError, Filters, Guards, HeldByBodyError, Net, NetOperations, NestedNets, NotEnabledError, PassOn, Place,
-    PlaceFullError, PlaceLimits, Placement, PlacementFunction, Placements, Results, Transition,
+    PlaceFullError, PlaceLimits, Placement, PlacementFunction, Placements, Results, TokensBeingReadError, Transition,
 )
 from petritype.core.net_components import EnablingDegrees, FiringCounts
 
@@ -365,6 +367,17 @@ def _draw(rng: random.Random) -> tuple[list[Place], dict[str, Spec], list[Transi
             guard=_guard(spec) if spec.guard else None, auto_concurrency=spec.auto,
             waits_for_launch=rng.random() < 0.4,
         ))
+    # Beside a reset arc whose filter is over all, a transition that reads a token at its place and waits for its
+    # launch, drawn apart from ``rng``, which draws the same nets as before: while a firing of it is reserved, the
+    # reset arc waits for that token, one its filter would be handed or one it would take (``arcs.md`` 6).
+    over = [place for spec in specs.values() for arc, _k, place, *_rest in spec.inputs if arc in spec.over_all]
+    if over:
+        place = random.Random(f"{rng.getstate()[1][:8]} reader").choice(over)
+        reader = Spec("Reader", inputs=[("a0", "read", place, 1, 0, None)])
+        specs[reader.name] = reader
+        transitions.append(Transition(
+            reader.name, _body(reader), inline=True, inputs=[Arcs.read("a0", place)], waits_for_launch=True,
+        ))
     return places, {name: spec for name, spec in specs.items() if spec.inputs}, transitions
 
 
@@ -429,6 +442,56 @@ def in_use(net: Net) -> dict[str, set[int]]:
 def held(net: Net) -> dict[str, tuple[int, int]]:
     """What each place holds over the firings reserved or in flight (``firings``)."""
     return firings(net)[0]
+
+
+def waits_for(
+    net: Net, spec: Spec, binding: dict[str, tuple[int, ...]], use: dict[str, set[int]],
+) -> Optional[tuple[str, str, set[int]]]:
+    """What a fire of ``spec``'s transition, waiting with ``binding``, the oldest
+    counting the tokens in ``use``, is refused for: the first arc that takes, in
+    declaration order, with a token in use among those it would take, else, for a
+    filter over all, among those the arcs of a number leave in its place
+    (``arcs.md`` 6); the words, the place and those tokens in use."""
+    numbers = {name for name, _k, _p, count, _l, _f in spec.inputs if count != "all"}
+    for name, kind, place, *_rest in spec.inputs:
+        if kind != "take":
+            continue
+        busy = use.get(place, set())
+        if busy.intersection(binding[name]):
+            return "a token it would take", place, busy.intersection(binding[name])
+        if name in spec.over_all:
+            left = set(range(len(net.place(place).tokens))) - {
+                index for other, _k, at, *_rest in spec.inputs if other in numbers and at == place
+                for index in binding[other]
+            }
+            if busy & left:
+                return "a token its filter would be handed", place, busy & left
+    return None
+
+
+async def refused_for_a_token_in_use(
+    net: Net, spec: Spec, binding: dict[str, tuple[int, ...]], where: str,
+) -> bool:
+    """Fire ``spec``'s transition, which the reckoning finds enabled with ``binding``
+    and waiting for a token in use, and check the refusal: ``TokensBeingReadError``,
+    saying what it waits for (``waits_for``) and naming a firing that reads one of
+    those tokens, nothing changed. Whether it waits for a token only a filter over all
+    would be handed."""
+    said = waits_for(net, spec, binding, in_use(net))
+    assert said is not None, f"{where}: {spec.name} waits for no token in use"
+    what, place, tokens = said
+    marking = [list(each.tokens) for each in net.places]
+    with pytest.raises(TokensBeingReadError) as refused:
+        await NetOperations.fire(net, spec.name)
+    error = refused.value
+    told = f"{where}: {spec.name} refused: {error}"
+    assert f"reads {what}, until" in str(error) and error.firing in net._live, told
+    reader = net._live[error.firing]
+    assert reader.transition.name == error.holder, told
+    ids = net.place(place).token_ids
+    assert any(key == place and ids.index(token) in tokens for key, token in reader.firing_ids.read), told
+    assert [list(each.tokens) for each in net.places] == marking, told
+    return what == "a token its filter would be handed"
 
 
 def _taken_by_numbers(spec: Spec) -> dict[str, int]:
@@ -584,7 +647,11 @@ def reckon_degree(net: Net, spec: Spec, holds: dict[str, tuple[int, int]], use: 
 # --- the comparison ----------------------------------------------------------------------
 
 
-def _compare(net: Net, specs: dict[str, Spec], seed: int, step: int) -> dict[str, Optional[dict[str, tuple[int, ...]]]]:
+def _compare(
+    net: Net, specs: dict[str, Spec], seed: int, step: int,
+) -> tuple[dict[str, Optional[dict[str, tuple[int, ...]]]], list[str]]:
+    """The engine held to the reckoning; the binding of each transition the reckoning
+    finds enabled, else ``None``, and those of them that wait for a token in use."""
     holds, rooms = firings(net)
     where = f"net {seed}, after act {step}"
     for place in net.places:
@@ -602,6 +669,7 @@ def _compare(net: Net, specs: dict[str, Spec], seed: int, step: int) -> dict[str
     }
     assert told == rooms, f"{where}: the room each firing reserved"
     found: dict[str, Optional[dict[str, tuple[int, ...]]]] = {}
+    waiting: list[str] = []
     standing = EnablingDegrees.of_net(net)
     use = in_use(net)
     for name, spec in specs.items():
@@ -617,28 +685,49 @@ def _compare(net: Net, specs: dict[str, Spec], seed: int, step: int) -> dict[str
         assert transition is not None
         binding, launchable = EnablingDegrees.oldest(net, transition)
         assert binding is not None and launchable == (degree > 0), f"{where}: {name} launchable"
+        if not launchable:
+            waiting.append(name)
         # The binding a launch would take, or, waiting for a free token, the oldest counting those in use.
         expected = reckon(net, spec, holds, use) if launchable else reckoned
         assert expected is not None
         handed = {item.arc.name: tuple(item.indices) for item in (*binding.incoming, *binding.reads)}
         assert handed == expected, f"{where}: the tokens {name}'s binding hands each arc"
-    return found
+    return found, waiting
 
 
-async def _acts(net: Net, specs: dict[str, Spec], seed: int) -> tuple[int, int]:
+async def _compare_and_refuse(net: Net, specs: dict[str, Spec], seed: int, step: int) -> tuple[
+    dict[str, Optional[dict[str, tuple[int, ...]]]], list[str], int,
+]:
+    """``_compare``, then each transition that waits for a token in use fired and refused
+    for it (``refused_for_a_token_in_use``); how many of those wait for a token only a
+    filter over all would be handed."""
+    found, waiting = _compare(net, specs, seed, step)
+    handed = 0
+    for name in waiting:
+        binding = found[name]
+        assert binding is not None
+        handed += await refused_for_a_token_in_use(net, specs[name], binding, f"net {seed}, after act {step}")
+    return found, waiting, handed
+
+
+async def _acts(net: Net, specs: dict[str, Spec], seed: int) -> tuple[int, int, int, int]:
     """Twenty random acts on ``net``, the engine and the reckoning compared before each
-    and after the last; how many acts were made and how many transitions found enabled.
-    Output arcs that share a place may double what a place with no capacity holds at
-    each firing, so the acts stop once a place holds more than a dozen tokens, which
-    every choice of them would make slow to try."""
+    and after the last, and each transition that waits for a token in use refused for
+    it; how many acts were made, how many transitions found enabled, how many found
+    waiting for a token in use, and how many of those for one only a filter over all
+    would be handed. Output arcs that share a place may double what a place with no
+    capacity holds at each firing, so the acts stop once a place holds more than a
+    dozen tokens, which every choice of them would make slow to try."""
     rng = random.Random(10_000 + seed)
     reached = {place.name: len(place.tokens) >= place.minimum for place in net.places}
-    acts = enabled = 0
+    acts = enabled = waited = handed = 0
     for step in range(20):
-        found = _compare(net, specs, seed, step)
+        found, waiting, filtered = await _compare_and_refuse(net, specs, seed, step)
         enabled += sum(1 for each in found.values() if each is not None)
+        waited += len(waiting)
+        handed += filtered
         if max(len(place.tokens) for place in net.places) > 12:
-            return acts, enabled
+            return acts, enabled, waited, handed
         for place in net.places:
             if reached[place.name]:
                 assert len(place.tokens) >= place.minimum, f"net {seed}: {place.name} below its minimum"
@@ -649,12 +738,12 @@ async def _acts(net: Net, specs: dict[str, Spec], seed: int) -> tuple[int, int]:
             if not ready:
                 continue
             name = rng.choice(ready)
+            if name in waiting:
+                continue  # refused for a token in use, as checked above
             try:
                 firing = await NetOperations.fire(net, name)
             except NotEnabledError as error:
                 raise AssertionError(f"net {seed}: {name} enabled and refused: {error}") from None
-            except ValueError:
-                continue  # waits for a token in use: no limit's business
             assert firing is not None
             if firing.outcome is not None:
                 landed(firing)
@@ -689,8 +778,8 @@ async def _acts(net: Net, specs: dict[str, Spec], seed: int) -> tuple[int, int]:
                 else:
                     assert not below, f"net {seed}: a take from {place.name} below its minimum"
             acts += 1
-    _compare(net, specs, seed, 20)
-    return acts, enabled
+    _found, waiting, filtered = await _compare_and_refuse(net, specs, seed, 20)
+    return acts, enabled, waited + len(waiting), handed + filtered
 
 
 @pytest.mark.parametrize("block", range(4))
@@ -702,9 +791,11 @@ def test_the_engine_reads_the_limits_as_the_plain_reckoning_does(block: int):
     their launch; output arcs of one token, two, a range from none, as many as an
     input arc took as a count or a most, and passing on, sharing a place now and then
     where each carries something else. A net drawn with a limit no firing could ever
-    meet, or with arcs that may not share a place, is refused and drawn again. Twenty
-    acts each."""
-    built = refused = paired = acts = enabled = shared_in = shared_out = 0
+    meet, or with arcs that may not share a place, is refused and drawn again. Beside
+    a reset arc whose filter is over all, a transition that reads at its place and
+    waits for its launch, so that the reset arc waits for a token in use. Twenty acts
+    each."""
+    built = refused = paired = acts = enabled = shared_in = shared_out = waited = handed = 0
     for seed in range(block * 50, block * 50 + 50):
         made, never, pairs = _net(seed)
         refused += never
@@ -715,11 +806,14 @@ def test_the_engine_reads_the_limits_as_the_plain_reckoning_does(block: int):
         for spec in made[1].values():
             shared_in += len({place for _n, _k, place, *_rest in spec.inputs}) < len(spec.inputs)
             shared_out += len({arc.place for arc in spec.outputs}) < len(spec.outputs)
-        made_acts, made_enabled = asyncio.run(_acts(*made, seed))
+        made_acts, made_enabled, made_waited, made_handed = asyncio.run(_acts(*made, seed))
         acts += made_acts
         enabled += made_enabled
+        waited += made_waited
+        handed += made_handed
     assert built >= 40, "the nets are built"
     assert refused >= 5, "nets with a limit no firing could ever meet are drawn, and refused"
     assert paired >= 2, "nets with arcs that may not share a place are drawn, and refused"
     assert shared_in >= 15 and shared_out >= 15, "input arcs share places, and output arcs do"
     assert acts >= 300 and enabled >= 300, "the nets do something"
+    assert waited >= 20 and handed >= 5, "transitions wait for a token in use, a few for one only a filter is handed"
