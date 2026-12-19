@@ -152,6 +152,12 @@ _TAKER_WHY = (
     "Fire it again once that firing has landed."
 )
 
+# Why a reset arc whose filter is handed the tokens waits while one it would not take is read.
+_HANDED_WHY = (
+    "its filter is handed every token the other arcs leave, none in use, so it waits while one is. Fire it "
+    "again once that firing has landed."
+)
+
 # Why no arc takes or reads a token whose net, at any depth, has a firing in flight.
 _BUSY_WHY = (
     "every arc passes over a token whose net, at any depth, has a firing in flight, so that the firing lands in "
@@ -6698,12 +6704,12 @@ class HeldTokens:
             takes = item.arc.does == "take"
             chosen = set(item.indices)
             looked = (
-                (f"a token it would {'take' if takes else 'read'}", item.indices),
+                (f"a token it would {'take' if takes else 'read'}", item.indices, _TAKER_WHY),
                 ("a token its filter would be handed",
-                 [index for index in HeldTokens.looked_at(item, binding) if index not in chosen]),
+                 [index for index in HeldTokens.looked_at(item, binding) if index not in chosen], _HANDED_WHY),
             )
             if takes:
-                for what, among in looked:
+                for what, among, why in looked:
                     held = HeldTokens.reader(
                         net, item.arc.place, [ids[index] for index in among if index < len(ids)],
                     ) if among else None
@@ -6712,7 +6718,7 @@ class HeldTokens:
                         of = HeldTokens.side_words(net, side)
                         return _InUse(
                             HeldTokens.holder_words(holder, firing_ids, what, of),
-                            _ABANDONED_TOKEN_WHY if HeldTokens.keeps(firing_ids) else _TAKER_WHY,
+                            _ABANDONED_TOKEN_WHY if HeldTokens.keeps(firing_ids) else why,
                             holder, firing_ids.firing, carrier=False,
                         )
             if not place.nested:
@@ -6722,7 +6728,7 @@ class HeldTokens:
                 if whole is None:
                     whole = PassingOn.whole(transition)
                 reserved = item.arc.name not in whole
-            for what, among in looked:
+            for what, among, _why in looked:
                 for index in among:
                     found = Containment.busy_firing(place.tokens[index], reserved)
                     if found is None:

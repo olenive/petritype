@@ -962,11 +962,14 @@ def test_a_reset_arc_whose_filter_is_over_all_waits_while_a_token_it_is_not_hand
     }[beside])
     found = EnablingDegrees.of(net, net.transition_named("T"), NetOperations.maps(net))
     assert found.enabled and found.waiting_for_free_token
-    with pytest.raises(
-        TokensBeingReadError, match="firing 1 of transition 'Hold' reads a token its filter would be handed, until",
-    ) as refused:
+    with pytest.raises(TokensBeingReadError) as refused:
         asyncio.run(NetOperations.fire(net, "T"))
     assert (refused.value.transition, refused.value.holder, refused.value.firing) == ("T", "Hold", 1)
+    assert str(refused.value) == (
+        "firing 'T' by name is refused: transition 'T' waits for a free token: firing 1 of transition 'Hold' reads "
+        "a token its filter would be handed, until it lands, and its filter is handed every token the other arcs "
+        "leave, none in use, so it waits while one is. Fire it again once that firing has landed."
+    )
 
 
 def test_a_reset_arc_whose_filter_is_over_all_fires_where_another_arc_reads_the_token_in_use():
@@ -1018,8 +1021,12 @@ def test_a_reset_arc_whose_filter_is_over_all_waits_under_a_limit_while_any_toke
         net.transition_named("T"), incoming, places, reads, net.params, held=HeldTokens.by_place(net, places), net=net,
     )
     assert launch is None and all(read not in tokens for tokens in handed), handed
-    what = "a token it would take" if read == 1 else "a token its filter would be handed"
-    with pytest.raises(TokensBeingReadError, match=f"firing 1 of transition 'Hold' reads {what}, until") as refused:
+    what, why = (
+        ("a token it would take", "a firing that takes a token needs it alone") if read == 1
+        else ("a token its filter would be handed", "its filter is handed every token the other arcs leave")
+    )
+    told = f"firing 1 of transition 'Hold' reads {what}, until it lands, and {why}"
+    with pytest.raises(TokensBeingReadError, match=told) as refused:
         asyncio.run(NetOperations.fire(net, "T"))
     assert (refused.value.holder, refused.value.firing) == ("Hold", 1)
     assert net.place_named("P").tokens == [1, 2, 3, 5]
