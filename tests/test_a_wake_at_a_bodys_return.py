@@ -228,6 +228,33 @@ async def test_a_wait_begun_before_its_function_was_abandoned_ends_once_the_retu
     assert again is not None and again.outcome is not None and again.outcome.landed
 
 
+async def test_an_abandoned_functions_return_is_recorded_under_the_lock_it_is_marked_returned_under():
+    """A wait under any loop arms on the function itself, under its lock, and one that
+    finds it returned there leaves the next call to tell it: so its record is set, held
+    open here, before the lock lets anyone see it returned."""
+    gate = Gate()
+    net = lane(gate.body, tokens=(1, 2))
+    firing = await NetOperations.fire(net, "Work")
+    assert firing is not None
+    await gate.is_entered()
+    assert await NetOperations.cancel_in_flight(net) == [firing]
+    [record] = AbandonedFunctions.of(net)
+    running = record._running
+    assert running is not None
+    held = HeldReturn()
+    record.returned = held
+    gate.open.set()
+    try:
+        assert await asyncio.to_thread(held.setting.wait, 5), "the function's return was never recorded"
+        assert running.lock.locked(), "its record is set under the lock it is marked returned under"
+    finally:
+        held.go_on.set()
+    assert await asyncio.to_thread(held.wait, 5), "recorded once let go on"
+    again = await NetOperations.fire(net, "Work", wait=True)
+    assert AbandonedFunctions.of(net) == ()
+    assert again is not None and again.outcome is not None and again.outcome.landed
+
+
 async def test_a_net_waited_on_is_copied_and_pickled_without_its_waits():
     net = lane(double)
     waiting = asyncio.ensure_future(NetOperations.until_returned(net))

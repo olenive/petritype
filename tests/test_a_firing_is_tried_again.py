@@ -294,6 +294,88 @@ def test_a_run_waits_for_a_failed_firings_function_then_fires_what_is_enabled(mo
     asyncio.run(go())
 
 
+def abandoned_under_a_loop_of_its_own(net: Net, gate: Gate):
+    """Fire ``Charge`` and have a call fail its first try, past its limit, under an
+    event loop of its own, which then closes: its function, still running on its
+    thread, was abandoned under a loop that has gone. Hands back the firing."""
+
+    async def abandon():
+        firing = await NetOperations.fire(net, "Charge")
+        assert firing is not None
+        assert await asyncio.to_thread(gate.entered.acquire, True, 5)
+        await NetOperations.catch_up(net)
+        assert [record.transition for record in AbandonedFunctions.of(net)] == ["Charge"]
+        return firing
+
+    return asyncio.run(abandon())
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_a_run_waits_for_a_function_abandoned_under_another_loop_and_carries_on_once_it_returns(mode: ExecutionMode):
+    net, gate = hanging_till(switched_off=True, refund=True)
+    firing = abandoned_under_a_loop_of_its_own(net, gate)
+    assert firing.outcome is not None and firing.outcome.kind == "timed_out" and "Charge" in net.switched_off
+
+    async def go():
+        run = asyncio.ensure_future(Runner.run(RunContext(net, mode=mode)))
+        for _ in range(100):
+            await asyncio.sleep(0)
+        assert not run.done() and net._wakes, "the run waits for the function's return"
+        assert tokens(net, "Rest") == [9]
+        gate.open.set()
+        summary = await asyncio.wait_for(run, 5)
+        assert summary.quiesced and tokens(net, "Rest") == [] and AbandonedFunctions.of(net) == ()
+
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_a_run_cancelled_as_it_waits_for_a_function_abandoned_under_another_loop_leaves_nothing_on_it(
+    mode: ExecutionMode,
+):
+    net, gate = hanging_till(switched_off=True, refund=True)
+    abandoned_under_a_loop_of_its_own(net, gate)
+    [record] = AbandonedFunctions.of(net)
+    running = record._running
+    assert running is not None
+
+    async def go():
+        run = asyncio.ensure_future(Runner.run(RunContext(net, mode=mode)))
+        for _ in range(100):
+            await asyncio.sleep(0)
+        assert not run.done() and len(running.wakers) == 1, "the run waits on the function itself"
+        run.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await run
+        for _ in range(5):
+            await asyncio.sleep(0)
+        assert running.wakers == [] and net._wakes == []
+
+    try:
+        asyncio.run(go())
+    finally:
+        gate.open.set()
+
+
+def test_a_wait_for_a_try_held_by_a_function_abandoned_under_another_loop_waits_for_its_return():
+    net, gate = hanging_till(switched_off=True)
+    firing = abandoned_under_a_loop_of_its_own(net, gate)
+    assert firing.between_tries
+    NetOperations.advance(net)  # its next try is due, held by the function
+
+    async def go():
+        waiting = asyncio.ensure_future(NetOperations.wait(net, [firing]))
+        for _ in range(100):
+            await asyncio.sleep(0)
+        assert not waiting.done() and firing.between_tries, "the wait waits for the function's return"
+        gate.open.set()
+        [outcome] = await asyncio.wait_for(waiting, 5)
+        assert outcome is not None and outcome.landed and tokens(net, "Paid") == [7]
+        assert AbandonedFunctions.of(net) == () and gate.left == [1.0, 1.0]
+
+    asyncio.run(go())
+
+
 @pytest.mark.parametrize("mode", MODES)
 def test_a_run_ends_beside_a_cancelled_firings_function_as_before(mode: ExecutionMode):
     net, gate = hanging_till(refund=True, past=datetime.timedelta(0))

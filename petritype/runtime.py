@@ -1967,7 +1967,9 @@ async def _wait_for_a_change(
     found not yet due (``TimedTransitions.earliest``), or ``at``; for a run that
     ``ctx.stop`` ends, the stop is set, or an answer the net keeps for a time stops
     holding, a transition that reads external state rechecked after a time
-    (``NetOperations.recheck_in``), when the net's clock reads its instant. A clock
+    (``NetOperations.recheck_in``), when the net's clock reads its instant; or one of
+    ``returns``, the abandoned functions the run waits for, returns, under whatever loop
+    it was abandoned (``AbandonedFunctions._until_one_returns``). A clock
     that stands still comes to an instant only when moved. One wake serves for the
     earliest instant, however many wait. No polling: with none of these to wait on,
     only a cancellation ends the wait. A command the wait takes from the inbox is put
@@ -1993,16 +1995,10 @@ async def _wait_for_a_change(
     getter = asyncio.ensure_future(inbox.get()) if inbox is not None else None
     stopper = asyncio.ensure_future(stop.wait()) if stop is not None else None
     timer = asyncio.ensure_future(ClockStates.until_reading(clock, wake)) if wake is not None else None
-    loop = asyncio.get_running_loop()
-    returned = [
-        asyncio.ensure_future(AbandonedFunctions.returned(record)) for record in returns
-        if record._future is not None and record.loop is loop
-    ]
     if any(record.returned.is_set() for record in returns):
-        for each in returned:
-            each.cancel()
         return  # one returned already: the next round tells it
-    also = [helper for helper in (getter, stopper, timer, *returned) if helper is not None]
+    returned = asyncio.ensure_future(AbandonedFunctions._until_one_returns(returns)) if returns else None
+    also = [helper for helper in (getter, stopper, timer, returned) if helper is not None]
     cancelled = False
     try:
         await Flights.until_any_returns_or_starts(ctx.net, flying, also)
@@ -2010,8 +2006,8 @@ async def _wait_for_a_change(
         cancelled = True
         raise
     finally:
-        for each in returned:
-            each.cancel()
+        if returned is not None and not returned.done():
+            returned.cancel()
         if timer is not None and not timer.done():
             timer.cancel()
         if stopper is not None and not stopper.done():

@@ -1306,12 +1306,9 @@ class Flights:
             if held and AbandonedFunctions.in_tree(net):
                 # Its try is due and an abandoned function holds it: the wait ends with the error, or waits for
                 # the return of functions whose transitions are switched off when they fail, as a run does.
-                loop = asyncio.get_running_loop()
-                also = [
-                    asyncio.ensure_future(AbandonedFunctions.returned(record))
-                    for record in Retries.ensure_run_may_launch(net, f"a wait for firing {held[0].handle.id}")
-                    if record._future is not None and record.loop is loop
-                ]
+                waited = Retries.ensure_run_may_launch(net, f"a wait for firing {held[0].handle.id}")
+                if waited:
+                    also = [asyncio.ensure_future(AbandonedFunctions._until_one_returns(waited))]
             if not flying and not timers and not also:
                 return
             try:

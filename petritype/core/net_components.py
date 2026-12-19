@@ -5720,7 +5720,8 @@ class AbandonedFunction:
     kind: Literal["timed_out", "deadline_passed", "cancelled"] = "cancelled"
     launched_at: Optional[datetime.datetime] = None
     _future: Optional[asyncio.Future] = None
-    # The function's own running state, with its task, whose loop a call looks at (``AbandonedFunctions._has_returned``).
+    # The function's own running state: its task, whose loop a call looks at (``AbandonedFunctions._has_returned``),
+    # and what a wait under any loop arms on (``AbandonedFunctions._until_one_returns``).
     _running: Optional["_Running"] = None
 
 
@@ -5780,16 +5781,17 @@ class _Running:
         """The function returned, or raised: called on its own thread, on the loop for a
         task, or by a call that finds its task pending on a loop that has closed
         (``AbandonedFunctions._has_returned``). An abandoned one's return is recorded on
-        its record first, so that a wait it ends finds it recorded; then whoever waits
-        for it is woken, each on its own loop, and for an abandoned one, whoever waits on
-        the loop it ran under (``AbandonedFunctions.returned``). Its return is told by the
-        next call on its net, never from here."""
+        its record as it is marked returned, under the lock, so that a wait it ends, and
+        one that finds it returned as it arms (``wake_on``), finds it recorded; then
+        whoever waits for it is woken, each on its own loop, and for an abandoned one,
+        whoever waits on the loop it ran under (``AbandonedFunctions.returned``). Its
+        return is told by the next call on its net, never from here."""
         with self.lock:
             self.returned = True
             record = self.abandoned
+            if record is not None:
+                record.returned.set()
             wakers, self.wakers = self.wakers, []
-        if record is not None:
-            record.returned.set()
         for loop, future in wakers:
             _Running.wake(loop, future)
         if record is not None and record.loop is not None and record._future is not None:
@@ -6186,6 +6188,34 @@ class AbandonedFunctions:
             return False
         running.finish()
         return True
+
+    @staticmethod
+    async def _until_one_returns(records: Sequence[AbandonedFunction]) -> None:
+        """Block until one of the functions ``records`` names has returned, at once if
+        one has (``_has_returned``), under whatever loop it was abandoned: each wakes
+        this loop as it returns (``_Running.wake_on``). What a run, or a wait, held by
+        functions whose transitions are switched off when they fail waits on
+        (``Retries.ensure_run_may_launch``)."""
+        loop = asyncio.get_running_loop()
+        woken: asyncio.Future = loop.create_future()
+        armed: list[_Running] = []
+        try:
+            for record in records:
+                if AbandonedFunctions._has_returned(record):
+                    return
+                running = record._running
+                if running is None:
+                    continue
+                if not running.wake_on(loop, woken):
+                    return  # it returned as it was looked at: its return is recorded (``_Running.finish``)
+                armed.append(running)
+            await woken
+        finally:
+            for running in armed:
+                with running.lock:
+                    running.wakers = [each for each in running.wakers if each[1] is not woken]
+            if not woken.done():
+                woken.cancel()
 
     @staticmethod
     def in_tree(net: "Net", sweep: bool = True) -> list[AbandonedFunction]:
