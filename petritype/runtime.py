@@ -1030,8 +1030,10 @@ def _apply(ctx: RunContext, cmd: Command) -> bool:
             except (PlaceFullError, BelowMinimumError, ValueError, HeldByFiringError) as refusal:
                 return _refuse(ctx, refusal)
             if isinstance(cmd, SetTokens):
-                CarriedWrites.remove(firing, net, cmd.place, place, list(place._token_ids))
-            CarriedWrites.put(firing, net, cmd.place, cmd.tokens, keys)
+                CarriedWrites.remove(
+                    firing, net, cmd.place, place, list(place._token_ids), f"{act} at {_place_words(cmd.place)}",
+                )
+            CarriedWrites.put(firing, net, cmd.place, cmd.tokens, keys, f"{act} at {_place_words(cmd.place)}")
             return True
         # Told by this net, under the place as it names it (a port by its pair);
         # a port's new ids are its subnet's.
@@ -1174,7 +1176,7 @@ def _remove_now(ctx: RunContext, cmd: Remove) -> bool:
             NetClocks.ensure_may_leave(place, [cmd.token], act)
         except (PlaceFullError, BelowMinimumError, ValueError, HeldByFiringError) as refusal:
             return _refuse(ctx, refusal)
-        CarriedWrites.remove(firing, net, cmd.place, place, [cmd.token])
+        CarriedWrites.remove(firing, net, cmd.place, place, [cmd.token], act)
         return True
     try:
         HeldTokens.ensure_free(net, cmd.place, [cmd.token], "a Remove")

@@ -5912,10 +5912,17 @@ class FiringInfo:
         cancelled tells none. It is data: nothing in a net or the engine reads it, it
         is no part of the marking, and a save, a copy and a duplicate hold none.
         Anything but a text is refused with ``TypeError``. A note set once the engine
-        has let go of the firing (``abandoned``) is dropped with it, with no error."""
+        has let go of the firing (``abandoned``) is dropped with it, with no error, and
+        is never told by a later try."""
         if not isinstance(text, str):
             raise TypeError(f"a firing's note is a text, not {_short_repr(text)}")
-        self._ids.note = text or None
+        ids = self._ids
+        running = ids.running
+        # Under the lock its end takes (``AbandonedFunctions._let_go``): a note set once the firing, or its try, ended
+        # is dropped, never told by a later try.
+        with running.lock if running is not None else nullcontext():
+            if not ids.ended:
+                ids.note = text or None
 
     def __repr__(self) -> str:
         return f"FiringInfo(id={self.id}, real_time_left={self.real_time_left:.3f}, abandoned={self.abandoned})"
@@ -12038,10 +12045,21 @@ class EncapsulatedNets:
             return
         abandoned = AbandonedFunctions.abandoned_as(active)
         if abandoned is not None:
-            raise _Refusals.read_only(
-                AbandonedFunctions.function_words(active), net, act,
-                why=f"{AbandonedFunctions.why(abandoned)}: {_ABANDONED_WRITE_WHY}",
-            )
+            raise EncapsulatedNets.abandoned_refusal(active, net, act, abandoned)
+
+    @staticmethod
+    def abandoned_refusal(
+        active: "FiringTokenIds", net: Net, act: str,
+        abandoned: Optional[Literal["timed_out", "deadline_passed", "cancelled"]] = None,
+    ) -> ReadOnlyError:
+        """The ``ReadOnlyError`` refusing ``act``, a change to the net, by the abandoned
+        transition function of the firing ``active``, saying why it was abandoned:
+        ``abandoned``, else as its firing says now (``AbandonedFunctions.abandoned_as``)."""
+        why = abandoned or AbandonedFunctions.abandoned_as(active) or "cancelled"
+        return _Refusals.read_only(
+            AbandonedFunctions.function_words(active), net, act,
+            why=f"{AbandonedFunctions.why(why)}: {_ABANDONED_WRITE_WHY}",
+        )
 
     @staticmethod
     def ensure_may_read(nets: Union[Net, Iterable[Net]], act: str) -> None:
@@ -13351,7 +13369,7 @@ class NestedNets:
         if firing is not None:
             CarriedWrites.ensure_reached(firing, inner, place_name, place, len(tokens), act)
             CarriedWrites.ensure_fits(firing, inner, place_name, place, len(tokens), 0, act)
-            CarriedWrites.put(firing, inner, place_name, tokens, keys)
+            CarriedWrites.put(firing, inner, place_name, tokens, keys, f"a put at {_place_words(place_name)}")
             return []
         PlaceLimits.ensure_write(place, place_name, len(tokens), 0, act)
         return TokenIds._put_told(inner, place_name, place, list(tokens), keys)
@@ -13398,7 +13416,7 @@ class NestedNets:
         if firing is not None:
             CarriedWrites.ensure_fits(firing, inner, place_name, place, 0, count, act)
             NetClocks.ensure_may_leave(place, place._token_ids[:count], act)
-            return CarriedWrites.take(firing, inner, place_name, place, count)
+            return CarriedWrites.take(firing, inner, place_name, place, count, f"a take at {_place_words(place_name)}")
         PlaceLimits.ensure_write(place, place_name, 0, count, act)
         NetClocks.ensure_may_leave(place, place._token_ids[:count], act)
         return TokenIds._remove_oldest_told(inner, place_name, place, count)
@@ -13435,7 +13453,7 @@ class NestedNets:
         if firing is not None:
             CarriedWrites.ensure_fits(firing, inner, place_name, place, 0, 1, act)
             NetClocks.ensure_may_leave(place, [token_id], act)
-            CarriedWrites.remove(firing, inner, place_name, place, [token_id])
+            CarriedWrites.remove(firing, inner, place_name, place, [token_id], f"a removal at {_place_words(place_name)}")
             return Copies.handed(place.tokens[place._token_ids.index(token_id)], inner._frozen, firing.memo)
         PlaceLimits.ensure_write(place, place_name, 0, 1, act)
         NetClocks.ensure_may_leave(place, [token_id], act)
@@ -17206,16 +17224,37 @@ class CarriedWrites:
         return None
 
     @staticmethod
-    def put(firing: FiringTokenIds, net: Net, place_name: PlaceKey, tokens: list, keys: Sequence[_Kept]) -> None:
-        """Record a put of ``tokens`` at ``place_name`` of the net, checked already,
-        with ``keys``, what the check worked out."""
-        firing.writes.append(CarriedWrite(net, place_name, tokens=list(tokens), keys=list(keys)))
+    def put(
+        firing: FiringTokenIds, net: Net, place_name: PlaceKey, tokens: list, keys: Sequence[_Kept], act: str,
+    ) -> None:
+        """Record ``act``, a put of ``tokens`` at ``place_name`` of the net, checked
+        already, with ``keys``, what the check worked out (``_record``)."""
+        CarriedWrites._record(firing, net, act, CarriedWrite(net, place_name, tokens=list(tokens), keys=list(keys)))
 
     @staticmethod
-    def remove(firing: FiringTokenIds, net: Net, place_name: PlaceKey, place: Place, ids: list[int]) -> None:
-        """Record a removal of the tokens of ``ids`` from ``place``, the net's
-        place under ``place_name``. ``ValueError``, kept on the firing's holds so that
-        it fails the firing, for a token this firing removed already."""
+    def _record(firing: FiringTokenIds, net: Net, act: str, write: CarriedWrite) -> None:
+        """Keep ``write`` on the firing under the lock its end takes (``_Running.lock``,
+        ``AbandonedFunctions._let_go``), so that the end settles it whichever of the
+        function's thread and the call that ends the try comes first: kept while the
+        try is live, it is that try's, landing with it or cleared as it fails
+        (``Flights._try_failed``); asked once the try has ended, or a limit of it has
+        been found passed, it is refused at once as an abandoned function's change is
+        (``EncapsulatedNets.ensure_not_abandoned``) and kept nowhere, so that no later
+        try lands it."""
+        running = firing.running
+        with running.lock if running is not None else nullcontext():
+            if not firing.ended and firing.ran_out is None:
+                firing.writes.append(write)
+                return
+        raise EncapsulatedNets.abandoned_refusal(firing, net, act)
+
+    @staticmethod
+    def remove(
+        firing: FiringTokenIds, net: Net, place_name: PlaceKey, place: Place, ids: list[int], act: str,
+    ) -> None:
+        """Record ``act``, a removal of the tokens of ``ids`` from ``place``, the net's
+        place under ``place_name`` (``_record``). ``ValueError``, kept on the firing's
+        holds so that it fails the firing, for a token this firing removed already."""
         if not ids:
             return
         removed = {
@@ -17231,13 +17270,13 @@ class CarriedWrites:
             )
             EncapsulatedNets.note(net, refusal)
             raise refusal
-        firing.writes.append(CarriedWrite(net, place_name, removed=list(ids)))
+        CarriedWrites._record(firing, net, act, CarriedWrite(net, place_name, removed=list(ids)))
 
     @staticmethod
-    def take(firing: FiringTokenIds, net: Net, place_name: PlaceKey, place: Place, count: int) -> list:
-        """Record a removal of the ``count`` oldest tokens of ``place`` (``remove``)
-        and hand the transition function copies of them (``Copies``)."""
-        CarriedWrites.remove(firing, net, place_name, place, list(place._token_ids[:count]))
+    def take(firing: FiringTokenIds, net: Net, place_name: PlaceKey, place: Place, count: int, act: str) -> list:
+        """Record ``act``, a removal of the ``count`` oldest tokens of ``place``
+        (``remove``), and hand the transition function copies of them (``Copies``)."""
+        CarriedWrites.remove(firing, net, place_name, place, list(place._token_ids[:count]), act)
         return [Copies.handed(token, net._frozen, firing.memo) for token in place.tokens[:count]]
 
     @staticmethod
