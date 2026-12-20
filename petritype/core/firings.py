@@ -2574,7 +2574,12 @@ class Launching:
 
     @staticmethod
     async def step(net: Net, *, wait: bool = False, threads: Optional[int] = None) -> list[Firing]:
-        """``NetOperations.step``."""
+        """``NetOperations.step``. Where an inline function of the step raises what no
+        firing catches, its firing ended (``Flights._end_and_raise``), the step's inline
+        firings launched before it, whose functions have returned, land before the error
+        leaves the call, as a run lands what has returned as it ends so
+        (``runtime._land_what_has_returned``); what an observer raises as one lands is
+        noted on the error."""
         act = "a step"
         EncapsulatedNets.ensure_not_driven(net, act)
         await Flights.notice(net)
@@ -2585,8 +2590,10 @@ class Launching:
         Launching.held(net, act)
         NestedNets.drain(net)
         raised: list[Exception] = []
+        so_far: list[_Flight] = []
 
         def after(flight: _Flight) -> None:
+            so_far.append(flight)
             if flight.observer_error is not None:
                 raised.append(flight.observer_error)
                 raise _StepStopped()
@@ -2595,6 +2602,15 @@ class Launching:
             launched = Launching.maximal_step(net, capacity, after_launch=after)
         except _StepStopped:
             raise raised[0] from None
+        except BaseException as error:
+            if not isinstance(error, Exception):
+                for flight in so_far:
+                    if Flights._at_once(flight) and flight.handle.outcome is None and not flight.reserved:
+                        try:
+                            Flights.land(flight)
+                        except Exception as observer_error:  # the landing is whole
+                            NetEvents.note_raised(error, observer_error)
+            raise
         for flight in launched:
             if Flights._at_once(flight) and flight.handle.outcome is None and not flight.reserved:
                 Flights.land(flight)

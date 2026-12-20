@@ -10996,10 +10996,17 @@ class NetEvents:
         except Exception as error:
             if launch_error is None or error is launch_error:
                 raise
-            NetEvents.note_observer(launch_error, error)
-            for note in getattr(error, "__notes__", ()):
-                launch_error.add_note(note)
+            NetEvents.note_raised(launch_error, error)
             raise launch_error from None
+
+    @staticmethod
+    def note_raised(error: BaseException, raised: Exception) -> None:
+        """Note on ``error``, which goes on out of a call, what an observer ``raised``
+        later in the call (``note_observer``), and the notes ``raised`` carries after
+        it, those of other observers of the same change."""
+        NetEvents.note_observer(error, raised)
+        for note in getattr(raised, "__notes__", ()):
+            error.add_note(note)
 
     @staticmethod
     def _raise_first(raised: list[Exception]) -> NoReturn:

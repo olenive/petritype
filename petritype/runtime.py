@@ -1533,15 +1533,44 @@ async def _end_run(ctx: RunContext, later: list[_Flight], ending_with: Optional[
     """How a run ends, from its ``finally``, ``ending_with`` the error it ends with, if
     any: the firings in flight in the net and the nets inside it, and an inner firing
     whose transition function has returned (``later``), land first unless the run is
-    cancelled (``_lands_first``), and whatever is still in flight then is cancelled and
-    let go of (``_cancel_and_cleanup``)."""
+    cancelled (``_lands_first``); on what no firing catches, an inline function's
+    ``SystemExit`` say, those whose functions have returned land, waiting for none
+    (``_land_what_has_returned``); and whatever is still in flight then is cancelled
+    and let go of (``_cancel_and_cleanup``)."""
     if _lands_first(ending_with):
         try:
             await _land_in_flight(ctx, later, ending_with)
         except BaseException as interrupted:  # cancelled while it waited, or a failure on a stop
             await _cancel_and_cleanup(ctx, later, interrupted)
             raise
+    elif ending_with is not None and not isinstance(ending_with, asyncio.CancelledError):
+        _land_what_has_returned(ctx, later, ending_with)
     await _cancel_and_cleanup(ctx, later, ending_with)
+
+
+def _land_what_has_returned(ctx: RunContext, later: list[_Flight], ending_with: BaseException) -> None:
+    """A run that ends with what no firing catches, no cancellation, lands before the
+    error leaves every firing in its tree whose transition function has returned, and
+    the round's inner firing (``later``), as a step lands the inline firings it launched
+    before one that raised it (``Launching.step``): what has returned loses nothing.
+    It waits for nothing still running, which is cancelled after. What a landing tells
+    failed, and what an observer raises as one is told, is noted on ``ending_with``, as
+    a run that ends on an error notes them (``_land_in_flight``)."""
+    failures = ctx._failures if ctx._failures is not None else []
+    before = len(failures)
+    raised: list[tuple[str, Exception]] = []
+
+    def observer_raised(name: str, error: Exception) -> None:
+        raised.append((name, error))
+
+    for each in Flights.tree(ctx.net):
+        for flight in _started(each):
+            if flight.done is not None and flight not in later:
+                _land_one(ctx, flight, observer_raised)
+    _land_inner(ctx, later, observer_raised)
+    told = [(handle.transition, _error_of(handle)) for handle in failures[before:]]
+    for name, error in [*told, *raised]:
+        ending_with.add_note(f"petritype: {name!r}, in flight as the run ended, failed as it landed: {_said(error)}")
 
 
 async def _cancel_and_cleanup(
