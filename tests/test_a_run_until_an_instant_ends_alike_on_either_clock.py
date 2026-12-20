@@ -1,0 +1,353 @@
+"""A run given an instant to run until does what is due by then before it ends, on a
+clock that stands still and on one that moves alike (rules/time.md 20, 21). On a
+clock that stands still it moves the clock to each due instant up to ``until``; on one
+that moves, the round in which the clock reads ``until`` goes as a round at any wake
+does, landing, launching the tries due, failing what is out of time and firing what
+can, and the run then ends. So a firing between tries whose net-time deadline ``until``
+reaches fails, a try due by ``until`` launches, a timed transition due at ``until``
+fires, and a transition function past its real-time limit fails, whichever clock, in
+the net run, in a subnet and in a net held in a passive place. The protocol runner's
+``start`` with ``until`` does the same (PROTOCOL.md §6.3). No test sleeps: clocks stand
+still or read a source moved by hand, and transition functions wait on gates."""
+
+import asyncio
+import datetime
+import threading
+from typing import Any, Optional
+
+import pytest
+
+from petritype import (
+    Arcs, Clock, DeadlinePassedError, ExecutionMode, ManualTime, Net, NetOperations, Place, RunContext, Runner,
+    SubnetPlace, TimedOutError, Timings, Transition, TransitionFailedError, petri_net,
+)
+from tests.test_runner_owner import Harness
+from tests.test_the_wire_tells_the_clock import AT_NINE, STILL, at
+
+UTC = datetime.timezone.utc
+NINE = datetime.datetime(2026, 12, 12, 9, 0, tzinfo=UTC)
+SECOND = datetime.timedelta(seconds=1)
+MODES = [ExecutionMode.SEQUENTIAL, ExecutionMode.CONCURRENT]
+WHERE = ["its own net", "a subnet", "a passive place"]
+# ``until`` at the instant due, and past it, the source of a clock that moves jumping over both.
+UNTIL = {"at it": 10, "past it": 15}
+
+
+class Declined(Exception):
+    """The card was declined."""
+
+
+def declined_once():
+    """``Charge``'s function: declines the first order it is handed, then charges."""
+    calls: list[int] = []
+
+    def charge(order: int) -> int:
+        calls.append(order)
+        if len(calls) == 1:
+            raise Declined("declined")
+        return order
+
+    return charge
+
+
+def till(wait: datetime.timedelta, **charge: Any) -> Net:
+    """``Till``: ``Charge`` takes the order from ``Orders`` and puts it in ``Paid``,
+    inline, two tries ``wait`` apart, declaring ``charge`` besides; its first try fails."""
+    return NetOperations.build([
+        Place("Orders", int, [7]), Place("Paid", int),
+        Transition("Charge", declined_once(), inputs=[Arcs.take("order", "Orders")],
+                   outputs=[Arcs.output("paid", "Paid")], inline=True, tries=2,
+                   wait_between_tries=Timings.after(wait), **charge),
+    ], exposed=True)
+
+
+def placed(inner: Net, where: str, clock: Clock) -> Net:
+    """The net a run goes through: ``inner`` itself on ``clock``, or a net on ``clock``
+    holding it in a subnet place its step enters or in a passive place of nets."""
+    if where == "its own net":
+        NetOperations.set_clock(inner, clock)
+        return inner
+    if where == "a subnet":
+        return NetOperations.build([SubnetPlace("Till", inner)], clock=clock, exposed=True)
+    return NetOperations.build([Place("Tills", Net, [inner], nested=True, stepping="passive")], clock=clock,
+                               exposed=True)
+
+
+def clock_of(moving: bool, source: ManualTime) -> Clock:
+    return Clock.simulated(NINE, rate=1 if moving else 0, source=source)
+
+
+async def turns() -> None:
+    """Let a run that goes beside the test take every turn it can."""
+    for _ in range(100):
+        await asyncio.sleep(0)
+
+
+async def run_until(outer: Net, mode: ExecutionMode, source: ManualTime, moving: bool, seconds: int) -> Any:
+    """A run until ``seconds`` past nine: on a clock that stands still it moves the clock
+    itself; on one that moves it sleeps, and the source jumps to ``until`` at once."""
+    until = NINE + seconds * SECOND
+    if not moving:
+        return await Runner.run(RunContext(outer, mode=mode), until=until)
+    run = asyncio.ensure_future(Runner.run(RunContext(outer, mode=mode), until=until))
+    await turns()
+    assert not run.done(), "the run sleeps for what is due"
+    source.move_on(seconds * SECOND)
+    return await asyncio.wait_for(run, 5)
+
+
+def tokens(net: Net, place: str) -> list:
+    return list(net.place(place).tokens)
+
+
+# --- the library's run ------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("until", list(UNTIL))
+@pytest.mark.parametrize("where", WHERE)
+@pytest.mark.parametrize("moving", [False, True], ids=["stands still", "moves"])
+@pytest.mark.parametrize("mode", MODES)
+def test_a_run_until_the_deadline_of_a_firing_between_tries_fails_the_firing_on_either_clock(
+    mode: ExecutionMode, moving: bool, where: str, until: str,
+):
+    """Its deadline 10 seconds on, its next try 20: a run until the deadline, or past it,
+    fails the firing as past its deadline and ends with that failure, where a run on a
+    clock that moves ended at ``until`` saying it waits for the clock, or that the net
+    quiesced, the firing left between tries."""
+    source = ManualTime(NINE)
+    inner = till(20 * SECOND, net_time_deadline=Timings.after(10 * SECOND))
+    outer = placed(inner, where, clock_of(moving, source))
+
+    async def go() -> None:
+        firing = await NetOperations.fire(inner, "Charge")
+        assert firing is not None and firing.between_tries
+        with pytest.raises(TransitionFailedError) as failed:
+            await run_until(outer, mode, source, moving, UNTIL[until])
+        assert firing.outcome is not None and firing.outcome.kind == "deadline_passed"
+        assert isinstance(failed.value.__cause__, DeadlinePassedError)
+        assert tokens(inner, "Orders") == [7] and tokens(inner, "Paid") == [], "what it took is back"
+
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize("until", list(UNTIL))
+@pytest.mark.parametrize("where", WHERE)
+@pytest.mark.parametrize("moving", [False, True], ids=["stands still", "moves"])
+@pytest.mark.parametrize("mode", MODES)
+def test_a_run_until_a_try_is_due_launches_and_lands_the_try_on_either_clock(
+    mode: ExecutionMode, moving: bool, where: str, until: str,
+):
+    """Its next try 10 seconds on: a run until then, or past it, launches it, and it
+    lands, where a run on a clock that moves ended saying the net quiesced, the firing
+    left between tries with its try due."""
+    source = ManualTime(NINE)
+    inner = till(10 * SECOND)
+    outer = placed(inner, where, clock_of(moving, source))
+
+    async def go() -> None:
+        firing = await NetOperations.fire(inner, "Charge")
+        assert firing is not None and firing.between_tries
+        summary = await run_until(outer, mode, source, moving, UNTIL[until])
+        assert firing.outcome is not None and firing.outcome.landed and firing.try_number == 2
+        assert tokens(inner, "Paid") == [7] and tokens(inner, "Orders") == []
+        assert (summary.quiesced, summary.waiting) == (True, None)
+        assert (summary.counts.launched, summary.counts.landed) == (0, 1), "a try is no new launch"
+        assert NetOperations.now(outer) == NINE + UNTIL[until] * SECOND
+
+    asyncio.run(go())
+
+
+def pinging(clock: Optional[Clock] = None) -> Net:
+    """``Ping``, every 10 seconds, takes its one token and puts it back, inline."""
+    return NetOperations.build([
+        Place("P", int, [1]),
+        Transition("Ping", lambda x: x, inputs=[Arcs.take("x", "P")], outputs=[Arcs.output("y", "P")], inline=True,
+                   timing=Timings.every(10 * SECOND)),
+    ], exposed=True, **({} if clock is None else {"clock": clock}))
+
+
+@pytest.mark.parametrize("until", list(UNTIL))
+@pytest.mark.parametrize("where", ["its own net", "a subnet"])
+@pytest.mark.parametrize("moving", [False, True], ids=["stands still", "moves"])
+@pytest.mark.parametrize("mode", MODES)
+def test_a_run_until_a_timed_transition_is_due_fires_it_on_either_clock(
+    mode: ExecutionMode, moving: bool, where: str, until: str,
+):
+    """``Ping`` due 10 seconds on: a run until then, or past it, fires it once, where a
+    run on a clock that moves ended without firing it."""
+    source = ManualTime(NINE)
+    clock = clock_of(moving, source)
+    inner = pinging()
+    outer = placed(inner, where, clock)
+
+    async def go() -> None:
+        summary = await run_until(outer, mode, source, moving, UNTIL[until])
+        assert summary.counts.launched == 1 and summary.counts.landed == 1
+        assert NetOperations.next_due(outer) == NINE + 20 * SECOND, "fired at 10 seconds, due again at 20"
+
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize("where", WHERE)
+@pytest.mark.parametrize("moving", [False, True], ids=["stands still", "moves"])
+@pytest.mark.parametrize("mode", MODES)
+def test_a_transition_function_past_its_real_time_limit_when_until_is_reached_fails_on_either_clock(
+    mode: ExecutionMode, moving: bool, where: str,
+):
+    """``Slow`` runs on a thread past its real-time limit of 5 seconds, real time moved
+    20 seconds and past ``until``, 10 seconds on: the run fails it as timed out on
+    either clock (it did so before as well)."""
+    source = ManualTime(NINE)
+    gate, entered = threading.Event(), threading.Event()
+
+    def slow(x: int) -> int:
+        entered.set()
+        assert gate.wait(5), "the test never opened the gate"
+        return x
+
+    inner = NetOperations.build([
+        Place("In", int, [1]), Place("Out", int),
+        Transition("Slow", slow, inputs=[Arcs.take("x", "In")], outputs=[Arcs.output("y", "Out")], real_time_limit=5.0),
+    ], exposed=True)
+    outer = placed(inner, where, clock_of(moving, source))
+
+    async def go() -> None:
+        if where == "a passive place":
+            assert await NetOperations.fire(inner, "Slow") is not None
+        run = asyncio.ensure_future(Runner.run(RunContext(outer, mode=mode), until=NINE + 10 * SECOND))
+        assert await asyncio.to_thread(entered.wait, 5)
+        await turns()
+        assert not run.done()
+        source.move_on(20 * SECOND)
+        try:
+            with pytest.raises(TransitionFailedError) as failed:
+                await asyncio.wait_for(run, 5)
+        finally:
+            gate.set()
+        assert isinstance(failed.value.__cause__, TimedOutError)
+        assert tokens(inner, "In") == [1] and tokens(inner, "Out") == []
+
+    asyncio.run(go())
+
+
+# --- the protocol runner's start, through the owner ------------------------------------------------------
+
+
+MOVING = {"kind": "simulated", "start": AT_NINE, "rate": 1}
+
+
+def runner_nets():
+    """``cadence``: ``Tick`` every 10 seconds; ``retry``: ``Charge`` whose first try fails,
+    its next 10 seconds on; ``late``: the same, its next try 20 seconds on and its
+    deadline 10 seconds on."""
+
+    @petri_net(name="cadence")
+    def cadence() -> Net:
+        return NetOperations.build([
+            Place("In", int, [1]),
+            Transition("Tick", lambda x: x, inputs=[Arcs.take("x", "In")], outputs=[Arcs.output("y", "In")],
+                       inline=True, timing=Timings.every(10 * SECOND)),
+        ])
+
+    @petri_net(name="retry")
+    def retry() -> Net:
+        return till(10 * SECOND)
+
+    @petri_net(name="late")
+    def late() -> Net:
+        return till(20 * SECOND, net_time_deadline=Timings.after(10 * SECOND))
+
+    return cadence, retry, late
+
+
+def told(lines: list[dict]) -> list[str]:
+    return [line["method"] for line in lines if line.get("method") in (
+        "launched", "try_launched", "landed", "failed", "execution_stopped")]
+
+
+async def started_until(net: str, moving: bool, seconds: int, fire: bool) -> tuple[list[str], list[dict]]:
+    """``net`` loaded, ``Charge`` fired by name first where ``fire``, and started until
+    ``seconds`` past nine: on a clock that stands still the run moves it; on one that
+    moves the source jumps to ``until`` and the runner's wake is followed. What was
+    told, and the ``execution_stopped`` notes."""
+    source = ManualTime(NINE)
+    h = Harness(*runner_nets(), real_time=source)
+    load = {"net": net, "params": {}, "threads": 4, "clock": MOVING if moving else STILL}
+    assert "result" in (await h.send("load", load))[-1]
+    lines: list[dict] = []
+    if fire:
+        lines += await h.send("fire", {"transition": "Charge"}, land=not moving)
+    lines += await h.send("start", {"until": at(seconds)}, land=not moving)
+    if moving:
+        assert "execution_stopped" not in told(lines) and len(h.pending) == 1, "one timer: the run waits for the clock"
+        source.move_on(seconds * SECOND)
+        lines += await h.land()
+        assert not h.pending, "a run stopped sets no timer"
+    stopped = [line["params"] for line in lines if line.get("method") == "execution_stopped"]
+    return told(lines), stopped
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("until", list(UNTIL))
+@pytest.mark.parametrize("moving", [False, True], ids=["stands still", "moves"])
+async def test_a_started_net_fires_a_timed_transition_due_by_until_then_stops_on_either_clock(moving: bool, until: str):
+    """``Tick`` due 10 seconds on: a run started until then, or past it, fires it, then
+    stops ``until_reached``, where one on a clock that moves stopped without firing."""
+    lines, stopped = await started_until("cadence", moving, UNTIL[until], fire=False)
+    assert lines == ["launched", "landed", "execution_stopped"]
+    assert [note["reason"] for note in stopped] == ["until_reached"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("until", list(UNTIL))
+@pytest.mark.parametrize("moving", [False, True], ids=["stands still", "moves"])
+async def test_a_started_net_launches_a_try_due_by_until_then_stops_on_either_clock(moving: bool, until: str):
+    lines, stopped = await started_until("retry", moving, UNTIL[until], fire=True)
+    assert lines == ["launched", "try_launched", "landed", "execution_stopped"]
+    assert [note["reason"] for note in stopped] == ["until_reached"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("until", list(UNTIL))
+@pytest.mark.parametrize("moving", [False, True], ids=["stands still", "moves"])
+async def test_a_started_net_fails_a_firing_between_tries_whose_deadline_until_reaches_on_either_clock(
+    moving: bool, until: str,
+):
+    lines, stopped = await started_until("late", moving, UNTIL[until], fire=True)
+    assert lines == ["launched", "failed", "execution_stopped"]
+    assert [(note["reason"], note["error_type"]) for note in stopped] == [("transition_failed", "DeadlinePassedError")]
+
+
+
+@pytest.mark.asyncio
+async def test_a_started_net_whose_own_firing_lands_after_until_stops_without_another_turn():
+    """The run's own ``Work``, on a thread, is still running when the clock passes
+    ``until``: it lands, and the run stops then, ``until_reached``, its turn being over,
+    with no second ``Work`` launched though a token for one is there."""
+    source = ManualTime(NINE)
+    gate, begun = threading.Event(), threading.Event()
+
+    def work(x: int) -> int:
+        begun.set()
+        assert gate.wait(5), "the test never opened the gate"
+        return x
+
+    @petri_net(name="works")
+    def works() -> Net:
+        return NetOperations.build([
+            Place("In", int, [1, 2]), Place("Out", int),
+            Transition("Work", work, inputs=[Arcs.take("x", "In")], outputs=[Arcs.output("y", "Out")],
+                       real_time_limit=600),
+        ])
+
+    h = Harness(works, real_time=source)
+    assert "result" in (await h.send("load", {"net": "works", "params": {}, "threads": 4, "clock": MOVING}))[-1]
+    lines = await h.send("start", {"until": at(5)}, land=False)
+    assert told(lines) == ["launched"]
+    assert await asyncio.to_thread(begun.wait, 5)
+    source.move_on(10 * SECOND)
+    gate.set()
+    lines = await h.land()
+    assert told(lines) == ["landed", "execution_stopped"], "one Work only"
+    assert [line["params"]["reason"] for line in lines if line.get("method") == "execution_stopped"] == ["until_reached"]
+    assert not h.pending

@@ -1843,9 +1843,9 @@ async def _at_rest(
     ``until`` the run sleeps until the next due instant of a timed transition in a
     net its step enters, or of a try in such a net or a passive place's
     (``TimedTransitions.earliest``), or a recheck there if sooner, and goes on; with
-    nothing timed due later it ends. With ``until`` it ends once the clock reads
-    ``until`` (``_until_reached``) and not before: it sleeps until the next such due
-    instant or recheck, or ``until`` if sooner, and goes on.
+    nothing timed due later it ends. With ``until`` it ends after the round in which
+    the clock reads ``until`` (``_until_reached``) and not before: it sleeps until the
+    next such due instant or recheck, or ``until`` if sooner, and goes on.
 
     The wake is worked out from the answers the round's choice asked for, which
     hold within it (``KeptAnswers``). Working out why the run ends asks external
@@ -1914,7 +1914,10 @@ def _goes_on(ctx: RunContext) -> bool:
 
 def _until_reached(net: Net, until: Optional[float]) -> bool:
     """Whether a run given ``until`` on a clock that moves has come to it: the clock
-    reads ``until`` or later. It then launches nothing more and ends."""
+    reads ``until`` or later. Asked at the end of each round, so that the round that
+    comes to it lands, launches the tries due, fails what is out of time and fires
+    what can, as a round at any wake does, and the run then ends (``_at_until``): on
+    either kind of clock, what is due by ``until`` happens before the run ends."""
     clock = net._clock
     return until is not None and not ClockStates.stands_still(clock) and ClockStates.reading(clock) >= until
 
@@ -2176,9 +2179,12 @@ class Runner:
         advances the clock to that instant (``NetOperations.advance``) and goes on,
         and, with nothing more due by then, advances it to ``until`` and ends; what
         is due there in a net no step enters, which the run cannot bring about, ends
-        it there, waiting for the clock. On a clock that moves, the call ends once the
-        clock reads ``until``, launching nothing more, and not before: at rest it
-        sleeps until the next due instant or recheck, or ``until``. A call that ends
+        it there, waiting for the clock. On a clock that moves, the round in which the
+        clock reads ``until`` does what a round does at any wake, landing, launching
+        the tries due, failing what is out of time and firing what can, and the call
+        then ends, and not before: at rest it sleeps until the next due instant or
+        recheck, or ``until``. So on either clock what is due by ``until`` happens
+        before the call ends, a firing past its deadline failed. A call that ends
         for another reason leaves the clock where it got to. A firing's net-time
         deadline (``Transition.net_time_deadline``) is waited for as its real-time
         limit is: on a clock that moves the run wakes at it, and on one that stands
@@ -2300,8 +2306,6 @@ class Runner:
                     return False, None
                 if _launches_left(ctx, stop_after_n_firings, at_start) == 0:
                     return False, None
-                if _until_reached(net, until):
-                    return _at_until(net, maps)
                 started = net._clock.source.elapsed()
                 ctx._looked_at = ClockStates.reading(net._clock)
                 ctx.capacity = Launching.capacity(net, cap)
@@ -2329,6 +2333,8 @@ class Runner:
                     await Flights.until_any_returns_or_starts(net, _started_in_tree(net))
                     landed += await _land_returned(ctx)
                 _ends_on_a_failure(ctx)
+                if _until_reached(net, until):
+                    return _at_until(net, maps)
                 if not took and not fired and not landed:
                     if ends and not _started_in_tree(net) and not waiting_on:
                         ended = await _at_rest(ctx, held, maps, until)
@@ -2395,8 +2401,6 @@ class Runner:
                 _ends_on_a_failure(ctx)
                 if not ends and _stopped(ctx):
                     return False, None
-                if _until_reached(net, until):
-                    return _at_until(net, maps, later)
                 started = net._clock.source.elapsed()
                 ctx._looked_at = ClockStates.reading(net._clock)
                 ctx.capacity = Launching.capacity(net, cap)
@@ -2421,6 +2425,8 @@ class Runner:
                 # The land phase.
                 landed = await _land_returned(ctx, later) + _land_inner(ctx, later)
                 _ends_on_a_failure(ctx)
+                if _until_reached(net, until):
+                    return _at_until(net, maps, later)
 
                 if not took and not chosen and not inner_turn and not landed:
                     if ends and not _started_in_tree(net) and not waiting_on:

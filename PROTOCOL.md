@@ -1044,7 +1044,9 @@ request when it arrives.
   by `until`, a deadline excepted, each advance told by `clock` and `enabled`
   before what follows, and with nothing more due by then to `until`. When the
   clock reads `until` the run stops, on either kind of clock and for a `"24/7"`
-  net too: `execution_stopped {reason: "until_reached"}`, launching nothing more.
+  net too: `execution_stopped {reason: "until_reached"}`. On a clock that moves,
+  the turn that finds the clock reading `until` goes as any turn, and the run
+  stops as it ends, so what is due by `until` happens on either kind of clock.
   `stop` is answered at once and cancels nothing: what is in flight lands, and
   the net launches nothing more on its own.
 - **`reset` and `load` are done at once**, whatever is in flight: what has
