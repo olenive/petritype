@@ -50,8 +50,8 @@ does not fit is refused (``WaitingForThreadError``).
 applies, and nothing changes: ``UnknownTransitionError``, ``FunctionStillRunningError``,
 ``NetHeldError``, ``NotEnabledError``, ``OutrankedError``, ``TokensBeingReadError`` or
 ``CarrierBusyError``, ``WaitingForThreadError``. An unnamed ``fire``, a ``step`` and a run
-are refused only for the two that stop the whole net: a function still running and the
-net held still.
+are refused only for the two that stop the whole net: an abandoned function that has not
+returned and the net held still.
 """
 
 from __future__ import annotations
@@ -932,7 +932,7 @@ class Flights:
         tokens, its room and what it reads stay its own, and the nets its tokens carry
         are held again as a reservation holds them. Its wait is asked when the next try
         is due, from the clock's reading now; it waits between tries, told
-        ``TryFailed``. Its function, if it still runs, was abandoned as it ran out of
+        ``TryFailed``. Its function, if it has not returned, was abandoned as it ran out of
         time (``AbandonedFunctions``). A wait that fails leaves it in flight and is
         handed back, for the firing to fail with its error, as ``"net_function"``,
         and the try after it, as ``TryFailed`` would have told it (``_FailedTry``)."""
@@ -1588,7 +1588,7 @@ class Flights:
                 await Flights.until_any_returns([flight])
         except asyncio.CancelledError:
             if flight.handle.outcome is None:
-                # Its function, if it still runs, is let go of (``AbandonedFunctions``).
+                # Its function, if it has not returned, is let go of (``AbandonedFunctions``).
                 AbandonedFunctions._let_go(flight.net, flight.transition.name, flight.firing_ids)
                 Flights.drop(flight)
             raise

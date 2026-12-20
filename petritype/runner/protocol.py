@@ -1314,7 +1314,7 @@ class TryLaunched(Notification):
 
 class FunctionReturned(PortChange):
     """The function of a failed firing, which the engine abandoned, returned (§7.1):
-    the net launches again once none still runs. It moves the version, the net's
+    the net launches again once every abandoned function has returned. It moves the version, the net's
     ``abandoned`` having changed, and that of the net across each port where the
     firing still held a token (§12.7). ``generation`` for a firing of an earlier
     generation; ``error``, worded as ``failed`` words one, where the function raised

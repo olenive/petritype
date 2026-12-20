@@ -1225,7 +1225,7 @@ def _prepare(net: Net) -> tuple[dict, dict, dict]:
 
     A transition function runs no net it took or read with its token, nor a net
     inside one (``EncapsulatedNets.ensure_not_driven``); no net runs while a
-    function abandoned in its tree still runs, unless its transition is switched off
+    function abandoned in its tree has not returned, unless its transition is switched off
     when it fails, when the run waits for it (``Retries.ensure_run_may_launch``),
     nor while it is held still (``NetHeldError``)."""
     EncapsulatedNets.ensure_not_driven(net, "a run")
@@ -1546,7 +1546,7 @@ async def _cancel_and_cleanup(
     it; each other firing fails as cancelled, or of the kind of the failure it had
     come to first, the limit for a function that ended past it, with what it took put
     back (``Flights.drop``),
-    its function abandoned if it still runs (``AbandonedFunctions``), the firings
+    its function abandoned if it has not returned (``AbandonedFunctions``), the firings
     ended one change for the timed transitions (``TimedTransitions.event``), each
     inside gathered into the outer net's log. The abandoned functions are named in a
     note on ``ending_with``, the error or cancellation the run ends with. An observer
@@ -2142,7 +2142,7 @@ class Runner:
         cancellation from outside cancels them.
 
         Refused as it starts with ``FunctionStillRunningError`` while a function
-        abandoned in the net's tree still runs (``AbandonedFunctions``), and with
+        abandoned in the net's tree has not returned (``AbandonedFunctions``), and with
         ``NetHeldError`` while the net is held still.
 
         ``stop_after_n_firings`` and the fuse count launches, in both modes: every

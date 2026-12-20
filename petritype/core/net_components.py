@@ -1562,7 +1562,7 @@ class DeadlinePassedError(PetritypeError, TimeoutError):
 
 
 class FunctionStillRunningError(PetritypeError, RuntimeError):
-    """A launch refused while a function the engine abandoned still runs
+    """A launch refused while a function the engine abandoned has not returned
     (``AbandonedFunctions``): the function of a firing that ran past its real-time
     limit or its net-time deadline, or of a cancelled firing, on a thread that cannot be stopped. Every way of
     launching is refused, in the net the program holds and every net inside it,
@@ -5198,9 +5198,9 @@ class FiringTokenIds:
     ends. ``writes`` is what the function wrote into the nets it took with their
     tokens, in order, which lands with the firing (``CarriedWrites``), and ``memo``
     the memo of every copy the firing hands its function (``Copies``). ``ended`` is
-    set when the firing ends without landing while its function may still run,
-    cancelled (``NetOperations._drop_firing``) or out of time (``RealTimeLimits``):
-    the function is then refused every change to a net
+    set when the firing ends without landing, cancelled
+    (``NetOperations._drop_firing``) or out of time (``RealTimeLimits``): its
+    function, if it has not returned, is then refused every change to a net
     (``EncapsulatedNets.ensure_may_change``), and is abandoned
     (``AbandonedFunctions``). ``limit`` and ``deadline`` are the firing's real-time
     limit and the reading of ``source``, the source of real time of its net's clock
@@ -6388,7 +6388,7 @@ class AbandonedFunctions:
     @staticmethod
     def of(net: "Net") -> tuple[AbandonedFunction, ...]:
         """The net's own abandoned functions not yet told returned, in the order
-        abandoned: those still running, and any that returned since the last call on
+        abandoned: those that have not returned, and any that returned since the last call on
         the net. Records nothing."""
         EncapsulatedNets.ensure_may_read(net, "reading its abandoned functions")
         return tuple(net._abandoned)
@@ -6486,7 +6486,7 @@ class AbandonedFunctions:
     @staticmethod
     def ensure_none(net: "Net", act: str) -> None:
         """Refuse ``act``, a launch in ``net``, with ``FunctionStillRunningError`` while
-        a function abandoned in its tree still runs (``in_tree``)."""
+        a function abandoned in its tree has not returned (``in_tree``)."""
         found = AbandonedFunctions.in_tree(net)
         if found:
             raise FunctionStillRunningError(act, tuple((record.transition, record.firing) for record in found))
@@ -6682,7 +6682,7 @@ class HeldTokens:
     @staticmethod
     def _let_go(net: "Net", firing_ids: FiringTokenIds) -> None:
         """The firing ``firing_ids`` names has landed or failed: what it read is free,
-        unless its function still runs, abandoned (``keeps``), when every token it
+        unless its function, abandoned, has not returned (``keeps``), when every token it
         was handed stays held until the function returns
         (``AbandonedFunctions._sweep``)."""
         if HeldTokens.keeps(firing_ids):
@@ -18493,7 +18493,7 @@ class NetOperations:
         (``put_back_taken``), and ``Failed`` is recorded and counted, of kind
         ``"cancelled"``, or with ``error`` of the kind given for a firing that had
         failed before it was let go of, ``later`` told after it. The firing is marked
-        ended, and its function, if it still runs, abandoned
+        ended, and its function, if it has not returned, abandoned
         (``AbandonedFunctions._let_go``): it is refused every
         change to a net, what it returns goes nowhere, and no net in its tree
         launches until it returns. Raising the cancellation is the caller's."""
@@ -18557,7 +18557,7 @@ class NetOperations:
         raised: bool = False,
     ) -> TimedOutError:
         """The firing ran past its limit: it is marked timed out and ended, its
-        function abandoned if it still runs, and the error it fails with, saying it
+        function abandoned if it has not returned, and the error it fails with, saying it
         failed late where its function ``raised`` (``TimedOutError.still``)."""
         firing_ids.timed_out = True
         record = AbandonedFunctions._let_go(net, transition.name, firing_ids)
@@ -19007,7 +19007,7 @@ class NetOperations:
         (``NestedNets``). Where the turn falls to a net inside, that firing is launched,
         run and landed within the call, its handle's ``path`` the way down. ``None``
         when nothing could fire, which is no error; refused only while a function the
-        engine abandoned still runs or the net is held still.
+        engine abandoned has not returned or the net is held still.
 
         ``threads`` is the capacity in threads the call is judged by (``ThreadCapacities``),
         16 unless given: a transition function on a thread launches only while what is
@@ -19075,8 +19075,9 @@ class NetOperations:
 
         Refused with the first reason that applies, nothing changed, as ``launch`` is
         in the like case: ``HeldByFiringError``; ``UnknownTransitionError``;
-        ``NotReservedError``. What keeps a transition function from starting, a
-        function still running, the net held still or no thread, does not refuse it.
+        ``NotReservedError``. What keeps a transition function from starting, an
+        abandoned function that has not returned, the net held still or no thread, does
+        not refuse it.
         A reservation in a net inside is cancelled on that net, as ``launch``
         launches one there. A firing in flight is not cancelled this way
         (``cancel_in_flight``)."""
@@ -19094,8 +19095,8 @@ class NetOperations:
         (``threads``, as for ``fire``). Nothing in the nets inside it launches. Nothing
         lands while it launches; inline transition functions run as they launch and land in launch
         order before it returns. With ``wait`` it returns once every firing it launched
-        has ended. Refused only while a function the engine abandoned still runs or the
-        net is held still. Where the system refuses a thread with no transition function
+        has ended. Refused only while a function the engine abandoned has not returned or
+        the net is held still. Where the system refuses a thread with no transition function
         of the net on a thread, ``ThreadUnavailableError`` is raised, unless the step
         launched something already, which it keeps and hands back. A firing of a
         transition that waits for its launch is reserved, as for ``fire``."""

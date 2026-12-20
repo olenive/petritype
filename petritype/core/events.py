@@ -339,8 +339,8 @@ class TryLaunched:
 class FunctionReturned:
     """The function of a failed firing, which the engine abandoned
     (``AbandonedFunctions``), returned, or its thread let go of it uncalled: the net
-    launches again once none of its own, nor any in the nets around it or inside
-    them, still runs. ``firing`` is the
+    launches again once every one abandoned in it, in the nets around it and inside
+    them, has returned. ``firing`` is the
     firing's id, ``transition`` its transition. What the function returned went
     nowhere. ``error`` is what it raised after it was abandoned, worded and kept as
     ``Failed`` words and keeps an error, and ``None`` where it raised nothing then;

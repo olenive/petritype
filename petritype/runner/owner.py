@@ -718,7 +718,7 @@ class Owner:
         """A function the engine abandoned returned: a call on the loaded net tells it
         (``NetOperations.catch_up``, which lands what has returned too), its
         ``function_returned`` is written by the net its firing was in, and the net,
-        free to launch once none still runs, keeps going."""
+        free to launch once every abandoned function has returned, keeps going."""
         out = Outgoing()
         if self._loaded is None:
             return out
@@ -942,7 +942,7 @@ class Owner:
             FiringIds.carry_over(self._loaded.outer.net, net)
         if self._loaded is not None:
             # Neither a reset nor a load lifts the refusal to launch while a function
-            # abandoned in the old net still runs: the new net is held by it.
+            # abandoned in the old net has not returned: the new net is held by it.
             AbandonedFunctions._carry_over(self._loaded.outer.net, net)
         # A new generation starts from its built marking: whatever the factory did
         # on the way is part of it, so nothing recorded so far is reported.
@@ -979,7 +979,7 @@ class Owner:
         """Before a ``reset`` or ``load`` replaces the net: what has returned in it
         lands, and every firing still in flight is cancelled and told ``failed``, kind
         ``"cancelled"``, with its ``put_back`` (``NetOperations.cancel_in_flight``); a
-        function of one that still runs is abandoned, and the net built next launches
+        function of one that has not returned is abandoned, and the net built next launches
         nothing until it returns. The wake ends with the net. The run ends with it too,
         so its own firing stops nothing; the answers that waited are given as the
         cancellation leaves the net."""
