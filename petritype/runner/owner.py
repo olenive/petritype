@@ -686,8 +686,9 @@ class Owner:
         returned in each net with a firing in flight or between tries, in the order
         their firings were told launched, launching the tries due there
         (``NetOperations.catch_up``), then catch up once more each with a firing between
-        tries, so that a try a net looked at later gave a share back for launches in
-        this wake; tell each, answer what waited, and keep a running net going. A
+        tries, so that a try due there launches in this wake on a share that a net
+        looked at after it gave back; tell each, answer what waited, and keep a running
+        net going. A
         ``Landing`` with no wake is a run's next turn; one of a wake no longer out
         changes nothing."""
         out = Outgoing()
