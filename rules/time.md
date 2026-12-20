@@ -12,15 +12,15 @@
 3. A simulated clock may be advanced to an instant, by a length, or to the
    next instant anything is due; advancing never moves it back. The real
    clock is neither advanced nor given a rate.
-4. Nothing inside a net moves its clock: no transition, body or guard. A
-   clock is moved at its outermost net.
+4. Nothing inside a net moves its clock: no transition, nor any of its
+   functions. A clock is moved at its outermost net.
 5. Every instant a net tells is on its clock, a whole millisecond: a
    reading is taken down to the millisecond, and a due instant, deadline
    or recheck that falls between two is taken as the later. A clock's
    reading never goes back, even when the machine's time of day is set
    back.
 6. A firing's real-time limit is counted in real time, whatever the net's
-   clock, and a body may be told how much of it is left.
+   clock, and a transition function may be told how much of it is left.
 7. A net that enters a tree with another clock goes by that clock, and its
    waits start over; a net moved within its tree keeps them. A net with a
    firing reserved or in flight is refused where it would enter another
@@ -77,11 +77,11 @@ the largest unit it is whole in, as `90s` or `1500ms`.
 17. A transition may declare a deadline on the net's clock for its
     firings, with the same timing functions handed the instant of the
     first launch, so that one deadline covers every try and the waits
-    between them (`firing.md` 24). A firing whose body has not returned
-    by then, or that waits between tries, fails as past its deadline,
-    its body abandoned or stopped as for the real-time limit
-    (`firing.md` 17 to 19); one whose deadline the clock already reads at
-    the launch fails at once, its body never started.
+    between them (`firing.md` 24). A firing whose transition function
+    has not returned by then, or that waits between tries, fails as past
+    its deadline, its function abandoned or stopped as for the real-time
+    limit (`firing.md` 17 to 19); one whose deadline the clock already
+    reads at the launch fails at once, its function never started.
 18. A firing has both its deadline and its real-time limit. The one the
     net first finds passed fails it, or only its try where another
     follows (`firing.md` 25), and the real-time limit where one look
