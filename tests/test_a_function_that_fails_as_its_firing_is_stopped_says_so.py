@@ -379,12 +379,13 @@ def test_an_async_function_that_ended_before_its_cancel_is_told_after_the_cancel
 def test_an_async_function_that_ended_before_a_call_finds_its_limit_is_told_as_one_that_ended_and_not_abandoned(
     caplog: pytest.LogCaptureFixture, limit: str, ends: str,
 ):
-    """An async function ends, raising, returning or its task cancelled by the program,
-    and before the task's own call to say so has come, a call finds its firing past its
-    limit: its task has ended, so it is not abandoned, and it is told as when the task
-    had said so first: the limit, then its error, or the limit saying its result is
-    refused, or its own cancellation alone. It was told abandoned, its error only on its
-    ``FunctionReturned``."""
+    """An async function ends before its limit, raising, returning or its task cancelled
+    by the program, and before the task's own call to say so has come, a call finds its
+    firing past its limit: its task has ended, so it is not abandoned, and it is told as
+    when the task had said so first, by the readings its task took as it ended: in time,
+    its error, its landing, or its own cancellation. It was told abandoned, its error
+    only on its ``FunctionReturned``; then by the limit, as late, the readings taken as
+    the task said so."""
     async def told(said_first: bool) -> tuple:
         entered, go_on, ending = asyncio.Event(), asyncio.Event(), asyncio.Event()
         source = ManualTime(NINE)
@@ -426,27 +427,35 @@ def test_an_async_function_that_ended_before_a_call_finds_its_limit_is_told_as_o
             await asyncio.sleep(0)  # the task's own call to say so comes
             assert flight.done is not None
         await NetOperations.catch_up(net)
-        assert firing.outcome is not None and net.place("Rack").tokens == ["Teapot"]
+        assert firing.outcome is not None
         await NetOperations.catch_up(net)
         events = net.drain_events()
-        [failed] = [event for event in events if isinstance(event, Failed)]
         assert not any(isinstance(event, FunctionReturned) for event in events), "nothing ran on"
         assert AbandonedFunctions.of(net) == ()
+        failed = [event for event in events if isinstance(event, Failed)]
+        if firing.outcome.landed:
+            assert failed == [] and net.place("Shelf").tokens == ["Teapot"]
+            return ("landed",)
+        [one] = failed
+        assert net.place("Rack").tokens == ["Teapot"]
         cause = cause_of(firing)
-        return (failed.kind, failed.error, failed.abandoned, words(cause), repr(cause.__cause__))
+        return (one.kind, one.error, one.abandoned, words(cause), repr(cause.__cause__))
 
     with caplog.at_level(logging.WARNING):
         in_the_window = asyncio.run(told(said_first=False))
         said_so_first = asyncio.run(told(said_first=True))
-    kind, error, abandoned, _cause, _its_cause = in_the_window
-    assert not abandoned, "its task had ended"
-    if ends == "is_cancelled":
-        assert (kind, error) == ("cancelled", "CancelledError: the transition function's task was cancelled")
+    if ends == "returns":
+        assert in_the_window == ("landed",), "it returned in time"
     else:
-        assert kind == limit
-        assert error.split("; then ")[0].endswith(f": {ENDED[ends]}")
-        assert (error.split("; then ")[1:] == ["its transition function failed: Cracked: Teapot cracked as it cooled"]
-                if ends == "raises" else "; then " not in error)
+        kind, error, abandoned, cause, its_cause = in_the_window
+        assert not abandoned, "its task had ended"
+        if ends == "is_cancelled":
+            assert (kind, error) == ("cancelled", "CancelledError: the transition function's task was cancelled")
+        else:
+            assert (kind, error, cause, its_cause) == (
+                "transition_function", "Cracked: Teapot cracked as it cooled", "Cracked: Teapot cracked as it cooled",
+                "None",
+            ), "it failed in time, its own failure"
     assert in_the_window == said_so_first, "told alike whenever the call looks"
     assert warnings_of(caplog) == [], "told on its firing's failure, as a failure in time is"
 

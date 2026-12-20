@@ -642,10 +642,19 @@ class Flights:
         """An async transition function as its task runs it: called at the task's first
         step, unless its firing ended or ran out of time first (``_Running.begin``), when
         it never is. Its placement function, if any, is asked in the task as it returns
-        (``ResultsByArc.placed``)."""
+        (``ResultsByArc.placed``). As the two return or raise, the task takes the
+        readings its end is judged by (``_Running.ended``), as a thread does for a
+        function on it: the loop may run the task's done callback much later
+        (``_task_ended``)."""
         if not running.begin(firing_ids):
             raise asyncio.CancelledError("its firing ended, or ran out of time, before its transition function began")
-        return ResultsByArc.placed(transition, await transition.function(**kwargs))
+        try:
+            return ResultsByArc.placed(transition, await transition.function(**kwargs))
+        finally:
+            net = firing_ids.net
+            running.ended = (
+                RealTimeLimits.elapsed(firing_ids), None if net is None else ClockStates.reading(net._clock),
+            )
 
     @staticmethod
     def _since(flight: _Flight) -> float:
@@ -662,9 +671,12 @@ class Flights:
                 _Running.wake(waiter.loop, waiter.relook)
 
     @staticmethod
-    def _returned(flight: _Flight, outcome: _Done, running: Optional[_Running] = None) -> None:
+    def _returned(
+        flight: _Flight, outcome: _Done, running: Optional[_Running] = None, reading: Optional[int] = None,
+    ) -> None:
         """A transition function on a thread, or an async one, ended with ``outcome``:
-        kept on the flight with the reading of its net's clock (``returned_at``) unless
+        kept on the flight with the reading of its net's clock (``returned_at``),
+        ``reading`` where its task took it as it ended, else taken now, unless
         the firing already ended (out of time or past its deadline, cancelled), the
         function was never called (``_Running.begin``) or was abandoned, its try over,
         then whoever waits is woken. Kept, it is marked returned under the same lock,
@@ -677,7 +689,8 @@ class Flights:
         if running is None:
             running = flight.firing_ids.running
         assert running is not None
-        reading = ClockStates.reading(flight.net._clock)
+        if reading is None:
+            reading = ClockStates.reading(flight.net._clock)
         record, raised = None, None
         with running.lock:
             first = not running.returned
@@ -696,19 +709,28 @@ class Flights:
 
     @staticmethod
     def _task_ended(flight: _Flight, task: asyncio.Future, running: Optional[_Running] = None) -> None:
-        ended = RealTimeLimits.elapsed(flight.firing_ids)
+        """The task of an async transition function has ended: what it came to is kept
+        (``_returned``), judged by the readings the task took as the function ended
+        (``_Running.ended``), whenever this is called, its done callback or a call that
+        finds the task done first; taken now for a task that never called it."""
+        if running is None:
+            running = flight.firing_ids.running
+        readings = None if running is None else running.ended
+        if readings is None:
+            readings = (RealTimeLimits.elapsed(flight.firing_ids), ClockStates.reading(flight.net._clock))
+        ended, reading = readings
+        took = (ended - flight.started_at) * 1000.0
         if task.cancelled():
             outcome: _Done = (
-                False, asyncio.CancelledError("the transition function's task was cancelled"), ended,
-                Flights._since(flight),
+                False, asyncio.CancelledError("the transition function's task was cancelled"), ended, took,
             )
         else:
             error = task.exception()
             if error is not None:
-                outcome = (False, error, ended, Flights._since(flight))
+                outcome = (False, error, ended, took)
             else:
-                outcome = (True, task.result(), ended, Flights._since(flight))
-        Flights._returned(flight, outcome, running)
+                outcome = (True, task.result(), ended, took)
+        Flights._returned(flight, outcome, running, reading)
 
     @staticmethod
     def _log_stopped(flight: _Flight, error: BaseException, kind: str) -> None:
@@ -781,8 +803,9 @@ class Flights:
         whose task ended before the call looked, its own call to say so not yet come,
         has ended, as ``stop`` finds such a task: what it came to is kept
         (``_task_ended``), nothing is abandoned, and the firing lands as one whose
-        function has ended does, past its limit as the readings taken then say (``_land``):
-        the limit, then its failure."""
+        function has ended does, judged by the readings its task took as the function
+        ended (``_land``): in time where it ended before the limit, else the limit, then
+        its failure."""
         transition, firing_ids, net = flight.transition, flight.firing_ids, flight.net
         task = flight.task
         if task is not None and task.done() and flight.done is None:
