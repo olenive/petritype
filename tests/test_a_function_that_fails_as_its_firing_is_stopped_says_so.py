@@ -42,7 +42,7 @@ from petritype import (
     NetOperations, Place, Placement, RunContext, Runner, TimedOutError, Timings, Transition, TryFailed,
 )
 from petritype.core.firings import Flights
-from petritype.core.net_components import AbandonedFunctions, EncapsulatedNets
+from petritype.core.net_components import AbandonedFunctions, EncapsulatedNets, _Running
 
 NINE = datetime.datetime(2026, 12, 12, 9, tzinfo=datetime.timezone.utc)
 LIMIT = 0.03
@@ -847,3 +847,111 @@ def test_a_task_the_program_cancelled_is_told_in_its_own_words_landed_or_let_go(
     [failed] = [event for event in net.drain_events() if isinstance(event, Failed)]
     assert (failed.kind, failed.error, failed.abandoned) == ("cancelled", TASK_CANCELLED, False)
     assert net.place("Rack").tokens == ["Teapot"] and AbandonedFunctions.of(net) == ()
+
+
+def holding_its_thread(monkeypatch: pytest.MonkeyPatch, threads: list[threading.Thread]) -> tuple:
+    """Hold the thread a function of ``threads`` runs on where it has kept what it came
+    to on its firing and is not yet marked returned (``_Running.finish``): ``kept`` is
+    set there, and it goes on once ``go_on`` is."""
+    kept, go_on = threading.Event(), threading.Event()
+    finish = _Running.finish
+
+    def held(running: _Running) -> None:
+        if threading.current_thread() in threads:
+            kept.set()
+            assert go_on.wait(5), "the test never let the thread go on"
+        finish(running)
+
+    monkeypatch.setattr(_Running, "finish", held)
+    return kept, go_on
+
+
+def nothing_runs_on(net: Net, failed: Failed, told: list) -> None:
+    """Its firing told nothing abandoned, no function is, and none is told returned."""
+    assert not failed.abandoned and AbandonedFunctions.of(net) == ()
+    assert not any(isinstance(event, FunctionReturned) for event in told)
+
+
+@pytest.mark.parametrize("limit", list(LIMITS))
+@pytest.mark.parametrize("path", ["lands", "let_go"])
+def test_a_function_that_returned_past_its_limit_and_is_not_yet_marked_so_is_not_abandoned(
+    limit: str, path: str, monkeypatch: pytest.MonkeyPatch,
+):
+    """A function on a thread returns past its limit and keeps its result on its
+    firing; before its thread marks it returned, a call lands the firing, or a run lets
+    go of it. It had returned: nothing is abandoned, and the limit says it ended late and
+    its result is refused. It was abandoned, its record saying cancelled where a run let
+    go, and the firing told abandoned, its function not returned."""
+    cooling = Cooling("thread", limit, "returns")
+    kept, go_on = holding_its_thread(monkeypatch, cooling.threads)
+
+    async def go() -> tuple[Firing, list]:
+        firing = await NetOperations.fire(cooling.net, "Dry")
+        assert firing is not None
+        assert await asyncio.to_thread(cooling.entered.wait, 5), "the function never began"
+        cooling.source.move_on(cooling.past)
+        cooling.open.set()
+        assert await asyncio.to_thread(kept.wait, 5), "it never kept what it came to"
+        flight = firing._flight
+        assert flight is not None and flight.done is not None and flight.done[0], "it returned, kept on its firing"
+        if path == "lands":
+            await NetOperations.catch_up(cooling.net)
+        else:
+            Flights.drop(flight)
+        assert AbandonedFunctions.of(cooling.net) == (), "nothing was abandoned, not even until it is marked returned"
+        go_on.set()
+        [thread] = cooling.threads
+        await asyncio.to_thread(thread.join, 5)
+        assert not thread.is_alive()
+        await NetOperations.catch_up(cooling.net)
+        return firing, cooling.net.drain_events()
+
+    firing, told = asyncio.run(go())
+    cause = cause_of(firing)
+    assert firing.outcome is not None and firing.outcome.kind == limit
+    assert isinstance(cause, LIMITS[limit]) and not cause.abandoned
+    assert str(cause).endswith(": it ended late, and its result is refused")
+    [failed] = [event for event in told if isinstance(event, Failed)]
+    assert (failed.kind, failed.error) == (limit, words(cause))
+    nothing_runs_on(cooling.net, failed, told)
+
+
+def test_a_function_that_raised_as_a_cancel_went_on_and_is_not_yet_marked_returned_is_not_abandoned(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """A cancel of what is in flight has landed what had returned; the function raises
+    and keeps its error on its firing, and before its thread marks it returned the
+    cancel reaches the firing. It had ended: it is not abandoned, and its error follows
+    the cancel. It was abandoned, and its return told with no error."""
+    kiln = Kiln("raises", run_async=False)
+    kept, go_on = holding_its_thread(monkeypatch, kiln.threads)
+    cancel = Flights.cancel
+
+    async def once_it_kept_its_error(flights):
+        kiln.open.set()
+        assert await asyncio.to_thread(kept.wait, 5), "it never kept what it came to"
+        return await cancel(flights)
+
+    monkeypatch.setattr(Flights, "cancel", staticmethod(once_it_kept_its_error))
+
+    async def go() -> tuple[Firing, list]:
+        firing = await NetOperations.fire(kiln.net, "Dry")
+        assert firing is not None
+        assert await asyncio.to_thread(kiln.entered.wait, 5), "the function never began"
+        assert await NetOperations.cancel_in_flight(kiln.net) == [firing]
+        assert AbandonedFunctions.of(kiln.net) == ()
+        go_on.set()
+        [thread] = kiln.threads
+        await asyncio.to_thread(thread.join, 5)
+        await NetOperations.catch_up(kiln.net)
+        return firing, kiln.net.drain_events()
+
+    firing, told = asyncio.run(go())
+    [failed] = [event for event in told if isinstance(event, Failed)]
+    assert (failed.kind, failed.error) == (
+        "cancelled",
+        "CancelledError: the firing was cancelled before it landed; then its transition function failed: Cracked: "
+        "Teapot cracked as it cooled",
+    )
+    assert isinstance(cause_of(firing).__cause__, Cracked), "the cancel's cause"
+    nothing_runs_on(kiln.net, failed, told)

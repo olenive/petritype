@@ -651,10 +651,13 @@ class Flights:
         kept on the flight with the reading of its net's clock (``returned_at``) unless
         the firing already ended (out of time or past its deadline, cancelled), the
         function was never called (``_Running.begin``) or was abandoned, its try over,
-        then whoever waits is woken. What an abandoned one raised is kept for its
-        ``FunctionReturned`` and logged (``AbandonedFunctions._raised``). ``running`` is
-        the function's own, the firing's now unless given: a later try has one of its
-        own. Called on the function's own thread, or on the loop for a task."""
+        then whoever waits is woken. Kept, it is marked returned under the same lock,
+        so that a firing ended meanwhile finds it returned with what it came to and
+        abandons nothing (``AbandonedFunctions._let_go``). What an abandoned one raised
+        is kept for its ``FunctionReturned`` and logged (``AbandonedFunctions._raised``).
+        ``running`` is the function's own, the firing's now unless given: a later try
+        has one of its own. Called on the function's own thread, or on the loop for a
+        task."""
         if running is None:
             running = flight.firing_ids.running
         assert running is not None
@@ -666,6 +669,7 @@ class Flights:
                     and flight.firing_ids.running is running:
                 flight.done = outcome
                 flight.returned_at = reading
+                running.returned = True  # with what it came to; ``finish`` wakes whoever waits
             elif first and running.abandoned is not None and not outcome[0]:
                 record = running.abandoned
                 raised = AbandonedFunctions._raised(record, outcome[1], running.on_thread)

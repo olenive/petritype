@@ -6001,7 +6001,9 @@ class _Running:
         """The function returned, or raised, or its thread let go of it uncalled
         (``begin``): called on its own thread, on the loop for a
         task, or by a call that finds its task pending on a loop that has closed
-        (``AbandonedFunctions._has_returned``). An abandoned one's return is recorded on
+        (``AbandonedFunctions._has_returned``). One whose firing keeps what it came to
+        was marked returned already, as that was kept (``Flights._returned``); this
+        wakes whoever waits. An abandoned one's return is recorded on
         its record as it is marked returned, under the lock, so that a wait it ends, and
         one that finds it returned as it arms (``wake_on``), finds it recorded; then
         whoever waits for it is woken, each on its own loop, and for an abandoned one,
