@@ -1146,7 +1146,9 @@ request when it arrives.
   `error_type` and `message`. Each runner words a failure its own way: the
   Python runner's `error_type` is the exception's class and the text of a
   `failed`, a `function_returned` or a log entry `"Type: message"`, the Rust
-  runner's `error_type` is `"error"` and the text the error's own.
+  runner's `error_type` is `"error"`, but `"panic"` where the net's own code
+  panics outside any firing and `"selection"` where the net's choice cannot
+  be made, and the text the error's own.
 - A `landed` carries the transition function's time as `duration_ms`. A
   transition function fires and steps no net its tokens carry: what it writes into such a net lands with its firing,
   told in `nested` lines before the firing's `landed` (§12.4).
