@@ -10,8 +10,9 @@ out of time, or has set out to cancel it, and before the call abandons it, which
 not abandoned, so no ``FunctionReturned`` could tell its error. One that raises once a
 cancel has reached its firing was abandoned as it ran, and its ``FunctionReturned``
 tells the error, not the cancel's cause; an async one whose task ended just before the
-cancel, not yet saying so, is told after the cancel, not abandoned. One that stopped or
-returned gives the limit's or the cancel's error no cause.
+cancel, not yet saying so, is told after the cancel, not abandoned, and one whose task
+ended just before a call finds its limit is told as when its task had said so first. One
+that stopped or returned gives the limit's or the cancel's error no cause.
 
 A function that ends past its real-time limit, or as the clock reads its net-time
 deadline or later, and that raises, or whose placement function raises, is told alike
@@ -369,6 +370,83 @@ def test_an_async_function_that_ended_before_its_cancel_is_told_after_the_cancel
         "Teapot cracked as it cooled"
     )
     assert not any(isinstance(event, FunctionReturned) for event in told), "nothing ran on"
+    assert warnings_of(caplog) == [], "told on its firing's failure, as a failure in time is"
+
+
+@pytest.mark.parametrize("limit", list(LIMITS))
+@pytest.mark.parametrize("ends", ["raises", "returns", "is_cancelled"])
+def test_an_async_function_that_ended_before_a_call_finds_its_limit_is_told_as_one_that_ended_and_not_abandoned(
+    caplog: pytest.LogCaptureFixture, limit: str, ends: str,
+):
+    """An async function ends, raising, returning or its task cancelled by the program,
+    and before the task's own call to say so has come, a call finds its firing past its
+    limit: its task has ended, so it is not abandoned, and it is told as when the task
+    had said so first: the limit, then its error, or the limit saying its result is
+    refused, or its own cancellation alone. It was told abandoned, its error only on its
+    ``FunctionReturned``."""
+    async def told(said_first: bool) -> tuple:
+        entered, go_on, ending = asyncio.Event(), asyncio.Event(), asyncio.Event()
+        source = ManualTime(NINE)
+
+        async def dry(pot: str) -> str:
+            entered.set()
+            await go_on.wait()
+            ending.set()  # the test goes on once this step, which ends the task, is over
+            if ends == "raises":
+                raise Cracked(f"{pot} cracked as it cooled")
+            return pot
+
+        limits: dict = {"real_time_limit": LIMIT} if limit == "timed_out" else {
+            "real_time_limit": 600, "net_time_deadline": Timings.after(5 * MINUTE),
+        }
+        net = NetOperations.build([
+            Place("Rack", str, ["Teapot"]), Place("Shelf", str),
+            Transition("Dry", dry, inputs=[Arcs.take("pot", "Rack")], outputs=[Arcs.output("pot", "Shelf")],
+                       **limits),
+        ], record_events=True, exposed=True, clock=(
+            Clock.real(source) if limit == "timed_out" else Clock.simulated(NINE, rate=1, source=source)
+        ))
+        firing = await NetOperations.fire(net, "Dry")
+        assert firing is not None and firing._flight is not None
+        flight = firing._flight
+        await entered.wait()
+        if ends == "is_cancelled":
+            assert flight.task is not None
+            flight.task.cancel()
+            await asyncio.sleep(0)  # the task's step that ends it runs first
+        else:
+            go_on.set()
+            await ending.wait()
+        assert flight.task is not None and flight.task.done() and flight.done is None, (
+            "its task ended, and has not yet said so"
+        )
+        source.move_on(PAST_THE_LIMIT if limit == "timed_out" else 6 * MINUTE)
+        if said_first:
+            await asyncio.sleep(0)  # the task's own call to say so comes
+            assert flight.done is not None
+        await NetOperations.catch_up(net)
+        assert firing.outcome is not None and net.place("Rack").tokens == ["Teapot"]
+        await NetOperations.catch_up(net)
+        events = net.drain_events()
+        [failed] = [event for event in events if isinstance(event, Failed)]
+        assert not any(isinstance(event, FunctionReturned) for event in events), "nothing ran on"
+        assert AbandonedFunctions.of(net) == ()
+        cause = cause_of(firing)
+        return (failed.kind, failed.error, failed.abandoned, words(cause), repr(cause.__cause__))
+
+    with caplog.at_level(logging.WARNING):
+        in_the_window = asyncio.run(told(said_first=False))
+        said_so_first = asyncio.run(told(said_first=True))
+    kind, error, abandoned, _cause, _its_cause = in_the_window
+    assert not abandoned, "its task had ended"
+    if ends == "is_cancelled":
+        assert (kind, error) == ("cancelled", "CancelledError: the transition function's task was cancelled")
+    else:
+        assert kind == limit
+        assert error.split("; then ")[0].endswith(f": {ENDED[ends]}")
+        assert (error.split("; then ")[1:] == ["its transition function failed: Cracked: Teapot cracked as it cooled"]
+                if ends == "raises" else "; then " not in error)
+    assert in_the_window == said_so_first, "told alike whenever the call looks"
     assert warnings_of(caplog) == [], "told on its firing's failure, as a failure in time is"
 
 

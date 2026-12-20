@@ -777,9 +777,18 @@ class Flights:
         it could be abandoned, what no firing catches (``SystemExit``, say) among them
         (``_function_failed``), is told after the limit (``later``) and is the limit
         error's cause, the limit saying the latter failed late, and an async one's is
-        logged at warning level, with its traceback (``_log_stopped``)."""
+        logged at warning level, with its traceback (``_log_stopped``). An async one
+        whose task ended before the call looked, its own call to say so not yet come,
+        has ended, as ``stop`` finds such a task: what it came to is kept
+        (``_task_ended``), nothing is abandoned, and the firing lands as one whose
+        function has ended does, past its limit as the readings taken then say (``_land``):
+        the limit, then its failure."""
         transition, firing_ids, net = flight.transition, flight.firing_ids, flight.net
         task = flight.task
+        if task is not None and task.done() and flight.done is None:
+            Flights._task_ended(flight, task)
+            if flight.done is not None:
+                return
         cancelled = False
         if task is not None and not task.done():
             task.cancel()
