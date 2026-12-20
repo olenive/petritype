@@ -390,3 +390,21 @@ def test_a_recheck_due_with_the_timed_transition_is_not_named_before_it():
     summary = asyncio.run(Runner.run(RunContext(net)))
     assert summary.waiting == f"{HEAD}transition 'Slow' is due to fire at {at(10)}"
     assert NetOperations.next_due(net) == NINE + 10 * SECOND
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_beside_a_reservation_what_a_net_waits_for_on_the_clock_is_told_apart(mode: ExecutionMode):
+    """``Hold`` reserved and ``Ring`` due 10 seconds on: a run says the net waits for a
+    launch, and ``waiting_for_clock`` tells what it waits for on the clock, whatever is
+    reserved, which a run on a clock that moves sleeps for."""
+    net = NetOperations.build([
+        Place("Door", int, [1]), Place("Held", int), *pings("Ring"),
+        Transition("Hold", same, inputs=[Arcs.take("x", "Door")], outputs=[Arcs.output("y", "Held")],
+                   waits_for_launch=True, inline=True),
+    ], exposed=True, clock=Clock.simulated(NINE))
+    reserved = asyncio.run(NetOperations.fire(net, "Hold"))
+    assert reserved is not None and reserved.reserved
+    assert waiting_for_clock(net) == f"{HEAD}transition 'Ring' is due to fire at {at(10)}"
+    summary = asyncio.run(Runner.run(RunContext(net, mode=mode)))
+    assert not summary.quiesced and summary.waiting == "firing 1 of transition 'Hold' waits for a launch"
+    assert waiting_for_clock(net) == f"{HEAD}transition 'Ring' is due to fire at {at(10)}"

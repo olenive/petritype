@@ -85,3 +85,29 @@ def test_what_an_observer_raises_as_it_lands_is_noted_on_the_error(call: str):
         assert raised.__notes__ == [
             "petritype: an observer raised at the landing of 'A' as the run ended: KeyError: 'seen Landed'"
         ]
+
+
+@pytest.mark.parametrize("call", list(CALLS))
+def test_an_inline_functions_own_cancellation_leaves_a_step_after_what_has_returned_lands_and_a_run_cancels_it(
+    call: str,
+):
+    """``B`` raises ``CancelledError``: a step lands ``A`` before it leaves, as for any
+    error no firing catches; a concurrent run cannot tell it from its own cancellation,
+    and cancels ``A``, its token back; a sequential run landed ``A`` in a round of its
+    own before ``B`` launched."""
+    def b(x: int) -> int:
+        raise asyncio.CancelledError("B's own")
+
+    net = NetOperations.build([
+        Place("InA", int, [1]), Place("OutA", int), Place("InB", int, [2]), Place("OutB", int),
+        Transition("A", lambda x: x, inline=True, inputs=[Arcs.take("x", "InA")], outputs=[Arcs.output("y", "OutA")]),
+        Transition("B", b, inline=True, inputs=[Arcs.take("x", "InB")], outputs=[Arcs.output("y", "OutB")]),
+    ], exposed=True)
+    raised = asyncio.run(raised_by(CALLS[call](net)))
+    assert isinstance(raised, asyncio.CancelledError)
+    a = FiringCounts.of_transition(net, "A")
+    if call == "concurrent run":
+        assert (a.landed, a.failed) == (0, 1) and list(net.place("InA").tokens) == [1], "A cancelled, its token back"
+    else:
+        assert (a.landed, a.failed) == (1, 0) and list(net.place("OutA").tokens) == [1], "A landed"
+    assert NetOperations.firings_in_flight(net) == ()
