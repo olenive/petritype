@@ -110,18 +110,22 @@ Drawn: `waits for launch` in the transition's box.
     each later try's. One whose transition function has not returned
     when that real time reaches the limit fails as timed out: a function
     on a thread is abandoned, its result and its writes refused, and an
-    async one is stopped (rule 18). A function on a thread has begun once
-    its firing launches: one whose thread has not yet called it when its
-    firing ends never runs, and is abandoned until its thread lets go of
-    it, which counts as its return. An inline function, and an async one
-    that blocks the thread the net is called on, cannot be cut off: each
-    fails as timed out when it returns late, its result refused. A
-    function that fails late fails as timed out too, a failure of its own
-    told after it (rule 20).
+    async one is stopped (rule 18). A change a function asks once the
+    limit, or its deadline (`time.md` 17), has passed is refused at once,
+    as an abandoned function's is, though no call has noticed; the firing
+    fails by that limit, and the refusal, which the function went on
+    from, is not told. A function on a thread has begun once its firing
+    launches: one whose thread has not yet called it when its firing ends
+    never runs, and is abandoned until its thread lets go of it, which
+    counts as its return. An inline function, and an async one that
+    blocks the thread the net is called on, cannot be cut off: each fails
+    as timed out when it returns late, its result refused. A function that
+    fails late fails as timed out too, a failure of its own told after it
+    (rule 20).
 18. When a firing ends with its async transition function unfinished, by
     its real-time limit, its deadline (`time.md` 17) or a cancel, the call
-    that notices stops the function; no timer of the library's
-    own does (`in-python.md` 22, `in-rust.md` 17). While a stopped
+    that notices stops the function; no timer of the library's own does
+    (`in-python.md` 22, `in-rust.md` 17). While a stopped
     function's code may still run it is abandoned; once it cannot,
     nothing is, and its failure says nothing runs on. The tokens it was
     handed stay in use until its task has let go of them, also where its
