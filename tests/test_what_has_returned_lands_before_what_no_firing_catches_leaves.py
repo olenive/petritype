@@ -7,12 +7,13 @@ one firing a round, landed it, and a concurrent run cancelled it, dropping its r
 What an observer raises as ``A`` lands is noted on the error."""
 
 import asyncio
+import threading
 from typing import Any, Callable
 
 import pytest
 
 from petritype import (
-    Arcs, ExecutionMode, FiringCounts, Landed, Net, NetOperations, Place, RunContext, Runner, Transition,
+    Arcs, ExecutionMode, FiringCounts, Landed, Net, NetOperations, Place, RunContext, Runner, SubnetPlace, Transition,
 )
 
 
@@ -111,3 +112,41 @@ def test_an_inline_functions_own_cancellation_leaves_a_step_after_what_has_retur
     else:
         assert (a.landed, a.failed) == (1, 0) and list(net.place("OutA").tokens) == [1], "A landed"
     assert NetOperations.firings_in_flight(net) == ()
+
+
+@pytest.mark.parametrize("mode", [ExecutionMode.SEQUENTIAL, ExecutionMode.CONCURRENT])
+def test_a_run_lands_a_firing_in_a_net_inside_whose_function_has_returned_before_what_no_firing_catches_leaves(
+    mode: ExecutionMode,
+):
+    """``A``, on a thread in a subnet, fired by the program, has returned and not landed
+    as the run starts; the run's first choice launches ``B``, whose function exits. ``A``
+    lands before the error leaves: the run lands what has returned in its whole tree."""
+    gate = threading.Event()
+
+    def a(x: int) -> int:
+        assert gate.wait(5), "the test never opened the gate"
+        return x
+
+    def b(x: int) -> int:
+        raise SystemExit("B was switched off")
+
+    inner = NetOperations.build([
+        Place("InA", int, [1]), Place("OutA", int),
+        Transition("A", a, inputs=[Arcs.take("x", "InA")], outputs=[Arcs.output("y", "OutA")]),
+    ], exposed=True)
+    net = NetOperations.build([
+        SubnetPlace("Desk", inner), Place("InB", int, [2]), Place("OutB", int),
+        Transition("B", b, inline=True, inputs=[Arcs.take("x", "InB")], outputs=[Arcs.output("y", "OutB")]),
+    ], exposed=True)
+
+    async def go() -> BaseException:
+        assert await NetOperations.fire(inner, "A") is not None
+        gate.set()
+        await NetOperations.until_returned(inner)
+        assert NetOperations.firings_in_flight(inner), "returned, not landed"
+        return await raised_by(Runner.run(RunContext(net, mode=mode)))
+
+    raised = asyncio.run(go())
+    assert isinstance(raised, SystemExit)
+    assert list(inner.place("OutA").tokens) == [1] and FiringCounts.of_transition(inner, "A").landed == 1
+    assert NetOperations.firings_in_flight(inner) == ()

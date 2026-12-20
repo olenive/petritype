@@ -797,6 +797,17 @@ async def test_the_librarys_run_beside_a_reservation_does_what_is_due_later_then
     assert list(net.place("Rung").tokens) == ([1] if moving else [])
 
 
+async def test_the_librarys_run_beside_a_reservation_given_until_on_a_clock_that_stands_still_fires_what_is_due_by_then():
+    """As at rest with nothing reserved: it moves the clock to ``Ring``'s instant, fires
+    it, and ends at ``until``, waiting for the launch."""
+    net = beside()()
+    NetOperations.set_clock(net, Clock.simulated(NINE))
+    summary = await Runner.run(RunContext(net), until=NINE + timedelta(seconds=20))
+    assert not summary.quiesced and summary.waiting == "firing 1 of transition 'Hold' waits for a launch"
+    assert summary.counts.launched == 1 and list(net.place("Rung").tokens) == [1]
+    assert NetOperations.now(net) == NINE + timedelta(seconds=20)
+
+
 async def test_a_24_7_net_that_waits_for_the_clock_that_stands_still_idles_with_next_due_and_an_advance_wakes_it():
     h = await loaded(timed(mode="24/7"), clock=STILL, net="timed")
     lines = await h.send("start")
