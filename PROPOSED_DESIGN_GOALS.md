@@ -64,8 +64,8 @@ modes) and `examples/interactive/`.
   like `NetOperations`. Run state lives in the `Net` (mutated in place) and a passive
   `RunContext` the caller owns. The lifecycle is the caller's: `run_indefinitely` is a
   coroutine the caller launches and cancels, and the queue, event and task are the
-  caller's; the library starts only the thread each synchronous body runs on
-  (`ThreadCapacities`).
+  caller's; the library starts only the thread each synchronous transition function
+  runs on (`ThreadCapacities`).
 - **Observers get the live net by reference** (zero copy); not mutating it is a
   contract. Immutable per-step snapshots were rejected as the default: a copy per step
   costs too much at high firing rates, and tokens are not guaranteed serializable. A
@@ -100,21 +100,21 @@ modes) and `examples/interactive/`.
   app and kept beside the net, so `Net` stays pure data. The panel is keyed by node
   name, so it needs no renderer change.
 - **Responsiveness has two independent axes**, often both called concurrency: where a
-  body runs (inline, or offloaded to a thread: no change to Petri-net semantics), and how
-  many transitions are in flight (sequential or concurrent: a semantic change). A long
-  body needs the first; it needs the second only if the rest of the net must keep firing
-  meanwhile.
-- **Offload is a thread and nothing more.** A synchronous body runs on a thread unless
-  its transition declares it `inline`; an async body runs on the event loop. `async`
-  does not help CPU-bound work that never awaits. A thread covers blocking I/O and native
-  compute that releases the GIL (NumPy, PyTorch), which is most real work, with no
-  pickling and no assumption about token types. A body that needs a separate process
-  brings its own pool and pickles only what it knows is picklable (approach A): the
-  engine never owns a process pool or pickles a token, since tokens may not be
-  picklable and the author is the one who knows their data. A net-level "all tokens
-  picklable" contract for engine-managed process offload (approach B) is left out:
-  free-threaded CPython (3.13+) may remove the need for process pools. Offload composes
-  with both modes.
+  transition function runs (inline, or offloaded to a thread: no change to Petri-net
+  semantics), and how many transitions are in flight (sequential or concurrent: a
+  semantic change). A slow function needs the first; it needs the second only if the
+  rest of the net must keep firing meanwhile.
+- **Offload is a thread and nothing more.** A synchronous transition function runs on a
+  thread unless its transition declares it `inline`; an async one runs on the event
+  loop. `async` does not help CPU-bound work that never awaits. A thread covers blocking
+  I/O and native compute that releases the GIL (NumPy, PyTorch), which is most real
+  work, with no pickling and no assumption about token types. A function that needs a
+  separate process brings its own pool and pickles only what it knows is picklable
+  (approach A): the engine never owns a process pool or pickles a token, since tokens
+  may not be picklable and the author is the one who knows their data. A net-level "all
+  tokens picklable" contract for engine-managed process offload (approach B) is left
+  out: free-threaded CPython (3.13+) may remove the need for process pools. Offload
+  composes with both modes.
 
 ## Concurrent mode
 
@@ -138,24 +138,24 @@ firing lands.
 - **Ordering.** A round launches maximal steps (`NetOperations.step`), each choosing
   among the transitions firable as it starts by the net's selector or tie-break, so
   priorities and the selector apply in concurrent mode as in sequential.
-- **Inner nets** fire inline beside outer bodies in flight, with the exceptions the
-  `petritype/runtime.py` module docstring lists: a body may run on a thread while the
-  loop fires inline.
+- **Inner nets** fire inline beside outer firings in flight, with the exceptions the
+  `petritype/runtime.py` module docstring lists: a transition function may run on a
+  thread while the loop fires inline.
 
 **The limit of the guarantee.** A place's list, a net's parameters and its switches
-are read-only to everyone, but Python has no ownership model: a body, a guard, an
-observer or the program can change a token object in place at any time, and a body can
-keep a reference to a token after it returns. A user who does so takes responsibility
+are read-only to everyone, but Python has no ownership model: a transition function, a
+guard, an observer or the program can change a token object in place at any time, and
+a transition function can keep a reference to a token after it returns. A user who does so takes responsibility
 for it (README, encapsulated nets, "What Python cannot catch").
 
 **Trades accepted, and why sequential stays the default.**
 
 - No deterministic replay: completion order depends on the wall clock. The counts
   still count every firing, but their order is not reproducible.
-- A failed body fails the run with `TransitionFailedError`, as in sequential mode, and
-  its tokens go back where they were, as do those of peers that fail as they land.
-- The drawing blurs: several transitions are lit at once. A body's inputs are gone from
-  their places until it lands; the cue is `net.in_flight`, drawn gold.
+- A failed firing fails the run with `TransitionFailedError`, as in sequential mode,
+  and its tokens go back where they were, as do those of peers that fail as they land.
+- The drawing blurs: several transitions are lit at once. A firing's inputs are gone
+  from their places until it lands; the cue is `net.in_flight`, drawn gold.
 
 ## Open / not yet implemented
 
@@ -171,11 +171,11 @@ Not built:
   after it.
 - Pixel-on-node controls, once the renderer emits node coordinates (today's panel is
   keyed by node name).
-- A reserved-token holding area in the drawing showing a body's inputs while it runs
-  (today's cue is the in-flight highlight; `NetOperations.firings_in_flight` has the
-  tokens).
-- Rollback or an error place for a failed firing. Expected failures are the body's to
-  catch and route to an error place by its return type.
+- A reserved-token holding area in the drawing showing a firing's inputs while it is in
+  flight (today's cue is the in-flight highlight; `NetOperations.firings_in_flight` has
+  the tokens).
+- Rollback or an error place for a failed firing. Expected failures are the transition
+  function's to catch and route to an error place by its return type.
 - `Append(place, token)` as sugar for `Extend(place, [token])`.
 - A `deque` for a place's tokens, only if profiling asks.
 - Engine-managed process offload (approach B, above), to revisit once free-threaded
@@ -203,9 +203,9 @@ Where to look: `NestedNets` and `NetParams` in
 ## Decisions
 
 - **The token is the whole coupling** (R10). No shared place, and no inner transition
-  sees the outer net. An outer body reaches into the nets of the tokens it holds with
-  `NestedNets.put` and `take`, at the ports its arc names; a guard is handed the token
-  and reads the inner marking through it.
+  sees the outer net. An outer transition function reaches into the nets of the tokens
+  its firing holds with `NestedNets.put` and `take`, at the ports its arc names; a guard
+  is handed the token and reads the inner marking through it.
 - **A net counts its own firings**: an inner firing is counted by the net it fires in,
   as the protocol runner's progress is (PROTOCOL.md §5.4), and against the run's fuse
   and `stop_after_n_firings` as a launch.
@@ -216,21 +216,22 @@ Where to look: `NestedNets` and `NetParams` in
   transit city states `"outer_first"`, the order its guards were written for.
 - **Inner events are wrapped in one `Nested` record**, not a path field on every record
   (the reason is in `petritype/core/events.py`).
-- **A body's writes into a net it holds land with its firing** (`CarriedWrites`), so a
-  failed firing leaves that net as it was.
-- **A body changes no other net of its own tree**: not its own net, a net around it or
-  any net inside those, nor one of the tree of a body whose call launched its firing.
-  Every change is refused with `ReadOnlyError` before the rules below, and fails the
-  firing. A net then changes only inside the program's own calls, the order of events
-  does not depend on timing, and the drawing shows every way a transition reaches a net;
-  a body hands a result on through an arc or a port. A net of another tree, one the body
-  built or one no place holds, is the program's business. The Rust library cannot
+- **A transition function's writes into a net it holds land with its firing**
+  (`CarriedWrites`), so a failed firing leaves that net as it was.
+- **A transition function changes no other net of its own tree**: not its own net, a
+  net around it or any net inside those, nor one of the tree of a function whose call
+  launched its firing. Every change is refused with `ReadOnlyError` before the rules
+  below, and fails the firing. A net then changes only inside the program's own calls,
+  the order of events does not depend on timing, and the drawing shows every way a
+  transition reaches a net; a function hands a result on through an arc or a port. A
+  net of another tree, one the function built or one no place holds, is the program's
+  business. The Rust library cannot
   express such a write.
 - **Every net is encapsulated unless it declares itself exposed, and `reaches` is
   enforced.** The code and the drawing of a net must not disagree, so every way tokens
-  enter a net from outside is a port on its drawing, and every way a body reaches into a
-  token's net is named on its arc. Hence a top-level net is encapsulated too, a body
-  writes no port of a net inside the one it holds, which no arc could name, and the
+  enter a net from outside is a port on its drawing, and every way a transition function
+  reaches into a token's net is named on its arc. Hence a top-level net is encapsulated
+  too, a function writes no port of a net inside the one it holds, which no arc could name, and the
   knobs and whole-state loads of a held net stay with the program. `reaches` stays an
   upper bound, since nets arrive in tokens as the net runs and need not have every port
   named.
@@ -244,18 +245,18 @@ Where to look: `NestedNets` and `NetParams` in
   `Yard -> Inspect and Load -> Hatch`. `exposed` is the override, chosen over a new way
   to expose an inner port because it already exists in the API, on the wire and on the
   drawing. It is coarse, since it exposes the outer net's own places too; the fine way is
-  a port on the outer net and a transition that carries the token in. A body is judged by
-  the same rule at a net of another tree, and at any net inside an encapsulated net it
-  holds, an exposed one included. The net a body holds is where the looking stops, the
-  body being on that net's side of whatever is around it. A net keeps a note of the net
+  a port on the outer net and a transition that carries the token in. A transition
+  function is judged by the same rule at a net of another tree, and at any net inside an
+  encapsulated net it holds, an exposed one included. The net a function holds is where
+  the looking stops, the function being on that net's side of whatever is around it. A net keeps a note of the net
   and place it was last seen at rest in, checked against that place, rather than a
   reference to the net around, so that no net keeps the one around it alive.
 - **The knobs of a net inside an encapsulated net stay with the program**, since a
   parameter puts no token anywhere.
 - **A question changes no net**: a guard, a priority, a key function and a selector are
   refused every change to every net, their own and one they built included. A
-  placement function, which runs with the body, reads no net and changes none. Stricter than holding a
-  guard to an arc's `reaches`, and simpler: a drawing shows a guard as a condition, so
+  placement function, which runs with the transition function, reads no net and changes
+  none. Stricter than holding a guard to an arc's `reaches`, and simpler: a drawing shows a guard as a condition, so
   there is no reach to permit. The second reason is the engine's own: these run between
   binding a firing and making it, where a moved token could already be promised. A
   refusal fails whatever asked rather than reading as "cannot fire", which would hide
@@ -296,9 +297,10 @@ example `examples/subnet_places/levels.py`; tests `tests/test_subnet_places.py`.
 
 ## Open / not yet implemented
 
-- Python's limit: a body that writes from a thread it starts itself is judged as the
-  program is, its writes into its own tree landing at once, since its firing is known
-  only in the body's own context, which such a thread does not carry.
+- Python's limit: a transition function that writes from a thread it starts itself is
+  judged as the program is, its writes into its own tree landing at once, since its
+  firing is known only in the function's own context, which such a thread does not
+  carry.
 
 ---
 

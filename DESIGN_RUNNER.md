@@ -21,7 +21,7 @@ pydantic models for state, flat `tests/test_*.py`.
 - `petritype/runner/translate.py`: type names, labels and colours, JSON forms, transition
   detail, topology, filters, paths, controls.
 - `petritype/runner/owner.py`: the state machine. Its module docstring covers nested
-  nets, subnet places and the reads while a body runs.
+  nets, subnet places and the reads while a firing is in flight.
 - `petritype/runner/process.py`: the command line, the stdout guard, the threads and
   exit, with the start-up order and its reasons in the module docstring.
 - Tests: `tests/test_runner_*.py`; the shared transcripts `tests/protocol/*.json` over
@@ -64,8 +64,8 @@ and one produced. The engine knows exactly what it took and what it put.
   `Landed` or `Failed` as it ends, each with the firing's id, counted per net, and names
   each landing in the net's `last_landed`. The runner tells exactly
   that, `launched` then `landed` or `failed`, and `progress.last_landed`, and predicts
-  nothing: one piece hid the body, and a prediction could differ from what the engine
-  took.
+  nothing: one piece hid the time the transition function ran, and a prediction could
+  differ from what the engine took.
 - `Switched` and `ParamChanged` come from the runtime's command application, which
   changes the net's own switches, its one set, and its parameters.
 
@@ -87,8 +87,8 @@ can launch, and refuses a press of an outranked one `outranked`.
 
 ### The owner does no I/O
 
-`Owner` turns each request, each body's return and each abandoned function's return into
-the lines to write. It reads the time only from the loaded net's clock, as the Rust
+`Owner` turns each request, each transition function's return and each abandoned one's
+into the lines to write. It reads the time only from the loaded net's clock, as the Rust
 runner's owner does, so the whole protocol is tested by feeding it inputs, and the process
 layer and the transcript harness drive it the same way. A started net with nothing to fire
 waits for one of those inputs, and on a clock that moves for one timer at the next instant
@@ -99,17 +99,17 @@ something comes due; the heartbeat only tells the state.
 It launches with `NetOperations.fire` naming a transition and `NetOperations.step`,
 lands with `NetOperations.catch_up` and cancels at `reset` and `load` with
 `NetOperations.cancel_in_flight`, so the net changes only inside its calls, as for any
-program; for each body it hands the caller a wait that changes nothing, and the caller
-hands the landing back. It takes four things from the library privately: the net's
-choice with a turn inside a net within handed back in flight (`Launching.fire` with
-`run_inside` off), since the public `fire` runs that body within the call and would hold
-every request meanwhile; a launch judged in the loaded net's tree (`Launching.launch`
-with `within`), since the public `launch` on a net inside judges that net's own tree
-alone, by its abandoned functions and its bodies on threads; that wait without the
-recheck of a kept answer (`Flights.until_returned`), since only a started net on a clock
-that moves wakes for one, or for a due instant or its `until`, at the owner's timer; and
-the nets with a firing in flight (`Flights.tree`),
-since a net a firing took rests in no place, where no public walk reaches it.
+program; for each firing it launches it hands the caller a wait that changes nothing,
+and the caller hands the landing back. It takes four things from the library privately:
+the net's choice with a turn inside a net within handed back in flight (`Launching.fire`
+with `run_inside` off), since the public `fire` runs that firing within the call and
+would hold every request meanwhile; a launch judged in the loaded net's tree
+(`Launching.launch` with `within`), since the public `launch` on a net inside judges that
+net's own tree alone, by its abandoned functions and its calls on threads; that wait
+without the recheck of a kept answer (`Flights.until_returned`), since only a started
+net on a clock that moves wakes for one, or for a due instant or its `until`, at the
+owner's timer; and the nets with a firing in flight (`Flights.tree`), since a net a
+firing took rests in no place, where no public walk reaches it.
 
 ### An abandoned function's return is an input
 
@@ -121,10 +121,11 @@ without a thread or a clock of its own.
 
 ### Reads come from the live marking
 
-A body is handed copies of what it takes or reads and the marking changes only on the
-owner's turn, so every read is answered at once from the marking as it stands, a read
-into a net a firing holds included: its writes land with the firing, so that net is as
-it was at the launch, and its state names who holds it (PROTOCOL.md §12.3).
+A transition function is handed copies of what it takes or reads and the marking
+changes only on the owner's turn, so every read is answered at once from the marking as
+it stands, a read into a net a firing holds included: its writes land with the firing,
+so that net is as it was at the launch, and its state names who holds it (PROTOCOL.md
+§12.3).
 
 ### Strict decoding at the wire
 
