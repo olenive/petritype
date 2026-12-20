@@ -804,8 +804,8 @@ class Flights:
         """Tell each function abandoned in ``net``'s tree that has returned
         (``AbandonedFunctions.notice``), then fail each firing of ``net`` in flight whose
         real-time limit has passed, as timed out (``RealTimeLimits``), or whose net-time
-        deadline the clock reads, as past it (``NetTimeDeadlines``), the real-time
-        limit told where both have: a transition function on a thread that has not
+        deadline the clock reads, as past it (``NetTimeDeadlines``), where both have the
+        one first found (``_overdue``): a transition function on a thread that has not
         returned is abandoned (``AbandonedFunctions``); an async one is cancelled and
         given one turn of the loop to stop, and abandoned if it has not. And a firing
         whose async transition function's loop has closed is cancelled. Each lands,
@@ -821,12 +821,10 @@ class Flights:
 
     @staticmethod
     def _overdue(flight: _Flight) -> Optional[Literal["timed_out", "deadline_passed"]]:
-        """Which limit of a firing in flight has passed, the real-time limit first, or ``None``."""
-        if RealTimeLimits.past(flight.firing_ids):
-            return "timed_out"
-        if NetTimeDeadlines.passed(flight.firing_ids):
-            return "deadline_passed"
-        return None
+        """Which limit of a firing in flight has passed, or ``None``: the one first found
+        passed, by its function's start, a write it made or a call, the real-time limit
+        where both were, kept (``AbandonedFunctions.ran_out``)."""
+        return AbandonedFunctions.ran_out(flight.firing_ids)
 
     @staticmethod
     async def _end_overdue(flight: _Flight, kind: Literal["timed_out", "deadline_passed"]) -> None:
@@ -1067,6 +1065,7 @@ class Flights:
             firing_ids.ended = False
             firing_ids.running = None
         firing_ids.timed_out = False
+        firing_ids.ran_out = None
         firing_ids.deadline = None  # no real-time limit runs between tries
         firing_ids.try_failed_at = start
         firing_ids.next_try_ms = at
@@ -1295,17 +1294,21 @@ class Flights:
         """The limit the function of ``flight`` ended past, by the readings taken as it
         ended (``done``, ``returned_at``), the real-time limit's
         (``NetOperations._ended_late``), else the net's clock's (``NetTimeDeadlines.late``):
-        it had not returned by then. The error its firing fails with, marked so, its
-        cause ``own``, the function's own failure where it raised; ``None`` for a
-        function that ended in time."""
+        it had not returned by then. Where it ended past both, the one first found
+        passed (``AbandonedFunctions.ran_out``), as a write it made past it was refused
+        for. The error its firing fails with, marked so, its cause ``own``, the
+        function's own failure where it raised; ``None`` for a function that ended in
+        time."""
         net, transition, firing_ids = flight.net, flight.transition, flight.firing_ids
         assert flight.done is not None
         raised = own is not None
+        late = NetOperations._ended_late(firing_ids, flight.done[2])
+        past_deadline = NetTimeDeadlines.late(firing_ids, flight.returned_at)
         failure: Exception
-        if NetOperations._ended_late(firing_ids, flight.done[2]):
-            failure = NetOperations._timed_out(transition, firing_ids, net, raised=raised)
-        elif NetTimeDeadlines.late(firing_ids, flight.returned_at):
+        if past_deadline and (not late or firing_ids.ran_out == "deadline_passed"):
             failure = NetOperations._deadline_passed(transition, firing_ids, net, raised=raised)
+        elif late:
+            failure = NetOperations._timed_out(transition, firing_ids, net, raised=raised)
         else:
             return None
         failure.__cause__ = own
@@ -1781,7 +1784,8 @@ class Flights:
         """Whether a call that lands has something to do for ``flight``: its transition
         function has come to something, an async one's task ended included, its
         real-time limit has passed or the clock reads its net-time deadline, or the loop
-        of an async one has closed. Changes nothing."""
+        of an async one has closed. Changes nothing but keeping the limit it finds passed
+        (``_overdue``)."""
         if flight.done is not None or Flights._overdue(flight) is not None:
             return True
         task, loop = flight.task, flight.loop

@@ -262,7 +262,10 @@ class TestAFiringThatRunsOutOfTime:
 
         asyncio.run(go())
         assert len(refused) == 1 and isinstance(refused[0], ReadOnlyError)
-        assert "a transition function whose firing has ended" in str(refused[0])
+        assert (
+            "the abandoned transition function of firing 1 of transition 'Work' asked for it, and its firing ran out "
+            "of time: " in str(refused[0])
+        ), refused[0]
         assert box.place("Port").tokens == [] and net.place("Done").tokens == []
         assert net.place("Boxes").tokens == [box]
 

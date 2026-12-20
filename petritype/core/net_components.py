@@ -135,6 +135,13 @@ _ABANDONED_REASON = (
 )
 _ABANDONED_TOKEN_WHY = f"{_ABANDONED_REASON}. Make the change once the function has returned."
 
+# Why an abandoned transition function changes no net, after why it was abandoned
+# (``EncapsulatedNets.ensure_not_abandoned``).
+_ABANDONED_WRITE_WHY = (
+    "a transition function changes no net once abandoned, since what it writes was to land with its firing, which "
+    "will not land."
+)
+
 # Why a control's function changes no net (``Questions``).
 _CONTROL_ASKED_WHY = (
     "a control's function reads the net and changes nothing: it gives one command, which the net applies whole "
@@ -890,7 +897,9 @@ class ReadOnlyError(PetritypeError, RuntimeError):
 
     A transition function is refused the same, and any other act that changes a net
     (``EncapsulatedNets.ensure_may_change``): every act once its firing has ended
-    without landing, its function abandoned (``AbandonedFunctions``); and every act on
+    without landing, or has run out of time or passed its deadline though no call has
+    noticed, its function abandoned (``AbandonedFunctions``), the refusal saying why
+    and the firing not telling it; and every act on
     a net of the tree its own net is in but a net a token its firing took carries, its
     firing failing with this error, also when the function caught it. A transition
     function hands a result on through an output arc, or a port of a net its firing
@@ -5240,15 +5249,17 @@ class FiringTokenIds:
     the memo of every copy the firing hands its function (``Copies``). ``ended`` is
     set when the firing ends without landing, cancelled
     (``NetOperations._drop_firing``) or out of time (``RealTimeLimits``): its
-    function, if it has not returned, is then refused every change to a net
-    (``EncapsulatedNets.ensure_may_change``), and is abandoned
-    (``AbandonedFunctions``). ``limit`` and ``deadline`` are the firing's real-time
-    limit and the reading of ``source``, the source of real time of its net's clock
-    (``RealTime.elapsed``), at which it runs out, set at its launch; ``timed_out``
-    is set when it ran out; ``running`` is its function while it runs on a thread or
-    as a task (``_Running``). ``priority`` is the priority worked out at its launch,
-    or its reservation, which holds lower transitions back while it is in flight
-    (``Firable``). ``to_tell`` is its ``Launched``, or its ``Reserved``, made only
+    function, if it has not returned, is abandoned (``AbandonedFunctions``).
+    ``limit`` and ``deadline`` are the firing's real-time limit and the reading of
+    ``source``, the source of real time of its net's clock (``RealTime.elapsed``), at
+    which it runs out, set at its launch; ``timed_out`` is set when it ran out, and
+    ``ran_out`` is the limit it was first found to have run out of, kept
+    (``AbandonedFunctions.ran_out``). From its end, or from the moment it runs out of
+    a limit though no call has noticed, its function is refused every change to a net
+    (``EncapsulatedNets.ensure_not_abandoned``). ``running`` is its function while it
+    runs on a thread or as a task (``_Running``). ``priority`` is the priority worked
+    out at its launch, or its reservation, which holds lower transitions back while it
+    is in flight (``Firable``). ``to_tell`` is its ``Launched``, or its ``Reserved``, made only
     where its net is observed and told once the launch, or the reservation, is done,
     and ``write_events`` the ``Removed`` and ``Added`` of its writes, each with the
     net written, told as it lands (``NetEvents``). ``net`` and ``transition`` are
@@ -5312,6 +5323,7 @@ class FiringTokenIds:
     deadline: Optional[float] = None
     source: Optional[RealTime] = field(default=None, repr=False, compare=False)
     timed_out: bool = False
+    ran_out: Optional[Literal["timed_out", "deadline_passed"]] = None
     running: Optional["_Running"] = None
     priority: float = 0.0
     to_tell: Optional[Union[Launched, Reserved]] = None
@@ -5435,8 +5447,9 @@ class NetTimeDeadlines:
     real-time limit (``RealTimeLimits``), which applies beside it: the next call that
     lands notices it, the tokens go back, a function that has not returned is abandoned
     (``AbandonedFunctions``) and a transition function learns it from
-    ``FiringInfo.abandoned``. Where
-    one look finds both passed, the real-time limit is told. On a clock that moves a
+    ``FiringInfo.abandoned``. Where both have passed, the one first found is told, by
+    the function's start, a write it makes or a look, the real-time limit where one
+    look finds both (``AbandonedFunctions.ran_out``). On a clock that moves a
     run wakes for the earliest deadline as for the earliest real-time limit; on a
     clock that stands still a deadline is one of the things that are due
     (``NetOperations.next_due``, ``advance``), and has happened once its firing has
@@ -5811,7 +5824,8 @@ class FiringInfo:
     (``FiringIds``); ``real_time_left`` the seconds of real time left before it runs
     past its limit (``RealTimeLimits``), read when asked, never below zero;
     ``abandoned`` whether the engine has let go of it while the function still runs
-    (``AbandonedFunctions``), after which nothing it returns or writes is taken;
+    (``AbandonedFunctions``), after which nothing it returns is taken and every change
+    it asks of a net is refused;
     ``launch_value`` the value its launch handed it (``NetOperations.launch``), ``None``
     for none and for a firing launched as it was chosen; ``launched_at`` the instant
     of its launch on its net's clock (``NetOperations.now``); ``due_at`` the due
@@ -5976,10 +5990,11 @@ class _Running:
         """The transition function of the firing ``firing_ids`` is about to be called,
         on its thread or as its task's first step: whether it may be. Not once its
         firing has ended, nor once it has run past its real-time limit or its net-time
-        deadline, which the engine finds at its next look: it could only be late. Then
-        it is never called: a thread lets go of it as a return (``finish``), and for a
-        task whoever waits for its return is woken."""
-        out_of_time = RealTimeLimits.past(firing_ids) or NetTimeDeadlines.passed(firing_ids)
+        deadline, which the engine finds at its next look: it could only be late. The
+        limit found is kept, for the firing to fail by (``AbandonedFunctions.ran_out``).
+        Then it is never called: a thread lets go of it as a return (``finish``), and for
+        a task whoever waits for its return is woken."""
+        out_of_time = AbandonedFunctions.ran_out(firing_ids) is not None
         with self.lock:
             if self.begun is None:
                 self.begun = not out_of_time
@@ -6300,8 +6315,10 @@ class AbandonedFunctions:
     cancellation has not landed yet. A function on a thread has begun once handed to
     it: one not yet called is abandoned too, never called, until its thread lets go.
 
-    Its firing has failed: its tokens are back, and what the function returns, or
-    writes into a net, is refused (``ReadOnlyError``, ``EncapsulatedNets.ensure_may_change``).
+    Its firing has failed: its tokens are back, and what the function returns is
+    refused. Every change it asks of a net is refused, saying why it was abandoned
+    (``abandoned_as``), from the moment its firing runs out of a limit, though no
+    call has noticed yet (``ReadOnlyError``, ``EncapsulatedNets.ensure_may_change``).
     The firing keeps every token it was handed in use until the function returns
     (``HeldTokens.keeps``), whether it ran out of time or was
     cancelled.
@@ -6404,6 +6421,58 @@ class AbandonedFunctions:
         ``"its firing was cancelled"``, the last for any other kind, as a record's
         default."""
         return f"its firing {_ABANDONED_WHEN.get(kind, _ABANDONED_WHEN['cancelled'])}"
+
+    @staticmethod
+    def ran_out(firing_ids: FiringTokenIds) -> Optional[Literal["timed_out", "deadline_passed"]]:
+        """The limit the firing has run out of by now, ``"timed_out"`` for its
+        real-time limit (``RealTimeLimits.past``) or ``"deadline_passed"`` for its
+        net-time deadline (``NetTimeDeadlines.passed``), the real-time limit where both
+        have; ``None`` while it has run out of neither. Kept once found
+        (``FiringTokenIds.ran_out``), under the lock its function ends under, so that
+        whoever finds it next, its function's start (``_Running.begin``), a write it
+        makes or the call that ends the firing (``Flights._overdue``), finds the same
+        one. The clocks are read outside the lock."""
+        if firing_ids.ran_out is not None:
+            return firing_ids.ran_out
+        found: Optional[Literal["timed_out", "deadline_passed"]] = (
+            "timed_out" if RealTimeLimits.past(firing_ids)
+            else "deadline_passed" if NetTimeDeadlines.passed(firing_ids) else None
+        )
+        if found is None:
+            return None
+        running = firing_ids.running
+        with running.lock if running is not None else nullcontext():
+            if firing_ids.ran_out is None:
+                firing_ids.ran_out = found
+            return firing_ids.ran_out
+
+    @staticmethod
+    def abandoned_as(firing_ids: FiringTokenIds) -> Optional[Literal["timed_out", "deadline_passed", "cancelled"]]:
+        """Why the function of the firing ``firing_ids`` is abandoned, by the kind its
+        firing fails with, or ``None`` while it is not. Once its firing has ended without
+        landing, the kind its function was abandoned with (``AbandonedFunction.kind``),
+        so that a cancel or a drop that came first keeps its words though a limit passes
+        later; before that, the limit the firing has run out of though no call has
+        noticed yet (``ran_out``), which the call that notices ends it by. Read under the
+        lock its end takes (``_let_go``)."""
+        found = None if firing_ids.ended else AbandonedFunctions.ran_out(firing_ids)
+        if found is None and not firing_ids.ended:
+            return None
+        running = firing_ids.running
+        with running.lock if running is not None else nullcontext():
+            if not firing_ids.ended:
+                return found
+            record = None if running is None else running.abandoned
+        if record is not None:
+            return record.kind
+        return "timed_out" if firing_ids.timed_out else "deadline_passed" if firing_ids.deadline_passed else "cancelled"
+
+    @staticmethod
+    def function_words(firing_ids: FiringTokenIds) -> str:
+        """The abandoned transition function of the firing ``firing_ids`` as a refusal it
+        meets names it: ``"the abandoned transition function of firing 3 of transition
+        'Sort'"``."""
+        return f"the abandoned transition function of firing {firing_ids.firing} of transition {firing_ids.transition!r}"
 
     @staticmethod
     def notice(net: "Net") -> None:
@@ -11927,10 +11996,7 @@ class EncapsulatedNets:
         function running in this context. Every act the rules here judge asks this first; a
         reading asks ``ensure_may_read``.
 
-        - A transition function whose firing has ended without landing
-          (``FiringTokenIds.ended``) changes no net: a function the engine abandoned
-          (``AbandonedFunctions``) runs on after its firing failed, timed out or was
-          cancelled, and what it wrote was to land with that firing.
+        - A transition function abandoned changes no net (``ensure_not_abandoned``).
         - A transition function changes no net of the tree its own net is in, nor of the
           tree of a transition function whose call launched its firing
           (``in_its_tree``), unless it reaches the net through a hold of its own: a net
@@ -11940,12 +12006,7 @@ class EncapsulatedNets:
         active = _ACTIVE_FIRING_IDS.get()
         if active is None:
             return
-        if active.ended:
-            raise _Refusals.read_only(
-                "a transition function whose firing has ended", net, act,
-                why="a transition function changes no net once its firing has failed, timed out or was cancelled: "
-                    "what it writes was to land with its firing, which will not land.",
-            )
+        EncapsulatedNets.ensure_not_abandoned(net, act)
         if not EncapsulatedNets.in_its_tree(net, active) or EncapsulatedNets.holding(net) is not None:
             return
         refusal = _Refusals.read_only(
@@ -11953,6 +12014,28 @@ class EncapsulatedNets:
         )
         EncapsulatedNets.kept(active, refusal, EncapsulatedNets._scoped(active, net))
         raise refusal
+
+    @staticmethod
+    def ensure_not_abandoned(net: Net, act: str) -> None:
+        """Refuse with ``ReadOnlyError`` ``act``, a change to the net, by the transition
+        function running in this context once its firing has ended without landing
+        (``FiringTokenIds.ended``), or has run out of its real-time limit or its net-time
+        deadline though no call has noticed yet: a function the engine abandoned
+        (``AbandonedFunctions``) runs on after its firing ran out of time, passed its
+        deadline or was cancelled, and what it wrote was to land with that firing. The
+        refusal says why (``AbandonedFunctions.abandoned_as``) and follows from what
+        ends the firing: it is kept nowhere, and the firing does not tell it. Asked
+        before anything else about the act, the place it names included
+        (``NestedNets._written_place``)."""
+        active = _ACTIVE_FIRING_IDS.get()
+        if active is None:
+            return
+        abandoned = AbandonedFunctions.abandoned_as(active)
+        if abandoned is not None:
+            raise _Refusals.read_only(
+                AbandonedFunctions.function_words(active), net, act,
+                why=f"{AbandonedFunctions.why(abandoned)}: {_ABANDONED_WRITE_WHY}",
+            )
 
     @staticmethod
     def ensure_may_read(nets: Union[Net, Iterable[Net]], act: str) -> None:
@@ -12005,7 +12088,7 @@ class EncapsulatedNets:
             if not EncapsulatedNets.in_its_tree(net, active) or EncapsulatedNets.holding(net) is not None:
                 continue
             asked = (
-                "a transition function whose firing has ended" if active.ended
+                AbandonedFunctions.function_words(active) if active.ended
                 else f"the transition function of transition {active.transition!r}"
             )
             refusal = _Refusals.not_carried(asked, net, act)
@@ -13209,11 +13292,16 @@ class NestedNets:
         return net.place(place)
 
     @staticmethod
-    def _written_place(net: Net, place: PlaceKey) -> Place:
-        """The place of ``net`` a write names (``token_place``). A transition function's
-        write into a net it took with its token that names a place the net lacks is
-        refused as its other refusals are: its firing fails, though the function catches
-        the ``KeyError``."""
+    def _written_place(net: Net, place: PlaceKey, act: str) -> Place:
+        """The place of ``net`` the write ``act`` names (``token_place``). A transition
+        function abandoned is refused first, whatever place it names
+        (``EncapsulatedNets.ensure_not_abandoned``); a question, a placement function's
+        included, is refused for its own fault as the write is judged
+        (``Questions.ensure_none_asked``). A transition function's write into a net it
+        took with its token that names a place the net lacks is refused as its other
+        refusals are: its firing fails, though the function catches the ``KeyError``."""
+        if _ASKED.get() is None:
+            EncapsulatedNets.ensure_not_abandoned(net, f"{act} at {_place_words(place)}")
         try:
             return NestedNets.token_place(net, place)
         except KeyError as refusal:
@@ -13239,7 +13327,7 @@ class NestedNets:
         which nothing else may put. One whose firing only read the token is refused
         (``EncapsulatedNets.ensure_not_read``), and so is a transition function's put
         into any other net of its own tree (``ReadOnlyError``)."""
-        place = NestedNets._written_place(inner, place_name)
+        place = NestedNets._written_place(inner, place_name, "a put")
         EncapsulatedNets.ensure_tokens(inner, place_name, "a put")
         firing = CarriedWrites.recording(inner)
         bare = [PassingOn.bare(token) for token in tokens]
@@ -13288,7 +13376,7 @@ class NestedNets:
         a token whose net has a firing reserved or in flight."""
         if isinstance(count, bool) or not isinstance(count, int) or count < 0:
             raise ValueError(f"count must be a non-negative integer, got {count!r}")
-        place = NestedNets._written_place(inner, place_name)
+        place = NestedNets._written_place(inner, place_name, "a take")
         EncapsulatedNets.ensure_tokens(inner, place_name, "a take")
         firing = CarriedWrites.recording(inner)
         act = f"a take from {_place_words(place_name)}"
@@ -13326,7 +13414,7 @@ class NestedNets:
         lands, as its ``take`` does (``CarriedWrites``), and is refused as its
         ``take`` is, failing its firing: what its reach allows first, then a token the
         place does not hold, then one a firing reads."""
-        place = NestedNets._written_place(inner, place_name)
+        place = NestedNets._written_place(inner, place_name, "a removal")
         EncapsulatedNets.ensure_tokens(inner, place_name, "a removal")
         firing = CarriedWrites.recording(inner)
         act = f"a removal from {_place_words(place_name)}"
@@ -13356,7 +13444,7 @@ class NestedNets:
         ``put`` refuses one, then the old token as ``remove`` refuses a token whose net
         has a firing reserved or in flight. A transition function does not replace a
         token: it takes the token and puts a new one, which land with its firing."""
-        place = NestedNets._written_place(inner, place_name)
+        place = NestedNets._written_place(inner, place_name, "a replacement")
         EncapsulatedNets.ensure_tokens(inner, place_name, "a replacement")
         if CarriedWrites.recording(inner) is not None:
             refusal = ValueError(

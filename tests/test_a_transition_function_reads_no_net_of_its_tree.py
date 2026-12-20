@@ -617,5 +617,7 @@ def test_an_abandoned_function_reads_no_net_of_its_tree_and_reads_a_net_of_anoth
     cancelled.set()
     assert finished.wait(10)
     refusal, spare = found
-    assert isinstance(refusal, NotCarriedError) and (refusal.asked, refusal.net) == ("a transition function whose firing has ended", "Garage")
+    assert isinstance(refusal, NotCarriedError) and (refusal.asked, refusal.net) == (
+        f"the abandoned transition function of firing {firing.id} of transition 'Park'", "Garage",
+    )
     assert spare == [7]

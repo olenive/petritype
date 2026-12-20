@@ -151,7 +151,7 @@ class Writer:
         that has ended."""
         answered = self.answered
         assert isinstance(answered, ACTS[self.act][0]), answered
-        assert "whose firing has ended" not in str(answered)
+        assert "abandoned transition function" not in str(answered)
         return answered
 
     def returned_with(self, told: list) -> None:

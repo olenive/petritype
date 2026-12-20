@@ -1077,37 +1077,37 @@ request when it arrives.
   `<wait's error>; its try had failed: <try's error>`; so does a deadline
   or a cancel that ends a firing between tries, and a copy of a token that
   fails as its next try launches, the try it last failed after it as its
-  `try_failed` told it. Every
-  transition has a `real_time_limit` (§5.1). A firing that runs past it fails:
-  `failed` of kind `timed_out`, its tokens back, and a running net stops. A
-  firing whose function has not returned when the clock reads its
-  `deadline_at` fails alike, of kind `deadline_passed`, at the net's next look;
-  where one look finds both passed, `timed_out` is told, and a deadline at the
-  launch fails the firing there, its transition function never started. A
-  transition function on a thread cannot be stopped: it is abandoned, what
-  it returns going nowhere, and never runs if its thread has not yet called
-  it; an async one is stopped, abandoned only while its code may still run,
-  and never runs if its task has not begun; an inline one, and an async one
-  that blocks the thread the net is called on, are checked when they return.
-  A `failed` whose function has not returned says so, `"abandoned": true`;
-  a `timed_out`, `deadline_passed` or `cancelled` without it left nothing
-  running. Until an abandoned function returns, its firing is listed in its
-  net's state under `abandoned` (§5), with why and since when, every token it
-  was handed, read or taken and put back, is in use and names it in
-  `held_by` (§5.3), and every launch is refused `function_still_running`,
-  whichever net of the tree the firing was in, in the net a `reset` or `load`
-  builds too; reads, `inject` and the switches are answered as ever. Its
-  return is told by the next call on its net, which the runner makes as it
-  returns: `function_returned` (§7.1), then the `enabled` its tokens being
-  free brings. A function that raised or panicked once abandoned gives it an
-  `error`, worded as a `failed`'s; a change refused only because it was
-  abandoned, which it went on from, is no error, nor is the runtime's own
-  stop of an async function. A net counts its firings from 1, so an `abandoned`
-  entry and a `function_returned` of an earlier generation carry that
-  `generation`. After a `load` of a different net, a function of the old net
-  is listed and told so under its old transition's name, whether or not the
-  new net has that transition. A function of a net inside the old tree goes
-  on refusing launches, and is neither listed nor told.
+  `try_failed` told it. Every transition has a `real_time_limit` (§5.1). A
+  firing that runs past it fails: `failed` of kind `timed_out`, its tokens back,
+  and a running net stops. A firing whose function has not returned when the
+  clock reads its `deadline_at` fails alike, of kind `deadline_passed`, at the
+  net's next look; where both have passed, the one found first is told,
+  `timed_out` where one look finds both, and a deadline at the launch fails the
+  firing there, its transition function never started. A transition function on
+  a thread cannot be stopped: it is abandoned, what it returns going nowhere,
+  and never runs if its thread has not yet called it; an async one is stopped,
+  abandoned only while its code may still run, and never runs if its task has
+  not begun; an inline one, and an async one that blocks the thread the net is
+  called on, are checked when they return. A `failed` whose function has not
+  returned says so, `"abandoned": true`; a `timed_out`, `deadline_passed` or
+  `cancelled` without it left nothing running. Until an abandoned function
+  returns, its firing is listed in its net's state under `abandoned` (§5), with
+  why and since when, every token it was handed, read or taken and put back, is
+  in use and names it in `held_by` (§5.3), and every launch is refused
+  `function_still_running`, whichever net of the tree the firing was in, in the
+  net a `reset` or `load` builds too; reads, `inject` and the switches are
+  answered as ever. Its return is told by the next call on its net, which the
+  runner makes as it returns: `function_returned` (§7.1), then the `enabled` its
+  tokens being free brings. A function that raised or panicked once abandoned
+  gives it an `error`, worded as a `failed`'s. A change a function asks once its
+  limit has passed, before the net has looked, is refused as one asked once
+  abandoned; such a refusal, which it went on from, is no error, here or on its
+  `failed`, nor is the runtime's own stop of an async function. A net counts its
+  firings from 1, so an `abandoned` entry and a `function_returned` of an
+  earlier generation carry that `generation`. After a `load` of a different net,
+  a function of the old net is listed and told so under its old transition's
+  name, whether or not the new net has that transition. A function of a net
+  inside the old tree goes on refusing launches, and is neither listed nor told.
 - **Tries** (since 2026-12-14). A firing whose function fails, or runs past
   its real-time limit, while its transition's `tries` (§5.1) remain is the same
   firing trying again: `try_failed` is told, and it waits **between tries**,
