@@ -105,9 +105,9 @@ from petritype.core.net_components import (
     TransitionFailedError,
     UnknownTransitionError,
     WaitingForThreadError,
-    _BodyThread,
     _FailedTry,
     _FunctionFailed,
+    _FunctionThread,
     _Refusals,
     _RunWatch,
     _Running,
@@ -296,7 +296,7 @@ class _Flight:
     firing_ids: FiringTokenIds
     arguments: dict
     place_nodes: dict
-    thread: Optional[_BodyThread]
+    thread: Optional[_FunctionThread]
     handle: Firing
     task: Optional[asyncio.Future] = None
     loop: Optional[asyncio.AbstractEventLoop] = None
@@ -581,7 +581,7 @@ class Flights:
             if AsyncFunctions.is_async(transition.function):
                 loop = asyncio.get_running_loop()
                 flight.loop = loop
-                task = loop.create_task(Flights._async_body(running, firing_ids, transition, kwargs))
+                task = loop.create_task(Flights._call_async(running, firing_ids, transition, kwargs))
                 flight.task = running.task = task
                 task.add_done_callback(lambda finished: Flights._task_ended(flight, finished, running))
                 return
@@ -611,7 +611,7 @@ class Flights:
         ThreadCapacities.hand(thread, run)
 
     @staticmethod
-    async def _async_body(
+    async def _call_async(
         running: _Running, firing_ids: FiringTokenIds, transition: Transition, kwargs: dict[str, Any],
     ) -> Any:
         """An async body as its task runs it: called at the task's first step, unless

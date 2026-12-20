@@ -181,7 +181,7 @@ _RESERVED_WHY = (
 )
 
 # Why a transition function's writes are judged against a place's minimum only as its firing lands.
-_BODY_MINIMUM_WHY = (
+_WRITES_MINIMUM_WHY = (
     "A transition function's removal is checked against the minimum as its firing lands, so a function that "
     "removes puts others there before it returns"
 )
@@ -485,7 +485,7 @@ class HeldByFiringError(PetritypeError, ValueError):
 
     _nets: tuple = ()  # as for ``EncapsulatedNetError``
     # Who holds the net, as a function of how a net is named, when the words name one
-    # (``_Refusals.held_by_body``).
+    # (``_Refusals.held_by_firing``).
     _who_of: Optional[Callable[[Callable[["Net"], str]], str]] = None
     # A refusal to remove or replace a token a firing reads, or an abandoned function
     # keeps (``HeldTokens.ensure_free``), which the wire answers ``tokens_being_read``.
@@ -504,7 +504,7 @@ class HeldByFiringError(PetritypeError, ValueError):
         self.whole_state = whole_state
         self._why = why
         self._who = who
-        super().__init__(_Refusals.held_by_body_words(
+        super().__init__(_Refusals.held_by_firing_words(
             _Refusals.library_words(net)[0], act, holder, whole_state, why, who,
         ))
 
@@ -940,7 +940,7 @@ class _Refusals:
     the caller names it. The library names a net ``net`` and its label
     (``EncapsulatedNets.label``). The protocol runner names it as its requests address
     it, through ``words``, from the nets a refusal keeps when the library raises it
-    (``encapsulated_net``, ``undeclared_reach``, ``held_by_body``, ``read_only``, ``not_carried``), and keeps
+    (``encapsulated_net``, ``undeclared_reach``, ``held_by_firing``, ``read_only``, ``not_carried``), and keeps
     on the ``Failed`` of a firing it failed and the ``FunctionReturned`` of an abandoned
     function that raised it (``keep_on``). One sentence serves both, so the two cannot
     drift apart."""
@@ -982,7 +982,7 @@ class _Refusals:
         )
 
     @staticmethod
-    def held_by_body(
+    def held_by_firing(
         net: "Net", act: str, holder: str = "caller", whole_state: bool = False,
         why: Optional[str] = None, who: Union[None, str, Callable[[Callable[["Net"], str]], str]] = None,
     ) -> HeldByFiringError:
@@ -1160,7 +1160,7 @@ class _Refusals:
                 exception._inside,
             )
         if isinstance(exception, HeldByFiringError):
-            return _Refusals.held_by_body(
+            return _Refusals.held_by_firing(
                 exception._nets[0], exception.act, exception.holder, exception.whole_state, exception._why,
                 exception._who if exception._who_of is None else exception._who_of,
             )
@@ -1256,7 +1256,7 @@ class _Refusals:
         )
 
     @staticmethod
-    def held_by_body_words(
+    def held_by_firing_words(
         net: str, act: str, holder: str, whole_state: bool, why: Optional[str], who: Optional[str],
     ) -> str:
         """``HeldByFiringError``'s sentence, ``net`` as named."""
@@ -1347,7 +1347,7 @@ class _Refusals:
             return _Refusals.undeclared_reach_words(first, error.place, act, error.transition, error.arc)
         if isinstance(error, HeldByFiringError):
             who = error._who if error._who_of is None else error._who_of(lambda each: name(each, False)[0])
-            return _Refusals.held_by_body_words(first, act, error.holder, error.whole_state, error._why, who)
+            return _Refusals.held_by_firing_words(first, act, error.holder, error.whole_state, error._why, who)
         if isinstance(error, NotCarriedError):
             return _Refusals.not_carried_words(error.asked, first, act, error._why)
         return _Refusals.read_only_words(error.asked, first, act, error._why)
@@ -4029,7 +4029,7 @@ class Net(BaseModel):
     # over to it (``AbandonedFunctions._carry_over``): they hold it, unlisted, until
     # they return. Kept in memory only: neither saved nor copied.
     _elsewhere: list = PrivateAttr(default_factory=list)
-    # The holds of the bodies that hold this net now (``BodyHold``, ``EncapsulatedNets``): set
+    # The holds of the bodies that hold this net now (``_Hold``, ``EncapsulatedNets``): set
     # when a firing of the net around it launches and released when the body returns or
     # the firing ends. Kept in memory only: neither saved nor copied.
     _holds: list = PrivateAttr(default_factory=list)
@@ -4374,8 +4374,8 @@ class Net(BaseModel):
         return not self.exposed
 
     @property
-    def _held_by_body(self) -> bool:
-        """Whether a body of the net around this net holds it now (``BodyHold``):
+    def _held_by_firing(self) -> bool:
+        """Whether a body of the net around this net holds it now (``_Hold``):
         from that firing's launch until its body returns or the firing ends."""
         return bool(self._holds)
 
@@ -5961,7 +5961,7 @@ class _Running:
             future.set_result(None)
 
 
-class _BodyThread:
+class _FunctionThread:
     """A thread had for one body before its firing takes any token (``ThreadCapacities``),
     waiting on ``slot`` for the body, or for ``None`` when there is none.
     ``release`` puts ``None`` there once: when the firing lets it go, or when this
@@ -6027,7 +6027,7 @@ class ThreadCapacities:
     @staticmethod
     def make_sure(
         transition: "Transition", capacity: Optional[ThreadCapacity] = None,
-    ) -> Optional[_BodyThread]:
+    ) -> Optional[_FunctionThread]:
         """A thread waiting for ``transition``'s body, or ``None`` for a body that
         runs on none: a daemon thread the library starts for it, never one of a pool
         of the program's own, since a pool does not say how many
@@ -6158,7 +6158,7 @@ class ThreadCapacities:
         return [transition.name for transition in Firable.offer(net, capacity=capacity).waiting_for_thread]
 
     @staticmethod
-    def start(transition: "Transition") -> _BodyThread:
+    def start(transition: "Transition") -> _FunctionThread:
         """A daemon thread waiting for ``transition``'s body (``make_sure``), whatever
         the body."""
         slot: queue.SimpleQueue = queue.SimpleQueue()
@@ -6168,17 +6168,17 @@ class ThreadCapacities:
             ).start()
         except Exception as error:
             raise ThreadUnavailableError(transition.name, error) from error
-        return _BodyThread(slot)
+        return _FunctionThread(slot)
 
     @staticmethod
-    def hand(thread: _BodyThread, run: Callable[[], None]) -> None:
+    def hand(thread: _FunctionThread, run: Callable[[], None]) -> None:
         """Have ``thread`` call ``run``. A thread takes one body, and none once let go."""
         if thread.release.detach() is None:
             raise RuntimeError("a transition function was handed to a thread that had been let go")
         thread.slot.put(run)
 
     @staticmethod
-    def let_go(thread: Optional[_BodyThread]) -> None:
+    def let_go(thread: Optional[_FunctionThread]) -> None:
         """Tell ``thread`` there is no body for it, unless it was handed one: it
         ends."""
         if thread is not None:
@@ -6915,7 +6915,7 @@ class HeldTokens:
         if found is None:
             return
         transition, firing_ids, side = found
-        refusal = _Refusals.held_by_body(
+        refusal = _Refusals.held_by_firing(
             net, f"{act} at {_place_words(place)}", "other",
             why=_ABANDONED_TOKEN_WHY if HeldTokens.keeps(firing_ids) else _READ_TOKEN_WHY,
             who=HeldTokens.holder_words(transition, firing_ids, "a token there", HeldTokens.side_words(net, side)),
@@ -10046,7 +10046,7 @@ class NetClocks:
                 return f"a firing of its transition {transition!r} {state}"
             return f"a firing of transition {transition!r} of {name(where)}, inside it, {state}"
 
-        refusal = _Refusals.held_by_body(net, act, "in_flight", why=why, who=who)
+        refusal = _Refusals.held_by_firing(net, act, "in_flight", why=why, who=who)
         refusal._carrier_busy = carrier_busy
         EncapsulatedNets.note(net, refusal)
         raise refusal
@@ -11516,7 +11516,7 @@ class Questions:
 
 
 @dataclass(eq=False)
-class BodyHold:
+class _Hold:
     """One body's hold on a net it was handed (``EncapsulatedNets``).
     A launch sets one on every net carried by a token it hands a body, by an arc that
     takes or reads; the firing releases it
@@ -11685,7 +11685,7 @@ class EncapsulatedNets:
         return False
 
     @staticmethod
-    def holding(net: Net) -> Optional[BodyHold]:
+    def holding(net: Net) -> Optional[_Hold]:
         """The hold under which the body running in this context reaches the net:
         its hold on the net itself, else its hold on a net the
         net is inside; ``None`` when no body runs or it holds neither."""
@@ -11816,7 +11816,7 @@ class EncapsulatedNets:
         EncapsulatedNets.ensure_may_change(net, act)
         hold = EncapsulatedNets.holding(net)
         if hold is not None and hold.does in ("take", "read"):
-            refusal = _Refusals.held_by_body(
+            refusal = _Refusals.held_by_firing(
                 net, act, "caller" if hold.net is net else "inside", why=_DRIVEN_WHY,
             )
             EncapsulatedNets.note(net, refusal)
@@ -11834,7 +11834,7 @@ class EncapsulatedNets:
         found = HeldTokens.held_still(net)
         if found is not None:
             who, why = found
-            refusal = _Refusals.held_by_body(net, act, "other", why=why, who=who)
+            refusal = _Refusals.held_by_firing(net, act, "other", why=why, who=who)
             EncapsulatedNets.note(net, refusal)
             raise refusal
         if not landing:
@@ -11897,7 +11897,7 @@ class EncapsulatedNets:
         hold = EncapsulatedNets.holding(net)
         if hold is None or hold.does != "read":
             return
-        refusal = _Refusals.held_by_body(
+        refusal = _Refusals.held_by_firing(
             net, act, "caller" if hold.net is net else "inside", why=_READ_WHY,
         )
         EncapsulatedNets.note(net, refusal)
@@ -11940,14 +11940,14 @@ class EncapsulatedNets:
         EncapsulatedNets.ensure_may_change(net, act)
         holder = EncapsulatedNets.standing(net)
         if holder is not None:
-            refusal = _Refusals.held_by_body(net, act, holder, whole_state=True)
+            refusal = _Refusals.held_by_firing(net, act, holder, whole_state=True)
             EncapsulatedNets.note(net, refusal)
             raise refusal
         EncapsulatedNets.ensure_not_held_still(net, act)
         flight = EncapsulatedNets.firing_in_flight(net)
         if flight is not None:
             who, reserved = flight
-            refusal = _Refusals.held_by_body(
+            refusal = _Refusals.held_by_firing(
                 net, act, "in_flight", whole_state=True, who=who, why=_RESERVED_LOAD_WHY if reserved else None,
             )
             EncapsulatedNets.note(net, refusal)
@@ -12175,7 +12175,7 @@ class EncapsulatedNets:
         if holder is None:
             EncapsulatedNets.ensure_not_held_still(net, act)
             return
-        refusal = _Refusals.held_by_body(net, act, holder)
+        refusal = _Refusals.held_by_firing(net, act, holder)
         EncapsulatedNets.note(net, refusal)
         raise refusal
 
@@ -12192,7 +12192,7 @@ class EncapsulatedNets:
         holder = EncapsulatedNets.standing(net)
         if holder not in ("caller", "inside"):
             return
-        refusal = _Refusals.held_by_body(net, act, holder, why=why)
+        refusal = _Refusals.held_by_firing(net, act, holder, why=why)
         EncapsulatedNets.note(net, refusal)
         raise refusal
 
@@ -12212,7 +12212,7 @@ class EncapsulatedNets:
         EncapsulatedNets.ensure_not_by_its_holder(net, act, why)
         if not net._holds:
             return
-        refusal = _Refusals.held_by_body(
+        refusal = _Refusals.held_by_firing(
             net, act, "other",
             why="what the control does meanwhile would be found as the transition function's own change. Press it "
                 "again once the firing has landed.",
@@ -12235,11 +12235,11 @@ class EncapsulatedNets:
     @staticmethod
     def hold(
         net: Net, reaches: Iterable[Reach] = (), does: str = "", transition: str = "", arc: str = "",
-    ) -> BodyHold:
+    ) -> _Hold:
         """A new hold on the net, with its before-record, set on the net; ``reaches``
         is what the arc that hands the net over names, ``does`` what it does, ``arc``
         its name, and ``transition`` the transition whose firing holds it."""
-        hold = BodyHold(
+        hold = _Hold(
             net, EncapsulatedNets.record(net), reaches={reach.place: reach for reach in reaches}, does=does,
             transition=transition, arc=arc,
         )
@@ -12300,7 +12300,7 @@ class EncapsulatedNets:
             raise found
 
     @staticmethod
-    def unhold(hold: BodyHold) -> None:
+    def unhold(hold: _Hold) -> None:
         holds = hold.net._holds
         for index, held in enumerate(holds):
             if held is hold:
@@ -12308,11 +12308,11 @@ class EncapsulatedNets:
                 return
 
     @staticmethod
-    def difference(hold: BodyHold) -> Optional[Exception]:
+    def difference(hold: _Hold) -> Optional[Exception]:
         """What changed under the hold since its record, as the refusal it would
         have been: ``HeldByFiringError`` for knobs that differ."""
         if not _KnobRecords.same_controls(hold.controls, EncapsulatedNets.record(hold.net)):
-            return _Refusals.held_by_body(
+            return _Refusals.held_by_firing(
                 hold.net, "a change by a transition function to its parameters' values, stepping rules or keywords",
             )
         return None
@@ -12337,13 +12337,13 @@ class EncapsulatedNets:
                 hold.controls = EncapsulatedNets.record(net)
 
     @staticmethod
-    def pass_on(net: Net, subnet: Net) -> list[BodyHold]:
+    def pass_on(net: Net, subnet: Net) -> list[_Hold]:
         """``subnet_scope`` on a net a body holds lends the body its subnet: hold
         the subnet for the block's time."""
         return [EncapsulatedNets.hold(subnet)] if net._holds else []
 
     @staticmethod
-    def hand_back(net: Net, holds: list[BodyHold]) -> None:
+    def hand_back(net: Net, holds: list[_Hold]) -> None:
         """The block of ``subnet_scope`` ended: release the subnet's holds, and keep
         any refusal or difference found there on the holds of the net around it."""
         for hold in holds:
@@ -13782,7 +13782,7 @@ class NetCheck:
         )
 
     @staticmethod
-    def _body_parameters(transition: Transition) -> Optional[list[inspect.Parameter]]:
+    def _function_parameters(transition: Transition) -> Optional[list[inspect.Parameter]]:
         """The arguments of ``transition``'s body as Python reads its signature
         (``inspect.signature``): a ``functools.partial``'s less those it fixes by
         position, a callable object's ``__call__``'s less ``self``. ``None`` where it
@@ -13800,7 +13800,7 @@ class NetCheck:
         constant. A positional-only argument receives nothing by keyword. A body
         that accepts any keyword (``**kwargs``) receives every name, and one whose
         signature cannot be read is not checked."""
-        parameters = NetCheck._body_parameters(transition)
+        parameters = NetCheck._function_parameters(transition)
         if parameters is None or any(each.kind is inspect.Parameter.VAR_KEYWORD for each in parameters):
             return
         parameter = next((each for each in parameters if each.name == name), None)
@@ -13846,7 +13846,7 @@ class NetCheck:
         nothing (``ensure_inhibitor_is_no_argument``). A positional-only argument is
         supplied by nothing. An argument with a default, ``*args`` and ``**kwargs``
         need nothing. A body whose signature cannot be read is not checked."""
-        parameters = NetCheck._body_parameters(transition)
+        parameters = NetCheck._function_parameters(transition)
         if parameters is None:
             return
         supplied = {arc.name for arc in transition.inputs if arc.does != "inhibit"}
@@ -16777,7 +16777,7 @@ class CarriedWrites:
         raise refusal
 
     @staticmethod
-    def _entry(firing: FiringTokenIds, net: Net, place_name: PlaceKey) -> Optional[tuple[BodyHold, Reach]]:
+    def _entry(firing: FiringTokenIds, net: Net, place_name: PlaceKey) -> Optional[tuple[_Hold, Reach]]:
         """The hold of ``firing`` on ``net`` set by an arc that takes, and its reach
         entry for ``place_name``; ``None`` where there is none."""
         if isinstance(place_name, Port):
@@ -16905,7 +16905,7 @@ class CarriedWrites:
             if place.minimum and change < 0 and present + change < place.minimum:
                 raise BelowMinimumError(
                     f"landing the transition function's writes into net {EncapsulatedNets.label(written)!r}", key,
-                    place.minimum, present, present + change, why=_BODY_MINIMUM_WHY,
+                    place.minimum, present, present + change, why=_WRITES_MINIMUM_WHY,
                 )
         return plan
 

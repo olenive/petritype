@@ -472,7 +472,7 @@ class TestABodyByEachInputArc:
         else:
             run(net)
             assert tokens(unit, "Inbox") == ["Letter"] and tokens(net, "Done") == ["Letter"]
-        assert not unit._held_by_body, "released when the body returned"
+        assert not unit._held_by_firing, "released when the body returned"
 
     @pytest.mark.parametrize("label, make, many, consumes", HANDING_ARCS, ids=LABELS)
     def test_a_put_at_its_own_place_fails_the_firing_and_what_is_taken_goes_back(self, label, make, many, consumes):
@@ -482,7 +482,7 @@ class TestABodyByEachInputArc:
         failure = fails_with(net, refused_a_write(label))
         assert tokens(net, "Orders") == ["Letter"] and tokens(net, "Done") == []
         assert tokens(net, "Posts") == [unit] and net.place_named("Posts").token_ids == ids, "with its id"
-        assert tokens(unit, "Ledger") == [] and not unit._held_by_body
+        assert tokens(unit, "Ledger") == [] and not unit._held_by_firing
         assert set(failure.consumed) == ({"order", "units" if many else "unit"} if consumes else {"order"})
 
     @pytest.mark.parametrize("label, make, many, consumes", HANDING_ARCS, ids=LABELS)
@@ -545,7 +545,7 @@ class TestABodyByEachInputArc:
         failure = fails_with(office(reaching(label, make, ("Inbox",)), body_doing(step, many, asynchronous=True), unit),
                              HeldByFiringError)
         assert "fires on its own turn" in str(failure.__cause__) and failure.__cause__.holder == "caller"
-        assert FiringCounts.of_net(unit) == Counts() and not unit._held_by_body
+        assert FiringCounts.of_net(unit) == Counts() and not unit._held_by_firing
 
     @pytest.mark.parametrize("label, make, many, consumes",
                              [arc for arc in HANDING_ARCS if arc[0] in ("read", "survey")], ids=["read", "survey"])
@@ -553,9 +553,9 @@ class TestABodyByEachInputArc:
         self, label, make, many, consumes,
     ):
         unit, seen = post(), []
-        run(office(make(), body_doing(lambda net: seen.append((net, net._held_by_body)), many), unit))
+        run(office(make(), body_doing(lambda net: seen.append((net, net._held_by_firing)), many), unit))
         [(handed, held)] = seen
-        assert handed is unit and held and not unit._held_by_body
+        assert handed is unit and held and not unit._held_by_firing
 
 
 class TestABodyOnOtherNets:
@@ -655,13 +655,13 @@ class TestABodyOnOtherNets:
         def through_scope(action):
             def act(net):
                 with NestedNets.subnet_scope(net, "Branch") as branch:
-                    assert branch._held_by_body
+                    assert branch._held_by_firing
                     action(branch)
             return act
 
         unit, seen = branch_office(), []
         run(office_passing_on(through_scope(lambda b: seen.append(tokens(b, "Inbox"))), unit))
-        assert seen == [[]] and not unit.subnet("Branch")._held_by_body
+        assert seen == [[]] and not unit.subnet("Branch")._held_by_firing
         unit = branch_office()
         net = office_passing_on(through_scope(lambda b: NestedNets.put(b, "Inbox", ["Letter"])), unit, ("Inbox",))
         refusal = fails_with(net, EncapsulatedNetError).__cause__
@@ -768,7 +768,7 @@ class TestABodyOnOtherNets:
         ctx = RunContext(net=net, mode=ExecutionMode.CONCURRENT)
         with pytest.raises(TransitionFailedError) as failed:
             asyncio.run(Runner.run(ctx))
-        assert isinstance(failed.value.__cause__, EncapsulatedNetError) and not unit._held_by_body
+        assert isinstance(failed.value.__cause__, EncapsulatedNetError) and not unit._held_by_firing
         assert tokens(net, "Orders") == ["Letter"]
 
     def test_a_step_of_a_net_a_body_holds_chooses_with_the_nets_own_selector(self):
@@ -1382,7 +1382,7 @@ class TestAnEncapsulatedNetShieldsTheNetsInsideIt:
                            unit)
             firing = asyncio.ensure_future(fire_and_land(net, times=1))
             await asyncio.wait_for(entered.wait(), 5)
-            assert tokens(net, "Posts") == [] and unit._held_by_body
+            assert tokens(net, "Posts") == [] and unit._held_by_firing
             with pytest.raises(EncapsulatedNetError) as refused:
                 NestedNets.put(unit, "Inbox", ["Letter"])
             assert refused.value.around == f"#{net.net_id}"
@@ -1571,7 +1571,7 @@ class TestAnEncapsulatedNetShieldsTheNetsInsideIt:
     def test_a_net_loaded_by_pickle_is_a_new_net_and_the_nets_inside_it_are_inside_it(self):
         office = sorting_office()
         loaded = pickle.loads(pickle.dumps(office))
-        assert loaded.net_id != office.net_id and not loaded._held_by_body
+        assert loaded.net_id != office.net_id and not loaded._held_by_firing
         for name, net in inside(loaded).items():
             with pytest.raises(EncapsulatedNetError) as refused:
                 NestedNets.put(net, "Inbox", ["Letter"])
@@ -1852,7 +1852,7 @@ class TestTheRecordOfItsKnobs:
         keep, _reach = KNOBS[where]
         unit = keep(make())
         net = run(held(unit, lambda net: None))
-        assert tokens(net, "Done") == ["Letter"] and not unit._held_by_body
+        assert tokens(net, "Done") == ["Letter"] and not unit._held_by_firing
 
     @pytest.mark.parametrize("where", KNOBS)
     def test_a_numpy_array_is_no_change_while_it_is_the_same_array(self, where):
@@ -1957,7 +1957,7 @@ class TestTheConstantsOfANetItHolds:
     def test_a_body_that_reads_them_and_changes_nothing_never_fails(self):
         unit = post_keeping(kwargs={"knob": self.KNOB})
         net = run(held(unit, lambda net: constant_of(net)))
-        assert tokens(net, "Done") == ["Letter"] and not unit._held_by_body
+        assert tokens(net, "Done") == ["Letter"] and not unit._held_by_firing
         assert constant_of(unit) == self.KNOB
 
     @pytest.mark.parametrize("edit", [
@@ -1997,7 +1997,7 @@ class TestTheConstantsOfANetItHolds:
         assert "the constants of transition 'File' are read-only once it is built, so 'knob' cannot be set" in str(
             failure.__cause__,
         )
-        assert constant_of(unit) == [1, 2] and not unit._held_by_body
+        assert constant_of(unit) == [1, 2] and not unit._held_by_firing
 
 
 # --- the nets a refusal names ------------------------------------------------------------------------------
@@ -2021,10 +2021,10 @@ FORMS = {
     "deeper": lambda net, around: _Refusals.encapsulated_net(net, "Inbox", "a put", deeper=True),
     "around": lambda net, around: _Refusals.encapsulated_net(net, "Inbox", "a put", around=around),
     "around, a load": lambda net, around: _Refusals.encapsulated_net(net, None, "loading a marking", around=around),
-    "held": lambda net, around: _Refusals.held_by_body(net, "setting parameter 'speed'"),
-    "held, a load in flight": lambda net, around: _Refusals.held_by_body(
+    "held": lambda net, around: _Refusals.held_by_firing(net, "setting parameter 'speed'"),
+    "held, a load in flight": lambda net, around: _Refusals.held_by_firing(
         net, "loading a marking", "in_flight", whole_state=True, who="a firing of its transition 'File' is in flight"),
-    "held, why": lambda net, around: _Refusals.held_by_body(net, "pressing control 'x'", "inside", why="it is not."),
+    "held, why": lambda net, around: _Refusals.held_by_firing(net, "pressing control 'x'", "inside", why="it is not."),
     "read only": lambda net, around: _Refusals.read_only("the guard of transition 'File'", net, "a put at place 'Inbox'"),
 }
 

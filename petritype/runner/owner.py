@@ -1816,11 +1816,11 @@ class Owner:
         failed, in it and in every net inside it, so that what a line says follows
         from the lines before it; and whether the system refused a thread."""
         loaded = self._loaded
-        bodies: dict[int, int] = {}
+        in_flight: dict[int, int] = {}
         for flying in loaded.flying.values():
             if flying.on_thread:
-                bodies[flying.per_thread] = bodies.get(flying.per_thread, 0) + 1
-        return ThreadCapacity(cap=loaded.threads, in_flight=bodies, refused=loaded.outer.net._thread_refused)
+                in_flight[flying.per_thread] = in_flight.get(flying.per_thread, 0) + 1
+        return ThreadCapacity(cap=loaded.threads, in_flight=in_flight, refused=loaded.outer.net._thread_refused)
 
     def _in_use(self) -> list[tuple[int, int]]:
         """What is in use, ``(per_thread, bodies)`` pairs in ascending ``per_thread``,

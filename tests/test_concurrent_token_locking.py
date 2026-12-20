@@ -563,7 +563,7 @@ async def test_encapsulated_nets_note_is_scoped_to_offending_concurrent_body():
     assert outer.place_named("BadOut").tokens == []
     assert exc_info.value.transition_name == "Bad"
     assert isinstance(exc_info.value.__cause__, HeldByFiringError)
-    assert not inner._held_by_body
+    assert not inner._held_by_firing
 
 
 @pytest.mark.asyncio

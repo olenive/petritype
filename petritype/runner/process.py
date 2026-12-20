@@ -416,7 +416,7 @@ class Process:
         queue: asyncio.Queue = asyncio.Queue()
         owner = Owner(registry)
         stopping = threading.Event()
-        bodies: set[asyncio.Task] = set()
+        tasks: set[asyncio.Task] = set()
 
         def post(item: Any) -> None:
             try:
@@ -469,12 +469,12 @@ class Process:
                     break
                 for launch in out.launches:
                     task = loop.create_task(fly(launch))
-                    bodies.add(task)
-                    task.add_done_callback(bodies.discard)
+                    tasks.add(task)
+                    task.add_done_callback(tasks.discard)
                 for returning in out.returning:
                     task = loop.create_task(wait(returning))
-                    bodies.add(task)
-                    task.add_done_callback(bodies.discard)
+                    tasks.add(task)
+                    task.add_done_callback(tasks.discard)
                 if out.exit:
                     break
         finally:

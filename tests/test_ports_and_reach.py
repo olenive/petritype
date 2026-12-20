@@ -456,7 +456,7 @@ class TestTheReachIsEnforced:
         run(net)
         assert tokens(unit_net, "Orders In") == ["Hold"] and tokens(net, "Done") == ["Hold"]
         assert tokens(net, "Field")[0] is unit_net and net.place_named("Field").token_ids == ids, "passed on"
-        assert not unit_net._held_by_body
+        assert not unit_net._held_by_firing
         other = unit()
         fails(field_passing_on(putting("Shots Out"), REACHES_ORDERS_IN, net=other))
         assert tokens(other, "Shots Out") == [], "nothing was put"
@@ -477,7 +477,7 @@ class TestTheReachIsEnforced:
             "beside any it names already."
         ), "names the transition, the arc, the net and the place, and says what to name"
         assert tokens(net, "Orders") == ["Hold"] and tokens(net, "Done") == []
-        assert tokens(net, "Field") == [unit_net] and not unit_net._held_by_body
+        assert tokens(net, "Field") == [unit_net] and not unit_net._held_by_firing
 
     def test_a_refusal_the_body_caught_fails_the_firing_all_the_same(self):
         unit_net = unit()
@@ -557,10 +557,10 @@ class TestTheReachIsEnforced:
         many = body is every
         unit_net = unit()
         run(field_with(make(reaches=REACHES_ORDERS_IN), body_doing(putting("Orders In"), many), net=unit_net))
-        assert tokens(unit_net, "Orders In") == ["Hold"] and not unit_net._held_by_body
+        assert tokens(unit_net, "Orders In") == ["Hold"] and not unit_net._held_by_firing
         other = unit()
         fails(field_with(make(reaches=REACHES_ORDERS_IN), body_doing(putting("Shots Out"), many), net=other))
-        assert tokens(other, "Shots Out") == [] and not other._held_by_body
+        assert tokens(other, "Shots Out") == [] and not other._held_by_firing
 
     @pytest.mark.parametrize("make, body, label", READING_ARCS, ids=["read", "survey"])
     def test_a_read_and_a_survey_hand_over_the_net_itself_which_no_reach_opens(self, make, body, label):
@@ -579,7 +579,7 @@ class TestTheReachIsEnforced:
             run(net)
         assert isinstance(failed.value.__cause__, HeldByFiringError), failed.value.__cause__
         [given] = handed
-        assert given is unit_net and not unit_net._held_by_body
+        assert given is unit_net and not unit_net._held_by_firing
         assert tokens(unit_net, "Shots Out") == [] and tokens(net, "Done") == []
         fails(field_passing_on(keep_and_put, REACHES_ORDERS_IN, net=unit()))
 
@@ -650,7 +650,7 @@ class TestTheReachIsEnforced:
         with pytest.raises(TransitionFailedError) as failed:
             asyncio.run(Runner.run(RunContext(net=net, mode=ExecutionMode.CONCURRENT)))
         assert isinstance(failed.value.__cause__, UndeclaredReachError)
-        assert tokens(unit_net, "Shots Out") == [] and not unit_net._held_by_body
+        assert tokens(unit_net, "Shots Out") == [] and not unit_net._held_by_firing
         assert tokens(net, "Field")[0] is unit_net, "the failed firing put the unit back"
 
     def test_a_body_seeds_a_net_it_builds_at_any_port_but_not_the_net_it_holds(self):
