@@ -452,7 +452,7 @@ def test_a_firing_held_open_past_its_deadline_fails_once_the_holder_has_advanced
         )
         assert str(cause) == (
             "firing 1 of transition 'Work' had not landed by its net-time deadline, 2026-12-12T09:05:00.000Z: its "
-            "function still runs, abandoned, and no net launches beside it until it returns"
+            "function, abandoned, has not returned, and no net launches beside it until it returns"
         )
         assert net.place_named("In").tokens == [1] and net.place_named("Out").tokens == []
         [failed] = events(net, Failed)

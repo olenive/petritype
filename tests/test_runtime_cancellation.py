@@ -257,7 +257,9 @@ class TestACancelledFiringIsAFailedFiring:
         run.cancel()
         with pytest.raises(asyncio.CancelledError) as raised:
             await run
-        assert 'Stubborn' in raised.value.__notes__[0] and 'abandoned' in raised.value.__notes__[0]
+        assert raised.value.__notes__[0].startswith(
+            "petritype: had not returned as the run ended, so abandoned: Stubborn. What they took is back"
+        )
         assert net.place_named('Boxes').tokens == [box]
         assert FiringCounts.of_net(net) == Counts(reserved=1, launched=1, failed=1)
         assert [(found.transition, found.firing) for found in AbandonedFunctions.of(net)] == [('Stubborn', 1)]

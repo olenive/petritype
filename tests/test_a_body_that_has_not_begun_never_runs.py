@@ -179,8 +179,8 @@ def test_the_real_time_limit_passed_before_the_function_was_called(monkeypatch: 
         cause = firing.outcome.error.__cause__
         assert isinstance(cause, TimedOutError) and cause.abandoned and cause.begun
         assert str(cause) == (
-            f"firing {firing.id} of transition 'Work' ran past its real_time_limit of 30 s: its function still "
-            "runs, abandoned, and no net launches beside it until it returns"
+            f"firing {firing.id} of transition 'Work' ran past its real_time_limit of 30 s: its function, "
+            "abandoned, has not returned, and no net launches beside it until it returns"
         )
         ended_and_abandoned(net, firing, "timed_out", body)
         await refused_until_its_thread_lets_go(net, held, body, firing)
@@ -203,7 +203,7 @@ def test_the_deadline_on_the_net_clock_passed_before_the_function_was_called(mon
         assert isinstance(cause, DeadlinePassedError) and cause.abandoned and cause.begun
         assert str(cause) == (
             f"firing {firing.id} of transition 'Work' had not landed by its net-time deadline, 2026-12-12T09:00:05.000Z: "
-            "its function still runs, abandoned, and no net launches beside it until it returns"
+            "its function, abandoned, has not returned, and no net launches beside it until it returns"
         )
         ended_and_abandoned(net, firing, "deadline_passed", body)
         await refused_until_its_thread_lets_go(net, held, body, firing)

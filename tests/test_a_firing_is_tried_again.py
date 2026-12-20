@@ -20,7 +20,8 @@ from typing import Any, Callable, Optional
 import pytest
 
 from petritype import (
-    AbandonedFunctions, Added, Arcs, Clock, DueFirstError, ExecutionMode, Extend, Failed, FiringCounts, FiringInfo,
+    AbandonedFunctions, Added, Arcs, Clock, DeadlinePassedError, DueFirstError, ExecutionMode, Extend, Failed,
+    FiringCounts, FiringInfo,
     FunctionStillRunningError, HeldByFiringError, Landed, LaterFailure, Launched, ManualTime, Net,
     NetOperations, NotEnabledError, NotReservedError, PassOn, Place, Placement, Results, RunContext, Runner, Switched,
     Timings, Transition, TransitionFailedError, TryFailed, TryLaunched,
@@ -705,6 +706,60 @@ def test_catch_up_hands_back_a_firing_between_tries_that_passes_its_deadline():
         assert ended == [firing]
         assert firing.outcome is not None and not firing.outcome.landed and firing.outcome.kind == "deadline_passed"
         assert tokens(net, "Orders") == [7]
+
+    asyncio.run(go())
+
+
+BETWEEN_TRIES_PAST_ITS_DEADLINE = (
+    "firing 1 of transition 'Charge' had not landed by its net-time deadline, 2026-12-14T09:00:00.001Z: it was "
+    "between tries, and its next try never runs"
+)
+
+
+def test_a_firing_between_tries_past_its_deadline_says_no_try_runs_again():
+    """Nothing runs between tries, so the words say that, not that a function ended late."""
+    net = till(
+        Script("fail", "fail"),
+        tries=3,
+        wait_between_tries=Timings.after(100 * MILLISECOND),
+        net_time_deadline=Timings.after(MILLISECOND),
+    )
+
+    async def go():
+        firing = await NetOperations.fire(net, "Charge", wait=True)
+        assert firing is not None and firing.between_tries
+        NetOperations.advance(net, to=NINE + MILLISECOND)
+        assert await NetOperations.catch_up(net) == [firing]
+        assert firing.outcome is not None and firing.outcome.error is not None
+        cause = firing.outcome.error.__cause__
+        assert isinstance(cause, DeadlinePassedError) and not cause.abandoned
+        assert str(cause) == BETWEEN_TRIES_PAST_ITS_DEADLINE
+
+    asyncio.run(go())
+
+
+def test_a_try_that_failed_before_its_deadline_and_lands_past_it_says_no_try_runs_again():
+    """A try on a thread fails before the deadline and is landed after it: the
+    firing ends between tries, its next try never run."""
+    net = till(
+        Script("fail", "fail"),
+        inline=False,
+        tries=3,
+        wait_between_tries=Timings.after(100 * MILLISECOND),
+        net_time_deadline=Timings.after(MILLISECOND),
+    )
+
+    async def go():
+        firing = await NetOperations.fire(net, "Charge")
+        assert firing is not None and firing.outcome is None and not firing.between_tries
+        await NetOperations.until_returned(net)
+        NetOperations.advance(net, to=NINE + MILLISECOND)
+        assert await NetOperations.catch_up(net) == [firing]
+        assert firing.outcome is not None and firing.outcome.kind == "deadline_passed"
+        cause = firing.outcome.error.__cause__ if firing.outcome.error is not None else None
+        assert isinstance(cause, DeadlinePassedError) and not cause.abandoned
+        assert str(cause) == BETWEEN_TRIES_PAST_ITS_DEADLINE
+        assert kinds(net) == ["Launched", "TryFailed", "Failed"]
 
     asyncio.run(go())
 

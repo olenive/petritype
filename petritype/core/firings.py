@@ -852,7 +852,7 @@ class Flights:
                 if wait_failure is None:
                     if NetTimeDeadlines.passed(firing_ids):
                         return Flights._end_between(
-                            flight, NetOperations._deadline_passed(transition, firing_ids, net),
+                            flight, NetOperations._deadline_passed(transition, firing_ids, net, between=True),
                         )
                     return flight.handle
                 # The wait failed: the firing fails with its error, then the try it followed, as told alone.
@@ -1077,7 +1077,7 @@ class Flights:
                 firing_ids = flight.firing_ids
                 if NetTimeDeadlines.passed(firing_ids):
                     handle = Flights._end_between(
-                        flight, NetOperations._deadline_passed(flight.transition, firing_ids, net),
+                        flight, NetOperations._deadline_passed(flight.transition, firing_ids, net, between=True),
                     )
                     if ended is not None:
                         ended.append(handle)

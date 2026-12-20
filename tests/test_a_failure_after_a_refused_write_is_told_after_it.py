@@ -693,7 +693,9 @@ def test_a_refused_write_is_told_after_the_limit_a_call_finds_its_function_still
         overrun.source.move_on(overrun.past)
         await NetOperations.wait(overrun.net, [firing])
         stop = cause_of(firing)
-        assert str(stop).endswith(": its function still runs, abandoned, and no net launches beside it until it returns")
+        assert str(stop).endswith(
+            ": its function, abandoned, has not returned, and no net launches beside it until it returns"
+        )
         [failed] = overrun.told()
         assert (failed.kind, failed.abandoned) == (limit, True)
         assert failed.error == refusal_after(firing, words(stop))

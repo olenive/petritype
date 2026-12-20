@@ -168,7 +168,7 @@ def test_a_fire_command_is_refused(caplog):
             assert Runner.drain_inbox(ctx) == 0
         [logged] = [record for record in caplog.records if record.name == "petritype.runtime"]
         assert logged.levelno == logging.WARNING and "firing 'Free' by name is refused" in logged.getMessage()
-        assert "still runs" in logged.getMessage()
+        assert "which the engine abandoned when the firing failed, has not returned" in logged.getMessage()
         assert FiringCounts.of_transition(net, "Free").launched == 0, "nothing launched"
         gate.open.set()
         await told(net)

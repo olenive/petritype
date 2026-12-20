@@ -1569,7 +1569,7 @@ async def _cancel_and_cleanup(
             ending_with.add_note(f"petritype: an observer raised as the run ended: {type(error).__name__}: {error}")
     if abandoned and ending_with is not None:
         ending_with.add_note(
-            f"petritype: still running as the run ended, so abandoned: {', '.join(abandoned)}. What they took is "
+            f"petritype: had not returned as the run ended, so abandoned: {', '.join(abandoned)}. What they took is "
             f"back in its place and, with what they read, in use until they return; what they return goes nowhere, "
             f"and the net launches nothing until they return."
         )

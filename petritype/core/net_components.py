@@ -1487,12 +1487,18 @@ class TimedOutError(PetritypeError, TimeoutError):
         )
 
     @staticmethod
-    def still(abandoned: bool, cancelled: bool, begun: bool = True, raised: bool = False) -> str:
+    def still(
+        abandoned: bool, cancelled: bool, begun: bool = True, raised: bool = False, between: bool = False,
+    ) -> str:
         """What became of the function of a firing that ran out of time or past its
-        deadline, in words: for one that ended late, whether it ``raised``, or its
-        placement function did, and gave no result, or returned one, refused."""
+        deadline, in words: abandoned, it has not returned, whether it began or not;
+        for a firing ``between`` tries, nothing ran, and no try runs again; for one
+        that ended late, whether it ``raised``, or its placement function did, and
+        gave no result, or returned one, refused."""
         if abandoned:
-            return "its function still runs, abandoned, and no net launches beside it until it returns"
+            return "its function, abandoned, has not returned, and no net launches beside it until it returns"
+        if between:
+            return "it was between tries, and its next try never runs"
         if not begun:
             return "its transition function had not begun, and never runs"
         if cancelled:
@@ -1522,13 +1528,14 @@ class DeadlinePassedError(PetritypeError, TimeoutError):
     def __init__(
         self, transition_name: str, firing: Optional[int], deadline_at: datetime.datetime, abandoned: bool,
         cancelled: bool = False, begun: bool = True, *, _started: bool = True, _raised: bool = False,
+        _between: bool = False,
     ):
         self.transition_name = transition_name
         self.firing = firing
         self.deadline_at = deadline_at
         self.abandoned = abandoned
         self.begun = begun and _started
-        still = TimedOutError.still(abandoned, cancelled, begun, _raised) if _started else (
+        still = TimedOutError.still(abandoned, cancelled, begun, _raised, _between) if _started else (
             "its deadline was its launch, so its transition function never started"
         )
         super().__init__(
@@ -1556,8 +1563,9 @@ class FunctionStillRunningError(PetritypeError, RuntimeError):
         self.firings = firings
         named = ", ".join(f"firing {firing} of transition {transition!r}" for transition, firing in firings)
         super().__init__(
-            f"{act} is refused: the function of {named}, which the engine abandoned when the firing failed, still "
-            f"runs, and neither its net, the nets around it nor the nets inside them launch anything until it returns"
+            f"{act} is refused: the function of {named}, which the engine abandoned when the firing failed, has not "
+            f"returned, and neither its net, the nets around it nor the nets inside them launch anything until it "
+            f"returns"
         )
 
 
@@ -18448,18 +18456,18 @@ class NetOperations:
     @staticmethod
     def _deadline_passed(
         transition: Transition, firing_ids: FiringTokenIds, net: Optional[Net], cancelled: bool = False,
-        raised: bool = False,
+        raised: bool = False, between: bool = False,
     ) -> DeadlinePassedError:
         """The firing had not landed when its net's clock read its net-time deadline
         (``NetTimeDeadlines``): it is marked so and ended, its function abandoned if it
-        still runs, and the error it fails with, saying it failed late where its
-        function ``raised``."""
+        has not returned, and the error it fails with, saying it failed late where its
+        function ``raised``, and that it was ``between`` tries where it was."""
         firing_ids.deadline_passed = True
         record = AbandonedFunctions._let_go(net, transition.name, firing_ids)
         assert firing_ids.deadline_at is not None
         return DeadlinePassedError(
             transition.name, firing_ids.firing, firing_ids.deadline_at, record is not None, cancelled,
-            NetOperations._begun(firing_ids), _raised=raised,
+            NetOperations._begun(firing_ids), _raised=raised, _between=between,
         )
 
     @staticmethod
