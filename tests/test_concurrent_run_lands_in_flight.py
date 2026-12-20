@@ -1,10 +1,10 @@
 """A concurrent run that ends on an error lands every firing in flight before the
 error goes on: a guard, a priority or a selector that raises in
 the middle of a sweep, the fuse, or a failed firing, whose peers did nothing
-wrong. The bodies in flight finish, each by its own real-time limit at the latest,
-their outputs are deposited and their events recorded, and then the error is raised.
-A cancellation from outside still cancels the bodies in flight
-(``tests/test_runtime_cancellation.py``)."""
+wrong. The transition functions in flight finish, each by its own real-time limit at
+the latest, their outputs are deposited and their events recorded, and then the
+error is raised. A cancellation from outside still cancels the transition functions
+in flight (``tests/test_runtime_cancellation.py``)."""
 
 from unittest.mock import ANY
 import asyncio
@@ -40,7 +40,7 @@ def slow_on_a_thread(a: int) -> str:
 
 async def fails_slowly(a: int) -> str:
     await asyncio.sleep(0.05)
-    raise RuntimeError("the slow body fails")
+    raise RuntimeError("the slow transition function fails")
 
 
 def other(b: int) -> str:
@@ -122,16 +122,17 @@ async def quick(a: int) -> str:
 
 def a_failure_beside(*peers, **settings) -> Net:
     """``Boom``, declared and so launched first, takes the 2 of ``B`` and fails at once;
-    each peer, a ``(name, body)`` pair, takes the 1 of ``In <name>`` into ``Done``."""
+    each peer, a ``(name, function)`` pair, takes the 1 of ``In <name>`` into
+    ``Done``."""
     parts: list = [
         Place("B", int, [2]), Place("Done", str),
         Transition("Boom", boom, inputs=[Arcs.take("b", "B")], outputs=[Arcs.output("done", "Done")]),
     ]
-    for name, body in peers:
+    for name, function in peers:
         parts += [
             Place(f"In {name}", int, [1]),
             Transition(
-                name, body,
+                name, function,
                 inputs=[Arcs.take("a", f"In {name}")],
                 outputs=[Arcs.output("done", "Done")],
             ),
@@ -149,11 +150,11 @@ def firings(net: Net) -> list[tuple[str, int, str]]:
 
 
 @pytest.mark.parametrize("what", ["guard", "priority", "selector"])
-@pytest.mark.parametrize("body", [slow, slow_on_a_thread], ids=["async", "thread"])
+@pytest.mark.parametrize("function", [slow, slow_on_a_thread], ids=["async", "thread"])
 @pytest.mark.parametrize("indefinitely", [False, True], ids=["run", "run_indefinitely"])
-def test_a_question_that_raises_mid_sweep_lands_the_firing_in_flight_first(what, body, indefinitely):
+def test_a_question_that_raises_mid_sweep_lands_the_firing_in_flight_first(what, function, indefinitely):
     async def go():
-        net = two_lanes(what, body)
+        net = two_lanes(what, function)
         with pytest.raises(RuntimeError, match=f"the {what} raises"):
             await run(RunContext(net=net, mode=ExecutionMode.CONCURRENT), indefinitely)
         assert net.place("Done").tokens == ["slow 1"], "Slow landed"
@@ -175,16 +176,16 @@ def other_handed(b: Fragile) -> str:
     return "other"
 
 
-@pytest.mark.parametrize("body", [slow, slow_on_a_thread], ids=["async", "thread"])
+@pytest.mark.parametrize("function", [slow, slow_on_a_thread], ids=["async", "thread"])
 @pytest.mark.parametrize("indefinitely", [False, True], ids=["run", "run_indefinitely"])
-def test_a_copy_that_raises_mid_sweep_lands_the_firing_in_flight_first_as_a_guard_does(body, indefinitely):
+def test_a_copy_that_raises_mid_sweep_lands_the_firing_in_flight_first_as_a_guard_does(function, indefinitely):
     """``Other``'s launch, after ``Slow``'s, cannot copy its token: an error before
     launch, which fails no firing, so the run ends on it as on a guard that raises."""
     async def go():
         net = NetOperations.build([
             Place("A", int, [1]), Place("B", Fragile, [Fragile()]), Place("Done", str),
             Transition(
-                "Slow", body,
+                "Slow", function,
                 inputs=[Arcs.take("a", "A")], outputs=[Arcs.output("done", "Done")],
             ),
             Transition("Other", other_handed, inputs=[Arcs.take("b", "B")], outputs=[Arcs.output("done", "Done")]),
@@ -225,12 +226,12 @@ def test_a_firing_that_fails_as_it_lands_is_told_in_a_note_on_the_error():
     asyncio.run(go())
 
 
-@pytest.mark.parametrize("body", [slow, slow_on_a_thread], ids=["async", "thread"])
-def test_a_body_still_running_at_its_limit_fails_timed_out_and_is_named(body):
+@pytest.mark.parametrize("function", [slow, slow_on_a_thread], ids=["async", "thread"])
+def test_a_transition_function_still_running_at_its_limit_fails_timed_out_and_is_named(function):
     """No separate wait: ``Slow`` runs past the net's real-time limit for its
     transitions, and fails as timed out, named in a note, its token back."""
     async def go():
-        net = two_lanes("guard", body, real_time_limit=0.02)
+        net = two_lanes("guard", function, real_time_limit=0.02)
         with pytest.raises(RuntimeError, match="the guard raises") as raised:
             await Runner.run(RunContext(net=net, mode=ExecutionMode.CONCURRENT))
         [note] = raised.value.__notes__
@@ -250,11 +251,11 @@ ENTRY_POINTS = {
 
 
 @pytest.mark.parametrize("how", ENTRY_POINTS)
-@pytest.mark.parametrize("body", [slow, slow_on_a_thread], ids=["async", "thread"])
-def test_a_failed_firing_lets_its_peer_land_first(how, body):
+@pytest.mark.parametrize("function", [slow, slow_on_a_thread], ids=["async", "thread"])
+def test_a_failed_firing_lets_its_peer_land_first(how, function):
     """``Slow`` lands, and ``Boom``'s own token is back in its place."""
     async def go():
-        net = a_failure_beside(("Slow", body))
+        net = a_failure_beside(("Slow", function))
         with pytest.raises(TransitionFailedError) as raised:
             await run(RunContext(net=net, mode=ExecutionMode.CONCURRENT), **ENTRY_POINTS[how])
         assert raised.value.transition_name == "Boom" and not getattr(raised.value, "__notes__", [])
@@ -270,7 +271,7 @@ def test_a_failed_firing_lets_its_peer_land_first(how, body):
 
 
 @pytest.mark.parametrize("indefinitely", [False, True], ids=["run", "run_indefinitely"])
-def test_a_peer_that_finished_beside_the_failing_body_lands(indefinitely):
+def test_a_peer_that_finished_beside_the_failing_transition_function_lands(indefinitely):
     """``Quick`` finishes in the same batch as ``Boom``, which was launched before it
     and fails."""
     async def go():
@@ -302,14 +303,14 @@ def test_a_peer_that_fails_as_it_lands_is_told_in_a_note_on_the_first_failure():
             Launched(1, "Boom", ANY, (LaunchedToken("b", "B", two, "take"),)),
             Launched(2, "Slow", ANY, (LaunchedToken("a", "In Slow", one, "take"),)),
             Failed(1, "Boom", "transition_function", "RuntimeError: Boom fails", (ArcToken("b", "B", two),)),
-            Failed(2, "Slow", "transition_function", "RuntimeError: the slow body fails", (ArcToken("a", "In Slow", one),)),
+            Failed(2, "Slow", "transition_function", "RuntimeError: the slow transition function fails", (ArcToken("a", "In Slow", one),)),
         ]
     asyncio.run(go())
 
 
 def test_a_cancellation_while_a_failure_waits_for_its_peer_cancels_the_peer():
-    """A cancellation from outside cancels every body in flight, as before, also
-    while a failed firing's peers are landing."""
+    """A cancellation from outside cancels every transition function in flight,
+    as before, also while a failed firing's peers are landing."""
     async def go():
         started = asyncio.Event()
         cancelled = []

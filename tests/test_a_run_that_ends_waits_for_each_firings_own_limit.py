@@ -1,10 +1,10 @@
 """A concurrent run that is ending waits for each firing in flight to land or to
 reach its own real-time limit, and no longer: an error, a failed firing's
 included, and a stop let the firings in flight land; a cancellation from outside
-cancels them at once. A body that does not stop when it is cancelled, one that
-catches its cancellation and carries on or whose cleanup takes longer than a turn
-of the loop, is abandoned, named in a note, and the run ends without it; the net
-launches nothing until it returns."""
+cancels them at once. A transition function that does not stop when it is
+cancelled, one that catches its cancellation and carries on or whose cleanup
+takes longer than a turn of the loop, is abandoned, named in a note, and the run
+ends without it; the net launches nothing until it returns."""
 
 import asyncio
 import logging
@@ -32,10 +32,10 @@ from petritype.core.net_components import AbandonedFunctions
 from firing_helpers import run_one
 
 
-class Bodies:
-    """The bodies of one net: ``Stubborn`` catches its cancellation and carries on
-    until ``release`` is set; ``Tidy`` takes ``cleanup`` seconds to stop when it is
-    cancelled; ``Fail`` raises once the other two have started."""
+class Functions:
+    """The transition functions of one net: ``Stubborn`` catches its cancellation
+    and carries on until ``release`` is set; ``Tidy`` takes ``cleanup`` seconds to
+    stop when it is cancelled; ``Fail`` raises once the other two have started."""
 
     def __init__(self, cleanup: float = 0.0):
         self.release = asyncio.Event()
@@ -68,17 +68,17 @@ class Bodies:
         raise RuntimeError("boom")
 
 
-def build_net(bodies: Bodies, transitions: tuple[str, ...], **settings) -> Net:
-    functions = {"Stubborn": bodies.stubborn, "Tidy": bodies.tidy, "Fail": bodies.fail}
-    for name in bodies.started:
+def build_net(functions: Functions, transitions: tuple[str, ...], **settings) -> Net:
+    by_name = {"Stubborn": functions.stubborn, "Tidy": functions.tidy, "Fail": functions.fail}
+    for name in functions.started:
         if name not in transitions:
-            bodies.started[name].set()
+            functions.started[name].set()
     parts: list = [Place("Out", int)]
     for name in transitions:
         parts += [
             Place(f"In {name}", int, [1]),
             Transition(
-                name, functions[name],
+                name, by_name[name],
                 inputs=[Arcs.take("x", f"In {name}")],
                 outputs=[Arcs.output("out", "Out")],
             ),
@@ -99,11 +99,11 @@ def returned(net: Net) -> list[FunctionReturned]:
 
 
 @pytest.mark.asyncio
-async def test_a_failure_beside_a_body_that_will_not_stop_surfaces_at_its_limit_and_names_it(caplog):
+async def test_a_failure_beside_a_transition_function_that_will_not_stop_surfaces_at_its_limit_and_names_it(caplog):
     """The failure lets ``Stubborn`` land until its own limit, then it fails as timed
     out and, not stopping, is abandoned. One wait, the limit's."""
-    bodies = Bodies()
-    net = build_net(bodies, ("Stubborn", "Fail"), real_time_limit=0.2)
+    functions = Functions()
+    net = build_net(functions, ("Stubborn", "Fail"), real_time_limit=0.2)
     started = time.perf_counter()
     with caplog.at_level(logging.WARNING, logger="petritype.runtime"):
         with pytest.raises(TransitionFailedError) as raised:
@@ -121,23 +121,23 @@ async def test_a_failure_beside_a_body_that_will_not_stop_surfaces_at_its_limit_
     assert abandoned(net) == ["Stubborn"]
     with pytest.raises(FunctionStillRunningError):
         await Runner.run(RunContext(net=net, mode=ExecutionMode.CONCURRENT))
-    bodies.release.set()
+    functions.release.set()
     await _turns(net)
     assert abandoned(net) == [] and returned(net) == [FunctionReturned(firing=1, transition="Stubborn")]
-    assert net.place("Out").tokens == [], "what a body let go of returns goes nowhere"
+    assert net.place("Out").tokens == [], "what a transition function let go of returns goes nowhere"
 
 
 @pytest.mark.asyncio
-async def test_a_stopped_run_whose_body_will_not_stop_raises_its_failure_at_its_limit():
+async def test_a_stopped_run_whose_transition_function_will_not_stop_raises_its_failure_at_its_limit():
     """A stop waits for the firing in flight to its limit, where it fails as timed
     out and is abandoned; the run raises that failure."""
-    bodies = Bodies()
-    net = build_net(bodies, ("Stubborn",), real_time_limit=0.1)
+    functions = Functions()
+    net = build_net(functions, ("Stubborn",), real_time_limit=0.1)
     stop = asyncio.Event()
     run = asyncio.ensure_future(Runner.run_indefinitely(
         RunContext(net=net, mode=ExecutionMode.CONCURRENT, stop=stop),
     ))
-    await asyncio.wait_for(bodies.started["Stubborn"].wait(), timeout=1.0)
+    await asyncio.wait_for(functions.started["Stubborn"].wait(), timeout=1.0)
     stop.set()
     with pytest.raises(TransitionFailedError) as raised:
         await asyncio.wait_for(run, timeout=2.0)
@@ -145,10 +145,10 @@ async def test_a_stopped_run_whose_body_will_not_stop_raises_its_failure_at_its_
     assert isinstance(cause, TimedOutError) and cause.abandoned and cause.limit == 0.1
     assert isinstance(cause, PetritypeError) and isinstance(cause, TimeoutError)
     assert net.in_flight == set() and abandoned(net) == ["Stubborn"]
-    bodies.release.set()
+    functions.release.set()
     await _turns(net)
     assert abandoned(net) == []
-    assert net.place("Out").tokens == [], "what a body let go of returns goes nowhere"
+    assert net.place("Out").tokens == [], "what a transition function let go of returns goes nowhere"
 
 
 @pytest.mark.asyncio
@@ -156,30 +156,30 @@ async def test_cleanup_longer_than_a_turn_of_the_loop_is_not_waited_for_but_hold
     """A stop lets ``Tidy`` run to its limit, where it is cancelled; its cleanup
     outlasts the one turn of the loop it is given, so it is abandoned, nothing is
     logged, and the net launches nothing until the cleanup ends."""
-    bodies = Bodies(cleanup=0.05)
-    net = build_net(bodies, ("Tidy",), real_time_limit=0.05)
+    functions = Functions(cleanup=0.05)
+    net = build_net(functions, ("Tidy",), real_time_limit=0.05)
     stop = asyncio.Event()
     with caplog.at_level(logging.WARNING, logger="petritype.runtime"):
         run = asyncio.ensure_future(Runner.run_indefinitely(
             RunContext(net=net, mode=ExecutionMode.CONCURRENT, stop=stop),
         ))
-        await asyncio.wait_for(bodies.started["Tidy"].wait(), timeout=1.0)
+        await asyncio.wait_for(functions.started["Tidy"].wait(), timeout=1.0)
         stop.set()
         with pytest.raises(TransitionFailedError):
             await asyncio.wait_for(run, timeout=2.0)
-    assert not bodies.tidied, "the run waited for the cleanup"
+    assert not functions.tidied, "the run waited for the cleanup"
     assert abandoned(net) == ["Tidy"]
     with pytest.raises(FunctionStillRunningError):
         await run_one(RunContext(net=net))
-    await asyncio.wait_for(_until(lambda: bodies.tidied), timeout=2.0)
+    await asyncio.wait_for(_until(lambda: functions.tidied), timeout=2.0)
     await _turns(net)
     assert abandoned(net) == [] and returned(net) == [FunctionReturned(firing=1, transition="Tidy")]
     assert warnings_of(caplog) == []
 
 
 async def _turns(net: Net) -> None:
-    """A few turns of the loop, for a released body to return, then a call on the net,
-    which tells its return."""
+    """A few turns of the loop, for a released transition function to return, then a
+    call on the net, which tells its return."""
     for _ in range(5):
         await asyncio.sleep(0)
     await NetOperations.catch_up(net)
@@ -191,29 +191,30 @@ async def _until(condition) -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_cancelled_run_lets_go_of_a_body_at_once_however_long_its_cleanup():
-    """A cancellation cancels the body and gives it a turn of the loop; a cleanup
-    that takes longer is not waited for, and the body is abandoned until it ends."""
-    bodies = Bodies(cleanup=0.1)
-    net = build_net(bodies, ("Tidy",))
+async def test_a_cancelled_run_lets_go_of_a_transition_function_at_once_however_long_its_cleanup():
+    """A cancellation cancels the transition function and gives it a turn of the
+    loop; a cleanup that takes longer is not waited for, and the transition function
+    is abandoned until it ends."""
+    functions = Functions(cleanup=0.1)
+    net = build_net(functions, ("Tidy",))
     run = asyncio.ensure_future(Runner.run_to_completion(RunContext(net=net, mode=ExecutionMode.CONCURRENT)))
-    await asyncio.wait_for(bodies.started["Tidy"].wait(), timeout=1.0)
+    await asyncio.wait_for(functions.started["Tidy"].wait(), timeout=1.0)
     started = time.perf_counter()
     run.cancel()
     with pytest.raises(asyncio.CancelledError) as raised:
         await run
     assert time.perf_counter() - started < 0.08
-    assert bodies.tidied is False and abandoned(net) == ["Tidy"]
+    assert functions.tidied is False and abandoned(net) == ["Tidy"]
     assert "Tidy" in raised.value.__notes__[0]
-    await asyncio.wait_for(_until(lambda: bodies.tidied), timeout=2.0)  # the body let go of finishes its cleanup
+    await asyncio.wait_for(_until(lambda: functions.tidied), timeout=2.0)  # the transition function let go of finishes its cleanup
     await _turns(net)
     assert abandoned(net) == []
 
 
 def test_the_limit_is_five_minutes_unless_the_net_says_otherwise_and_is_above_zero_and_finite():
-    bodies = Bodies()
-    assert build_net(bodies, ("Fail",)).real_time_limit == 300.0
-    assert build_net(bodies, ("Fail",), real_time_limit=12).real_time_limit == 12.0
+    functions = Functions()
+    assert build_net(functions, ("Fail",)).real_time_limit == 300.0
+    assert build_net(functions, ("Fail",), real_time_limit=12).real_time_limit == 12.0
     for refused in (None, -1, 0, float("inf"), float("nan"), True):
         with pytest.raises(ValidationError, match="real_time_limit"):
-            build_net(bodies, ("Fail",), real_time_limit=refused)
+            build_net(functions, ("Fail",), real_time_limit=refused)

@@ -1,18 +1,19 @@
 """A run lands every firing in flight in its net and in every net inside it, at any
 depth, whoever launched it, the nets of passive places included (``firing.md`` 4,
 ``nets-inside-nets.md`` 22). It waits for such a firing as for one of its own: it is
-not at rest while one is in flight, it wakes as its body returns and at its real-time
-limit or deadline, and fails it then. A failure it lands ends it with that failure as
-its error. The program's handle tells the outcome afterwards. Where a run launches is
-unchanged: nothing in the nets of passive places, and no reservation.
+not at rest while one is in flight, it wakes as its transition function returns and
+at its real-time limit or deadline, and fails it then. A failure it lands ends it
+with that failure as its error. The program's handle tells the outcome afterwards.
+Where a run launches is unchanged: nothing in the nets of passive places, and no
+reservation.
 
 A harbour: ``Yard`` holds ships and is passive; each ship is a net with ``Inspect``;
 the harbour's ``Unload`` moves a ship from ``Yard`` to ``Docked``, also passive. The
 program fires ``Inspect`` inside a ship without waiting, then runs the harbour.
 
-Bodies are async and gated by events, and time moves only when a test moves the
-source of real time (``ManualTime``) or advances the simulated clock, so every order
-a test checks is fixed by the test."""
+Transition functions are async and gated by events, and time moves only when a test
+moves the source of real time (``ManualTime``) or advances the simulated clock, so
+every order a test checks is fixed by the test."""
 
 import asyncio
 import datetime
@@ -50,15 +51,15 @@ MODES = [ExecutionMode.SEQUENTIAL, ExecutionMode.CONCURRENT]
 
 
 class Gate:
-    """An async body that says it has started, waits until the test opens the gate,
-    then hands back what it took or, if it ``fails``, raises."""
+    """An async transition function that says it has started, waits until the test
+    opens the gate, then hands back what it took or, if it ``fails``, raises."""
 
     def __init__(self, fails: bool = False) -> None:
         self.started = asyncio.Event()
         self.open = asyncio.Event()
         self.fails = fails
 
-    async def body(self, x: int) -> int:
+    async def function(self, x: int) -> int:
         self.started.set()
         await self.open.wait()
         if self.fails:
@@ -74,11 +75,11 @@ def keep_ship(ship: Net) -> Net:
     return ship
 
 
-def ship(body: Any = at_once, checks: tuple[int, ...] = (1,), template: str = "Ship", **inspect: Any) -> Net:
+def ship(function: Any = at_once, checks: tuple[int, ...] = (1,), template: str = "Ship", **inspect: Any) -> Net:
     """A ship: ``Inspect`` takes a check and logs it."""
     return NetOperations.build([
         Place("Checks", int, list(checks)), Place("Logged", int),
-        Transition("Inspect", body, inputs=[Arcs.take("x", "Checks")], outputs=[Arcs.output("logged", "Logged")],
+        Transition("Inspect", function, inputs=[Arcs.take("x", "Checks")], outputs=[Arcs.output("logged", "Logged")],
                    **inspect),
     ], template=template)
 
@@ -121,7 +122,7 @@ def tokens(net: Net, place: str) -> list:
 @pytest.mark.parametrize("mode", MODES)
 async def test_a_run_waits_for_a_firing_the_program_launched_in_a_passive_net_lands_it_and_goes_on(mode):
     gate = Gate()
-    first = ship(gate.body)
+    first = ship(gate.function)
     net = harbour(first)
     inspect = await inspecting(first, gate)
     run = asyncio.ensure_future(Runner.run(RunContext(net=net, mode=mode)))
@@ -140,7 +141,7 @@ async def test_a_run_waits_for_a_firing_the_program_launched_in_a_passive_net_la
 @pytest.mark.parametrize("mode", MODES)
 async def test_the_programs_handle_tells_the_outcome_of_a_firing_the_run_landed(mode):
     gate = Gate()
-    first = ship(gate.body)
+    first = ship(gate.function)
     net = harbour(first)
     inspect = await inspecting(first, gate)
     run = asyncio.ensure_future(Runner.run(RunContext(net=net, mode=mode)))
@@ -158,7 +159,7 @@ async def test_the_programs_handle_tells_the_outcome_of_a_firing_the_run_landed(
 @pytest.mark.parametrize("mode", MODES)
 async def test_the_failure_of_a_firing_the_program_launched_inside_ends_the_run_with_that_failure(mode):
     gate = Gate(fails=True)
-    first = ship(gate.body)
+    first = ship(gate.function)
     net = harbour(first)
     inspect = await inspecting(first, gate)
     context = RunContext(net=net, mode=mode)
@@ -184,7 +185,7 @@ async def test_the_run_fails_a_firing_inside_at_its_real_time_limit_the_earliest
     lets the other land, and ends with the failure."""
     source = ManualTime(NINE)
     slow, quick = Gate(), Gate()
-    first, second = ship(slow.body, real_time_limit=30), ship(quick.body, real_time_limit=10)
+    first, second = ship(slow.function, real_time_limit=30), ship(quick.function, real_time_limit=10)
     net = harbour(first, second, clock=Clock.simulated(NINE, source=source))
     landing = await inspecting(first, slow)
     timing_out = await inspecting(second, quick)
@@ -214,7 +215,7 @@ async def test_the_run_fails_a_firing_inside_at_its_deadline_and_ends_with_it(mo
     stands still only the holder's advance reaches it, the run waiting meanwhile."""
     source = ManualTime(NINE)
     gate = Gate()
-    first = ship(gate.body, net_time_deadline=Timings.after(5 * SECOND), real_time_limit=600)
+    first = ship(gate.function, net_time_deadline=Timings.after(5 * SECOND), real_time_limit=600)
     net = harbour(first, clock=Clock.simulated(NINE, rate=1 if moves else 0, source=source))
     inspect = await inspecting(first, gate)
     run = asyncio.ensure_future(Runner.run(RunContext(net=net, mode=mode)))
@@ -236,7 +237,7 @@ async def test_the_run_fails_a_firing_inside_at_its_deadline_and_ends_with_it(mo
 @pytest.mark.parametrize("mode", MODES)
 async def test_run_indefinitely_lands_a_firing_inside_and_ends_on_one_that_fails(mode):
     gate = Gate()
-    first = ship(gate.body)
+    first = ship(gate.function)
     net = harbour(first)
     inspect = await inspecting(first, gate)
     stop = asyncio.Event()
@@ -250,7 +251,7 @@ async def test_run_indefinitely_lands_a_firing_inside_and_ends_on_one_that_fails
     await asyncio.wait_for(run, 5)
 
     failing = Gate(fails=True)
-    second = ship(failing.body)
+    second = ship(failing.function)
     net = harbour(second)
     await inspecting(second, failing)
     run = asyncio.ensure_future(Runner.run_indefinitely(RunContext(net=net, mode=mode, stop=asyncio.Event())))
@@ -272,7 +273,7 @@ async def test_a_run_lands_a_firing_two_levels_deep_and_its_events_reach_the_net
     gate = Gate()
     crate = NetOperations.build([
         Place("Open", int, [1]), Place("Sealed", int),
-        Transition("Seal", gate.body, inputs=[Arcs.take("x", "Open")], outputs=[Arcs.output("y", "Sealed")]),
+        Transition("Seal", gate.function, inputs=[Arcs.take("x", "Open")], outputs=[Arcs.output("y", "Sealed")]),
     ], template="Crate")
     carrier = NetOperations.build([Place("Hold", Net, [crate], nested=True, stepping="passive")], template="Ship")
     net = harbour(carrier)
@@ -304,7 +305,7 @@ async def test_a_run_lands_a_firing_the_program_launched_in_a_subnet(mode, stepp
         gate = Gate(fails=fails)
         office = NetOperations.build([
             Place("Forms", int, [1]), Place("Filed", int),
-            Transition("File", gate.body, inputs=[Arcs.take("x", "Forms")], outputs=[Arcs.output("y", "Filed")]),
+            Transition("File", gate.function, inputs=[Arcs.take("x", "Forms")], outputs=[Arcs.output("y", "Filed")]),
         ], template="Office")
         net = harbour(extra=(SubnetPlace("Office", office, stepping=stepping),))
         firing = await NetOperations.fire(office, "File")
@@ -332,9 +333,10 @@ async def test_a_run_lands_a_firing_the_program_launched_in_a_subnet(mode, stepp
 @pytest.mark.parametrize("mode", MODES)
 async def test_a_round_lands_its_net_first_then_each_net_inside_in_walk_order(mode):
     """Three ships, ``A``, ``B`` and ``C``: the program fires ``Inspect`` in ``C``, then in
-    ``A``, and both bodies have returned as the run starts. ``Unload`` takes ``B``, the
-    one free ship, as before; the round lands it, then the ships' firings in the order
-    the yard holds them, ``A`` before ``C``; later rounds unload ``A``, then ``C``."""
+    ``A``, and both transition functions have returned as the run starts. ``Unload`` takes
+    ``B``, the one free ship, as before; the round lands it, then the ships' firings in the
+    order the yard holds them, ``A`` before ``C``; later rounds unload ``A``, then
+    ``C``."""
     a, b, c = ship(template="A"), ship(template="B"), ship(template="C")
     net = harbour(a, b, c)
     told: list[tuple[str, str, str]] = []
@@ -364,13 +366,13 @@ async def test_a_round_lands_its_net_first_then_each_net_inside_in_walk_order(mo
 @pytest.mark.parametrize("mode", MODES)
 async def test_a_run_lands_a_firing_the_program_launches_inside_while_it_goes_as_it_returns(mode):
     """The harbour's own ``Paint`` keeps the run going; meanwhile the program fires
-    ``Inspect`` in a ship. The run lands ``Inspect`` as its body returns, before
-    ``Paint``'s does."""
+    ``Inspect`` in a ship. The run lands ``Inspect`` as its transition function
+    returns, before ``Paint``'s does."""
     paint, gate = Gate(), Gate()
-    first = ship(gate.body)
+    first = ship(gate.function)
     net = harbour(first, extra=(
         Place("Hulls", int, [1]), Place("Painted", int),
-        Transition("Paint", paint.body, inputs=[Arcs.take("x", "Hulls")], outputs=[Arcs.output("y", "Painted")]),
+        Transition("Paint", paint.function, inputs=[Arcs.take("x", "Hulls")], outputs=[Arcs.output("y", "Painted")]),
     ))
     NetOperations.switch_off(net, "Unload")
     run = asyncio.ensure_future(Runner.run(RunContext(net=net, mode=mode)))
@@ -389,10 +391,10 @@ async def test_a_run_lands_a_firing_the_program_launches_inside_while_it_goes_as
 @pytest.mark.parametrize("mode", MODES)
 async def test_an_idle_run_that_goes_on_wakes_for_a_firing_the_program_launches_inside_and_lands_it(mode):
     """``run_indefinitely`` waits with nothing to do; the program fires ``Inspect`` in a
-    ship. The run looks again as the body starts, and lands it as it returns, not
-    only once the run is stopped."""
+    ship. The run looks again as the transition function starts, and lands it as it
+    returns, not only once the run is stopped."""
     gate = Gate()
-    first = ship(gate.body)
+    first = ship(gate.function)
     net = harbour(first)
     NetOperations.switch_off(net, "Unload")
     stop = asyncio.Event()
@@ -414,7 +416,7 @@ async def test_a_run_still_launches_nothing_in_a_passive_net_where_it_lands(mode
     though ``Inspect`` is enabled again it launches nothing there: the nets of passive
     places count for no rest."""
     gate = Gate()
-    first = ship(gate.body, checks=(1, 2))
+    first = ship(gate.function, checks=(1, 2))
     net = harbour(first)
     NetOperations.switch_off(net, "Unload")
     inspect = await inspecting(first, gate)
@@ -433,7 +435,7 @@ async def test_a_run_still_launches_nothing_in_a_passive_net_where_it_lands(mode
 @pytest.mark.parametrize("mode", MODES)
 async def test_a_cancelled_run_cancels_a_firing_inside_it_did_not_launch(mode):
     gate = Gate()
-    first = ship(gate.body)
+    first = ship(gate.function)
     net = harbour(first)
     inspect = await inspecting(first, gate)
     run = asyncio.ensure_future(Runner.run(RunContext(net=net, mode=mode)))
@@ -452,7 +454,7 @@ async def test_a_cancelled_run_cancels_a_firing_inside_it_did_not_launch(mode):
 @pytest.mark.parametrize("mode", MODES)
 async def test_on_a_clock_that_stands_still_a_run_until_an_instant_waits_for_a_firing_inside_before_it_advances(mode):
     gate = Gate()
-    first = ship(gate.body)
+    first = ship(gate.function)
     net = harbour(first, clock=Clock.simulated(NINE))
     inspect = await inspecting(first, gate)
     run = asyncio.ensure_future(Runner.run(RunContext(net=net, mode=mode), until=NINE + HOUR))
@@ -472,7 +474,7 @@ async def test_on_a_clock_that_moves_a_run_that_comes_to_its_instant_lands_a_fir
     nothing more, lands ``Inspect`` and ends as a limit ends it."""
     source = ManualTime(NINE)
     gate = Gate()
-    first = ship(gate.body)
+    first = ship(gate.function)
     net = harbour(first, clock=Clock.simulated(NINE, rate=1, source=source))
     inspect = await inspecting(first, gate)
     run = asyncio.ensure_future(Runner.run(RunContext(net=net, mode=mode), until=NINE + 10 * SECOND))
@@ -497,7 +499,7 @@ async def test_a_run_launches_no_reservation_inside_and_lands_it_once_the_progra
     ship in the yard, its check held. Launched by the program, it is in flight, and the
     next run waits for it and lands it."""
     gate = Gate()
-    first = ship(gate.body, waits_for_launch=True)
+    first = ship(gate.function, waits_for_launch=True)
     net = harbour(first)
     reserved = await NetOperations.fire(first, "Inspect")
     assert reserved is not None and reserved.reserved

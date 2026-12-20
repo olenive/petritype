@@ -492,10 +492,10 @@ async def test_concurrent_mode_honours_priority_tie_break_and_custom_selector():
 
 
 @pytest.mark.asyncio
-async def test_encapsulated_nets_note_is_scoped_to_offending_concurrent_body():
-    """Two concurrent bodies of read arcs hold the same encapsulated inner net.
-    Bad tries NestedNets.put on a private place, which a body that only read the
-    token carrying the net may not write, and catches the
+async def test_encapsulated_nets_note_is_scoped_to_offending_concurrent_transition_function():
+    """Two concurrent transition functions of read arcs hold the same encapsulated
+    inner net. Bad tries NestedNets.put on a private place, which a transition
+    function that only read the token carrying the net may not write, and catches the
     HeldByFiringError; Good does nothing illegal. Bad's firing must fail with
     HeldByFiringError, while Good's firing completes cleanly without being tainted."""
     both_started = asyncio.Event()
@@ -509,7 +509,7 @@ async def test_encapsulated_nets_note_is_scoped_to_offending_concurrent_body():
         ]
     )
 
-    async def good_body(net: Net, _g: int) -> str:
+    async def good_function(net: Net, _g: int) -> str:
         nonlocal started
         started += 1
         if started == 2:
@@ -520,7 +520,7 @@ async def test_encapsulated_nets_note_is_scoped_to_offending_concurrent_body():
         good_done.set()
         return "good_ok"
 
-    async def bad_body(net: Net, _g: int) -> str:
+    async def bad_function(net: Net, _g: int) -> str:
         nonlocal started
         started += 1
         if started == 2:
@@ -544,12 +544,12 @@ async def test_encapsulated_nets_note_is_scoped_to_offending_concurrent_body():
             Place("GoodOut", str),
             Place("BadOut", str),
             Transition(
-                "Good", good_body,
+                "Good", good_function,
                 inputs=[Arcs.read("net", "Nets"), Arcs.take("_g", "G1")],
                 outputs=[Arcs.output("goodout", "GoodOut")],
             ),
             Transition(
-                "Bad", bad_body,
+                "Bad", bad_function,
                 inputs=[Arcs.read("net", "Nets"), Arcs.take("_g", "G2")],
                 outputs=[Arcs.output("badout", "BadOut")],
             ),
@@ -567,7 +567,7 @@ async def test_encapsulated_nets_note_is_scoped_to_offending_concurrent_body():
 
 
 @pytest.mark.asyncio
-async def test_cancellation_awaits_async_body_cleanup_before_returning():
+async def test_cancellation_awaits_async_transition_function_cleanup_before_returning():
     started = asyncio.Event()
     cleaned_up = False
 
@@ -1120,7 +1120,7 @@ def green_and_waiting(light: str, cars: list[str]) -> bool:
     return light == "green" and bool(cars)
 
 
-def traffic_light(go_body) -> Net:
+def traffic_light(go_function) -> Net:
     """``Go`` reads the light and takes every car waiting while it is green; ``Change``
     takes the light and puts the next colour."""
     colours = ["red", "green", "amber"]
@@ -1129,7 +1129,7 @@ def traffic_light(go_body) -> Net:
         Place("Waiting", str, ["Car 1", "Car 2"]),
         Place("Passed", str),
         Transition(
-            "Go", go_body, guard=Guards.function(green_and_waiting),
+            "Go", go_function, guard=Guards.function(green_and_waiting),
             inputs=[Arcs.take("cars", "Waiting", list_of="all"), Arcs.read("light", "Light")],
             outputs=[Arcs.output("passed", "Passed", count=Arcs.as_many_as("cars"))],
         ),
@@ -1194,12 +1194,12 @@ async def test_a_take_with_a_count_takes_the_oldest_free_tokens_and_a_reset_arc_
         return box.value
 
     def keeper(name: str, then=None):
-        def body(boxes: list[Box]) -> int:
+        def function(boxes: list[Box]) -> int:
             handed[name] = [box.value for box in boxes]
             if then is not None:
                 then.set()
             return len(boxes)
-        return body
+        return function
 
     keys = {"kind": Key(lambda b: b.kind, kind=str)}
     pair_net = NetOperations.build([
@@ -1304,8 +1304,8 @@ async def test_a_survey_is_not_handed_a_token_out_with_a_taker_and_its_list_stan
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mode", [ExecutionMode.CONCURRENT, ExecutionMode.SEQUENTIAL])
 async def test_the_program_may_not_remove_or_replace_a_token_a_firing_reads(mode):
-    """Refused with the error a net a body holds is refused with, naming the firing, until
-    it lands; a token added beside it is no removal."""
+    """Refused with the error a net a transition function holds is refused with, naming
+    the firing, until it lands; a token added beside it is no removal."""
     from petritype.runtime import Extend, SetTokens
 
     started, release = asyncio.Event(), asyncio.Event()
@@ -1336,8 +1336,8 @@ async def test_the_program_may_not_remove_or_replace_a_token_a_firing_reads(mode
 
 
 def letter_post(file=lambda letter: letter) -> Net:
-    """A post whose ``File``, with the body ``file``, takes a letter from its port
-    ``Inbox``, which holds one, into ``Ledger``."""
+    """A post whose ``File``, with the function ``file``, takes a letter from its
+    port ``Inbox``, which holds one, into ``Ledger``."""
     return NetOperations.build([
         Place("Inbox", str, tokens=["x"], port=True), Place("Ledger", str),
         Transition("File", file, inputs=[Arcs.take("letter", "Inbox")],
@@ -1395,9 +1395,9 @@ async def test_the_program_may_not_reach_into_or_run_a_net_whose_token_a_firing_
 
 def posts_and_a_busy_one(post_count: int = 2) -> tuple[Net, Net, list[Net], asyncio.Event, asyncio.Event]:
     """The net around ``post_count`` posts in a passive place, the first of which the
-    program will step, its body waiting for ``release`` once ``filing`` is set. ``Look``
-    reads a post once, before anything else; ``Grab`` takes one; ``seen`` is what
-    ``Look`` was handed."""
+    program will step, its transition function waiting for ``release`` once ``filing``
+    is set. ``Look`` reads a post once, before anything else; ``Grab`` takes one;
+    ``seen`` is what ``Look`` was handed."""
     filing, release = asyncio.Event(), asyncio.Event()
 
     async def file(letter: str) -> str:
@@ -1427,12 +1427,12 @@ def posts_and_a_busy_one(post_count: int = 2) -> tuple[Net, Net, list[Net], asyn
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mode", [ExecutionMode.CONCURRENT, ExecutionMode.SEQUENTIAL])
 async def test_every_arc_passes_over_a_carrier_whose_net_has_a_firing_in_flight_and_the_run_waits_for_it(mode):
-    """The program fires the first post's ``File``, and its body waits; meanwhile ``Look``
-    reads a post and ``Grab`` takes one, and both pass over the busy post, in either
-    driver. ``Grab`` is then enabled on the busy post alone, still in its place, every
-    token it fits in use. The run does not end there: it waits for ``File``, which it
-    lands, and then ``Grab`` takes the post and the run quiesces (since 2026-12-14; it
-    ended without having quiesced, saying why)."""
+    """The program fires the first post's ``File``, and its transition function waits;
+    meanwhile ``Look`` reads a post and ``Grab`` takes one, and both pass over the busy
+    post, in either driver. ``Grab`` is then enabled on the busy post alone, still in its
+    place, every token it fits in use. The run does not end there: it waits for ``File``,
+    which it lands, and then ``Grab`` takes the post and the run quiesces (since
+    2026-12-14; it ended without having quiesced, saying why)."""
     outer, busy, seen, filing, release = posts_and_a_busy_one()
     free = outer.place_named("Posts").tokens[1]
     filed = await NetOperations.fire(busy, "File")
@@ -1581,9 +1581,9 @@ def a_busy_post_and_others(
     count: int, *more: Union[Place, Transition],
 ) -> tuple[Net, Net, Callable[[], Awaitable[Firing]], asyncio.Event]:
     """The net around ``count`` posts in a passive place, with ``Look``, which reads a
-    post, its body waiting for ``release``, and ``more`` places and transitions; and a
-    call that fires the first post's ``File``, its body waiting for ``release`` too,
-    once it has begun."""
+    post, its transition function waiting for ``release``, and ``more`` places and
+    transitions; and a call that fires the first post's ``File``, its transition
+    function waiting for ``release`` too, once it has begun."""
     filing, release = asyncio.Event(), asyncio.Event()
 
     async def file(letter: str) -> str:
