@@ -195,7 +195,11 @@ async def test_a_timed_out_firing_is_told_and_its_function_holds_the_net_until_i
                            ("press", {"control": "dry"})):
         [refused] = await runner.send(method, params)
         assert refused["error"]["code"] == "function_still_running", method
-        assert "firing 1 of transition 'Dry'" in refused["error"]["message"]
+        assert refused["error"]["message"].split(" is refused: ", 1)[1] == (
+            "the function of firing 1 of transition 'Dry' has not returned, and neither its net, the nets around it "
+            "nor the nets inside them launch anything until it returns: it was abandoned when its firing ran out of "
+            "time"
+        ), method
     [running] = await runner.send("get_state")
     assert running["result"]["running"] is False
     assert methods(await runner.send("inject", {"place": "Desk", "token": "Memo"})) == ["added", "result"]

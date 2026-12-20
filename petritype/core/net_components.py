@@ -157,6 +157,14 @@ _THEN_WORDS = {
 }
 _TRIED_WORDS = "its try had failed"
 
+# Why the engine abandoned a function, by its record's ``kind`` (``AbandonedFunction``), as a launch refused
+# beside it says (``FunctionStillRunningError``).
+_ABANDONED_WHEN = {
+    "timed_out": "ran out of time",
+    "deadline_passed": "passed its deadline",
+    "cancelled": "was cancelled",
+}
+
 # Why a transition is not fired by name while a token it would take is read.
 _TAKER_WHY = (
     "a firing that takes a token needs it alone, and one being read is held, shared, until its firing lands. "
@@ -1568,21 +1576,50 @@ class FunctionStillRunningError(PetritypeError, RuntimeError):
     launching is refused, in the net the program holds and every net inside it,
     wherever the abandoned firing's transition sits: a firing, a step, a run, the
     runtime's ``Fire``, and the protocol runner's ``step``, ``start`` and a press that
-    fires (``function_still_running``). Reading and saving are not.
+    fires (``function_still_running``). Reading and saving are not. Its message names
+    each function and why the engine abandoned it (``_words``).
 
     Attributes:
         act: What was refused, in a few words (``"a step"``).
         firings: The abandoned functions, each as ``(transition, firing)``.
     """
 
-    def __init__(self, act: str, firings: tuple[tuple[str, int], ...]):
+    def __init__(
+        self, act: str, firings: tuple[tuple[str, int], ...], *,
+        _kinds: tuple[Literal["timed_out", "deadline_passed", "cancelled"], ...] = (),
+    ):
         self.act = act
         self.firings = firings
-        named = ", ".join(f"firing {firing} of transition {transition!r}" for transition, firing in firings)
-        super().__init__(
-            f"{act} is refused: the function of {named}, which the engine abandoned when the firing failed, has not "
-            f"returned, and neither its net, the nets around it nor the nets inside them launch anything until it "
-            f"returns"
+        super().__init__(f"{act} is refused: {FunctionStillRunningError._words(firings, _kinds)}")
+
+    @staticmethod
+    def _words(
+        firings: tuple[tuple[str, int], ...], kinds: tuple[Literal["timed_out", "deadline_passed", "cancelled"], ...],
+    ) -> str:
+        """Which functions have not returned, and why the engine abandoned each, by its
+        record's kind (``AbandonedFunction.kind``), ``kinds`` index for index with
+        ``firings``, ``"cancelled"`` where none is given, as a record's is: its firing
+        ran out of time, passed its deadline or was cancelled. One function: ``the
+        function of firing 1 of transition 'Sort' has not returned, and ... until it
+        returns: it was abandoned when its firing ran out of time``; several: ``these
+        functions have not returned, and ... until they return: the function of firing 1
+        of transition 'Sort', abandoned when its firing ran out of time; the function of
+        firing 2 ..., abandoned when its firing was cancelled``."""
+        named = [
+            (f"the function of firing {firing} of transition {transition!r}",
+             _ABANDONED_WHEN[kinds[index] if index < len(kinds) else "cancelled"])
+            for index, (transition, firing) in enumerate(firings)
+        ]
+        if len(named) == 1:
+            [(function, why)] = named
+            return (
+                f"{function} has not returned, and neither its net, the nets around it nor the nets inside them launch "
+                f"anything until it returns: it was abandoned when its firing {why}"
+            )
+        each = "; ".join(f"{function}, abandoned when its firing {why}" for function, why in named)
+        return (
+            f"these functions have not returned, and neither their nets, the nets around them nor the nets inside them "
+            f"launch anything until they return: {each}"
         )
 
 
@@ -5634,7 +5671,7 @@ class Retries:
         found = AbandonedFunctions.in_tree(net)
         blocking = [record for record in found if not Retries.waited_for(record)]
         if blocking:
-            raise FunctionStillRunningError(act, tuple((record.transition, record.firing) for record in blocking))
+            raise AbandonedFunctions._refusal(act, blocking)
         return found
 
     @staticmethod
@@ -6489,7 +6526,16 @@ class AbandonedFunctions:
         a function abandoned in its tree has not returned (``in_tree``)."""
         found = AbandonedFunctions.in_tree(net)
         if found:
-            raise FunctionStillRunningError(act, tuple((record.transition, record.firing) for record in found))
+            raise AbandonedFunctions._refusal(act, found)
+
+    @staticmethod
+    def _refusal(act: str, records: Sequence[AbandonedFunction]) -> FunctionStillRunningError:
+        """``FunctionStillRunningError`` refusing ``act`` while the functions ``records``
+        name have not returned, each with why it was abandoned (``AbandonedFunction.kind``)."""
+        return FunctionStillRunningError(
+            act, tuple((record.transition, record.firing) for record in records),
+            _kinds=tuple(record.kind for record in records),
+        )
 
     @staticmethod
     def _carry_over(old: "Net", new: "Net") -> None:

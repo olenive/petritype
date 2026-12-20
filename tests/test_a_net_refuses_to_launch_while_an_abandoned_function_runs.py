@@ -41,6 +41,7 @@ from petritype import (
     Runner,
     SetTokens,
     Templates,
+    Timings,
     Transition,
     TransitionFailedError,
 )
@@ -169,7 +170,10 @@ def test_a_fire_command_is_refused(caplog):
             assert Runner.drain_inbox(ctx) == 0
         [logged] = [record for record in caplog.records if record.name == "petritype.runtime"]
         assert logged.levelno == logging.WARNING and "firing 'Free' by name is refused" in logged.getMessage()
-        assert "which the engine abandoned when the firing failed, has not returned" in logged.getMessage()
+        assert logged.getMessage().endswith(
+            "the function of firing 1 of transition 'Work' has not returned, and neither its net, the nets around it "
+            "nor the nets inside them launch anything until it returns: it was abandoned when its firing ran out of time"
+        )
         assert FiringCounts.of_transition(net, "Free").launched == 0, "nothing launched"
         gate.open.set()
         await told(net)
@@ -253,6 +257,98 @@ def test_the_net_launches_again_only_once_the_last_function_has_returned():
         ]
         await Runner.run(RunContext(net=net))
         assert sorted(net.place("Out").tokens) == [1, 2]
+
+    asyncio.run(go())
+
+
+class Kiln:
+    """``Dry``, ``Fire`` and ``Sort``, each taking a pot of its own, their functions on
+    threads saying they have begun and waiting for ``open``: ``Dry``'s firing runs out
+    of real time, ``Fire``'s passes its net-time deadline, five minutes, and ``Sort``'s
+    is cancelled. The net's clock runs at the rate of ``source``, real time moved by
+    hand."""
+
+    WHY = {"Dry": "ran out of time", "Fire": "passed its deadline", "Sort": "was cancelled"}
+
+    def __init__(self) -> None:
+        self.source = ManualTime(NINE)
+        self.entered = threading.Semaphore(0)
+        self.open = threading.Event()
+        self.net = NetOperations.build([
+            Place("Clay", int, [1]), Place("Pots", int, [2]), Place("Shards", int, [3]), Place("Out", int),
+            Transition("Dry", self.function, inputs=[Arcs.take("x", "Clay")], outputs=[Arcs.output("y", "Out")],
+                       real_time_limit=LIMIT),
+            Transition("Fire", self.function, inputs=[Arcs.take("x", "Pots")], outputs=[Arcs.output("y", "Out")],
+                       real_time_limit=600, net_time_deadline=Timings.after(datetime.timedelta(minutes=5))),
+            Transition("Sort", self.function, inputs=[Arcs.take("x", "Shards")], outputs=[Arcs.output("y", "Out")],
+                       real_time_limit=600),
+        ], record_events=True, clock=Clock.simulated(NINE, rate=1, source=self.source))
+
+    def function(self, x: int) -> int:
+        self.entered.release()
+        assert self.open.wait(5), "the test never opened the kiln"
+        return x
+
+    async def abandon(self, transitions: list[str]) -> None:
+        """Fire each of ``transitions``, in that order, and once their functions have
+        begun end their firings as ``WHY`` says, in the same order: each function is
+        abandoned."""
+        for name in transitions:
+            assert await NetOperations.fire(self.net, name) is not None
+        for _ in transitions:
+            assert await asyncio.to_thread(self.entered.acquire, True, 5), "a transition function never began"
+        for name in transitions:
+            if name == "Dry":
+                self.source.move_on(PAST_THE_LIMIT)
+                await NetOperations.catch_up(self.net)
+            elif name == "Fire":
+                self.source.move_on(datetime.timedelta(minutes=6))
+                await NetOperations.catch_up(self.net)
+            else:
+                await NetOperations.cancel_in_flight(self.net)
+        kinds = {"Dry": "timed_out", "Fire": "deadline_passed", "Sort": "cancelled"}
+        assert [(record.transition, record.kind) for record in AbandonedFunctions.of(self.net)] == [
+            (name, kinds[name]) for name in transitions
+        ]
+
+
+@pytest.mark.parametrize("transition", Kiln.WHY)
+def test_a_refusal_beside_an_abandoned_function_says_why_it_was_abandoned(transition: str):
+    kiln = Kiln()
+
+    async def go() -> None:
+        await kiln.abandon([transition])
+        with pytest.raises(FunctionStillRunningError) as refused:
+            await NetOperations.step(kiln.net)
+        assert refused.value.firings == ((transition, 1),)
+        assert str(refused.value) == (
+            f"a step is refused: the function of firing 1 of transition {transition!r} has not returned, and neither "
+            f"its net, the nets around it nor the nets inside them launch anything until it returns: it was abandoned "
+            f"when its firing {Kiln.WHY[transition]}"
+        )
+        kiln.open.set()
+        await told(kiln.net)
+
+    asyncio.run(go())
+
+
+def test_a_refusal_beside_several_abandoned_functions_says_why_each_was_abandoned():
+    kiln = Kiln()
+
+    async def go() -> None:
+        await kiln.abandon(["Dry", "Fire", "Sort"])
+        with pytest.raises(FunctionStillRunningError) as refused:
+            await NetOperations.step(kiln.net)
+        assert refused.value.firings == (("Dry", 1), ("Fire", 2), ("Sort", 3))
+        assert str(refused.value) == (
+            "a step is refused: these functions have not returned, and neither their nets, the nets around them nor "
+            "the nets inside them launch anything until they return: the function of firing 1 of transition 'Dry', "
+            "abandoned when its firing ran out of time; the function of firing 2 of transition 'Fire', abandoned "
+            "when its firing passed its deadline; the function of firing 3 of transition 'Sort', abandoned when its "
+            "firing was cancelled"
+        )
+        kiln.open.set()
+        await told(kiln.net)
 
     asyncio.run(go())
 
