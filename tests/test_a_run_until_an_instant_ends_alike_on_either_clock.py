@@ -18,7 +18,7 @@ from typing import Any, Optional
 import pytest
 
 from petritype import (
-    Arcs, Clock, DeadlinePassedError, ExecutionMode, Guards, ManualTime, Net, NetOperations, Place, RunContext, Runner,
+    Arcs, Clock, DeadlinePassedError, ExecutionMode, Guards, Landed, ManualTime, Net, NetOperations, Place, RunContext, Runner,
     SubnetPlace, TimedOutError, Timings, Transition, TransitionFailedError, petri_net,
 )
 from petritype.core.net_components import NestedNets
@@ -511,3 +511,49 @@ async def test_a_started_net_whose_turn_moves_the_clock_past_until_does_what_is_
     assert [line["params"]["reason"] for line in lines if line.get("method") == "execution_stopped"] == ["until_reached"]
     places = result(await h.send("get_state"))["marking"]["places"]
     assert (places["Nudged"]["count"], places["Rung"]["count"]) == (1, 1)
+
+
+def test_a_concurrent_run_lands_what_is_in_flight_after_its_round_at_until_then_ends_at_rest():
+    """``WorkA`` and ``WorkB``, on threads, fire in the run's first round, each held by a gate;
+    the clock passes ``until`` meanwhile. The first returns and wakes the run: the round
+    that begins then is its last, and lands it; the second, let go as the first lands,
+    is waited for and lands before the run ends, which is then at rest, as on a clock
+    that stands still. Before, the run ended as a limit ends it, the second still in
+    flight, landed only as the run let go."""
+    source = ManualTime(NINE)
+    gates = {7: threading.Event(), 8: threading.Event()}
+    begun = threading.Semaphore(0)
+
+    def work(x: int) -> int:
+        begun.release()
+        assert gates[x].wait(5), "the test never opened the gate"
+        return x
+
+    net = NetOperations.build([
+        Place("InA", int, [7]), Place("InB", int, [8]), Place("Out", int),
+        Transition("WorkA", work, inputs=[Arcs.take("x", "InA")], outputs=[Arcs.output("y", "Out")],
+                   real_time_limit=600),
+        Transition("WorkB", work, inputs=[Arcs.take("x", "InB")], outputs=[Arcs.output("y", "Out")],
+                   real_time_limit=600),
+    ], clock=clock_of(True, source))
+
+    def let_the_second_go(event: Any, _path: Any, _net: Any) -> None:
+        if isinstance(event, Landed):
+            gates[8].set()
+
+    NetOperations.observe(net, let_the_second_go)
+
+    async def go() -> Any:
+        run = asyncio.ensure_future(
+            Runner.run(RunContext(net, mode=ExecutionMode.CONCURRENT), until=NINE + 5 * SECOND),
+        )
+        for _ in range(2):
+            assert await asyncio.to_thread(begun.acquire, True, 5)
+        await turns()
+        source.move_on(10 * SECOND)
+        gates[7].set()
+        return await asyncio.wait_for(run, 5)
+
+    summary = asyncio.run(go())
+    assert tokens(net, "Out") == [7, 8] and summary.counts.landed == 2
+    assert (summary.quiesced, summary.waiting) == (True, None)
