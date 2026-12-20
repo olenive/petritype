@@ -9,10 +9,11 @@ error is; and for a function on a thread that raises after a call has found its 
 out of time, or has set out to cancel it, and before the call abandons it, which is then
 not abandoned, so no ``FunctionReturned`` could tell its error. One that raises once a
 cancel has reached its firing was abandoned as it ran, and its ``FunctionReturned``
-tells the error, not the cancel's cause; an async one whose task ended just before the
-cancel, not yet saying so, is told after the cancel, not abandoned, and one whose task
-ended just before a call finds its limit is told as when its task had said so first. One
-that stopped or returned gives the limit's or the cancel's error no cause.
+tells the error, not the cancel's cause. An async one whose task ended just before a
+cancel or a call that finds its limit, not yet saying so, is told as when its task had
+said so first, not abandoned: the cancel lands it first; and one whose task ends as the
+cancel stops the nets around it is told after the cancel. One that stopped or returned
+gives the limit's or the cancel's error no cause.
 
 A function that ends past its real-time limit, or as the clock reads its net-time
 deadline or later, and that raises, or whose placement function raises, is told alike
@@ -41,7 +42,7 @@ import pytest
 
 from petritype import (
     Arcs, Clock, DeadlinePassedError, ExecutionMode, Failed, Firing, FunctionReturned, LaterFailure, ManualTime, Net,
-    NetOperations, Place, Placement, RunContext, Runner, TimedOutError, Timings, Transition, TryFailed,
+    NetOperations, Place, Placement, RunContext, Runner, SubnetPlace, TimedOutError, Timings, Transition, TryFailed,
 )
 from petritype.core.firings import Flights
 from petritype.core.net_components import AbandonedFunctions, EncapsulatedNets, _Running
@@ -326,13 +327,14 @@ def test_a_function_on_a_thread_that_raises_as_its_cancel_goes_on_is_told_on_its
     assert AbandonedFunctions.of(kiln.net) == () and kiln.net.place("Rack").tokens == ["Teapot"]
 
 
-def test_an_async_function_that_ended_before_its_cancel_is_told_after_the_cancel_and_not_abandoned(
-    caplog: pytest.LogCaptureFixture,
+@pytest.mark.parametrize("said_first", [False, True])
+def test_an_async_function_that_ended_before_a_cancel_looks_lands_first_and_is_not_abandoned(
+    caplog: pytest.LogCaptureFixture, said_first: bool,
 ):
-    """An async function raises and its task ends, and before the task's own call to
-    say so has come, a cancel of what is in flight reaches its firing: its task has
-    ended, so it is not abandoned, and its error is told after the cancel, as a
-    function on a thread's that ended first is."""
+    """An async function raises and its task ends, and a cancel of what is in flight
+    comes, before or after the task's own call to say so: its task has ended, so it is
+    not abandoned, and the cancel lands it first, as what has returned, its own failure
+    in time. Before the task said so it was told after the cancel."""
     async def go() -> list:
         entered, go_on, ending = asyncio.Event(), asyncio.Event(), asyncio.Event()
 
@@ -355,15 +357,68 @@ def test_an_async_function_that_ended_before_its_cancel_is_told_after_the_cancel
         assert flight.task is not None and flight.task.done() and flight.done is None, (
             "its task ended, and has not yet said so"
         )
-        [cancelled] = await NetOperations.cancel_in_flight(net)
-        assert cancelled is firing
-        assert isinstance(cause_of(firing).__cause__, Cracked), "the cancel's cause"
+        if said_first:
+            await asyncio.wait({flight.task})  # done already: the loop turns once, its done callback first
+            assert flight.done is not None
+        assert await NetOperations.cancel_in_flight(net) == [], "it had ended, and landed first"
+        assert firing.outcome is not None and isinstance(cause_of(firing), Cracked)
         await NetOperations.catch_up(net)
         assert net.place("Rack").tokens == ["Teapot"]
         return net.drain_events()
 
     with caplog.at_level(logging.WARNING):
         told = asyncio.run(go())
+    [failed] = [event for event in told if isinstance(event, Failed)]
+    assert (failed.kind, failed.error, failed.abandoned) == (
+        "transition_function", "Cracked: Teapot cracked as it cooled", False,
+    )
+    assert not any(isinstance(event, FunctionReturned) for event in told), "nothing ran on"
+    assert warnings_of(caplog) == [], "told on its firing's failure, as a failure in time is"
+
+
+def test_an_async_function_that_ends_as_the_cancel_stops_the_nets_around_it_is_told_after_the_cancel(
+    caplog: pytest.LogCaptureFixture,
+):
+    """An async function in a subnet raises as a cancel of what is in flight stops the
+    task of the net around it, after the cancel landed what had ended and before it
+    reaches the subnet: its task has ended, so it is not abandoned, and its error is
+    told after the cancel, as a function on a thread's that ended then is."""
+    async def go() -> tuple[Firing, list]:
+        began, entered, go_on = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+        async def slow(x: int) -> int:
+            began.set()
+            await asyncio.Event().wait()
+            return x
+
+        async def dry(pot: str) -> str:
+            entered.set()
+            await go_on.wait()
+            raise Cracked(f"{pot} cracked as it cooled")
+
+        inner = NetOperations.build([
+            Place("Rack", str, ["Teapot"], port=True), Place("Shelf", str, port=True),
+            Transition("Dry", dry, inputs=[Arcs.take("pot", "Rack")], outputs=[Arcs.output("pot", "Shelf")]),
+        ], template="Kiln", record_events=True, exposed=True)
+        outer = NetOperations.build([
+            Place("In", int, [1]), Place("Out", int), SubnetPlace("Kiln", inner),
+            Transition("Slow", slow, inputs=[Arcs.take("x", "In")], outputs=[Arcs.output("x", "Out")]),
+        ])
+        await NetOperations.fire(outer, "Slow")
+        firing = await NetOperations.fire(inner, "Dry")
+        assert firing is not None and firing._flight is not None and firing._flight.task is not None
+        await began.wait()
+        await entered.wait()
+        task = firing._flight.task
+        go_on.set()  # it goes on at the cancel's first turn of the loop, as it stops ``Slow``
+        cancelled = await NetOperations.cancel_in_flight(outer)
+        assert task.done() and firing in cancelled
+        assert isinstance(cause_of(firing).__cause__, Cracked), "the cancel's cause"
+        assert inner.place("Rack").tokens == ["Teapot"]
+        return firing, inner.drain_events()
+
+    with caplog.at_level(logging.WARNING):
+        _firing, told = asyncio.run(go())
     [failed] = [event for event in told if isinstance(event, Failed)]
     assert (failed.kind, failed.abandoned) == ("cancelled", False)
     assert failed.error == (

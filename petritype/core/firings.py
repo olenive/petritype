@@ -645,11 +645,15 @@ class Flights:
         (``ResultsByArc.placed``). As the two return or raise, the task takes the
         readings its end is judged by (``_Running.ended``), as a thread does for a
         function on it: the loop may run the task's done callback much later
-        (``_task_ended``)."""
+        (``_task_ended``); and it keeps the cancellation that ended it, in its own words
+        (``_Running.cancellation``)."""
         if not running.begin(firing_ids):
             raise asyncio.CancelledError("its firing ended, or ran out of time, before its transition function began")
         try:
             return ResultsByArc.placed(transition, await transition.function(**kwargs))
+        except asyncio.CancelledError as cancellation:
+            running.cancellation = cancellation
+            raise
         finally:
             net = firing_ids.net
             running.ended = (
@@ -712,7 +716,9 @@ class Flights:
         """The task of an async transition function has ended: what it came to is kept
         (``_returned``), judged by the readings the task took as the function ended
         (``_Running.ended``), whenever this is called, its done callback or a call that
-        finds the task done first; taken now for a task that never called it."""
+        finds the task done first; taken now for a task that never called it. A task
+        cancelled came to its cancellation in its own words, where it has any
+        (``_cancellation``)."""
         if running is None:
             running = flight.firing_ids.running
         readings = None if running is None else running.ended
@@ -721,9 +727,7 @@ class Flights:
         ended, reading = readings
         took = (ended - flight.started_at) * 1000.0
         if task.cancelled():
-            outcome: _Done = (
-                False, asyncio.CancelledError("the transition function's task was cancelled"), ended, took,
-            )
+            outcome: _Done = (False, Flights._cancellation(task, running), ended, took)
         else:
             error = task.exception()
             if error is not None:
@@ -731,6 +735,24 @@ class Flights:
             else:
                 outcome = (True, task.result(), ended, took)
         Flights._returned(flight, outcome, running, reading)
+
+    @staticmethod
+    def _cancellation(task: asyncio.Future, running: Optional[_Running]) -> asyncio.CancelledError:
+        """The cancellation a cancelled task came to, in its own words where it has any:
+        what the function raised, or the program's ``cancel(msg)``, as it went out of the
+        function (``_Running.cancellation``), else as the task holds it, for one
+        cancelled before its first step (the task gives its own only on its first
+        reading); ``"the transition function's task was cancelled"`` for one with
+        none."""
+        cancellation = None if running is None else running.cancellation
+        if cancellation is None:
+            try:
+                task.result()
+            except asyncio.CancelledError as held:
+                cancellation = held
+        if cancellation is None or not cancellation.args:
+            return asyncio.CancelledError("the transition function's task was cancelled")
+        return cancellation
 
     @staticmethod
     def _log_stopped(flight: _Flight, error: BaseException, kind: str) -> None:
@@ -751,9 +773,19 @@ class Flights:
     # --- what has ended ---
 
     @staticmethod
+    def _check_task(flight: _Flight) -> None:
+        """An async transition function whose task has ended, its own call to say so
+        not yet come: what it came to is kept now (``_task_ended``), so that every call
+        finds it ended as soon as it has, whenever the loop runs that call's look."""
+        task = flight.task
+        if flight.done is None and flight.started and task is not None and task.done():
+            Flights._task_ended(flight, task)
+
+    @staticmethod
     def _check_loop(flight: _Flight) -> None:
-        """An async transition function whose loop has closed before its task
-        ended: the firing is cancelled."""
+        """An async transition function whose task has ended (``_check_task``), or whose
+        loop has closed before its task ended: the firing is cancelled."""
+        Flights._check_task(flight)
         task, loop = flight.task, flight.loop
         if flight.done is not None or task is None or loop is None or task.done() or not loop.is_closed():
             return
@@ -1270,16 +1302,18 @@ class Flights:
         return failure
 
     @staticmethod
-    def _function_failed(flight: _Flight, value: BaseException) -> Optional[LaterFailure]:
+    def _function_failed(flight: _Flight, value: BaseException, stopped: bool = True) -> Optional[LaterFailure]:
         """``value``, what the function of ``flight`` came to that failed, as its
         transition function's or its placement function's own failure
         (``LaterFailure``): what no firing catches (``SystemExit``, say) among them,
         and a cancellation raised by a function on a thread or inline, where only the
         function raises one. ``None`` for an async function's cancellation, which may be
-        the library's own stopping of it, and a failure of a function the net is given or
-        of a copy of a token."""
+        the library's own stopping of it, unless the caller knows the library did not
+        stop its task (``stopped`` false), and a failure of a function the net is given
+        or of a copy of a token."""
         error, function = Flights._failure_of(value)
-        if isinstance(error, asyncio.CancelledError) and AsyncFunctions.is_async(flight.transition.function):
+        if isinstance(error, asyncio.CancelledError) and AsyncFunctions.is_async(flight.transition.function) \
+                and stopped:
             return None
         if function == "transition_function" or function == "placement_function":
             return LaterFailure(function, error)
@@ -1401,9 +1435,12 @@ class Flights:
         object.__setattr__(flight.handle, "_flight", None)
 
     @staticmethod
-    def drop(flight: _Flight, error: Optional[BaseException] = None, *, cancelled: bool = False) -> Firing:
+    def drop(
+        flight: _Flight, error: Optional[BaseException] = None, *, cancelled: bool = False, stopped: bool = True,
+    ) -> Firing:
         """End a firing that will not land (a run that is cancelled lets go of it): an
-        async transition function's task is cancelled, one that has not returned is
+        async transition function's task that has ended is found so first
+        (``_check_task``), one still running is cancelled, one that has not returned is
         abandoned, every token it took goes back and ``Failed`` is recorded, of kind
         ``"cancelled"``, or, unless ``cancelled``, of the kind of a failure it had come to
         before it was let go of, after a refusal its function met as a landing tells it
@@ -1414,7 +1451,9 @@ class Flights:
         (``_ended_past``). Cancelled, a failure its function came to meanwhile is told
         after the cancel (``later``), or, where its function met a refusal and went on,
         that refusal, the earlier of the two (``_refused``), as after a limit; either way
-        that failure is the cancel error's cause, as it is a limit error's. A firing
+        that failure is the cancel error's cause, as it is a limit error's; so is an
+        async function's cancellation where the caller knows the library did not stop
+        its task (``stopped`` false), the program's or its own. A firing
         between tries is told by the cancel, then the try it last failed (``tried``),
         as after a failing wait. Whether the
         function is abandoned is settled before what it came to is read, under the lock
@@ -1424,11 +1463,14 @@ class Flights:
         cancel was asked for (``cancelling``)."""
         flight.cancelling = True
         with NetEvents.one_change():
-            return Flights._drop(flight, error, cancelled=cancelled)
+            return Flights._drop(flight, error, cancelled=cancelled, stopped=stopped)
 
     @staticmethod
-    def _drop(flight: _Flight, error: Optional[BaseException] = None, *, cancelled: bool = False) -> Firing:
+    def _drop(
+        flight: _Flight, error: Optional[BaseException] = None, *, cancelled: bool = False, stopped: bool = True,
+    ) -> Firing:
         net, transition, firing_ids = flight.net, flight.transition, flight.firing_ids
+        Flights._check_task(flight)
         task = flight.task
         if task is not None and not task.done() and not getattr(task, "cancelling", lambda: 0)():
             task.cancel()
@@ -1450,7 +1492,7 @@ class Flights:
                     failure, later, limited = late, then, True
         own = None
         if cancelled and done is not None and not done[0] and not limited:
-            own = later = Flights._function_failed(flight, done[1])
+            own = later = Flights._function_failed(flight, done[1], stopped)
         found = EncapsulatedNets.release(firing_ids)
         if found is not None:
             then = None if failure is None or done is None or limited or Flights._cancelled(failure) \
@@ -1699,7 +1741,9 @@ class Flights:
                 await Flights.until_any_returns([flight])
         except asyncio.CancelledError:
             if flight.handle.outcome is None:
-                # Its function, if it has not returned, is let go of (``AbandonedFunctions``).
+                # Its function, if it has not returned, is let go of (``AbandonedFunctions``): a task that has
+                # ended has returned.
+                Flights._check_task(flight)
                 AbandonedFunctions._let_go(flight.net, flight.transition.name, flight.firing_ids)
                 Flights.drop(flight)
             raise
@@ -1725,12 +1769,13 @@ class Flights:
     @staticmethod
     def _to_land(flight: _Flight) -> bool:
         """Whether a call that lands has something to do for ``flight``: its transition
-        function has come to something, its real-time limit has passed or the clock reads
-        its net-time deadline, or the loop of an async one has closed. Changes nothing."""
+        function has come to something, an async one's task ended included, its
+        real-time limit has passed or the clock reads its net-time deadline, or the loop
+        of an async one has closed. Changes nothing."""
         if flight.done is not None or Flights._overdue(flight) is not None:
             return True
         task, loop = flight.task, flight.loop
-        return task is not None and loop is not None and not task.done() and loop.is_closed()
+        return task is not None and (task.done() or (loop is not None and loop.is_closed()))
 
     @staticmethod
     async def until_returned(net: Net, recheck: bool = True) -> None:
@@ -1827,17 +1872,21 @@ class Flights:
         go back and ``Failed`` is recorded (``drop``), of kind ``"cancelled"`` whatever the
         function came to meanwhile, a failure of its told after the cancel and the cancel
         error's cause and, for an async one that raised as it stopped, logged at warning
-        level, with its traceback (``_log_stopped``). Hands back the handles of those it
+        level, with its traceback (``_log_stopped``). A task that ended before the cancel
+        reached it, cancelled by the program or by its function, is told after the cancel
+        in its own words, as any failure of its is. Hands back the handles of those it
         ended."""
         pending = [flight for flight in flights if flight.handle.outcome is None]
         for flight in pending:
             flight.cancelling = True  # whoever lands it while its task stops
-        await Flights.stop(pending)
+        stopped = await Flights.stop(pending)
         ended: list[Firing] = []
         for flight in pending:
             if flight.handle.outcome is not None:
                 continue
-            ended.append(Flights.drop(flight, cancelled=True))
+            # A task that ended before the cancel reached it, cancelled by the program or by itself, keeps its
+            # words, told after the cancel.
+            ended.append(Flights.drop(flight, cancelled=True, stopped=flight in stopped))
         return ended
 
     @staticmethod

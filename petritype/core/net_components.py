@@ -5945,9 +5945,10 @@ class _Running:
     firing ended, or ran out of time, first is never called. One on a thread
     (``on_thread``) has begun once handed to its thread, so its firing's end abandons
     it all the same, until its thread lets go of it; an async one is not abandoned.
-    An async one's task keeps the readings taken as it ended (``ended``)."""
+    An async one's task keeps the readings taken as it ended (``ended``), and the
+    cancellation that ended it (``cancellation``)."""
 
-    __slots__ = ("lock", "begun", "returned", "abandoned", "wakers", "task", "on_thread", "ended")
+    __slots__ = ("lock", "begun", "returned", "abandoned", "wakers", "task", "on_thread", "ended", "cancellation")
 
     def __init__(self, on_thread: bool = True) -> None:
         self.lock = threading.Lock()
@@ -5967,6 +5968,9 @@ class _Running:
         # as it, and its placement function, returned or raised, taken in its task (``Flights._call_async``):
         # what its end is judged by, however much later its task's done callback runs.
         self.ended: Optional[tuple[float, Optional[int]]] = None
+        # For an async function, the cancellation that went out of it, in its own words: the task keeps it only
+        # until it is first read.
+        self.cancellation: Optional[asyncio.CancelledError] = None
 
     def begin(self, firing_ids: "FiringTokenIds") -> bool:
         """The transition function of the firing ``firing_ids`` is about to be called,
