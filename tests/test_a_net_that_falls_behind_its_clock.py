@@ -1,12 +1,13 @@
 """The two tests of the rules of a net's clock that both libraries have, in the same
-words: a net that never catches up, and a body slower than its cadence. Each runs on
-a clock that moves: the real clock, or a simulated clock at rate 1, each over a
-source of real time the test moves by hand (``ManualTime``), so no test here sleeps.
-Each ``step`` is one look of the engine. A late timed transition fires once, the
-earliest due first; its firing tells when it was due beside when it launched; its
-next wait starts from the instant it was chosen, so a cadence is back on its grid
-and the times missed are not made up. A transition that is not enabled while its
-body runs is never due, so the grid points that pass meanwhile are not late."""
+words: a net that never catches up, and a transition function slower than its
+cadence. Each runs on a clock that moves: the real clock, or a simulated clock at
+rate 1, each over a source of real time the test moves by hand (``ManualTime``), so
+no test here sleeps. Each ``step`` is one look of the engine. A late timed
+transition fires once, the earliest due first; its firing tells when it was due
+beside when it launched; its next wait starts from the instant it was chosen, so a
+cadence is back on its grid and the times missed are not made up. A transition that
+is not enabled while its transition function runs is never due, so the grid points
+that pass meanwhile are not late."""
 
 import asyncio
 import collections
@@ -29,7 +30,7 @@ PING_EVERY = 10 * SECOND
 TICK_EVERY = 60 * SECOND
 TICK_FROM = NINE + 7 * SECOND
 LOOK_EVERY = 25 * SECOND
-BODY_TAKES = 25 * SECOND
+FUNCTION_TAKES = 25 * SECOND
 
 CLOCKS: dict[str, Callable[[ManualTime], Clock]] = {
     "simulated at rate 1": lambda source: Clock.simulated(NINE, rate=1, source=source),
@@ -121,8 +122,8 @@ def holds_one_due_time_each_and_nothing_more(net: Net, when: str) -> dict:
 @pytest.mark.parametrize("kind", list(CLOCKS))
 def test_a_net_that_never_catches_up(kind):
     """Given ``Ping``, timed every 10 seconds, and ``Tick``, timed every 60 seconds from
-    7 seconds past, so the two are never due together; bodies that return at once; a
-    clock starting at 09:00:00.
+    7 seconds past, so the two are never due together; transition functions that return
+    at once; a clock starting at 09:00:00.
     When, 100 times, the test moves time on by 25 seconds and steps.
     Then:
     1. each step launches ``Ping`` once: 100 firings, where the ideal clock would have
@@ -228,13 +229,13 @@ def test_a_net_that_never_catches_up(kind):
     )
 
 
-# --- A body slower than its cadence ----------------------------------------------------------------
+# --- A transition function slower than its cadence -------------------------------------------------
 
 
 def slow_ping(auto_concurrency: int, clock: Clock, gates: dict[int, asyncio.Event]) -> Net:
-    """``Ping``, timed every 10 seconds, its body held open by the gate of its firing.
-    It takes and puts back one of five tokens, more than its auto-concurrency, so only
-    its auto-concurrency bounds its firings."""
+    """``Ping``, timed every 10 seconds, its transition function held open by the gate
+    of its firing. It takes and puts back one of five tokens, more than its
+    auto-concurrency, so only its auto-concurrency bounds its firings."""
 
     async def ping(x: int, firing: FiringInfo) -> int:
         await gates[firing.id].wait()
@@ -255,9 +256,9 @@ def launches_one_ping_on_time(each: Look, when: str) -> Launched:
 
 
 @pytest.mark.parametrize("kind", list(CLOCKS))
-def test_a_body_slower_than_its_cadence(kind):
-    """Given ``Ping``, timed every 10 seconds, auto-concurrency 1, its body held open by
-    a gate.
+def test_a_transition_function_slower_than_its_cadence(kind):
+    """Given ``Ping``, timed every 10 seconds, auto-concurrency 1, its transition
+    function held open by a gate.
     When, repeatedly, time moves to the due time, the net steps, time moves on 25
     seconds, and the gate opens.
     Then each firing launches at its own due time, 30 seconds after the last. Two grid
@@ -277,7 +278,7 @@ def test_a_body_slower_than_its_cadence(kind):
             each = await look(net)
             launches_one_ping_on_time(each, "auto-concurrency 1")
             looks.append(each)
-            source.move_on(BODY_TAKES)
+            source.move_on(FUNCTION_TAKES)
             assert NetOperations.enabled_since(net, "Ping") is None and NetOperations.due(net, "Ping") is None, (
                 "while its firing is in flight Ping is not enabled, so the grid points that pass are never due"
             )
@@ -327,7 +328,7 @@ def test_a_body_slower_than_its_cadence(kind):
                 each = await look(net3)
                 launches_one_ping_on_time(each, "auto-concurrency 3")
                 looks3.append(each)
-                flying.append((each.at + BODY_TAKES, each.fired[0]))
+                flying.append((each.at + FUNCTION_TAKES, each.fired[0]))
                 most_in_flight = max(most_in_flight, len(NetOperations.firings_in_flight(net3)))
             else:
                 assert opens is not None, "Ping is due or a firing of it is in flight"

@@ -481,10 +481,10 @@ def test_a_pickled_net_keeps_the_kind_reading_and_rate_of_its_clock():
     assert NetOperations.now(net) == NINE + MINUTE
 
 
-# --- B9: a body moves no clock ------------------------------------------------------------------
+# --- B9: a transition function moves no clock ---------------------------------------------------
 
 
-def test_a_body_moves_no_clock_of_its_tree_and_reads_it_from_its_firing():
+def test_a_transition_function_moves_no_clock_of_its_tree_and_reads_it_from_its_firing():
     met: list[BaseException] = []
     seen: list[datetime.datetime] = []
 
@@ -511,7 +511,7 @@ def test_a_body_moves_no_clock_of_its_tree_and_reads_it_from_its_firing():
     assert seen == [NINE] and NetOperations.now(net) == NINE
 
 
-def test_a_body_moves_the_clock_of_a_net_of_another_tree():
+def test_a_transition_function_moves_the_clock_of_a_net_of_another_tree():
     other = bare(Clock.simulated(NINE))
     done = threading.Event()
 
@@ -529,7 +529,7 @@ def test_a_body_moves_the_clock_of_a_net_of_another_tree():
     assert NetOperations.now(other) == NINE + MINUTE
 
 
-def test_a_body_gives_no_clock_to_a_net_of_its_tree_and_reads_no_rate_or_source_of_it():
+def test_a_transition_function_gives_no_clock_to_a_net_of_its_tree_and_reads_no_rate_or_source_of_it():
     met: list[BaseException] = []
 
     def tick(x: int) -> int:

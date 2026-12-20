@@ -10,7 +10,7 @@ run.
 The examples are those of the shared rules, under the same names in both libraries: a
 net ``Till`` with ``Orders``, ``Charge`` taking one order and ``Paid``, on a clock that
 stands still unless said, so every instant is exact. No test sleeps: clocks stand
-still or read a source moved by hand, and bodies wait on gates."""
+still or read a source moved by hand, and transition functions wait on gates."""
 
 import asyncio
 import datetime
@@ -42,9 +42,9 @@ class Declined(Exception):
 
 
 class Script:
-    """``Charge``'s body: each call does what the script says next, ``"fail"`` raising
-    ``Declined`` and anything else charging the order; past its end it charges. Notes
-    what each call was handed."""
+    """``Charge``'s function: each call does what the script says next, ``"fail"``
+    raising ``Declined`` and anything else charging the order; past its end it
+    charges. Notes what each call was handed."""
 
     def __init__(self, *steps: str) -> None:
         self.steps = list(steps)
@@ -59,7 +59,7 @@ class Script:
 
 
 def till(
-    body: Callable[..., Any], *, clock: Optional[Clock] = None, orders: tuple[int, ...] = (7,), inline: bool = True,
+    function: Callable[..., Any], *, clock: Optional[Clock] = None, orders: tuple[int, ...] = (7,), inline: bool = True,
     net: Optional[dict[str, Any]] = None, others: tuple[Transition, ...] = (), **charge: Any,
 ) -> Net:
     """``Till``: ``Charge`` takes one order from ``Orders`` and puts it in ``Paid``,
@@ -68,7 +68,7 @@ def till(
     return NetOperations.build([
         Place("Orders", int, list(orders)), Place("Paid", int), Place("Rest", int),
         Transition(
-            "Charge", body, inputs=[Arcs.take("order", "Orders")], outputs=[Arcs.output("paid", "Paid")],
+            "Charge", function, inputs=[Arcs.take("order", "Orders")], outputs=[Arcs.output("paid", "Paid")],
             inline=inline, **charge,
         ),
         *others,
@@ -179,9 +179,9 @@ def test_a_wait_of_nothing_tries_again_in_the_same_call():
 
 
 class Gate:
-    """A body on a thread that, at its first call, moves the net's source of real time
-    past its limit and waits until the test opens the gate; later calls return at once.
-    Notes the real time each call had left."""
+    """A transition function on a thread that, at its first call, moves the net's
+    source of real time past its limit and waits until the test opens the gate; later
+    calls return at once. Notes the real time each call had left."""
 
     def __init__(self, source: ManualTime, past: datetime.timedelta) -> None:
         self.source = source
@@ -843,13 +843,13 @@ def no_tray(paid: int) -> Placement:
 @pytest.mark.parametrize("kind", ["transition_function", "placement_function", "timed_out"])
 def test_the_try_a_failing_wait_followed_is_told_by_the_kind_its_try_failed_would_have_had(kind: str):
     source = ManualTime(NINE)
-    body: dict[str, Any] = {
-        "transition_function": {"body": Script("fail")},
-        "placement_function": {"body": lambda order: order, "placement_function": no_tray},
-        "timed_out": {"body": lands_late(source), "real_time_limit": 0.03},
+    settings: dict[str, Any] = {
+        "transition_function": {"function": Script("fail")},
+        "placement_function": {"function": lambda order: order, "placement_function": no_tray},
+        "timed_out": {"function": lands_late(source), "real_time_limit": 0.03},
     }[kind]
     net = till(
-        body.pop("body"), clock=Clock.real(source), tries=2, wait_between_tries=Timings.wait_function(no_wait), **body,
+        settings.pop("function"), clock=Clock.real(source), tries=2, wait_between_tries=Timings.wait_function(no_wait), **settings,
     )
     firing = asyncio.run(NetOperations.fire(net, "Charge"))
     assert firing is not None and firing.outcome is not None and firing.outcome.error is not None
@@ -973,7 +973,7 @@ def test_a_designers_wait_is_handed_the_start_the_number_and_its_parameters():
     asyncio.run(go())
 
 
-def test_a_wait_that_fails_fails_the_firing_as_its_body():
+def test_a_wait_that_fails_fails_the_firing_as_its_transition_function():
     def broken(start: datetime.datetime, number: int) -> Any:
         return "soon"
 

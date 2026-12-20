@@ -378,8 +378,9 @@ def clearing_as_it_goes_on(monkeypatch, sky: list[str], went: list[bool], door: 
 def test_a_run_that_goes_on_for_what_can_launch_does_not_spin_when_its_round_launches_nothing(mode, monkeypatch):
     """``Look`` can launch by the answer the run is given as it works out whether it ends,
     and the sky clouds over again before its next round, which launches nothing: the run
-    goes on once, launches nothing, and ends (since 2026-12-14 with no body in flight,
-    which a run now waits for, where one in a net it does not step held the one thread)."""
+    goes on once, launches nothing, and ends (since 2026-12-14 with no transition function
+    in flight, which a run now waits for, where one in a net it does not step held the one
+    thread)."""
     asked: list[int] = []
     sky: list[str] = []
     went: list[bool] = []
@@ -404,8 +405,8 @@ def test_a_run_that_goes_on_for_what_can_launch_does_not_go_on_again_after_a_rou
     launch, and the door opens; the sky clouds over again before its next round. That
     round only reserves ``Hold``, which reads the door and waits for its launch: it
     launches, lands and fails nothing, so the run ends there rather than go on a second
-    time (since 2026-12-14 with no body in flight, where one in a net it does not step
-    held the one thread)."""
+    time (since 2026-12-14 with no transition function in flight, where one in a net it
+    does not step held the one thread)."""
     sky: list[str] = []
     door: list[str] = []
     went: list[bool] = []

@@ -10,7 +10,7 @@ come due.
 ``Till`` is the net of the tries' examples: ``Charge`` takes an order from ``Orders``
 and puts it in ``Paid``, two tries a second apart. The program fires it by name on the
 net inside, and its first try fails. No test sleeps: clocks stand still or read a
-source moved by hand, and bodies wait on gates."""
+source moved by hand, and transition functions wait on gates."""
 
 import asyncio
 import datetime
@@ -37,9 +37,9 @@ class Declined(Exception):
 
 
 class Script:
-    """``Charge``'s body: each call does what the script says next, ``"fail"`` raising
-    ``Declined`` and anything else charging the order; past its end it charges. Notes
-    what each call was handed."""
+    """``Charge``'s function: each call does what the script says next, ``"fail"``
+    raising ``Declined`` and anything else charging the order; past its end it
+    charges. Notes what each call was handed."""
 
     def __init__(self, *steps: str) -> None:
         self.steps = list(steps)
@@ -54,8 +54,8 @@ class Script:
 
 
 class Gate:
-    """A body on a thread that waits until the test opens the gate, then hands back
-    what it took."""
+    """A transition function on a thread that waits until the test opens the gate,
+    then hands back what it took."""
 
     def __init__(self) -> None:
         self.entered = threading.Event()
@@ -68,14 +68,14 @@ class Gate:
 
 
 def till(
-    body: Callable[..., Any], *, inline: bool = True, wait: datetime.timedelta = SECOND, **charge: Any,
+    function: Callable[..., Any], *, inline: bool = True, wait: datetime.timedelta = SECOND, **charge: Any,
 ) -> Net:
     """``Till``: ``Charge`` takes one order from ``Orders``, which holds 7 and 8, and
     puts it in ``Paid``, two tries ``wait`` apart, declaring ``charge`` besides."""
     return NetOperations.build([
         Place("Orders", int, [7, 8]), Place("Paid", int),
         Transition(
-            "Charge", body, inputs=[Arcs.take("order", "Orders")], outputs=[Arcs.output("paid", "Paid")],
+            "Charge", function, inputs=[Arcs.take("order", "Orders")], outputs=[Arcs.output("paid", "Paid")],
             inline=inline, tries=2, wait_between_tries=Timings.after(wait), **charge,
         ),
     ], exposed=True)
@@ -105,8 +105,8 @@ def tokens(net: Net, place: str) -> list:
 
 async def failed_once(inner: Net, on_a_thread: bool = False) -> Any:
     """``Charge`` fired by name on ``inner``: its first try fails, and it waits between
-    tries. A body on a thread is waited for, on a clock that stands still, where the
-    wait answers with the firing between tries."""
+    tries. A transition function on a thread is waited for, on a clock that stands
+    still, where the wait answers with the firing between tries."""
     firing = await NetOperations.fire(inner, "Charge", wait=on_a_thread)
     assert firing is not None and firing.between_tries and firing.try_number == 1
     return firing

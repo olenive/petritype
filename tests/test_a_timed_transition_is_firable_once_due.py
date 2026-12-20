@@ -298,7 +298,7 @@ def test_the_fuse_passes_over_a_transition_waiting_out_its_delay():
 def test_a_firing_tells_the_due_instant_it_was_chosen_for_wherever_it_tells_its_instants():
     told: list = []
 
-    def body(x: int, firing) -> int:
+    def function(x: int, firing) -> int:
         told.append(firing.due_at)
         return x
 
@@ -306,7 +306,7 @@ def test_a_firing_tells_the_due_instant_it_was_chosen_for_wherever_it_tells_its_
         Place("P", int, [1, 2]), Place("Q", int, [1]), Place("Out", int),
         Transition("Hold", same, inputs=[Arcs.take("x", "P")], outputs=[Arcs.output("y", "Out")],
                    timing=Timings.after(3 * SECOND), waits_for_launch=True),
-        Transition("Run", body, inputs=[Arcs.take("x", "Q")], outputs=[Arcs.output("y", "Out")],
+        Transition("Run", function, inputs=[Arcs.take("x", "Q")], outputs=[Arcs.output("y", "Out")],
                    timing=Timings.after(3 * SECOND)),
     ], clock=Clock.simulated(NINE), record_events=True)
     NetOperations.advance(net)
@@ -324,7 +324,7 @@ def test_a_firing_tells_the_due_instant_it_was_chosen_for_wherever_it_tells_its_
         await NetOperations.wait(net, [handles[1], launched])
 
     asyncio.run(go())
-    assert told == [at(3)], "the body reads it from its firing"
+    assert told == [at(3)], "the transition function reads it from its firing"
     events = [event for event in net.drain_events() if isinstance(event, (Reserved, Launched))]
     assert [(type(event).__name__, event.transition, event.due_at) for event in events] == [
         ("Reserved", "Hold", at(3)), ("Launched", "Run", at(3)), ("Launched", "Hold", at(3)),

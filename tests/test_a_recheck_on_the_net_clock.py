@@ -26,7 +26,8 @@ SECOND = datetime.timedelta(seconds=1)
 
 async def turns(n: int = 50) -> None:
     """``n`` turns of the event loop: what a run does in them needs no timer, though a
-    body on a thread returns only once the system gives its thread a turn (``until``)."""
+    transition function on a thread returns only once the system gives its thread a turn
+    (``until``)."""
     for _ in range(n):
         await asyncio.sleep(0)
 

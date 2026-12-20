@@ -1,11 +1,12 @@
 """Every instant a net tells is on the clock of its tree: when a firing was reserved
 and when it launched, in its events, in the firings reserved and in flight, on the
 handle a ``fire`` hands back, in the summary of a tree and on an abandoned function;
-and a body learns the instant of its launch from its firing (``FiringInfo.launched_at``).
-Nothing orders by instant alone, since on a clock that stands still many firings share
-one: among equal instants, by firing id within a net and by the order the tree is
-walked across nets. Real time stays what the real-time limit counts and a body's
-duration is measured in (``test_the_source_of_real_time.py``)."""
+and a transition function learns the instant of its launch from its firing
+(``FiringInfo.launched_at``). Nothing orders by instant alone, since on a clock that
+stands still many firings share one: among equal instants, by firing id within a net and
+by the order the tree is walked across nets. Real time stays what the real-time limit
+counts and a transition function's duration is measured in
+(``test_the_source_of_real_time.py``)."""
 
 import asyncio
 import datetime
@@ -22,15 +23,15 @@ MINUTE = datetime.timedelta(minutes=1)
 
 
 class Gate:
-    """Bodies on threads that note their firing's launch instant, then wait until the
-    test opens the gate."""
+    """Transition functions on threads that note their firing's launch instant, then
+    wait until the test opens the gate."""
 
     def __init__(self) -> None:
         self.entered = threading.Semaphore(0)
         self.open = threading.Event()
         self.launched: list[datetime.datetime] = []
 
-    def body(self, x: int, firing: FiringInfo) -> int:
+    def function(self, x: int, firing: FiringInfo) -> int:
         self.launched.append(firing.launched_at)
         self.entered.release()
         assert self.open.wait(5), "the test never opened the gate"
@@ -41,10 +42,10 @@ class Gate:
             assert await asyncio.to_thread(self.entered.acquire, True, 5)
 
 
-def work(body, clock: Clock, tokens=(1,), **transition) -> Net:
+def work(function, clock: Clock, tokens=(1,), **transition) -> Net:
     return NetOperations.build([
         Place("In", int, list(tokens)), Place("Out", int),
-        Transition("Work", body, inputs=[Arcs.take("x", "In")], outputs=[Arcs.output("y", "Out")], **transition),
+        Transition("Work", function, inputs=[Arcs.take("x", "In")], outputs=[Arcs.output("y", "Out")], **transition),
     ], clock=clock, record_events=True)
 
 
@@ -60,7 +61,7 @@ async def land_all(net: Net, gate: Gate) -> None:
 
 def test_a_reservation_and_its_launch_are_told_at_their_instants_on_the_clock():
     gate = Gate()
-    net = work(gate.body, Clock.simulated(NINE), waits_for_launch=True)
+    net = work(gate.function, Clock.simulated(NINE), waits_for_launch=True)
 
     async def go():
         handle = await NetOperations.fire(net, "Work")
@@ -77,7 +78,7 @@ def test_a_reservation_and_its_launch_are_told_at_their_instants_on_the_clock():
         await land_all(net, gate)
 
     asyncio.run(go())
-    assert gate.launched == [NINE + MINUTE], "a body is handed the instant of its launch"
+    assert gate.launched == [NINE + MINUTE], "a transition function is handed the instant of its launch"
     told = [event for event in net.drain_events() if isinstance(event, (Reserved, Launched))]
     assert [event.reserved_at if isinstance(event, Reserved) else event.launched_at for event in told] == [
         NINE, NINE + MINUTE,
@@ -87,7 +88,7 @@ def test_a_reservation_and_its_launch_are_told_at_their_instants_on_the_clock():
 def test_a_firing_launched_as_it_is_chosen_is_reserved_and_launched_at_one_instant_on_a_clock_that_moves():
     source = ManualTime(NINE)
     gate = Gate()
-    net = work(gate.body, Clock.simulated(NINE, rate=60, source=source), tokens=(1, 2), auto_concurrency=2)
+    net = work(gate.function, Clock.simulated(NINE, rate=60, source=source), tokens=(1, 2), auto_concurrency=2)
 
     async def go():
         source.move_on(datetime.timedelta(seconds=2))
@@ -109,7 +110,7 @@ def test_a_firing_launched_as_it_is_chosen_is_reserved_and_launched_at_one_insta
 def test_an_abandoned_function_tells_its_launch_on_the_clock():
     source = ManualTime(NINE)
     gate = Gate()
-    net = work(gate.body, Clock.simulated(NINE + MINUTE, source=source), real_time_limit=5)
+    net = work(gate.function, Clock.simulated(NINE + MINUTE, source=source), real_time_limit=5)
 
     async def go():
         await NetOperations.fire(net, "Work")
@@ -128,7 +129,7 @@ def test_an_abandoned_function_tells_its_launch_on_the_clock():
 
 def test_a_net_inside_tells_its_instants_on_the_clock_of_the_outermost_net():
     gate = Gate()
-    inner = work(gate.body, Clock.simulated(NINE - datetime.timedelta(days=1)))
+    inner = work(gate.function, Clock.simulated(NINE - datetime.timedelta(days=1)))
     outer = NetOperations.build([SubnetPlace("Level", inner)], clock=Clock.simulated(NINE))
 
     async def go():
@@ -150,7 +151,7 @@ def test_a_net_inside_tells_its_instants_on_the_clock_of_the_outermost_net():
 
 def test_the_longest_firing_among_equal_instants_is_the_first_by_firing_id():
     gate = Gate()
-    net = work(gate.body, Clock.simulated(NINE), tokens=(1, 2, 3), auto_concurrency=3)
+    net = work(gate.function, Clock.simulated(NINE), tokens=(1, 2, 3), auto_concurrency=3)
 
     async def go():
         await NetOperations.step(net, threads=4)
@@ -167,10 +168,10 @@ def test_the_longest_firing_among_equal_instants_across_nets_is_the_first_the_tr
     """The firing inside launched first, at the same instant: the walk meets the net
     around first, so its firing is the longest."""
     inner_gate, outer_gate = Gate(), Gate()
-    inner = work(inner_gate.body, Clock.real())
+    inner = work(inner_gate.function, Clock.real())
     outer = NetOperations.build([
         Place("Shelf", Net, [inner], nested=True, stepping="passive"), Place("In", int, [1]), Place("Out", int),
-        Transition("Work", outer_gate.body, inputs=[Arcs.take("x", "In")], outputs=[Arcs.output("y", "Out")]),
+        Transition("Work", outer_gate.function, inputs=[Arcs.take("x", "In")], outputs=[Arcs.output("y", "Out")]),
     ], clock=Clock.simulated(NINE))
 
     async def go():

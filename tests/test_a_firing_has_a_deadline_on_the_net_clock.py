@@ -10,7 +10,7 @@ function has not returned when the clock reads its deadline fails,
 of the two limits reached ends it. On a clock that moves a run wakes for the earliest
 deadline; on a clock that stands still a deadline is due, and is reached only by the
 holder's ``advance``. No test here sleeps: clocks stand still or read a source moved
-by hand, and bodies wait on gates."""
+by hand, and transition functions wait on gates."""
 
 import asyncio
 import copy
@@ -42,14 +42,14 @@ def keep(x: int) -> int:
 
 
 class Gate:
-    """Bodies on threads that note their firing, then wait until the test opens the gate."""
+    """Transition functions on threads that note their firing, then wait until the test opens the gate."""
 
     def __init__(self) -> None:
         self.entered = threading.Semaphore(0)
         self.open = threading.Event()
         self.firings: list[FiringInfo] = []
 
-    def body(self, x: int, firing: FiringInfo) -> int:
+    def function(self, x: int, firing: FiringInfo) -> int:
         self.firings.append(firing)
         self.entered.release()
         assert self.open.wait(5), "the test never opened the gate"
@@ -57,15 +57,15 @@ class Gate:
 
     async def entered_by(self, count: int = 1) -> None:
         for _ in range(count):
-            assert await asyncio.to_thread(self.entered.acquire, True, 5), "the body never started"
+            assert await asyncio.to_thread(self.entered.acquire, True, 5), "the transition function never started"
 
 
-def working(body=keep, clock=None, *, deadline=FIVE_MINUTES, tokens=(1,), params=None, **transition) -> Net:
+def working(function=keep, clock=None, *, deadline=FIVE_MINUTES, tokens=(1,), params=None, **transition) -> Net:
     """``In -(Work)-> Out``, each firing of ``Work`` due to land within five minutes unless
     told otherwise, on a clock that stands still at nine unless given."""
     return NetOperations.build([
         Place("In", int, list(tokens), port=True), Place("Out", int),
-        Transition("Work", body, inputs=[Arcs.take("x", "In")], outputs=[Arcs.output("y", "Out")],
+        Transition("Work", function, inputs=[Arcs.take("x", "In")], outputs=[Arcs.output("y", "Out")],
                    net_time_deadline=deadline, **transition),
     ], clock=clock or Clock.simulated(NINE), params=params or {}, record_events=True)
 
@@ -178,7 +178,7 @@ def test_a_designers_deadline_is_handed_the_launch_and_the_parameters_it_names()
 ], ids=["a part of a millisecond is taken up", "before the launch is the launch", "in another offset"])
 def test_a_deadline_is_a_whole_millisecond_taken_up_and_never_before_the_launch(answer, deadline):
     gate = Gate()
-    net = working(gate.body, deadline=Timings.function(answer, name="answer"))
+    net = working(gate.function, deadline=Timings.function(answer, name="answer"))
 
     async def go() -> None:
         firing = await NetOperations.fire(net, "Work")
@@ -220,7 +220,7 @@ def test_the_deadline_row_stands_beside_the_timing_row():
 
 def test_a_deadline_is_worked_out_once_at_the_launch_from_the_parameters_as_they_are_then():
     gate = Gate()
-    net = working(gate.body, deadline=Timings.after(Parameter("grace")), params={"grace": 5 * MINUTE}, tokens=(1, 2),
+    net = working(gate.function, deadline=Timings.after(Parameter("grace")), params={"grace": 5 * MINUTE}, tokens=(1, 2),
                   auto_concurrency=2)
 
     async def go() -> None:
@@ -260,7 +260,7 @@ def test_a_reserved_firing_has_no_deadline_until_it_is_launched():
 @pytest.mark.parametrize("deadline, told", [(FIVE_MINUTES, NINE + 5 * MINUTE), (None, None)])
 def test_a_firing_tells_its_deadline_wherever_it_tells_its_launch(deadline, told):
     gate = Gate()
-    net = working(gate.body, deadline=deadline)
+    net = working(gate.function, deadline=deadline)
 
     async def go():
         firing = await NetOperations.fire(net, "Work")
@@ -309,14 +309,14 @@ DEADLINE_FAILURES = [
 
 @pytest.mark.parametrize("how", ["fire", "step", "sequential", "concurrent"])
 @pytest.mark.parametrize("deadline, params, raised, said", DEADLINE_FAILURES)
-def test_a_deadline_that_fails_fails_the_firing_at_its_launch_before_its_body_starts(deadline, params, raised, said, how):
+def test_a_deadline_that_fails_fails_the_firing_at_its_launch_before_its_transition_function_starts(deadline, params, raised, said, how):
     called: list[int] = []
 
-    def body(x: int) -> int:
+    def function(x: int) -> int:
         called.append(x)
         return x
 
-    net = working(body, deadline=deadline, params=params)
+    net = working(function, deadline=deadline, params=params)
 
     async def go() -> BaseException:
         if how in ("fire", "step"):
@@ -332,7 +332,7 @@ def test_a_deadline_that_fails_fails_the_firing_at_its_launch_before_its_body_st
     error = asyncio.run(go())
     assert isinstance(error, TransitionFailedError) and isinstance(error.__cause__, raised)
     assert re.search(said, str(error.__cause__)), str(error.__cause__)
-    assert called == [], "its body never started"
+    assert called == [], "its transition function never started"
     assert net.place_named("In").tokens == [1] and net.place_named("Out").tokens == [], "the token is back"
     told = net.drain_events()
     [launched] = [event for event in told if isinstance(event, Launched)]
@@ -364,7 +364,7 @@ def test_a_designers_function_takes_the_instant_it_works_from_as_its_first_argum
         Timings.function(lambda *, launch: launch, name="keyword")
 
 
-# --- a deadline at the launch: late at once, its body never started -----------------------------------
+# --- a deadline at the launch: late at once, its transition function never started --------------------
 
 
 def a_minute_before(launch: datetime.datetime) -> datetime.datetime:
@@ -375,10 +375,10 @@ def a_minute_before(launch: datetime.datetime) -> datetime.datetime:
 @pytest.mark.parametrize("deadline", [
     Timings.after(datetime.timedelta(0)), Timings.function(a_minute_before),
 ], ids=["after nothing", "an answer before the launch"])
-def test_a_deadline_at_the_launch_fails_the_firing_at_once_before_its_body_starts(deadline, how):
+def test_a_deadline_at_the_launch_fails_the_firing_at_once_before_its_transition_function_starts(deadline, how):
     called: list[int] = []
 
-    def body(x: int) -> int:
+    def function(x: int) -> int:
         called.append(x)
         return x
 
@@ -386,7 +386,7 @@ def test_a_deadline_at_the_launch_fails_the_firing_at_once_before_its_body_start
         called.append(x)
         return x
 
-    net = working(later if how == "async" else body, deadline=deadline, inline=how == "inline",
+    net = working(later if how == "async" else function, deadline=deadline, inline=how == "inline",
                   waits_for_launch=how == "launch")
 
     async def go() -> BaseException:
@@ -417,7 +417,7 @@ def test_a_deadline_at_the_launch_fails_the_firing_at_once_before_its_body_start
         "firing 1 of transition 'Work' had not landed by its net-time deadline, 2026-12-12T09:00:00.000Z: its deadline "
         "was its launch, so its transition function never started"
     )
-    assert called == [], "its body never started"
+    assert called == [], "its transition function never started"
     assert net.place_named("In").tokens == [1] and net.place_named("Out").tokens == [], "the token is back"
     told = net.drain_events()
     [launched] = [event for event in told if isinstance(event, Launched)]
@@ -432,7 +432,7 @@ def test_a_deadline_at_the_launch_fails_the_firing_at_once_before_its_body_start
 
 def test_a_firing_held_open_past_its_deadline_fails_once_the_holder_has_advanced_to_it_and_the_net_is_looked_at():
     gate = Gate()
-    net = working(gate.body)
+    net = working(gate.function)
 
     async def go() -> None:
         firing = await NetOperations.fire(net, "Work")
@@ -440,7 +440,7 @@ def test_a_firing_held_open_past_its_deadline_fails_once_the_holder_has_advanced
         assert not gate.firings[0].abandoned
         assert NetOperations.advance(net) == NINE + 5 * MINUTE, "advance goes to the deadline"
         assert firing.outcome is None, "the net has not looked yet"
-        assert gate.firings[0].abandoned, "a body reads it on time"
+        assert gate.firings[0].abandoned, "a transition function reads it on time"
         await NetOperations.catch_up(net)
         outcome = firing.outcome
         assert outcome is not None and outcome.kind == "deadline_passed"
@@ -479,7 +479,7 @@ def test_a_firing_held_open_past_its_deadline_fails_once_the_holder_has_advanced
 
 def test_the_same_firing_let_go_before_the_advance_lands():
     gate = Gate()
-    net = working(gate.body)
+    net = working(gate.function)
 
     async def go() -> None:
         firing = await NetOperations.fire(net, "Work")
@@ -494,14 +494,14 @@ def test_the_same_firing_let_go_before_the_advance_lands():
     asyncio.run(go())
 
 
-def test_an_async_body_that_returns_once_the_clock_reads_its_deadline_fails_though_the_net_looked_after():
+def test_an_async_transition_function_that_returns_once_the_clock_reads_its_deadline_fails_though_the_net_looked_after():
     gate = asyncio.Event()
 
-    async def body(x: int) -> int:
+    async def function(x: int) -> int:
         await gate.wait()
         return x
 
-    net = working(body)
+    net = working(function)
 
     async def go() -> None:
         firing = await NetOperations.fire(net, "Work")
@@ -520,12 +520,12 @@ def test_an_async_body_that_returns_once_the_clock_reads_its_deadline_fails_thou
     asyncio.run(go())
 
 
-def test_an_async_body_still_running_at_its_deadline_is_cancelled():
-    async def body(x: int) -> int:
+def test_an_async_transition_function_still_running_at_its_deadline_is_cancelled():
+    async def function(x: int) -> int:
         await asyncio.Event().wait()
         return x
 
-    net = working(body)
+    net = working(function)
 
     async def go() -> None:
         firing = await NetOperations.fire(net, "Work")
@@ -540,7 +540,7 @@ def test_an_async_body_still_running_at_its_deadline_is_cancelled():
 
 
 @pytest.mark.parametrize("raises", [False, True])
-def test_an_inline_body_that_ends_as_the_clock_reads_its_deadline_or_later_fails(raises):
+def test_an_inline_transition_function_that_ends_as_the_clock_reads_its_deadline_or_later_fails(raises):
     source = ManualTime(NINE)
 
     def slow(x: int) -> int:
@@ -568,7 +568,7 @@ async def ended(firing) -> None:
         await asyncio.wait_for(done, 5)
 
 
-def test_a_body_on_a_thread_that_raises_once_the_clock_reads_its_deadline_fails_past_it_its_error_the_cause():
+def test_a_transition_function_on_a_thread_that_raises_once_the_clock_reads_its_deadline_fails_past_it_its_error_the_cause():
     entered, release = threading.Semaphore(0), threading.Event()
 
     def wrong(x: int) -> int:
@@ -580,7 +580,7 @@ def test_a_body_on_a_thread_that_raises_once_the_clock_reads_its_deadline_fails_
 
     async def go() -> None:
         firing = await NetOperations.fire(net, "Work")
-        assert await asyncio.to_thread(entered.acquire, True, 5), "the body never started"
+        assert await asyncio.to_thread(entered.acquire, True, 5), "the transition function never started"
         assert NetOperations.advance(net) == NINE + 5 * MINUTE
         release.set()
         await ended(firing)
@@ -599,7 +599,7 @@ def test_a_body_on_a_thread_that_raises_once_the_clock_reads_its_deadline_fails_
     asyncio.run(go())
 
 
-def test_an_inline_body_that_ends_past_both_limits_is_told_timed_out():
+def test_an_inline_transition_function_that_ends_past_both_limits_is_told_timed_out():
     source = ManualTime(NINE)
 
     def slow(x: int) -> int:
@@ -616,7 +616,7 @@ def test_an_inline_body_that_ends_past_both_limits_is_told_timed_out():
 def test_a_firing_with_both_limits_is_ended_by_whichever_is_reached_first(first):
     source = ManualTime(NINE)
     gate = Gate()
-    net = working(gate.body, Clock.simulated(NINE, source=source), real_time_limit=10)
+    net = working(gate.function, Clock.simulated(NINE, source=source), real_time_limit=10)
 
     async def go():
         firing = await NetOperations.fire(net, "Work")
@@ -643,7 +643,7 @@ def test_a_firing_with_both_limits_is_ended_by_whichever_is_reached_first(first)
 @pytest.mark.parametrize("mode", MODES)
 def test_a_firing_inside_a_net_a_run_steps_into_fails_at_its_deadline(mode):
     gate = Gate()
-    inner = working(gate.body, Clock.real())
+    inner = working(gate.function, Clock.real())
     outer = NetOperations.build([Place("Dock", Net, [inner], nested=True)], clock=Clock.simulated(NINE))
 
     async def go() -> None:
@@ -655,7 +655,7 @@ def test_a_firing_inside_a_net_a_run_steps_into_fails_at_its_deadline(mode):
         with pytest.raises(TransitionFailedError) as failed:
             await asyncio.wait_for(run, 5)
         cause = failed.value.__cause__
-        assert isinstance(cause, DeadlinePassedError) and cause.abandoned, "failed at its deadline, its body still held"
+        assert isinstance(cause, DeadlinePassedError) and cause.abandoned, "failed at its deadline, its transition function still held"
         assert inner.place_named("In").tokens == [1]
         gate.open.set()
 
@@ -669,7 +669,7 @@ def test_a_firing_inside_a_net_a_run_steps_into_fails_at_its_deadline(mode):
 def test_on_a_clock_that_moves_a_run_wakes_for_the_earliest_deadline(mode):
     source = ManualTime(NINE)
     gate = Gate()
-    net = working(gate.body, Clock.simulated(NINE, rate=1, source=source), deadline=Timings.after(5 * SECOND),
+    net = working(gate.function, Clock.simulated(NINE, rate=1, source=source), deadline=Timings.after(5 * SECOND),
                   real_time_limit=600)
 
     async def go() -> None:
@@ -681,7 +681,7 @@ def test_on_a_clock_that_moves_a_run_wakes_for_the_earliest_deadline(mode):
         with pytest.raises(TransitionFailedError) as failed:
             await asyncio.wait_for(run, 5)
         cause = failed.value.__cause__
-        assert isinstance(cause, DeadlinePassedError) and cause.abandoned, "failed at its deadline, its body still held"
+        assert isinstance(cause, DeadlinePassedError) and cause.abandoned, "failed at its deadline, its transition function still held"
         assert NetOperations.now(net) == NINE + 5 * SECOND
         gate.open.set()
 
@@ -689,10 +689,10 @@ def test_on_a_clock_that_moves_a_run_wakes_for_the_earliest_deadline(mode):
 
 
 @pytest.mark.parametrize("moves", [True, False])
-def test_a_wait_at_a_bodys_return_wakes_when_the_clock_reads_a_deadline(moves):
+def test_a_wait_at_a_transition_function_s_return_wakes_when_the_clock_reads_a_deadline(moves):
     source = ManualTime(NINE)
     gate = Gate()
-    net = working(gate.body, Clock.simulated(NINE, rate=1 if moves else 0, source=source), real_time_limit=600)
+    net = working(gate.function, Clock.simulated(NINE, rate=1 if moves else 0, source=source), real_time_limit=600)
 
     async def go() -> None:
         firing = await NetOperations.fire(net, "Work")
@@ -717,7 +717,7 @@ def test_a_wait_at_a_bodys_return_wakes_when_the_clock_reads_a_deadline(moves):
 
 def test_on_a_clock_that_stands_still_a_deadline_is_due_and_holds_advance_until_its_firing_has_ended():
     gate = Gate()
-    net = working(gate.body)
+    net = working(gate.function)
 
     async def go() -> None:
         firing = await NetOperations.fire(net, "Work")
@@ -748,7 +748,7 @@ def test_on_a_clock_that_stands_still_a_deadline_is_due_and_holds_advance_until_
 
 def test_a_deadline_has_happened_once_its_firing_has_landed():
     gate = Gate()
-    net = working(gate.body)
+    net = working(gate.function)
 
     async def go() -> None:
         firing = await NetOperations.fire(net, "Work")
@@ -765,7 +765,7 @@ def test_a_deadline_has_happened_once_its_firing_has_landed():
 @pytest.mark.parametrize("mode", MODES)
 def test_a_run_does_not_end_on_a_firing_in_flight_and_its_deadline_is_reached_only_by_the_holders_advance(mode, until):
     gate = Gate()
-    net = working(gate.body)
+    net = working(gate.function)
 
     async def go() -> None:
         run = asyncio.ensure_future(Runner.run(RunContext(net, mode=mode), until=until))
@@ -776,7 +776,7 @@ def test_a_run_does_not_end_on_a_firing_in_flight_and_its_deadline_is_reached_on
         with pytest.raises(TransitionFailedError) as failed:
             await asyncio.wait_for(run, 5)
         cause = failed.value.__cause__
-        assert isinstance(cause, DeadlinePassedError) and cause.abandoned, "failed at its deadline, its body still held"
+        assert isinstance(cause, DeadlinePassedError) and cause.abandoned, "failed at its deadline, its transition function still held"
         assert NetOperations.now(net) == NINE + 5 * MINUTE
         gate.open.set()
 
@@ -789,7 +789,7 @@ def test_a_run_given_until_waits_for_a_firing_in_a_net_no_step_enters_and_does_n
     reaches the deadline, which fails ``Work`` and ends the run with that failure (since
     2026-12-14; the run ended at once, waiting for the clock)."""
     gate = Gate()
-    inner = working(gate.body, Clock.real())
+    inner = working(gate.function, Clock.real())
     outer = NetOperations.build([Place("Dock", Net, [inner], nested=True, stepping="passive")],
                                 clock=Clock.simulated(NINE))
 
@@ -803,7 +803,7 @@ def test_a_run_given_until_waits_for_a_firing_in_a_net_no_step_enters_and_does_n
         with pytest.raises(TransitionFailedError) as failed:
             await asyncio.wait_for(run, 5)
         cause = failed.value.__cause__
-        assert isinstance(cause, DeadlinePassedError) and cause.abandoned, "failed at its deadline, its body still held"
+        assert isinstance(cause, DeadlinePassedError) and cause.abandoned, "failed at its deadline, its transition function still held"
         assert NetOperations.now(outer) == NINE + 5 * MINUTE and inner.place_named("In").tokens == [1]
         gate.open.set()
 
@@ -821,7 +821,7 @@ def tied(gate: Gate, *kinds: str) -> Net:
     after five minutes; ``"due"``, ``Tick``, timed after five minutes."""
     made = {
         "deadline": [Place("In", int, [1, 2]), Place("Out", int), Transition(
-            "Work", gate.body, inputs=[Arcs.take("x", "In")], outputs=[Arcs.output("y", "Out")],
+            "Work", gate.function, inputs=[Arcs.take("x", "In")], outputs=[Arcs.output("y", "Out")],
             net_time_deadline=FIVE_MINUTES, auto_concurrency=2,
         )],
         "recheck": [Place("Sky", int, [1]), Place("Seen", int), Transition(
@@ -875,7 +875,7 @@ ENTERING = "the net would go by the clock of the net it enters, which starts eve
 def holding(gate: Gate, reserved: bool) -> Net:
     """A net on a clock of its own, an hour behind, with a firing of ``Work`` in flight,
     held open by ``gate``, or reserved."""
-    return working(gate.body, Clock.simulated(NINE - HOUR), waits_for_launch=reserved)
+    return working(gate.function, Clock.simulated(NINE - HOUR), waits_for_launch=reserved)
 
 
 def queued(command) -> asyncio.Queue:
@@ -967,7 +967,7 @@ class Box:
         return {"net": self.net}
 
 
-BODY_WRITES = {
+FUNCTION_WRITES = {
     "a put": lambda net, inner: NestedNets.put(net, "Dock", [inner]),
     "an Extend": lambda net, inner: Runner.drain_inbox(
         RunContext(net=net, inbox=queued(Extend("Dock", [inner])), strict=True)),
@@ -977,11 +977,12 @@ BODY_WRITES = {
 
 
 @pytest.mark.parametrize("reserved", [False, True], ids=["in flight", "reserved"])
-@pytest.mark.parametrize("write", BODY_WRITES)
-def test_a_body_that_writes_such_a_net_into_the_net_its_token_carries_is_refused_and_its_firing_fails(write, reserved):
-    """A body's write of a net with a firing reserved or in flight, on another clock, into
-    the net its token carries is refused as a put from outside is; its firing fails though
-    the body caught the refusal, its token back, and the net keeps its own clock."""
+@pytest.mark.parametrize("write", FUNCTION_WRITES)
+def test_a_transition_function_that_writes_such_a_net_into_the_net_its_token_carries_is_refused_and_its_firing_fails(write, reserved):
+    """A transition function's write of a net with a firing reserved or in flight, on
+    another clock, into the net its token carries is refused as a put from outside is; its
+    firing fails though the transition function caught the refusal, its token back, and
+    the net keeps its own clock."""
     gate = Gate()
     inner = holding(gate, reserved)
     carried = NetOperations.build([Place("Dock", Net, [], nested=True, port=True)])
@@ -989,7 +990,7 @@ def test_a_body_that_writes_such_a_net_into_the_net_its_token_carries_is_refused
 
     def load(box: Box) -> Box:
         try:
-            BODY_WRITES[write](box.net, inner)
+            FUNCTION_WRITES[write](box.net, inner)
         except HeldByFiringError as refusal:
             caught.append(refusal)
         return box
@@ -1011,8 +1012,8 @@ def test_a_body_that_writes_such_a_net_into_the_net_its_token_carries_is_refused
         assert ENTERING in str(refusal) and "a firing of its transition 'Work'" in str(refusal), str(refusal)
         outcome = loading.outcome
         assert outcome is not None and not outcome.landed and outcome.error is not None
-        assert outcome.kind == "transition_function", "a refused write fails the firing as a body's failure"
-        assert outcome.error.__cause__ is refusal, "the firing fails though the body caught the refusal"
+        assert outcome.kind == "transition_function", "a refused write fails the firing as a transition function's failure"
+        assert outcome.error.__cause__ is refusal, "the firing fails though the transition function caught the refusal"
         assert [box.net for box in outer.place_named("Depot").tokens] == [carried], "its token back"
         assert not outer.place_named("Away").tokens and not carried.place_named("Dock").tokens
         assert NetOperations.now(inner) == NINE - HOUR, "it goes by its own clock still"
@@ -1055,7 +1056,7 @@ def test_a_net_with_a_firing_in_flight_enters_a_tree_that_goes_by_its_clock():
     """A net that left a tree goes by that tree's clock until it next moves, so it may come
     back with a firing in flight: no wait starts over, and its deadline stands."""
     gate = Gate()
-    inner = working(gate.body)
+    inner = working(gate.function)
     outer = NetOperations.build([Place("Dock", Net, [inner], nested=True, port=True)], clock=Clock.simulated(NINE))
 
     async def go() -> None:
@@ -1098,7 +1099,7 @@ def test_the_runner_tells_a_firing_past_its_deadline_as_deadline_passed():
         h = Harness(factory, real_time=source)
         await h.loaded("within_five")
         await h.send("fire", land=False)
-        assert await asyncio.to_thread(begun.wait, 5), "the body began"
+        assert await asyncio.to_thread(begun.wait, 5), "the transition function began"
         source.move_on(5 * MINUTE)  # the loaded net's clock, real, reads its deadline; its real-time limit is far
         lines = await h.land()
         [failed] = [line for line in lines if line.get("method") == "failed"]

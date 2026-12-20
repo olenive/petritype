@@ -7,9 +7,10 @@ the transition or the net is built.
 A firing that runs out of time fails, of kind ``"timed_out"``: its tokens go back with
 their ids, ``Failed`` is recorded and counted, and the run stops as after any
 failure, raising ``TransitionFailedError`` whose cause is ``TimedOutError``. An async
-body is cancelled. A body on a thread cannot be stopped: it is abandoned and runs on,
-its late result going nowhere and its writes refused with ``ReadOnlyError``. An inline
-body's limit is checked when it returns: a late result is refused."""
+transition function is cancelled. A transition function on a thread cannot be stopped:
+it is abandoned and runs on, its late result going nowhere and its writes refused with
+``ReadOnlyError``. An inline transition function's limit is checked when it returns: a
+late result is refused."""
 
 import asyncio
 import datetime
@@ -69,13 +70,13 @@ async def turns(n: int = 50) -> None:
         await asyncio.sleep(0)
 
 
-def one_step(body, *, net_limit: float | None = None, clock: Clock | None = None, **transition) -> Net:
+def one_step(function, *, net_limit: float | None = None, clock: Clock | None = None, **transition) -> Net:
     """``In -(Work)-> Out`` with one token, 7, in ``In``."""
     settings = {} if net_limit is None else {"real_time_limit": net_limit}
     return NetOperations.build([
         Place("In", int, [7]),
         Place("Out", int),
-        Transition("Work", body, inputs=[Arcs.take("x", "In")], outputs=[Arcs.output("y", "Out")], **transition),
+        Transition("Work", function, inputs=[Arcs.take("x", "In")], outputs=[Arcs.output("y", "Out")], **transition),
     ], record_events=True, exposed=True, clock=clock, **settings)
 
 
@@ -111,11 +112,11 @@ class TestTheLimitDeclared:
     def test_a_firing_is_given_its_limit_and_its_deadline_at_its_launch(self):
         seen = []
 
-        def body(x: int) -> int:
+        def function(x: int) -> int:
             seen.append(time.monotonic())
             return x
 
-        net = one_step(body, real_time_limit=4)
+        net = one_step(function, real_time_limit=4)
         before = time.monotonic()
         asyncio.run(fire_and_land(net))
         assert len(seen) == 1 and before <= seen[0] < before + 4
@@ -124,23 +125,24 @@ class TestTheLimitDeclared:
 class TestAFiringThatRunsOutOfTime:
 
     @pytest.mark.parametrize("mode", [ExecutionMode.SEQUENTIAL, ExecutionMode.CONCURRENT])
-    def test_a_body_on_a_thread_fails_its_firing_and_is_abandoned_its_result_going_nowhere(self, mode):
-        """Real time is moved by hand, past the limit only once the body has begun: a
-        body that has not begun by then never runs."""
+    def test_a_transition_function_on_a_thread_fails_its_firing_and_is_abandoned_its_result_going_nowhere(self, mode):
+        """Real time is moved by hand, past the limit only once the transition
+        function has begun: a transition function that has not begun by then never
+        runs."""
         begun, release, finished = threading.Event(), threading.Event(), threading.Event()
         source = ManualTime(NINE)
 
-        def body(x: int) -> int:
+        def function(x: int) -> int:
             begun.set()
             release.wait(5)
             finished.set()
             return x + 1
 
-        net = one_step(body, clock=Clock.real(source), real_time_limit=LIMIT)
+        net = one_step(function, clock=Clock.real(source), real_time_limit=LIMIT)
 
         async def go():
             run = asyncio.ensure_future(Runner.run(RunContext(net=net, mode=mode)))
-            assert await asyncio.to_thread(begun.wait, 5), "the body began"
+            assert await asyncio.to_thread(begun.wait, 5), "the transition function began"
             source.move_on(datetime.timedelta(seconds=LIMIT / 2))
             for _ in range(20):
                 await asyncio.sleep(0)
@@ -171,10 +173,10 @@ class TestAFiringThatRunsOutOfTime:
 
         asyncio.run(go())
 
-    def test_an_async_body_is_cancelled_and_not_abandoned(self):
+    def test_an_async_transition_function_is_cancelled_and_not_abandoned(self):
         cancelled = []
 
-        async def body(x: int) -> int:
+        async def function(x: int) -> int:
             try:
                 await asyncio.sleep(5)
             except asyncio.CancelledError:
@@ -182,7 +184,7 @@ class TestAFiringThatRunsOutOfTime:
                 raise
             return x
 
-        net = one_step(body, real_time_limit=LIMIT)
+        net = one_step(function, real_time_limit=LIMIT)
         with pytest.raises(TransitionFailedError) as raised:
             asyncio.run(fire_and_land(net))
         cause = raised.value.__cause__
@@ -193,12 +195,12 @@ class TestAFiringThatRunsOutOfTime:
         assert [event.kind for event in net.drain_events() if isinstance(event, Failed)] == ["timed_out"]
         assert net.place("In").tokens == [7]
 
-    def test_an_inline_body_is_checked_when_it_returns_and_its_late_result_refused(self):
-        def body(x: int) -> int:
+    def test_an_inline_transition_function_is_checked_when_it_returns_and_its_late_result_refused(self):
+        def function(x: int) -> int:
             time.sleep(LIMIT * 2)
             return x + 1
 
-        net = one_step(body, inline=True, real_time_limit=LIMIT)
+        net = one_step(function, inline=True, real_time_limit=LIMIT)
         with pytest.raises(TransitionFailedError) as raised:
             asyncio.run(fire_and_land(net))
         cause = raised.value.__cause__
@@ -208,30 +210,30 @@ class TestAFiringThatRunsOutOfTime:
         assert AbandonedFunctions.of(net) == ()
         assert [event.kind for event in net.drain_events() if isinstance(event, Failed)] == ["timed_out"]
 
-    def test_an_inline_body_that_raises_past_its_limit_fails_as_timed_out(self):
-        def body(x: int) -> int:
+    def test_an_inline_transition_function_that_raises_past_its_limit_fails_as_timed_out(self):
+        def function(x: int) -> int:
             time.sleep(LIMIT * 2)
             raise ValueError("late and wrong")
 
-        net = one_step(body, inline=True, real_time_limit=LIMIT)
+        net = one_step(function, inline=True, real_time_limit=LIMIT)
         with pytest.raises(TransitionFailedError) as raised:
             asyncio.run(fire_and_land(net))
         assert isinstance(raised.value.__cause__, TimedOutError)
         assert isinstance(raised.value.__cause__.__cause__, ValueError)
         assert [event.kind for event in net.drain_events() if isinstance(event, Failed)] == ["timed_out"]
 
-    def test_a_body_within_its_limit_lands(self):
+    def test_a_transition_function_within_its_limit_lands(self):
         net = one_step(lambda x: x + 1, real_time_limit=1.0)
         asyncio.run(fire_and_land(net))
         assert net.place("Out").tokens == [8]
 
-    def test_a_write_an_abandoned_body_tries_is_refused_with_the_read_only_error(self):
+    def test_a_write_an_abandoned_transition_function_tries_is_refused_with_the_read_only_error(self):
         begun, release, finished = threading.Event(), threading.Event(), threading.Event()
         source = ManualTime(NINE)
         refused: list = []
         box = NetOperations.build([Place("Port", int, port=True)])
 
-        def body(box: Net) -> PassOn:
+        def function(box: Net) -> PassOn:
             begun.set()
             release.wait(5)
             try:
@@ -244,14 +246,14 @@ class TestAFiringThatRunsOutOfTime:
         net = NetOperations.build([
             Place("Boxes", Net, [box], nested=True),
             Place("Done", Net, nested=True),
-            Transition("Work", body, inputs=[Arcs.take("box", "Boxes", reaches=["Port"])],
+            Transition("Work", function, inputs=[Arcs.take("box", "Boxes", reaches=["Port"])],
                        outputs=[Arcs.output("box", "Done", passes_on="box")], real_time_limit=LIMIT),
         ], exposed=True, clock=Clock.real(source))
 
         async def go():
             firing = await NetOperations.fire(net)
             assert firing is not None
-            assert await asyncio.to_thread(begun.wait, 5), "the body began"
+            assert await asyncio.to_thread(begun.wait, 5), "the transition function began"
             source.move_on(datetime.timedelta(seconds=1))
             [outcome] = await NetOperations.wait(net, [firing])
             assert outcome is not None and outcome.kind == "timed_out"
@@ -269,16 +271,17 @@ class TestAFiringThatRunsOutOfTime:
     def test_a_firing_whose_source_reads_its_limit_exactly_is_waited_for_without_spinning(self, waits, late):
         """A firing is out of time once its limit has passed, and not before: with the
         source of real time on its limit exactly, a run, or the program's wait, waits
-        for the body, reading the source no more, and the body that then returns lands.
-        A moment later the limit has passed and the firing fails."""
+        for the transition function, reading the source no more, and the transition
+        function that then returns lands. A moment later the limit has passed and the
+        firing fails."""
         source = CountedTime(NINE)
         gate = asyncio.Event()
 
-        async def body(x: int) -> int:
+        async def function(x: int) -> int:
             await gate.wait()
             return x + 1
 
-        net = one_step(body, clock=Clock.real(source), real_time_limit=2.0)
+        net = one_step(function, clock=Clock.real(source), real_time_limit=2.0)
 
         async def go():
             if waits == "the program's wait":
