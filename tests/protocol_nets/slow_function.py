@@ -1,6 +1,7 @@
-"""A net whose one body sleeps, ``slow-body``, for watching what the wire carries
-while a Python body runs (``tests/test_runner_slow_body.py``, and the viewer's
-process tests in ``petritype-bevy/tests/remote_process.rs``).
+"""A net whose one transition function sleeps, ``slow-function``, for watching what
+the wire carries while a Python transition function runs
+(``tests/test_runner_slow_function.py``, and the viewer's process tests in
+``petritype-bevy/tests/remote_process.rs``).
 
 ``In -Work-> Out``, seeded with two jobs. ``Work`` sleeps ``delay_s`` seconds (a
 load parameter, default 1.0) and passes its job on. Two jobs, so that after one
@@ -29,8 +30,8 @@ class Job(BaseModel):
     id: int
 
 
-@petri_net(name="slow-body", description="One transition whose body sleeps")
-def slow_body(delay_s: float = 1.0) -> Net:
+@petri_net(name="slow-function", description="One transition whose transition function sleeps")
+def slow_function(delay_s: float = 1.0) -> Net:
     def work(job: Job) -> PassOn[Job]:
         time.sleep(delay_s)
         return PassOn(job)

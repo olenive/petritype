@@ -1,5 +1,5 @@
 """What ``python -m petritype.runner`` writes while a slow transition function runs,
-on the ``slow-body`` net (``tests/protocol_nets/slow_body.py``).
+on the ``slow-function`` net (``tests/protocol_nets/slow_function.py``).
 
 It pins the firing told at both its moments (PROTOCOL.md §6.3, §7.1). A ``fire``
 is answered at launch: the runner writes ``launched``, so the
@@ -28,13 +28,13 @@ def is_heartbeat(line: dict) -> bool:
 
 
 def test_a_python_transition_function_is_launched_at_once_and_landed_when_it_returns(monkeypatch):
-    # ``tests.protocol_nets.slow_body`` is imported from the repo root.
+    # ``tests.protocol_nets.slow_function`` is imported from the repo root.
     monkeypatch.setenv("PYTHONPATH", os.pathsep.join(filter(None, [str(ROOT), os.environ.get("PYTHONPATH")])))
-    runner = Runner("--module", "tests.protocol_nets.slow_body", heartbeat_ms=100)
+    runner = Runner("--module", "tests.protocol_nets.slow_function", heartbeat_ms=100)
     try:
         describe = runner.request("describe")
-        assert [net["name"] for net in describe[-1]["result"]["nets"]] == ["slow-body"]
-        load = runner.request("load", {"net": "slow-body", "params": {"delay_s": DELAY_S}, "threads": 4})
+        assert [net["name"] for net in describe[-1]["result"]["nets"]] == ["slow-function"]
+        load = runner.request("load", {"net": "slow-function", "params": {"delay_s": DELAY_S}, "threads": 4})
         assert load[-1]["result"]["status"] == "loaded"
         before = runner.request("get_state")[-1]["result"]
         first_job = before["marking"]["places"]["In"]["tokens"][0]["id"]
