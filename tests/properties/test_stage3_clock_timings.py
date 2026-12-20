@@ -253,25 +253,25 @@ class SimulatedClockMachine(RuleBasedStateMachine):
         super().__init__()
         self.net: Optional[Net] = None
         self.prev_now: Optional[datetime.datetime] = None
-        self.instant_body_calls: int = 0
+        self.instant_function_calls: int = 0
 
     @initialize(spec=_clock_spec())
     def init_net(self, spec: dict[str, Any]) -> None:
-        self.instant_body_calls = 0
+        self.instant_function_calls = 0
 
-        def timed_body(x: int) -> int:
+        def timed_function(x: int) -> int:
             return x + 1
 
-        def low_body(x: int) -> int:
+        def low_function(x: int) -> int:
             return x + 10
 
-        def retry_body(x: int, fail_retry: bool) -> int:
+        def retry_function(x: int, fail_retry: bool) -> int:
             if fail_retry:
                 raise RuntimeError("retry fail")
             return x + 100
 
-        def instant_deadline_body(x: int) -> int:
-            self.instant_body_calls += 1
+        def instant_deadline_function(x: int) -> int:
+            self.instant_function_calls += 1
             return x
 
         self.net = NetOperations.build(
@@ -283,7 +283,7 @@ class SimulatedClockMachine(RuleBasedStateMachine):
                 Place("Out", int),
                 Transition(
                     "Timed",
-                    timed_body,
+                    timed_function,
                     priority=10,
                     timing=Timings.after(Parameter("delay")),
                     inputs=[Arcs.take("x", "TimedIn")],
@@ -292,7 +292,7 @@ class SimulatedClockMachine(RuleBasedStateMachine):
                 ),
                 Transition(
                     "Low",
-                    low_body,
+                    low_function,
                     priority=0,
                     inputs=[Arcs.take("x", "LowIn")],
                     outputs=[Arcs.output("out", "Out")],
@@ -300,7 +300,7 @@ class SimulatedClockMachine(RuleBasedStateMachine):
                 ),
                 Transition(
                     "RetryDeadline",
-                    retry_body,
+                    retry_function,
                     priority=5,
                     tries=3,
                     wait_between_tries=Timings.after(Parameter("retry_wait")),
@@ -311,7 +311,7 @@ class SimulatedClockMachine(RuleBasedStateMachine):
                 ),
                 Transition(
                     "InstantDeadline",
-                    instant_deadline_body,
+                    instant_deadline_function,
                     priority=-5,
                     net_time_deadline=Timings.after(datetime.timedelta(0)),
                     inputs=[Arcs.take("x", "InstantIn")],
@@ -431,11 +431,12 @@ class SimulatedClockMachine(RuleBasedStateMachine):
                 )
             return
         if firing is not None and firing.transition == "InstantDeadline":
-            # Deadline already reached at launch fails at once without running body (time.md 17)
+            # Deadline already reached at launch fails at once without running the transition
+            # function (time.md 17)
             assert firing.outcome is not None
             assert not firing.outcome.landed
             assert firing.outcome.kind == "deadline_passed"
-            assert self.instant_body_calls == 0
+            assert self.instant_function_calls == 0
 
     @rule()
     def step_and_catch_up(self) -> None:
@@ -497,8 +498,8 @@ class SimulatedClockMachine(RuleBasedStateMachine):
         assert self.prev_now is not None and now >= self.prev_now
         self.prev_now = now
 
-        # InstantDeadline body can never have executed
-        assert self.instant_body_calls == 0
+        # InstantDeadline transition function can never have executed
+        assert self.instant_function_calls == 0
 
         # Still-clock advance refusal invariants (time.md 15):
         # 1) While anything is due (next_due <= now), advancing by +1ms is refused atomically.

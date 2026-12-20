@@ -171,7 +171,7 @@ def test_encapsulation_shields_inner_nets_at_depth_from_outside_writes_and_loads
     extra_buses=st.lists(st.integers(min_value=10, max_value=19), min_size=1, max_size=2),
     capacity=st.one_of(st.none(), st.integers(min_value=3, max_value=6)),
     minimum=st.integers(min_value=0, max_value=1),
-    outcome_mode=st.sampled_from(("ok", "body_fail", "bad_outer_output", "undeclared_reach", "retry_then_ok")),
+    outcome_mode=st.sampled_from(("ok", "function_fail", "bad_outer_output", "undeclared_reach", "retry_then_ok")),
 )
 def test_reach_writes_are_all_or_nothing_and_roll_back_on_failure_or_retry(
     inner_exposed: bool,
@@ -209,10 +209,11 @@ def test_reach_writes_are_all_or_nothing_and_roll_back_on_failure_or_retry(
             try:
                 NestedNets.put(g, "Other", [999])
             except UndeclaredReachError:
-                # Even if the body catches UndeclaredReachError, the firing MUST fail (nets-inside-nets.md 15)!
+                # Even if the transition function catches UndeclaredReachError, the firing MUST fail
+                # (nets-inside-nets.md 15)!
                 pass
             return Results(g=PassOn(g), audit=bus)
-        if outcome_mode == "body_fail":
+        if outcome_mode == "function_fail":
             raise RuntimeError("fail after reach write")
         if outcome_mode == "bad_outer_output":
             # Wrong count along audit (requires 1) -> fails at landing!
@@ -513,7 +514,7 @@ def test_cancels_reserved_cancels_inner_on_landing_and_keeps_on_failure(
         exposed=True,
     )
 
-    def outer_body(c: Net) -> Any:
+    def outer_function(c: Net) -> Any:
         if outer_fails:
             raise RuntimeError("outer fails")
         return PassOn(c) if pass_on_carrier else None
@@ -527,7 +528,7 @@ def test_cancels_reserved_cancels_inner_on_landing_and_keeps_on_failure(
     transitions: list[Transition] = [
         Transition(
             "Claim",
-            outer_body,
+            outer_function,
             inputs=[Arcs.take("c", "Carriers", cancels_reserved=True)],
             outputs=outputs,
             inline=True,

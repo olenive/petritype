@@ -138,12 +138,12 @@ def _make_hold_reader(place_name: str, tokens: list[Item], held_indices: set[int
     )
 
 
-def _typed_body(
+def _typed_function(
     fn: Callable[..., Any],
     arg_types: dict[str, Any],
     return_type: Any = None,
 ) -> Callable[..., Any]:
-    """Attach explicit keyword-only signature and type annotations to a generated body."""
+    """Attach explicit keyword-only signature and type annotations to a generated transition function."""
     fn.__signature__ = inspect.Signature(  # type: ignore[attr-defined]
         [inspect.Parameter(name, inspect.Parameter.KEYWORD_ONLY, annotation=tp) for name, tp in arg_types.items()],
         return_annotation=return_type,
@@ -558,7 +558,7 @@ def test_input_arcs_sharing_a_place_match_oracle(case: dict[str, Any]) -> None:
     # One arc of new tokens alone gives its results by type; any other output arcs by name.
     by_type: Optional[int] = outputs[0][3] if len(outputs) == 1 and outputs[0][2] == "new" else None
 
-    def body(**kwargs: Any) -> Any:
+    def function(**kwargs: Any) -> Any:
         handed = {name: (list(kwargs[name]) if name in list_names else [kwargs[name]]) for name, *_ in arcs_spec}
         received.append(handed)
         if by_type is not None:
@@ -576,7 +576,7 @@ def test_input_arcs_sharing_a_place_match_oracle(case: dict[str, Any]) -> None:
         return Results(**results)
 
     returns = (Item if by_type == 1 else list[Item]) if by_type is not None else Results if outputs else None
-    _typed_body(body, {name: (list[Item] if name in list_names else Item) for name, *_ in arcs_spec}, returns)
+    _typed_function(function, {name: (list[Item] if name in list_names else Item) for name, *_ in arcs_spec}, returns)
 
     made = {"take": Arcs.take, "read": Arcs.read}
     input_arcs = [
@@ -586,7 +586,7 @@ def test_input_arcs_sharing_a_place_match_oracle(case: dict[str, Any]) -> None:
     nodes: list[Any] = [
         Place("P", Item, list(bag), keys=ITEM_KEYS, capacity=case["capacity"], minimum=case["minimum"]),
         Transition(
-            "T", body, guard=guard, inputs=input_arcs, auto_concurrency=auto_concurrency, inline=True,
+            "T", function, guard=guard, inputs=input_arcs, auto_concurrency=auto_concurrency, inline=True,
             outputs=[_output_arc(*out) for out in outputs],
         ),
     ]
@@ -785,7 +785,7 @@ def test_same_key_and_all_of_guards_match_oracle(case: dict[str, Any]) -> None:
 
     received: list[tuple[Item, ...]] = []
 
-    def body(**kwargs: Any) -> None:
+    def function(**kwargs: Any) -> None:
         received.append(tuple(kwargs[f"a{p}"] for p in range(n)))
 
     input_arcs = [
@@ -793,7 +793,7 @@ def test_same_key_and_all_of_guards_match_oracle(case: dict[str, Any]) -> None:
         for p in range(n)
     ]
     nodes: list[Any] = [Place(f"P{p}", Item, list(bags[p]), keys=ITEM_KEYS) for p in range(n)]
-    nodes.append(Transition("T", body, guard=guard, inputs=input_arcs, auto_concurrency=auto_concurrency, inline=True))
+    nodes.append(Transition("T", function, guard=guard, inputs=input_arcs, auto_concurrency=auto_concurrency, inline=True))
     for p in range(n):
         if held[p]:
             nodes.append(_make_hold_reader(f"P{p}", bags[p], held[p], name=f"__hold_{p}__"))
@@ -915,11 +915,11 @@ def test_reset_survey_and_inhibitor_arcs_match_oracle(case: dict[str, Any]) -> N
     if cap_out is not None:
         outputs.append(Arcs.output("out", "Out", count=Arcs.as_many_as("xs")))
 
-        def body(xs: list[Item]) -> list[int]:
+        def function(xs: list[Item]) -> list[int]:
             received.append(list(xs))
             return [1] * len(xs)
     else:
-        def body(xs: list[Item]) -> None:
+        def function(xs: list[Item]) -> None:
             received.append(list(xs))
 
     main_arc = (
@@ -939,7 +939,7 @@ def test_reset_survey_and_inhibitor_arcs_match_oracle(case: dict[str, Any]) -> N
 
     nodes: list[Any] = [
         *places,
-        Transition("T", body, inputs=inputs, outputs=outputs, inline=True),
+        Transition("T", function, inputs=inputs, outputs=outputs, inline=True),
     ]
     if held_main:
         nodes.append(_make_hold_reader("Main", main_bag, held_main))
@@ -1191,7 +1191,7 @@ def test_batch_times_and_bounds_match_oracle(case: dict[str, Any]) -> None:
 
     received: list[dict[str, Any]] = []
 
-    def body(**kwargs: Any) -> list[int]:
+    def function(**kwargs: Any) -> list[int]:
         times = len(kwargs["a"]) // weight_a
         received.append(
             {
@@ -1208,7 +1208,7 @@ def test_batch_times_and_bounds_match_oracle(case: dict[str, Any]) -> None:
         arg_types["b"] = list[Item]
     if use_r:
         arg_types["r"] = Item
-    _typed_body(body, arg_types, list[int])
+    _typed_function(function, arg_types, list[int])
 
     inputs = [Arcs.take("a", "A", list_of=weight_a, filter=flt_a)]
     places: list[Any] = [
@@ -1226,7 +1226,7 @@ def test_batch_times_and_bounds_match_oracle(case: dict[str, Any]) -> None:
         *places,
         Transition(
             "Batch",
-            body,
+            function,
             guard=guard,
             inputs=inputs,
             outputs=[Arcs.output("out", "Out", count=out_per_time)],
@@ -1400,10 +1400,10 @@ def test_a_batch_whose_arcs_share_a_place_matches_oracle(case: dict[str, Any]) -
     names = [name for name, *_rest in arcs_spec]
     received: list[dict[str, Any]] = []
 
-    def body(**kwargs: Any) -> None:
+    def function(**kwargs: Any) -> None:
         received.append(dict(kwargs))
 
-    _typed_body(body, {name: Item if name == "r" else list[Item] for name in names}, None)
+    _typed_function(function, {name: Item if name == "r" else list[Item] for name in names}, None)
     made = {"take": Arcs.take, "read": Arcs.read}
     inputs = [
         made[does](name, "P", list_of=list_of, filter=flt, **({"at_least": least} if least else {}))
@@ -1411,7 +1411,7 @@ def test_a_batch_whose_arcs_share_a_place_matches_oracle(case: dict[str, Any]) -
     ]
     nodes: list[Any] = [
         Place("P", Item, list(bag), keys=ITEM_KEYS, minimum=case["minimum"]),
-        Transition("Batch", body, inputs=inputs, batch=True, batch_at_least=case["batch_at_least"],
+        Transition("Batch", function, inputs=inputs, batch=True, batch_at_least=case["batch_at_least"],
                    batch_at_most=case["batch_at_most"], inline=True),
     ]
     if held_indices:
