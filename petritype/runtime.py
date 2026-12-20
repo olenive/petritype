@@ -169,16 +169,20 @@ class RunSummary(BaseModel):
     - ``quiesced`` — True: nothing was left to fire. False: ``stop_after_n_firings``
       or ``until`` ended the call and the net may have more work; call ``run`` again
       to continue (state lives in the net — nothing resumes by itself). Or, with
-      ``waiting`` set, nothing could launch though a transition is enabled.
+      ``waiting`` set, nothing more could launch though the net has not quiesced.
     - ``waiting`` — None, unless the call ended for one of these, the first that
-      holds told: a firing reserved waits for its launch, in words ``"firing 3 of
-      transition 'Approve' waits for a launch"``; the net waits for the clock,
-      ``"transition 'Ping' waits for the clock, due at 2026-12-12T09:00:10.000Z"``
-      (``waiting_for_clock``); or every token an enabled transition fits is in use
-      (``HeldTokens.waiting``), the words naming the transition and what holds its
-      tokens, the net not quiescent, a token in use being in its place. A run ends
-      for none of these while a firing is in flight in its net or a net inside it: it
-      lands that firing first.
+      holds told (``_why_waiting``): a firing reserved waits for its launch, in words
+      ``"firing 3 of transition 'Approve' waits for a launch"``; the net waits for
+      the clock, for a timed transition, an answer to ask again, a firing's next try
+      or its deadline, ``"transition 'Ping' waits for the clock, due at
+      2026-12-12T09:00:10.000Z"`` (``waiting_for_clock``); a firing between tries
+      waits for its transition to be switched on (``waiting_switched_off``); or an
+      enabled transition cannot launch (``HeldTokens.waiting``), since every token
+      it fits is in use, the words naming what holds them, or, where a guard or a
+      filter asked again answers otherwise, since a search for a launch finds no
+      binding. A run ends for none of these while a firing is in flight in its net
+      or a net inside it, which it lands first, nor while it waits for a function
+      abandoned there to return.
     - ``counts``   — the call's four counts (``Counts``): every reservation, launch,
       landing and failure made in its net and every net inside it, at any depth,
       while it went, whoever made it, the program included, a firing launched as it
