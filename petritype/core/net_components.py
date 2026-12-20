@@ -6013,12 +6013,16 @@ class ThreadCapacity:
     """A net's capacity in threads as a launching call judges by it
     (``ThreadCapacities.of_net``): ``cap``, how many threads the call may use, one
     number for the net and every net inside it, at any depth; ``in_flight``, how many
-    transition functions are on a thread in them at each ``per_thread`` value, from
-    launch until the firing lands or fails, so that the capacity in use is an exact
-    fraction (``ThreadCapacities.in_use``); and ``refused``, set when the system
-    refused a thread while a transition function was on one, which holds back every
-    transition function that needs one until one returns. ``RunContext.capacity``
-    while a run goes."""
+    calls of transition functions on threads count in them at each ``per_thread``
+    value, each from its firing's launch until the function returns, or until its
+    firing fails first (``ThreadCapacities.in_flight_of``), so that the capacity in use
+    is an exact fraction (``ThreadCapacities.in_use``); and ``refused``, set when the
+    system refused a thread while a transition function was on one, which holds back
+    every transition function that needs one until one returns. A function that has
+    returned counts no more while its firing waits to land, and one abandoned as its
+    firing failed counts no more either: nothing launches beside it until it returns.
+    ``RunContext.capacity`` while a run goes, read afresh each round and counting each
+    launch of the round as it is made (``ThreadCapacities.took``)."""
 
     cap: int
     in_flight: dict[int, int] = field(default_factory=dict)
@@ -6149,8 +6153,9 @@ class ThreadCapacities:
 
     @staticmethod
     def returned(capacity: Optional[ThreadCapacity], transition: "Transition") -> None:
-        """A firing of ``transition`` that ``took`` counted landed or failed: its share
-        is free, and a thread the system refused is asked for again."""
+        """A call of ``transition``'s transition function that ``took`` counted
+        returned, or its firing failed first: its share is free, and a thread the
+        system refused is asked for again."""
         if capacity is None or not ThreadCapacities.needs_one(transition):
             return
         left = capacity.in_flight.get(transition.per_thread, 0) - 1
