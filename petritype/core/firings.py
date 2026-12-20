@@ -1067,7 +1067,7 @@ class Flights:
         flight.thread = None
         if flight.counted:
             flight.counted = False
-            net._thread_refused = False
+            ThreadCapacities._refused(net, False)
         firing_ids.writes = []
         firing_ids.write_events = []
         firing_ids.produced = []
@@ -1268,7 +1268,7 @@ class Flights:
                 except ThreadUnavailableError:
                     if not capacity.refused:
                         raise
-                    net._thread_refused = True
+                    ThreadCapacities._refused(net, True)
                     return launched
                 if flight.handle.outcome is not None:
                     # It failed as its try launched, a copy of a token raising.
@@ -1463,7 +1463,7 @@ class Flights:
         if flight.counted:
             # A thread the system refused is asked for again.
             flight.counted = False
-            net._thread_refused = False
+            ThreadCapacities._refused(net, False)
         flight.firing_ids.next_try_ms = None
         flight.firing_ids.next_try_at = None
         object.__setattr__(flight.handle, "_tries", flight.firing_ids.try_number)
@@ -2016,7 +2016,7 @@ class Launching:
         except ThreadUnavailableError:
             if not capacity.refused:
                 raise
-            net._thread_refused = True
+            ThreadCapacities._refused(net, True)
             raise WaitingForThreadError(
                 transition.name, act, capacity.cap, ThreadCapacities.in_use(capacity), True,
             ) from None
@@ -2079,7 +2079,7 @@ class Launching:
         except ThreadUnavailableError:
             if not capacity.refused:
                 raise
-            net._thread_refused = True
+            ThreadCapacities._refused(net, True)
             raise WaitingForThreadError(
                 chosen.name, act, capacity.cap, ThreadCapacities.in_use(capacity), True,
             ) from None
@@ -2241,7 +2241,7 @@ class Launching:
                 net._last_pick, net._ring_cursor = cursors
                 if not capacity.refused:
                     raise
-                net._thread_refused = True
+                ThreadCapacities._refused(net, True)
                 continue
             Flights.start(flight)
             return flight
@@ -2404,7 +2404,7 @@ class Launching:
                         if launched:
                             break
                         raise
-                    net._thread_refused = True
+                    ThreadCapacities._refused(net, True)
                     Launching._keep_fitting(positions, candidates, launchable, capacity)
                     continue
                 launched.append(flight)

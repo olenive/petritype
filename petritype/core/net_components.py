@@ -751,10 +751,9 @@ class CarrierBusyError(PetritypeError, ValueError):
 
 class WaitingForThreadError(PetritypeError, RuntimeError):
     """A ``fire`` naming a transition whose transition function needs a thread when
-    the net's capacity in threads is reached (``ThreadCapacities``), or when the
-    system refused a thread while a transition function of the net was on one.
-    Nothing changed; asked again once a transition function has returned, it may
-    launch.
+    the capacity in threads of its tree is reached (``ThreadCapacities``), or when the
+    system refused a thread while a transition function in the tree was on one.
+    Nothing changed; asked again once a call's share is given back, it may launch.
 
     Attributes:
         transition: The transition named.
@@ -770,12 +769,12 @@ class WaitingForThreadError(PetritypeError, RuntimeError):
         self.in_use = in_use
         said = f"{in_use.numerator}" if in_use.denominator == 1 else f"{in_use.numerator}/{in_use.denominator}"
         how = (
-            "the system refused a thread while a transition function of the net runs on one"
+            "the system refused a thread while a transition function in the net's tree runs on one"
             if refused else f"{said} of the cap of {cap} threads is in use"
         )
         super().__init__(
-            f"{act} is refused: transition {transition!r} waits for a thread, since {how}; a transition function "
-            f"that returns frees its share"
+            f"{act} is refused: transition {transition!r} waits for a thread, since {how}; it may launch once a "
+            f"call's share is given back"
         )
 
 
@@ -4085,9 +4084,9 @@ class Net(BaseModel):
     # that fails in the net or a net inside it (``Flights.watch``); every change assigns
     # a fresh list. Kept in memory only: neither saved, copied nor pickled.
     _runs: list = PrivateAttr(default_factory=list)
-    # The cap stated by the last call that launched in this net (``ThreadCapacities``), and
-    # whether the system refused a thread while one of its transition functions was on one,
-    # until a firing of it ends. Kept in memory only.
+    # Of the tree whose outermost net this is (``ThreadCapacities.of_net``): the cap stated by
+    # the last call that launched in it, and whether the system refused a thread while a call
+    # in it counted, until a call's share is given back there. Kept in memory only.
     _threads: Optional[int] = PrivateAttr(default=None)
     _thread_refused: bool = PrivateAttr(default=False)
     # This net's version, raised at every change of its own (``NetEvents.changed``), and
@@ -6290,7 +6289,8 @@ class ThreadCapacities:
         in force in the tree, that of the last call that launched in it, kept by its
         outermost net (16 before any, ``available``); the count of the outermost net
         (``in_flight_of``), every call in the tree; and whether the system refused a
-        thread since a call's share was last given back. So a call on a net inside
+        thread in the tree since a call's share was last given back there (``_refused``).
+        So a call on a net inside
         another, a scope's included, counts the calls of the nets around it too, and
         every net of a tree reads the one count. A value: launches made with it count
         in it (``took``) and in the net, and ``_recount`` reads the tree's count into it
@@ -6299,9 +6299,17 @@ class ThreadCapacities:
         tree = Containment.outermost(net)
         if cap is None:
             cap = tree._threads if tree._threads is not None else ThreadCapacities.available()
-        capacity = ThreadCapacity(cap=cap, in_flight=ThreadCapacities.in_flight_of(tree), refused=net._thread_refused)
+        capacity = ThreadCapacity(cap=cap, in_flight=ThreadCapacities.in_flight_of(tree), refused=tree._thread_refused)
         capacity._net = tree
         return capacity
+
+    @staticmethod
+    def _refused(net: "Net", refused: bool) -> None:
+        """Keep whether the system refused a thread in the tree ``net`` is in since a
+        call's share was last given back there (``of_net``): set where a launch in any of
+        its nets is refused one while a call counts, and cleared where a call's share is
+        given back in any of them."""
+        Containment.outermost(net)._thread_refused = refused
 
     @staticmethod
     def waiting(net: "Net", capacity: ThreadCapacity) -> list[str]:

@@ -451,6 +451,64 @@ class TestTheCapacity:
         assert not ThreadCapacities.of_net(net).refused, "asked again once a firing landed"
 
     @pytest.mark.asyncio
+    async def test_a_thread_refused_in_a_tree_holds_the_tree_back_until_a_share_anywhere_in_it_is_given_back(
+        self, monkeypatch,
+    ):
+        """Rule 15: the system refuses ``Own`` a thread while ``Work``, in the subnet,
+        counts, and every net of the tree reads the refusal. Once a call lands ``Work``
+        in the subnet, the refusal is lifted in the whole tree: ``Own`` launches, though
+        the net around landed nothing of its own. A refusal met in the subnet, while
+        ``Own`` counts, is lifted likewise by ``Own``'s landing."""
+
+        def tree(own, work) -> tuple[Net, Net]:
+            inner = lane(work)
+            outer = construct([
+                SubnetPlace("Room", inner), Place("Jobs", int, [5]), Place("Done", int),
+                Transition("Own", own, inputs=[Arcs.take("x", "Jobs")], outputs=[Arcs.output("y", "Done")]),
+            ])
+            return outer, inner
+
+        def refused(thread):
+            raise RuntimeError("can't start new thread")
+
+        def readings(outer: Net, inner: Net) -> tuple[bool, bool]:
+            return ThreadCapacities.of_net(outer).refused, ThreadCapacities.of_net(inner).refused
+
+        gate = Gate()
+        outer, inner = tree(double, gate.function)
+        work = await NetOperations.fire(inner, "Work", threads=8)
+        assert work is not None
+        monkeypatch.setattr(threading.Thread, "start", refused)
+        with pytest.raises(WaitingForThreadError) as waits:
+            await NetOperations.fire(outer, "Own", threads=8)
+        monkeypatch.undo()
+        assert str(waits.value) == (
+            "firing 'Own' by name is refused: transition 'Own' waits for a thread, since the system refused a thread "
+            "while a transition function in the net's tree runs on one; it may launch once a call's share is given back"
+        )
+        assert readings(outer, inner) == (True, True)
+        gate.open.set()
+        await NetOperations.wait(inner, [work])
+        assert readings(outer, inner) == (False, False)
+        own = await NetOperations.fire(outer, "Own", threads=8, wait=True)
+        assert own is not None and own.outcome is not None and own.outcome.landed
+
+        gate = Gate()
+        outer, inner = tree(gate.function, double)
+        own = await NetOperations.fire(outer, "Own", threads=8)
+        assert own is not None
+        monkeypatch.setattr(threading.Thread, "start", refused)
+        with pytest.raises(WaitingForThreadError, match="the system refused a thread"):
+            await NetOperations.fire(inner, "Work", threads=8)
+        monkeypatch.undo()
+        assert readings(outer, inner) == (True, True)
+        gate.open.set()
+        await NetOperations.wait(outer, [own])
+        assert readings(outer, inner) == (False, False)
+        work = await NetOperations.fire(inner, "Work", threads=8, wait=True)
+        assert work is not None and work.outcome is not None and work.outcome.landed
+
+    @pytest.mark.asyncio
     async def test_a_step_that_launched_something_keeps_it_when_no_thread_can_be_had(self, monkeypatch):
         """Rule 17: with no transition function on a thread in flight it is
         ``thread_unavailable``, raised by a step that launched nothing; one that launched
