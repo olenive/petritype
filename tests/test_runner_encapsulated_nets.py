@@ -776,7 +776,7 @@ class TestHowTheTextOfAFailureNamesANet:
         """The runner's ``fire`` launches the inner firing: the ``failed`` the engine
         lifts from the inner net carries the refusal to the runner, and the answer,
         written at the landing, carries it too. The transition function wrote a net
-        of its own tree, which names the transition function's transition."""
+        of its own tree, which names the function's transition."""
         connection, said = await failing(scribbler, "scribbler", "fire")
         other = token_path("Others", (await token_ids(connection, "Others"))[0])
         text = (
