@@ -167,4 +167,5 @@ library reads each, and when it checks; `in-rust.md` is its twin.
     having caught the cancel or awaiting as it cleans up, is abandoned
     until its task ends or its loop closes. A function that raises
     `CancelledError` itself is stopped by something other than the
-    library.
+    library; anything else it raises as it is stopped is its failure
+    (`firing.md` 19, 20).

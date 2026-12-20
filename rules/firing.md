@@ -111,7 +111,9 @@ Drawn: `waits for launch` in the transition's box.
     abandoned until its thread lets go of it, which counts as its return.
     An inline function, and an async one that blocks the thread the net
     is called on, cannot be cut off: each fails as timed out when it
-    returns late, its result refused.
+    returns late, its result refused. A function that fails past the
+    limit fails as timed out too, a failure of its own told after it
+    (rule 20).
 18. When a firing ends with its async transition function unfinished,
     past its real-time limit or its deadline (`time.md` 17) or cancelled,
     the call that notices stops the function; no timer of the library's
@@ -133,7 +135,9 @@ Drawn: `waits for launch` in the transition's box.
     off (rule 28); where every one does, the run waits for their return,
     as for a firing in flight, and carries on. A wait for a firing whose
     try is due there, and a fire that waits for its end, do as a run
-    does.
+    does. Where an abandoned function's return is told, it tells what the
+    function failed with once abandoned; a write refused only because it
+    was abandoned, which it went on from, is not told again.
 
 Drawn: `10 per thread` in the transition's box, where not 1.
 
@@ -142,7 +146,13 @@ Drawn: `10 per thread` in the transition's box, where not 1.
 20. A firing fails when its transition function fails or runs past its
     real-time limit on its last try (rule 25), when its result cannot be
     placed, when it is cancelled, when it passes its deadline on the net's
-    clock, or when its wait between tries fails (`time.md` 23).
+    clock, or when its wait between tries fails (`time.md` 23). Where a
+    firing or a try fails twice, as when a change its transition function made is refused and
+    the function then fails, the first is its failure and the second is
+    told after it. Its real-time limit, its deadline and a cancel go
+    first, whenever a call looks, and the earlier of the function's
+    failures follows; a failing wait between tries goes first too
+    (`time.md` 23).
 21. A failed firing lands nothing. Every token it took goes back to its
     place with its id, where it stood in order of arrival.
 22. A failure is the firing's outcome, not an error of a fire, step,
@@ -173,9 +183,10 @@ Drawn: `10 per thread` in the transition's box, where not 1.
     nothing behind: nothing it produced is placed, what it wrote into a
     carried net is not kept, and the next try is handed its tokens as the
     first was. A cancel, a passed deadline and a result that cannot be
-    placed fail the firing whatever tries remain, and the last try's
-    failure is the firing's. A failed try that another follows is told,
-    and so is each later try's launch.
+    placed fail the firing whatever tries remain, also where told after
+    another failure of the try (rule 20); and where its last try fails,
+    that failure is the firing's. A failed try that another follows is
+    told, and so is each later try's launch.
 26. Between tries the firing is as a firing reserved (rules 8, 9): it
     holds its tokens and room, takes no thread, runs no transition
     function and no real-time limit, counts against auto-concurrency,

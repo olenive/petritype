@@ -122,7 +122,9 @@ Drawn: a row in the transition's box, `lands by after 5min`.
     function handed the start and the number. Refused when the net is
     built: doubling or a designer's wait as a transition's timing or
     deadline, and a designer's timing as a wait. A wait that fails, or
-    answers no instant the clock keeps, fails the firing with its error.
+    answers no instant the clock keeps, fails the firing with its error;
+    where it was asked as its try was found failed, that try's failure is
+    told after it, as the try would have told it (`firing.md` 20).
 24. A next try is due at its instant as a timed transition is (rules 3,
     14, 15, 20, 21). One whose transition is switched off is due nowhere
     until it is switched on.

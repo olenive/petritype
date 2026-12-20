@@ -88,7 +88,9 @@ a subnet place has a dashed outline.
     does not hold, a removal of a token a firing of that net holds, and a
     removal of a token whose net has a firing reserved or in flight at
     any depth are refused as they are made, and fail the firing, whatever
-    the function makes of the refusal.
+    the function makes of the refusal. Where its real-time limit, its
+    deadline or a cancel then ends the firing, that is its failure, and
+    the refusal is told after it (`firing.md` 20).
 16. A firing fails as it lands where, for an entry, its transition
     function put or removed fewer than its least or other than its exact
     count, put a new token where the entry passes on, or a passed-on
