@@ -333,12 +333,18 @@ async def test_a_run_lands_a_firing_the_program_launched_in_a_subnet(mode, stepp
 @pytest.mark.parametrize("mode", MODES)
 async def test_a_round_lands_its_net_first_then_each_net_inside_in_walk_order(mode):
     """Three ships, ``A``, ``B`` and ``C``: the program fires ``Inspect`` in ``C``, then in
-    ``A``, and both transition functions have returned as the run starts. ``Unload`` takes
-    ``B``, the one free ship, as before; the round lands it, then the ships' firings in the
-    order the yard holds them, ``A`` before ``C``; later rounds unload ``A``, then
-    ``C``."""
-    a, b, c = ship(template="A"), ship(template="B"), ship(template="C")
-    net = harbour(a, b, c)
+    ``A``, then the harbour's own ``Paint``, and the three transition functions have
+    returned as the run starts. Its first round lands them before it launches anything:
+    the harbour's first, then the ships' in the order the yard holds them, ``A`` before
+    ``C``, whatever order they were launched in. Then it unloads the ships, every one
+    free, the oldest first."""
+    gates = {name: Gate() for name in ("A", "C", "Paint")}
+    a, b, c = ship(gates["A"].function, template="A"), ship(template="B"), ship(gates["C"].function, template="C")
+    net = harbour(a, b, c, extra=(
+        Place("Hulls", int, [1]), Place("Painted", int),
+        Transition("Paint", gates["Paint"].function, inputs=[Arcs.take("x", "Hulls")],
+                   outputs=[Arcs.output("y", "Painted")]),
+    ))
     told: list[tuple[str, str, str]] = []
 
     def note(event: Any, _path: Any, where: Net) -> None:
@@ -346,20 +352,26 @@ async def test_a_round_lands_its_net_first_then_each_net_inside_in_walk_order(mo
             told.append((type(event).__name__, event.transition, where.template))
 
     NetOperations.observe(net, note)
-    for inner in (c, a):
-        await inspecting(inner)
-    for inner in (c, a):
+    await inspecting(c, gates["C"])
+    await inspecting(a, gates["A"])
+    paint = await NetOperations.fire(net, "Paint")
+    assert paint is not None
+    await asyncio.wait_for(gates["Paint"].started.wait(), 5)
+    gates["Paint"].open.set()
+    await asyncio.wait_for(NetOperations.until_returned(net), 5)  # Paint's, the only one let through
+    for name, inner in (("C", c), ("A", a)):
+        gates[name].open.set()
         await asyncio.wait_for(NetOperations.until_returned(inner), 5)
     told.clear()
     summary = await asyncio.wait_for(Runner.run(RunContext(net=net, mode=mode)), 5)
-    assert summary.quiesced and summary.counts == Counts(reserved=3, launched=3, landed=5)
+    assert summary.quiesced and summary.counts == Counts(reserved=3, launched=3, landed=6)
     assert told == [
+        ("Landed", "Paint", "Harbour"), ("Landed", "Inspect", "A"), ("Landed", "Inspect", "C"),
         ("Launched", "Unload", "Harbour"), ("Landed", "Unload", "Harbour"),
-        ("Landed", "Inspect", "A"), ("Landed", "Inspect", "C"),
         ("Launched", "Unload", "Harbour"), ("Landed", "Unload", "Harbour"),
         ("Launched", "Unload", "Harbour"), ("Landed", "Unload", "Harbour"),
     ]
-    assert tokens(net, "Docked") == [b, a, c], "the free ship first, as before"
+    assert tokens(net, "Docked") == [a, b, c], "every ship free, the oldest first"
 
 
 @pytest.mark.asyncio
@@ -470,8 +482,10 @@ async def test_on_a_clock_that_stands_still_a_run_until_an_instant_waits_for_a_f
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mode", MODES)
 async def test_on_a_clock_that_moves_a_run_that_comes_to_its_instant_lands_a_firing_inside_before_it_ends(mode):
-    """The clock reads the instant while ``Inspect`` is in flight: the run launches
-    nothing more, lands ``Inspect`` and ends as a limit ends it."""
+    """The clock reads the instant while ``Inspect`` is in flight, which the run waits
+    for. The round its return wakes is the run's last: it lands ``Inspect`` first, then
+    fires what that let fire, ``Unload`` of the ship now free, as any round does, and
+    the run ends."""
     source = ManualTime(NINE)
     gate = Gate()
     first = ship(gate.function)
@@ -484,9 +498,11 @@ async def test_on_a_clock_that_moves_a_run_that_comes_to_its_instant_lands_a_fir
     assert not run.done() and inspect.outcome is None, "past the instant, the run waits for Inspect"
     gate.open.set()
     summary = await asyncio.wait_for(run, 5)
-    assert (summary.quiesced, summary.waiting, summary.counts) == (False, None, Counts(landed=1))
+    assert (summary.quiesced, summary.waiting, summary.counts) == (
+        True, None, Counts(reserved=1, launched=1, landed=2),
+    )
     assert inspect.outcome is not None and inspect.outcome.landed
-    assert tokens(net, "Yard") == [first], "nothing launched past the instant"
+    assert tokens(net, "Yard") == [] and tokens(net, "Docked") == [first], "the last round unloaded it"
 
 
 # --- a reservation inside ----------------------------------------------------------------------------

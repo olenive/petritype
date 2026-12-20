@@ -975,7 +975,10 @@ request when it arrives.
   net's choice pass over it, a named `fire` is refused. Every launch anywhere
   in the tree is judged against it, a try due included: `fire`, `step`,
   `launch`, `cancel`, a press, a wake and a run; the launch of an async
-  function changes no `capacity`. Each transition function runs as its
+  function changes no `capacity`. Each of these first lands what has
+  returned anywhere in the tree, from the loaded net down, its `landed` or
+  `failed` told before its own lines, so no thread a result already back
+  holds refuses a launch. Each transition function runs as its
   transition's `runs` says (§5.1): the Python runner runs an async one as a
   task of its event loop, the Rust runner on the executor its host hands it. A runtime whose executor is its own event loop,
   as the Python runner's is, never sends `no_spawner` or `wait_would_block`.

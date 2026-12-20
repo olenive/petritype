@@ -389,7 +389,8 @@ async def test_a_stop_wakes_a_run_that_waits(mode):
 async def test_a_real_time_limit_that_passes_wakes_a_run_that_waits():
     """A transition function on a thread that will not return: the run waits, looking
     nowhere, until the firing's limit passes, and the round that wakes it fails the
-    firing (real time: a limit of 0.5 s; the bound on the whole run is 10 s)."""
+    firing first, before it looks at its input (real time: a limit of 0.5 s; the bound
+    on the whole run is 10 s)."""
     release = threading.Event()
 
     def stuck(x: int) -> int:
@@ -411,7 +412,7 @@ async def test_a_real_time_limit_that_passes_wakes_a_run_that_waits():
         release.set()
     assert time.monotonic() - started >= 0.5
     assert isinstance(failed.value.__cause__, TimedOutError)
-    assert inbox.looks == 3, "the round that launched, the one that found nothing, and the one the limit woke"
+    assert inbox.looks == 2, "the round that launched and the one that found nothing; the one the limit woke ends first"
     assert net.place("In").tokens == [1] and net.place("Out").tokens == []
 
 

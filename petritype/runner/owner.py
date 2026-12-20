@@ -714,13 +714,14 @@ class Owner:
         return out
 
     async def _catch_up(self, out: Outgoing, *, telling: bool = False) -> None:
-        """Land what has returned in each net with a firing in flight or between tries,
-        in the order their firings were told launched, launching the tries due there
-        (``NetOperations.catch_up``, whose first look tells every return in the tree),
-        then catch up once more each with a firing between tries, so that a try due
-        there launches on a share that a net looked at after it gave back; tell each.
-        ``telling``, to tell a return, catches up the loaded net first, where it has no
-        firing, whatever the nets with one are."""
+        """Catch up each net with a firing in flight or between tries, in the order
+        their firings were told launched (``NetOperations.catch_up``): the first lands
+        what has returned, and tells every return, in every net of the tree, from the
+        loaded net down, and each launches the tries due in its net. Then catch up once
+        more each with a firing between tries, so that a try due there launches on a
+        share given back after its net was looked at, a function that returned
+        meanwhile; tell each. ``telling``, to tell a return, catches up the loaded net
+        first, where it has no firing, whatever the nets with one are."""
         loaded = self._loaded
         nets: list[Net] = []
         for flying in (*loaded.flying.values(), *loaded.between.values()):

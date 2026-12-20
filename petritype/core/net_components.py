@@ -19423,11 +19423,12 @@ class NetOperations:
     ) -> Optional["Firing"]:
         """Launch one firing of ``net`` now and hand back its ``Firing``.
         It returns at launch: the transition function runs on, and its result is landed by
-        the next call on the net that lands, ``wait``, ``catch_up``, another ``fire`` or
-        ``step``, or a run, each of which first lands what has returned and fails what
-        is out of time. An inline transition function runs within the launch and lands before this
-        returns. With ``wait`` it returns once the firing has ended, its outcome on the
-        handle.
+        the next call that lands on any net of its tree, ``wait``, ``catch_up``, another
+        ``fire``, ``step``, ``launch`` or ``cancel``, or a run, each of which first lands
+        what has returned and fails what is out of time in every net of the tree, from
+        the outermost down, before it judges its thread limit. An inline transition
+        function runs within the launch and lands before this returns. With ``wait`` it
+        returns once the firing has ended, its outcome on the handle.
 
         Naming ``transition``, it launches that transition, chosen by no selector, or
         refuses with the first reason that applies, and nothing changes:
@@ -19504,7 +19505,8 @@ class NetOperations:
         ``transition`` or the one whose id is ``firing``, and hand back its ``Firing``,
         the handle ``fire`` or ``step`` handed back. Naming both or neither is refused
         with ``TypeError``. As every call that lands, it first lands what has returned
-        and fails what is out of time. The firing then fails as ``"cancelled"``, as each
+        and fails what is out of time, anywhere in its tree, and launches the tries due
+        in ``net``. The firing then fails as ``"cancelled"``, as each
         reservation does in ``cancel_in_flight``: its tokens go back with their ids,
         the room it held is free, ``Failed`` is told to the observers and the record,
         and its ``Firing`` carries that outcome. Its transition may be switched on or
@@ -19542,8 +19544,9 @@ class NetOperations:
 
     @staticmethod
     async def wait(net: Net, firings: Sequence["Firing"]) -> list[Optional["FiringOutcome"]]:
-        """Block until each of ``firings`` has landed or failed, landing whatever of
-        ``net`` returns meanwhile and failing what runs out of time, and hand back each
+        """Block until each of ``firings`` has landed or failed, landing whatever
+        returns meanwhile anywhere in the tree ``net`` is in and failing what runs out
+        of time, and hand back each
         one's ``FiringOutcome`` in the order given, one for each firing handed. A firing
         that has ended already answers at once. Each must be one ``fire`` or ``step`` of
         ``net`` handed back. A firing reserved is not waited for: it stays reserved and
@@ -19554,11 +19557,12 @@ class NetOperations:
 
     @staticmethod
     async def catch_up(net: Net) -> list["Firing"]:
-        """Land whatever of ``net`` has returned and fail whatever is out of time,
-        without blocking, then launch the tries due there within the capacity in
-        threads in force in the tree (``ThreadCapacities``), and hand back the firings it
-        ended, in that order: for a program that draws frames and must not stop to
-        wait."""
+        """Land whatever has returned and fail whatever is out of time, without
+        blocking, in every net of the tree ``net`` is in, from the outermost down, then
+        launch the tries due in ``net`` within the thread limit in force in the tree
+        (``ThreadCapacities``), and hand back the firings of ``net`` it ended, in that
+        order; the others are told to their nets' observers and logs. For a program that
+        draws frames and must not stop to wait."""
         from petritype.core.firings import Launching
         return await Launching.catch_up(net)
 
@@ -19574,9 +19578,9 @@ class NetOperations:
         (``recheck_in``), which a clock that stands still reaches only by ``advance``. A
         firing launched while it waits counts too, so with nothing in flight it waits
         for the first one launched later. No poll: the return wakes it. The program
-        then lands with ``catch_up`` on the net the firing is in, or
-        ``wait``, ``fire`` or ``step``. For a program that waits on other things as
-        well, requests from outside say, as the protocol runner does."""
+        then lands with ``catch_up``, ``wait``, ``fire`` or ``step`` on any net of its
+        tree. For a program that waits on other things as well, requests from outside
+        say, as the protocol runner does."""
         EncapsulatedNets.ensure_may_read(net, "waiting for a transition function of it to return")
         from petritype.core.firings import Launching
         return await Launching.until_returned(net)

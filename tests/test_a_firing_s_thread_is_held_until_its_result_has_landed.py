@@ -8,9 +8,10 @@ every reading says the same: ``ThreadCapacities``, a refusal for want of a threa
 transition's waiting for one, a run's own count and the runner's ``in_use`` and
 ``waiting_for_thread``.
 
-A ``fire``, a ``step`` and a ``launch`` land what has returned in their own net before
-they judge the capacity, not in the nets inside it, so a function in a net inside that
-has returned holds the thread until a call on that net, or a run, lands it.
+A call that can launch lands what has returned anywhere in its tree before it judges
+the thread limit (``rules/firing.md`` 2), so a function that has returned holds the
+thread while only readings are made, until the next such call, on any net of the
+tree, or a run, lands it.
 
 Transition functions wait at gates the test opens. That a function has returned and is
 not landed is made certain by ``NetOperations.until_returned``, which lands nothing,
@@ -45,7 +46,6 @@ from petritype import (
     Transition,
     TryFailed,
     TryLaunched,
-    WaitingForThreadError,
     petri_net,
 )
 from tests.test_a_run_goes_by_rounds import RoundMarks
@@ -137,16 +137,14 @@ def counted(net: Net) -> dict[int, int]:
 @WHERE
 @pytest.mark.asyncio
 async def test_a_function_that_has_returned_holds_its_thread_until_a_call_lands_its_result(where):
-    """With one thread, a call in a net inside that has returned holds it: in every net
-    around, a fire that names a transition, and a launch of a reservation, are refused
-    for want of a thread, while a step, and a fire that names none, leave the
-    transition waiting, firable, its tokens in place. Once a call on the net inside
-    lands the result, the next launches."""
+    """With one thread, a call in a net inside that has returned holds it, as every
+    reading of every net around says: the count, the capacity in use, and ``Own``
+    waiting for a thread, firable, its tokens in place. A reading lands nothing. A
+    fire of ``Own`` on the net around lands the result first and launches on the
+    thread it gave back."""
     gates = Gates(1)
     inner = inner_net(gates)
     outer, around = tree(where, inner)
-    booked = await NetOperations.fire(outer, "Booked", threads=1)
-    assert booked is not None and booked.reserved
     inside = await NetOperations.fire(inner, "Work", threads=1)
     assert inside is not None and counted(outer) == {1: 1}
     gates.open[1].set()
@@ -156,23 +154,14 @@ async def test_a_function_that_has_returned_holds_its_thread_until_a_call_lands_
         capacity = ThreadCapacities.of_net(net, 1)
         assert capacity.in_flight == {1: 1} and ThreadCapacities.in_use(capacity) == 1
         assert ThreadCapacities.waiting(net, capacity) == ["Own"]
-        with pytest.raises(WaitingForThreadError) as refused:
-            await NetOperations.fire(net, "Own", threads=1)
-        assert (refused.value.transition, refused.value.cap, refused.value.in_use) == ("Own", 1, 1)
-        assert await NetOperations.step(net, threads=1) == []
-        assert await NetOperations.fire(net, threads=1) is None
         assert Firable.of_net(net)["Own"].firable and net.place("Done").tokens == []
-    with pytest.raises(WaitingForThreadError):
-        await NetOperations.launch(outer, "Booked", threads=1)
-    assert booked.reserved and outer.place("Jobs").tokens == [5, 6], "nothing launched, tokens in place"
-    assert inside.outcome is None, "no call around it landed it"
-    [outcome] = await NetOperations.wait(inner, [inside])
+    assert outer.place("Jobs").tokens == [5, 6], "nothing launched, tokens in place"
+    assert inside.outcome is None, "no reading landed it"
+    own = await NetOperations.fire(around[-1], "Own", threads=1)
+    assert inside.outcome is not None and inside.outcome.landed, "the fire landed it first"
+    assert own is not None and counted(outer) == {1: 1}, "Own holds the thread it gave back"
+    [outcome] = await NetOperations.wait(around[-1], [own])
     assert outcome is not None and outcome.landed and counted(outer) == {}
-    for net in around:
-        own = await NetOperations.fire(net, "Own", threads=1, wait=True)
-        assert own is not None and own.outcome is not None and own.outcome.landed
-    launched = await NetOperations.launch(outer, "Booked", threads=1, wait=True)
-    assert launched.outcome is not None and launched.outcome.landed
 
 
 @pytest.mark.asyncio
@@ -219,8 +208,10 @@ async def test_a_call_in_its_own_net_is_landed_first_by_a_fire_a_step_and_a_laun
 @pytest.mark.asyncio
 async def test_a_try_that_failed_holds_its_thread_until_its_failure_is_recorded():
     """A try whose function raised, with a try to follow, holds the thread until a call
-    records its failure (``TryFailed``); between tries the firing holds none, and its
-    next try takes it again at its launch, holding it until its firing lands."""
+    records its failure (``TryFailed``), as the readings say; a fire around records it
+    first and launches on the thread it gave back, since between tries the firing holds
+    none. Its next try takes the thread again at its launch, holding it until a call
+    lands its firing."""
     gates = Gates(1, fails=(1,))
     inner = inner_net(gates, tries=2)
     outer, _around = tree("subnet", inner)
@@ -229,22 +220,23 @@ async def test_a_try_that_failed_holds_its_thread_until_its_failure_is_recorded(
     gates.open[1].set()
     await NetOperations.until_returned(outer)
     assert inside.outcome is None and not inside.between_tries, "its try failed, and the failure is not recorded"
-    assert counted(outer) == {1: 1}
-    with pytest.raises(WaitingForThreadError):
-        await NetOperations.fire(outer, "Own", threads=1)
-    assert await NetOperations.catch_up(inner) == []
-    assert inside.between_tries and counted(outer) == {}, "between tries it holds no thread"
-    own = await NetOperations.fire(outer, "Own", threads=1, wait=True)
-    assert own is not None and own.outcome is not None and own.outcome.landed
+    assert counted(outer) == {1: 1} and ThreadCapacities.waiting(outer, ThreadCapacities.of_net(outer, 1)) == ["Own"]
+    own = await NetOperations.fire(outer, "Own", threads=1)
+    assert inside.between_tries, "the fire recorded the try's failure first"
+    assert own is not None and counted(outer) == {1: 1}, "between tries Work holds no thread; Own holds it"
+    [outcome] = await NetOperations.wait(outer, [own])
+    assert outcome is not None and outcome.landed and counted(outer) == {}
     NetOperations.advance(outer, by=datetime.timedelta(seconds=1))
     await NetOperations.catch_up(inner)
     assert inside.try_number == 2 and not inside.between_tries and counted(outer) == {1: 1}
     await NetOperations.until_returned(outer)
     assert inside.outcome is None and counted(outer) == {1: 1}, "the next try holds it until its firing lands"
-    with pytest.raises(WaitingForThreadError):
-        await NetOperations.fire(outer, "Own", threads=1)
-    [outcome] = await NetOperations.wait(inner, [inside])
-    assert outcome is not None and outcome.landed and counted(outer) == {}
+    assert ThreadCapacities.waiting(outer, ThreadCapacities.of_net(outer, 1)) == ["Own"]
+    own = await NetOperations.fire(outer, "Own", threads=1)
+    assert inside.outcome is not None and inside.outcome.landed, "the fire landed it first"
+    assert own is not None and counted(outer) == {1: 1}
+    await NetOperations.wait(outer, [own])
+    assert counted(outer) == {}
 
 
 # --- a share of a thread --------------------------------------------------------------------------
@@ -253,8 +245,9 @@ async def test_a_try_that_failed_holds_its_thread_until_its_failure_is_recorded(
 @pytest.mark.asyncio
 async def test_a_share_of_a_thread_is_held_from_its_launch_until_its_landing():
     """Two calls at two to a thread fill the one thread. One returns, and its share is
-    still held: ``Own``, at two to a thread, does not fit until a call lands the one
-    that returned, and then fits beside the call still running."""
+    still held: ``Own``, at two to a thread, reads waiting for a thread until a call
+    lands the one that returned. A fire of ``Own`` lands it first, and ``Own`` fits
+    beside the call still running."""
     gates = Gates(1, 2)
     inner = inner_net(gates, tokens=(1, 2), per_thread=2, auto_concurrency=2)
     outer = outer_net(SubnetPlace("Room", inner), own={"per_thread": 2})
@@ -262,14 +255,13 @@ async def test_a_share_of_a_thread_is_held_from_its_launch_until_its_landing():
     assert len(launched) == 2 and counted(outer) == {2: 2}
     gates.open[1].set()
     await NetOperations.until_returned(outer)
-    assert counted(outer) == {2: 2}
-    with pytest.raises(WaitingForThreadError) as refused:
-        await NetOperations.fire(outer, "Own", threads=1)
-    assert refused.value.in_use == 1
-    [landed] = await NetOperations.catch_up(inner)
-    assert landed.outcome is not None and landed.outcome.landed and counted(outer) == {2: 1}
+    capacity = ThreadCapacities.of_net(outer, 1)
+    assert capacity.in_flight == {2: 2} and ThreadCapacities.in_use(capacity) == 1
+    assert ThreadCapacities.waiting(outer, capacity) == ["Own"]
     own = await NetOperations.fire(outer, "Own", threads=1)
-    assert own is not None and counted(outer) == {2: 2}
+    [landed] = [each for each in launched if each.outcome is not None]
+    assert landed.outcome is not None and landed.outcome.landed, "the fire landed it first"
+    assert own is not None and counted(outer) == {2: 2}, "Own beside the call still running"
     await NetOperations.wait(outer, [own])
     gates.open[2].set()
     await NetOperations.wait(inner, launched)
@@ -321,7 +313,8 @@ async def test_a_run_launches_the_next_call_only_once_the_one_before_has_landed(
 async def test_a_run_launches_a_due_try_in_the_round_that_landed_what_held_its_thread(mode):
     """With one thread, held by ``Own``, whose function returned before the run began,
     the next try of ``Again`` is due and waits as the first round begins. The round lands
-    ``Own``, reads the count again and launches the try then, not a round later."""
+    ``Own`` first, before it takes its input, and launches the try then, not a round
+    later."""
     gates = Gates(1, 2, fails=(2,))
     net = construct([
         Place("Jobs", int, [1]), Place("Retry", int, [2]), Place("Done", int),
@@ -346,7 +339,7 @@ async def test_a_run_launches_a_due_try_in_the_round_that_landed_what_held_its_t
     )
     summary = await asyncio.wait_for(Runner.run(ctx), 5)
     assert summary.quiesced and again.outcome is not None and again.outcome.landed
-    assert marks[:2] == [(True, False), (False, True)], "the try launched in the first round, once Own landed"
+    assert marks[:2] == [(True, True), (False, True)], "Own landed as the first round began, the try launched in it"
 
 
 # --- an abandoned function -----------------------------------------------------------------------
@@ -537,11 +530,12 @@ def waiting(lines: list, transition: str) -> list[bool]:
 
 
 @pytest.mark.asyncio
-async def test_the_runner_tells_the_library_s_count_and_refuses_a_fire_it_told_waits_for_a_thread():
+async def test_the_runner_tells_the_library_s_count_and_a_fire_lands_what_holds_the_thread_first():
     """With one thread, ``Slow`` in the subnet launches and returns, and its landing
-    waits on the runner's wake. ``Own``, injected for, is told waiting for a thread, and
-    a fire of it is refused so; ``in_use`` stays at the cap, as the state says too. Once
-    the wake lands ``Slow``, ``Own`` waits no more and launches."""
+    waits on the runner's wake. ``Own``, injected for, is told waiting for a thread;
+    ``in_use`` stays at the cap, as the state says too. A fire of ``Own`` lands ``Slow``
+    first, its ``landed`` told before ``Own``'s ``launched``, and ``Own`` launches on
+    the thread it gave back."""
     gate = threading.Event()
     h = Harness(the_runner_s_net(gate))
     told = await h.loaded("room-and-jobs", threads=1)
@@ -555,18 +549,18 @@ async def test_the_runner_tells_the_library_s_count_and_refuses_a_fire_it_told_w
     lines = await h.send("inject", {"place": "Jobs", "token": 5}, land=False)
     assert waiting(lines, "Own") == [True]
     told += lines
-    refused = await h.send("fire", {"transition": "Own"}, land=False)
-    assert refused[-1]["error"]["code"] == "waiting_for_thread", refused
-    assert [line.get("method") for line in refused[:-1]] == [], "nothing landed or launched"
-    told += refused
     state = await h.send("get_state", {}, land=False)
     assert result(state)["capacity"] == {"threads": 1, "in_use": [[1, 1]]}
+    assert result(state)["transitions"]["Own"]["waiting_for_thread"] is True
     told += state
-    out = await h.owner.completed(landing)
-    lines = await h._follow(out, True)
-    assert waiting(lines, "Own") == [False]
+    lines = await h.send("fire", {"transition": "Own", "wait": True}, land=False)
+    assert [
+        (line["params"]["event"]["method"], line["params"]["event"]["params"]["transition"])
+        if line.get("method") == "nested" else (line.get("method"), line.get("params", {}).get("transition"))
+        for line in lines if line.get("method") in ("nested", "launched")
+    ][:2] == [("landed", "Slow"), ("launched", "Own")], lines
     told += lines
-    lines = await h.send("fire", {"transition": "Own", "wait": True})
+    lines = await h._follow(await h.owner.completed(landing), True)
     assert [entry["status"] for entry in result(lines)["firings"]] == ["landed"]
     told += lines
     told_capacities = capacities(told)

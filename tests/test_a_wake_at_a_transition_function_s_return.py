@@ -104,7 +104,9 @@ async def test_with_nothing_in_flight_it_waits_and_a_transition_function_started
 
 
 async def test_a_transition_function_in_flight_in_a_net_inside_ends_it():
-    """The wait is on the net around; the subnet's own call lands the firing."""
+    """The wait is on the net around. A catch-up of the net around lands the firing in
+    the subnet, as every call that can launch lands across its tree, and hands back
+    only the firings of its own net that ended."""
     gate = Gate()
     inner = lane(gate.function)
     outer = construct([SubnetPlace("Room", inner)])
@@ -116,7 +118,8 @@ async def test_a_transition_function_in_flight_in_a_net_inside_ends_it():
     await asyncio.wait_for(waiting, 5)
     assert firing is not None and firing.outcome is None
     assert await NetOperations.catch_up(outer) == [], "the net around has nothing of its own"
-    assert await NetOperations.catch_up(inner) == [firing]
+    assert firing.outcome is not None and firing.outcome.landed, "landed by the catch-up around"
+    assert await NetOperations.catch_up(inner) == []
 
 
 async def test_a_transition_function_started_in_a_net_inside_while_it_waits_ends_it():

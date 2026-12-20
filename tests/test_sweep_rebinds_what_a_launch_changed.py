@@ -417,13 +417,13 @@ class _InLaunchOrder:
         return await asyncio.sleep(delay, *args)
 
     def landing(self, land):
-        """The land phase ``land``, after every transition function launched has returned,
-        with ``every``: a transition function on a thread lands in the round it has
-        returned by."""
-        async def at_once(ctx, *args):
+        """The land phase ``land``, and the landing a round begins with, after every
+        transition function launched has returned, with ``every``: a transition function
+        on a thread lands in the round it has returned by."""
+        async def at_once(ctx, *args, **kwargs):
             if self._every:
                 await self._all_returned()
-            return await land(ctx, *args)
+            return await land(ctx, *args, **kwargs)
         return at_once
 
 

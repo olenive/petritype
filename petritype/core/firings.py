@@ -898,6 +898,36 @@ class Flights:
             Flights._log_stopped(flight, flight.later.error, kind)
 
     @staticmethod
+    async def land_tree(net: Net) -> list[Firing]:
+        """What a call on ``net`` that can launch does first, before it judges its
+        thread limit: in the tree ``net`` is in, tell every return of an abandoned
+        function (``AbandonedFunctions.notice``), then, from the outermost net down, a
+        net before the nets inside it (``tree``), in each net with a firing fail what is
+        out of time and land what has come to something (``notice``,
+        ``_land_returned``). So no result that has come back holds a thread when the
+        call judges. The events of the nets inside are gathered into the outermost
+        net's log (``NestedNets.drain``). Hands back the firings of ``net`` that ended,
+        in order."""
+        outermost = Containment.outermost(net)
+        AbandonedFunctions.notice(outermost)
+        ended: list[Firing] = []
+        for each in Flights.tree(outermost):
+            await Flights.notice(each)
+            landed = Flights._land_returned(each)
+            if each is net:
+                ended = landed
+        NestedNets.drain(outermost)
+        return ended
+
+    @staticmethod
+    def _still_to_land(flight: _Flight) -> bool:
+        """Whether the transition function of ``flight``, which a caller waited for
+        (``function_ended``), has come to something that no call has landed since: any
+        call that lands may land it meanwhile, anywhere in its tree (``land_tree``), or
+        record its try's failure."""
+        return flight.started and flight.done is not None and flight.net._live.get(flight.handle.id) is flight
+
+    @staticmethod
     def _land_returned(net: Net) -> list[Firing]:
         """Land every firing of ``net`` whose transition function has come to
         something, in the order launched (``land``), and hand back the handles of
@@ -1707,8 +1737,9 @@ class Flights:
 
     @staticmethod
     async def until_ended(net: Net, flights: Sequence[_Flight]) -> None:
-        """Land what has returned in ``net`` (and fail what is out of time), and launch
-        each try that is due (``launch_due``), until every one of ``flights`` has
+        """Land what has returned in the tree ``net`` is in (and fail what is out of
+        time, ``land_tree``), and launch each try of ``net`` that is due
+        (``launch_due``), until every one of ``flights`` has
         ended, a reserved one left out: no wait waits on a reservation. One between
         tries is waited for until its next try is due, launched and ended, on a clock
         that moves; on a clock that stands still, which only an advance moves, the wait
@@ -1718,8 +1749,7 @@ class Flights:
         transition is switched off when it fails, is waited for until they have
         returned (``Retries.ensure_run_may_launch``)."""
         while True:
-            await Flights.notice(net)
-            Flights._land_returned(net)
+            await Flights.land_tree(net)
             Flights.launch_due(net)
             pending = [
                 flight for flight in flights
@@ -2155,8 +2185,7 @@ class Launching:
             raise TypeError("a cancel names a transition or a firing: one of the two, not both and not neither")
         act = Launching.cancel_act(transition, firing)
         EncapsulatedNets.ensure_not_driven(net, act)
-        await Flights.notice(net)
-        Flights._land_returned(net)
+        await Flights.land_tree(net)
         Flights.launch_due(net)
         return Launching.cancellation(net, transition, firing, act)
 
@@ -2327,7 +2356,8 @@ class Launching:
             raise
         if land:
             at_once = Flights._at_once(flight)
-            Flights.land(flight)
+            if Flights._still_to_land(flight):
+                Flights.land(flight)
             if at_once:
                 Flights.launch_due(inner, capacity)
             return flight.handle
@@ -2542,8 +2572,7 @@ class Launching:
         function is inline (``choice``)."""
         act = "a firing" if transition is None else f"firing {transition!r} by name"
         EncapsulatedNets.ensure_not_driven(net, act)
-        await Flights.notice(net)
-        Flights._land_returned(net)
+        await Flights.land_tree(net)
         capacity = Launching.capacity(net, threads)
         Flights.launch_due(net, capacity)
         if transition is not None:
@@ -2584,8 +2613,7 @@ class Launching:
         value = Launching.checked_value(value)
         act = Launching.act(transition, firing)
         EncapsulatedNets.ensure_not_driven(net, act)
-        await Flights.notice(net)
-        Flights._land_returned(net)
+        await Flights.land_tree(net)
         capacity = Launching.capacity(net, threads)
         Flights.launch_due(net, capacity)
         flight = Launching.reservation(net, transition, firing, capacity, act, value)
@@ -2610,8 +2638,7 @@ class Launching:
         noted on the error."""
         act = "a step"
         EncapsulatedNets.ensure_not_driven(net, act)
-        await Flights.notice(net)
-        Flights._land_returned(net)
+        await Flights.land_tree(net)
         capacity = Launching.capacity(net, threads)
         Flights.launch_due(net, capacity)
         Launching.none_abandoned(net, act, capacity)
@@ -2667,13 +2694,13 @@ class Launching:
 
     @staticmethod
     async def catch_up(net: Net) -> list[Firing]:
-        """``NetOperations.catch_up``."""
-        if not net._live:
+        """``NetOperations.catch_up``: with nothing reserved or in flight anywhere in the
+        tree, only the returns of abandoned functions are told."""
+        if not Flights._entered(Containment.outermost(net)):
             AbandonedFunctions.notice(net)
             return []
         EncapsulatedNets.ensure_not_driven(net, "a catch-up", landing=True)
-        await Flights.notice(net)
-        ended = Flights._land_returned(net)
+        ended = await Flights.land_tree(net)
         Flights.launch_due(net, ended=ended)
         return ended
 
