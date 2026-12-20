@@ -268,7 +268,9 @@ class Failed:
     of all, then a write refused, else the function's failure. The first sets
     ``kind``, and ``error`` goes on with the later, ``"<first>; then its transition function failed:
     <later>"``, ``<first>`` less a full stop that ends it, or its placement function
-    failed, or its result could not be placed.
+    failed, or its result could not be placed. A wait between tries that fails is
+    ``"net_function"`` and leads, the try it followed after it as its ``TryFailed``
+    would have told it, ``"<wait's error>; its try had failed: <try's error>"``.
 
     When that exception was a refusal that names a net (``EncapsulatedNetError``,
     ``UndeclaredReachError``, ``HeldByFiringError``, ``ReadOnlyError``), the library keeps it on the event too,
@@ -289,7 +291,7 @@ class Failed:
     def __getstate__(self) -> dict:
         state = dict(self.__dict__)
         state.pop("_refusal", None)
-        state.pop("_later", None)
+        state.pop("_later_words", None)
         return state
 
 

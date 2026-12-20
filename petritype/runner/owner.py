@@ -166,6 +166,7 @@ from petritype.core.net_components import (
     TransitionFailedError,
     UnknownTransitionError,
     WaitingForThreadError,
+    _LaterWords,
     _Refusals,
     _RunWatch,
     _place_words,
@@ -1287,14 +1288,19 @@ class Owner:
         """``error``, what a failed firing or an abandoned function's return tells, as
         the runner's text gives it: the refusal the library kept on the event named
         as ``_said`` names it, any other error in the library's words; for a firing
-        that failed twice, each of the two so (``NetEvents.then_words``)."""
+        that failed twice, each of the two so (``_then``)."""
         refusal = _Refusals.kept_on(event)
         later = _Refusals.later_on(event) if isinstance(event, core_events.Failed) else None
         first = (error if later is None else later.first) if refusal is None else self._words(refusal)
-        if later is None:
-            return first
+        return first if later is None else self._then(first, later)
+
+    def _then(self, first: str, later: _LaterWords) -> str:
+        """``first``, a firing's first failure in the runner's words, then ``later``,
+        what the library kept of the failure told after it, a refusal of the library's
+        named as ``_said`` names it, and the try a failing wait followed in its
+        ``try_failed``'s words (``NetEvents.then_words``)."""
         return NetEvents.then_words(
-            first, later.kind, later.words if later.refusal is None else self._words(later.refusal),
+            first, later.kind, later.words if later.refusal is None else self._words(later.refusal), tried=later.tried,
         )
 
     def _words(self, error: BaseException) -> str:
@@ -2046,13 +2052,14 @@ class Owner:
     def _stop_failed(self, error: Optional[BaseException], out: Outgoing) -> None:
         """A running net stops: ``execution_stopped``, ``transition_failed``, with the
         failure's type and words, the user's error behind a ``TransitionFailedError``,
-        and a failure that followed it in the same firing after them."""
+        and what the library told after it, a failure that followed it in the same
+        firing or the try a failing wait followed, after them (``_then``)."""
         self._loaded.running = False
         cause = _cause(error) if error is not None else None
         message = self._said(cause) if cause is not None else None
-        later = error.later if isinstance(error, TransitionFailedError) else None
+        later = _Refusals.later_on(error) if isinstance(error, TransitionFailedError) else None
         if message is not None and later is not None:
-            message = NetEvents.then_words(message, later.kind, self._words(later.error))
+            message = self._then(message, later)
         out.lines.append(wire.ExecutionStopped(
             reason="transition_failed",
             error_type=type(cause).__name__ if cause is not None else "Error",

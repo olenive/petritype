@@ -39,7 +39,7 @@ import pytest
 import petritype
 from petritype import (
     Arcs, Clock, ExecutionMode, Failed, Firing, LaterFailure, ManualTime, Net, NestedNets, NetOperations, PassOn,
-    Place, Placement, RunContext, Runner, Timings, Transition, TryFailed, petri_net,
+    Place, Placement, RunContext, Runner, Timing, Timings, Transition, TryFailed, petri_net,
 )
 from petritype.core.firings import Flights
 from petritype.core.net_components import EncapsulatedNetError, NetEvents, ReadOnlyError, _Refusals
@@ -76,7 +76,7 @@ def unit() -> Net:
 
 def filing(
     writes: bool, then: str, tries: int = 1, runs: str = "thread", meanwhile: Optional[Callable[[], Any]] = None,
-    clock: Optional[Clock] = None, **limits: Any,
+    clock: Optional[Clock] = None, wait: Optional[Timing] = None, **limits: Any,
 ) -> Net:
     """``Field`` holding an encapsulated unit, ``Receipts``, ``Elsewhere`` and an empty
     ``Pens``. ``File`` takes the unit, reaching its port ``Orders In`` to put one order
@@ -93,8 +93,8 @@ def filing(
     raising its own error while handling it; ``"second_refusal"`` and
     ``"second_refusal_in_except"``, a take from ``Notes``, refused too and let go on, after
     handling the first or while. ``Stray`` takes a pen and never fires. ``File`` has
-    ``tries``, the next at once, and ``limits``, and runs on a thread, inline or as a
-    task, as ``runs`` says, on ``clock``, else the net's own."""
+    ``tries``, the next at once unless ``wait`` says when, and ``limits``, and runs on a
+    thread, inline or as a task, as ``runs`` says, on ``clock``, else the net's own."""
 
     def writes_a_note(field: Net) -> None:
         if writes:
@@ -148,7 +148,7 @@ def filing(
             raise Broke(f"no key for receipt {receipt}")
         return receipt % 2 == 1
 
-    tried: dict[str, Any] = {"tries": tries, "wait_between_tries": Timings.after(datetime.timedelta(0))} \
+    tried: dict[str, Any] = {"tries": tries, "wait_between_tries": wait or Timings.after(datetime.timedelta(0))} \
         if tries > 1 else {}
     return NetOperations.build([
         Place("Field", Net, [unit()], nested=True), Place("Receipts", int, keys={"odd": odd}),
@@ -279,6 +279,9 @@ def test_the_first_text_leads_less_one_full_stop_that_ends_it():
     assert NetEvents.then_words("A: wait..", "placement_function", "B") == (
         "A: wait.; then its placement function failed: B"
     )
+    assert NetEvents.then_words("A: no wait.", "timed_out", "B: late.", tried=True) == (
+        "A: no wait; its try had failed: B: late."
+    ), "the try a failing wait followed, whatever its kind"
 
 
 @pytest.mark.parametrize("then", THENS)
@@ -424,11 +427,45 @@ def filing_room() -> Net:
     return filing(True, "errs")
 
 
+def no_wait(start: datetime.datetime, number: int) -> datetime.datetime:
+    raise ValueError("no wait for you")
+
+
+@petri_net(name="filing-unwaited")
+def filing_unwaited() -> Net:
+    return filing(True, "errs", tries=2, wait=Timings.wait_function(no_wait))
+
+
+@pytest.mark.parametrize("then", ["errs", "placement_raises"])
+def test_a_try_that_failed_twice_is_told_whole_after_the_wait_that_then_failed(then: str):
+    """A try fails after a refused write, and its wait between tries then fails: the
+    wait's error leads, then the try as its ``TryFailed`` would have told it, both of
+    its failures in order; the outcome's ``later`` is the try's first, the refusal,
+    with the second as its own ``later``."""
+    async def go() -> None:
+        firing, [failed] = await file_once(filing(True, then, tries=2, wait=Timings.wait_function(no_wait)))
+        assert firing.outcome is not None and firing.outcome.error is not None
+        later = firing.outcome.error.later
+        assert later is not None and later.kind == "transition_function"
+        assert isinstance(later.error, EncapsulatedNetError) and later.error.place == "Notes"
+        assert later.later is not None and later.later.kind == ALONE[then] and isinstance(later.later.error, Broke), (
+            "what failed after the refusal in that try, its own later"
+        )
+        assert isinstance(failed, Failed) and failed.kind == "net_function"
+        assert failed.error == (
+            f"ValueError: no wait for you; its try had failed: {leading(later.error)}; then {LATER[then]}"
+        )
+        kept = _Refusals.later_on(failed)
+        assert kept is not None and (kept.tried, kept.refusal) == (True, None), "its words as its TryFailed's"
+
+    asyncio.run(go())
+
+
 class Wire:
     """Feeds the owner, landing every launch at once."""
 
     def __init__(self) -> None:
-        self.owner = Owner(Registry.from_factories([filing_room]))
+        self.owner = Owner(Registry.from_factories([filing_room, filing_unwaited]))
         self.next_id = 0
 
     async def send(self, method: str, params: Optional[dict] = None) -> list[dict]:
@@ -463,6 +500,33 @@ def test_the_runner_tells_both_in_its_own_words(method: str):
         if method == "start":
             [stopped] = [line["params"] for line in lines if line.get("method") == "execution_stopped"]
             assert stopped["error_type"] == "EncapsulatedNetError"
+            assert stopped["message"] == failed["error"].split(": ", 1)[1]
+
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize("method", ["fire", "start"])
+def test_the_runner_tells_the_try_a_failing_wait_followed_as_its_try_failed_would_have(method: str):
+    """The wait's error leads ``failed``, the log and ``execution_stopped``, and the try
+    goes on after it in the words its ``try_failed`` would have had, which name the
+    carried net as the library does; no ``try_failed`` is told."""
+    async def go() -> None:
+        wire = Wire()
+        assert "result" in (await wire.send("load", {"net": "filing-unwaited"}))[-1]
+        lines = await wire.send(method, {"transition": "File", "wait": True} if method == "fire" else {})
+        assert "try_failed" not in [line.get("method") for line in lines]
+        [failed] = [line["params"] for line in lines if line.get("method") == "failed"]
+        assert failed["kind"] == "net_function"
+        wait, tried = failed["error"].split("; its try had failed: ", 1)
+        assert wait == "ValueError: no wait for you"
+        refusal, then = tried.split("; then ", 1)
+        assert refusal.startswith("EncapsulatedNetError: a put at place 'Notes' of net 'Unit' is refused: ")
+        assert then == LATER["errs"]
+        [log] = (await wire.send("get_log"))[-1]["result"]["entries"]
+        assert log["error"] == failed["error"]
+        if method == "start":
+            [stopped] = [line["params"] for line in lines if line.get("method") == "execution_stopped"]
+            assert stopped["error_type"] == "ValueError"
             assert stopped["message"] == failed["error"].split(": ", 1)[1]
 
     asyncio.run(go())

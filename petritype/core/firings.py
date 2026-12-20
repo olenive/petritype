@@ -81,6 +81,7 @@ from petritype.core.net_components import (
     FiringTokenIds,
     HeldTokens,
     KeptAnswers,
+    LaterFailure,
     Member,
     NestedNets,
     Net,
@@ -105,8 +106,8 @@ from petritype.core.net_components import (
     UnknownTransitionError,
     WaitingForThreadError,
     _BodyThread,
+    _FailedTry,
     _FunctionFailed,
-    LaterFailure,
     _Refusals,
     _RunWatch,
     _Running,
@@ -824,7 +825,7 @@ class Flights:
         failure, function = (None, "transition_function") if ok else Flights._failure_of(value)
         own = failure
         then = None if ok else Flights._function_failed(value)
-        later = flight.later
+        later: Optional[LaterFailure | _FailedTry] = flight.later
         limited = firing_ids.timed_out or firing_ids.deadline_passed
         if not limited and (ok or then is not None):
             late = Flights._ended_past(flight, own)
@@ -850,8 +851,10 @@ class Flights:
                             flight, NetOperations._deadline_passed(transition, firing_ids, net),
                         )
                     return flight.handle
-                # The wait failed: the firing fails with its error.
-                failure, function, later = wait_failure, "net_function", None
+                # The wait failed: the firing fails with its error, then the try it followed, as told alone.
+                in_try = later if isinstance(later, LaterFailure) else None
+                tried = _FailedTry(LaterFailure(Flights._try_kind(kind), failure, in_try))
+                failure, function, later = wait_failure, "net_function", tried
         # Out of flight before it is told landed or failed.
         Flights._out_of_flight(flight)
         try:
@@ -919,7 +922,8 @@ class Flights:
         is due, from the clock's reading now; it waits between tries, told
         ``TryFailed``. Its function, if it still runs, was abandoned as it ran out of
         time (``AbandonedFunctions``). A wait that fails leaves it in flight and is
-        handed back, for the firing to fail with its error, as ``"net_function"``."""
+        handed back, for the firing to fail with its error, as ``"net_function"``,
+        and the try after it, as ``TryFailed`` would have told it (``_FailedTry``)."""
         net, transition, firing_ids = flight.net, flight.transition, flight.firing_ids
         start = ClockStates.reading(net._clock)
         try:
@@ -968,11 +972,7 @@ class Flights:
                 NestedNets.drain(net)
             NetEvents.tell(net, TryFailed(
                 firing=firing, transition=transition.name, try_number=firing_ids.try_number,
-                kind=(
-                    "timed_out" if kind == "timed_out"
-                    else "placement_function" if kind == "placement_function" else "transition_function"
-                ),
-                error=NetEvents.error_words(failure, later), next_try_at=firing_ids.next_try_at, abandoned=abandoned,
+                kind=Flights._try_kind(kind), error=NetEvents.error_words(failure, later), next_try_at=firing_ids.next_try_at, abandoned=abandoned,
             ))
         Flights._look_again(net)
         return None
@@ -1146,6 +1146,14 @@ class Flights:
         return value, "transition_function"
 
     @staticmethod
+    def _try_kind(kind: FailureKind) -> Literal["timed_out", "placement_function", "transition_function"]:
+        """The kind a try that failed as ``kind`` is told with (``TryFailed``), and
+        after a wait that then failed (``_FailedTry``)."""
+        if kind == "timed_out" or kind == "placement_function":
+            return kind
+        return "transition_function"
+
+    @staticmethod
     def _ended_past(flight: _Flight, own: Optional[BaseException]) -> Optional[Exception]:
         """The limit the function of ``flight`` ended past, by the readings taken as it
         ended (``done``, ``returned_at``), the real-time limit's
@@ -1249,7 +1257,9 @@ class Flights:
     ) -> FiringOutcome:
         error = TransitionFailedError(transition.name, NetOperations.taken_by_arc(transition, firing_ids), later=later)
         error.__cause__ = cause
-        return FiringOutcome.model_construct(landed=False, produced=(), kind=kind, error=error)
+        return FiringOutcome.model_construct(
+            landed=False, produced=(), kind=kind, error=_Refusals.keep_later_on(error, cause, later),
+        )
 
     @staticmethod
     def _out_of_flight(flight: _Flight) -> None:

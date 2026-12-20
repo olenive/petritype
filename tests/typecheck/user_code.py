@@ -572,9 +572,10 @@ def what_failed_after(failed: TransitionFailedError) -> Optional[str]:
     later: Optional[LaterFailure] = failed.later
     if later is None:
         return None
-    assert_type(later.kind, Literal["transition_function", "placement_function", "result"])
+    assert_type(later.kind, Literal["transition_function", "placement_function", "result", "timed_out"])
     error: BaseException = later.error
-    return f"{later.kind}: {type(error).__name__}: {error}"
+    in_its_try: Optional[LaterFailure] = later.later
+    return f"{later.kind}: {type(error).__name__}: {error}{'' if in_its_try is None else '; then ...'}"
 
 
 # --- The runtime: Runner, RunContext and the inbox ------------------------------------------

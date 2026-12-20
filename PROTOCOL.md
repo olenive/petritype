@@ -1060,7 +1060,10 @@ request when it arrives.
   change refused, else the function's failure. The first sets `kind`, and
   `error` goes on `<first>; then <what failed>: <later>`, `<first>` less a
   full stop that ends it, what failed being its transition function, its
-  placement function or its result, which could not be placed. Every
+  placement function or its result, which could not be placed. A wait
+  between tries that fails as its try fails leads, and the try follows as
+  its `try_failed`, which is not told, would have said it:
+  `<wait's error>; its try had failed: <try's error>`. Every
   transition has a `real_time_limit` (§5.1). A firing that runs past it fails:
   `failed` of kind `timed_out`, its tokens back, and a running net stops. A
   firing whose function has not returned when the clock reads its

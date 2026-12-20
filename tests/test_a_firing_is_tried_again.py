@@ -21,8 +21,8 @@ import pytest
 
 from petritype import (
     AbandonedFunctions, Added, Arcs, Clock, DueFirstError, ExecutionMode, Extend, Failed, FiringCounts, FiringInfo,
-    FunctionStillRunningError, HeldByFiringError, Landed, Launched, ManualTime, Net,
-    NetOperations, NotEnabledError, NotReservedError, PassOn, Place, Results, RunContext, Runner, Switched,
+    FunctionStillRunningError, HeldByFiringError, Landed, LaterFailure, Launched, ManualTime, Net,
+    NetOperations, NotEnabledError, NotReservedError, PassOn, Place, Placement, Results, RunContext, Runner, Switched,
     Timings, Transition, TransitionFailedError, TryFailed, TryLaunched,
 )
 from petritype import runtime
@@ -730,9 +730,81 @@ def test_catch_up_hands_back_a_firing_between_tries_whose_wait_failed():
         assert isinstance(cause, ValueError) and "the wait between tries" in str(cause), "the wait's own error"
         [failed] = [event for event in net.drain_events() if isinstance(event, Failed)]
         assert failed.kind == "net_function" and failed.error.startswith("ValueError: the length of the wait")
+        assert "; its try had failed: " not in failed.error and firing.outcome.error is not None
+        assert firing.outcome.error.later is None, "its try was told by its TryFailed as it failed"
         assert tokens(net, "Orders") == [7]
 
     asyncio.run(go())
+
+
+def no_wait(start: datetime.datetime, number: int) -> Any:
+    raise ValueError("no wait for you")
+
+
+def answers_no_instant(start: datetime.datetime, number: int) -> Any:
+    return "soon"
+
+
+def answers_past_every_clock(start: datetime.datetime, number: int) -> Any:
+    return datetime.datetime.max.replace(tzinfo=UTC)
+
+
+@pytest.mark.parametrize("wait", [no_wait, answers_no_instant, answers_past_every_clock])
+def test_a_wait_that_fails_leads_and_the_try_it_followed_is_told_after_it(wait: Callable[..., Any]):
+    """A wait that raises, or answers no instant the clock keeps, as its try fails:
+    the firing fails with the wait's error, ``"net_function"``, and the try goes on
+    after it as its ``TryFailed``, which is not told, would have said, its failure the
+    error's ``later``."""
+    net = till(Script("fail"), tries=3, wait_between_tries=Timings.wait_function(wait))
+
+    async def go():
+        firing = await NetOperations.fire(net, "Charge")
+        assert firing is not None and firing.outcome is not None and firing.outcome.kind == "net_function"
+        return firing
+
+    firing = asyncio.run(go())
+    assert firing.outcome is not None and firing.outcome.error is not None
+    cause, later = firing.outcome.error.__cause__, firing.outcome.error.later
+    assert isinstance(cause, ValueError), "the wait's own error leads"
+    assert later == LaterFailure("transition_function", later.error) and isinstance(later.error, Declined)
+    assert later.later is None, "nothing failed after it in its try"
+    told = [event for event in net.drain_events() if isinstance(event, (Launched, TryFailed, Failed))]
+    assert [type(event).__name__ for event in told] == ["Launched", "Failed"], "no TryFailed"
+    assert told[1].error == f"ValueError: {cause}; its try had failed: Declined: declined, call 1"
+    assert tokens(net, "Orders") == [7]
+
+
+def lands_late(source: ManualTime) -> Callable[[int], int]:
+    def charge(order: int) -> int:
+        source.move_on(SECOND)
+        return order
+    return charge
+
+
+def no_tray(paid: int) -> Placement:
+    raise Declined(f"no tray for {paid}")
+
+
+@pytest.mark.parametrize("kind", ["transition_function", "placement_function", "timed_out"])
+def test_the_try_a_failing_wait_followed_is_told_by_the_kind_its_try_failed_would_have_had(kind: str):
+    source = ManualTime(NINE)
+    body: dict[str, Any] = {
+        "transition_function": {"body": Script("fail")},
+        "placement_function": {"body": lambda order: order, "placement_function": no_tray},
+        "timed_out": {"body": lands_late(source), "real_time_limit": 0.03},
+    }[kind]
+    net = till(
+        body.pop("body"), clock=Clock.real(source), tries=2, wait_between_tries=Timings.wait_function(no_wait), **body,
+    )
+    firing = asyncio.run(NetOperations.fire(net, "Charge"))
+    assert firing is not None and firing.outcome is not None and firing.outcome.error is not None
+    later = firing.outcome.error.later
+    assert later is not None and later.kind == kind
+    [failed] = [event for event in net.drain_events() if isinstance(event, Failed)]
+    alone = f"{type(later.error).__name__}: {later.error}"
+    assert (failed.kind, failed.error) == ("net_function", f"ValueError: no wait for you; its try had failed: {alone}")
+    if kind == "timed_out":
+        assert alone.endswith("ran past its real_time_limit of 0.03 s: it ended late, and its result is refused")
 
 
 def test_a_net_inside_takes_no_tries_from_the_net_around():
