@@ -80,7 +80,7 @@ def moves(hero: Hero) -> PassOn[Hero]:
 
 def fight(hero: Hero, reward: int) -> Hero:
     """The hero fights, gains the level's reward and has fought: a new hero.
-    ``reward`` is the level's net parameter of that name, handed to the body
+    ``reward`` is the level's net parameter of that name, handed to the function
     because it declares a parameter so named and no arc supplies it."""
     return hero.model_copy(update={"xp": hero.xp + reward, "fought": True})
 

@@ -23,7 +23,7 @@ changes the light and one that holds it:
   launch (``waits_for_launch``): a firing chosen for it is reserved, not launched, and holds
   the light it reads, so ``Change``, which takes the light, waits for a free token and the
   light stays as it is. The officer lets it go with a ``launch`` that carries the reason
-  (``release``): ``Hold``'s body runs only then, reads the reason as its firing's
+  (``release``): ``Hold``'s function runs only then, reads the reason as its firing's
   ``launch_value``, notes the hold in ``Holds``, ``"held at red for the parade"``, and hands
   back the firing's note, ``"held for the parade"``, told with its landing; and the light is
   free to change.
@@ -36,8 +36,8 @@ place: without that, ``Go`` would fire at every green step taking nothing and ``
 would never fire (the light would stick on green); declared the other way round, ``Change``
 would always win at green and the cars would never go. The guard hands the step to
 ``Change`` when the queue is empty, so this example never fires the reset arc on an empty
-queue (the shop's survey, ``shop.py``, shows the zero case). The read arc hands the body
-the colour and shows the dependency in the picture; ``Light`` is never empty, so
+queue (the shop's survey, ``shop.py``, shows the zero case). The read arc hands the
+transition function the colour and shows the dependency in the picture; ``Light`` is never empty, so
 it is the guard that holds the cars at amber and red.
 
 ``Go``'s only consuming arc is a reset arc, which may take nothing, and ``Hold`` only reads, so
@@ -130,7 +130,7 @@ def green_and_waiting(light: Colour, cars: list[str]) -> bool:
     return light == "green" and bool(cars)
 
 
-# --- bodies ---------------------------------------------------------------------------------
+# --- transition functions -------------------------------------------------------------------
 
 
 def go(cars: list[str], light: Colour) -> list[PassOn[str]]:

@@ -81,7 +81,7 @@ LEMMINGS_ABOVE_A_HUNDRED = Filters.all_of(
 )
 
 
-# --- bodies ---------------------------------------------------------------------------------
+# --- transition functions -------------------------------------------------------------------
 
 
 def migrate(species: Species) -> Species:

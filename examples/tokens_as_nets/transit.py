@@ -6,11 +6,11 @@ Airport, and round again) or in transit; each vehicle holds an inner net, its
 cabin, whose structure depends on the kind of vehicle (a bus seats and stands
 its passengers, a ferry has two decks, a shuttle only seats). The outer net
 never shares a place with a cabin: it reaches inside only through the vehicle
-tokens its bodies hold, and only at the cabin's ports, the places a cabin marks
+tokens its firings hold, and only at the cabin's ports, the places a cabin marks
 ``port=True``: putting passengers in at the door and taking them out, opening
 the doors, and posting an announcement.
-Each arc of the city that takes a vehicle names the ports its body reaches
-(``reaches``), and a body is held to them, so the drawing of the city shows
+Each arc of the city that takes a vehicle names the ports its transition function
+reaches (``reaches``), and the function is held to them, so the drawing of the city shows
 every way it reaches into a cabin, and what it puts and removes there: ``Board``
 moves the passenger it takes in at the door (``passes on``), and ``Alight`` removes
 the one passenger at the door and ``Arrive`` every closed door, putting none there.
@@ -32,8 +32,8 @@ closed is under way. A cabin's own transitions say so with arcs: a read arc on
 on ``Announcements`` for alighting. The city's guards are handed the vehicle and
 read its cabin (board while boarding, alight while alighting, depart once every
 door is closed), the cabin closes the doors (``Close Doors``, one door a firing,
-once everyone at the door has settled) and ``Arrive`` opens them in its own body
-as it puts up the announcement. So plain
+once everyone at the door has settled) and ``Arrive`` opens them in its own
+function as it puts up the announcement. So plain
 stepping, the city first and a cabin only when the city has nothing to fire,
 carries every passenger to ``Arrived`` with nothing switched off and no transition
 picked by name. A passenger who alights goes to ``Arrived``, never back onto a
@@ -154,8 +154,8 @@ def under_way(cabin: Net) -> bool:
 def _doors_places(doors: tuple[str, ...]) -> list:
     """The three places every template has besides where passengers go:
     announcements, and the two places of the doors, every door seeded open. All
-    three are ports: ``Arrive``, a body of the city, opens the doors and puts up
-    the announcement."""
+    three are ports: ``Arrive``, a transition of the city, opens the doors and puts
+    up the announcement."""
     return [
         Place("Announcements", str, port=True),
         Place("Doors Open", str, list(doors), port=True),
@@ -312,7 +312,7 @@ def build_pod(seats: int = 4) -> Net:
 TEMPLATES = {name: Templates.get(name) for name in ("Cabin", "Deck", "Pod")}
 
 
-# --- the outer net: bodies reach inside the vehicle they hold ------------------------------
+# --- the outer net: functions reach inside the vehicle their firing holds ------------------
 
 
 def aboard(vehicle: Vehicle) -> int:
@@ -334,8 +334,8 @@ def alight(vehicle: Vehicle) -> Results:
 
 
 def departure_from(stop: str):
-    """The body of ``Depart <stop>``. ``destination`` is the net parameter of that
-    name, handed to the body because it declares a parameter so named and nothing
+    """The transition function of ``Depart <stop>``. ``destination`` is the net parameter of that
+    name, handed to the function because it declares a parameter so named and nothing
     else supplies it: when it names a place every departure goes there, and when it
     is ``None`` the vehicle goes on to the next stop of the loop. The vehicle that
     departs is a new token, the one taken with its destination set, which carries
@@ -351,10 +351,10 @@ def departure_from(stop: str):
 def arrive(vehicle: Vehicle) -> Vehicle:
     """The vehicle stops, opens its doors (every door, in order, from ``Doors
     Closed`` to ``Doors Open``) and announces where it is, which sets its
-    passengers alighting. The doors open here, in the outer body, and not in an
-    inner transition: they are all closed until then, so ``Depart`` would fire
-    again before the cabin had its turn. What the body writes into the cabin lands
-    as the firing lands."""
+    passengers alighting. The doors open here, in the outer net's transition
+    function, and not in an inner transition: they are all closed until then, so
+    ``Depart`` would fire again before the cabin had its turn. What the function
+    writes into the cabin lands as the firing lands."""
     cabin = vehicle.cabin
     NestedNets.put(cabin, "Doors Open", NestedNets.take(cabin, "Doors Closed", _count(cabin, "Doors Closed")))
     NestedNets.put(cabin, "Announcements", [f"Arrived at {vehicle.destination}"])
@@ -367,7 +367,8 @@ def route_arrival(vehicle: Vehicle) -> Placement:
     return Placement([(vehicle.destination.lower(), vehicle.model_copy(update={"destination": None}))])
 
 
-# The city's guards: each is handed the vehicle its arc would hand the body, and reads its cabin.
+# The city's guards: each is handed the vehicle its arc would hand the transition function, and
+# reads its cabin.
 
 
 def can_board(vehicle: Vehicle) -> bool:

@@ -29,8 +29,8 @@ def _(mo):
 
         ### Petri net mechanics
         Each input arc is declared with `list_of="all"` and `at_least=1`, so rather than a
-        single token from its place the body is handed *all* of them, as a list, once there
-        is at least one; the body's `list[...]` annotations agree with it. The
+        single token from its place the transition function is handed *all* of them, as a
+        list, once there is at least one; its `list[...]` annotations agree with it. The
         `placement_function` says where the returned tokens go, as an ordered list of output
         arc names and tokens (`Placement`) — here unmatched tokens are passed on (`PassOn`)
         back to their places, keeping their ids, along arcs that declare it:

@@ -34,8 +34,8 @@ def _(mo):
           arriving at amber or red waits.
         - `Hold` **waits for its launch**: an officer holding the light at its colour. Fired,
           it is *reserved*, not launched: it reads the light and holds it, so `Change`, which
-          takes the light, waits and the light stays as it is, while its body does not run. A
-          `launch` lets it go with a reason, which its body reads as its firing's
+          takes the light, waits and the light stays as it is, while its function does not
+          run. A `launch` lets it go with a reason, which its function reads as its firing's
           `launch_value` and notes in `Holds`: `held at red for the parade`, its landing
           carrying the firing's note, `held for the parade`. While reserved, it is drawn
           light goldenrod.

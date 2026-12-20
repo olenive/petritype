@@ -23,10 +23,10 @@ def _(mo):
         `Leave Hallway` has an output arc to each neighbouring room, and its **placement
         function** decides, firing by firing, which one the character takes.
 
-        - The body, `move_from_room_to_room(character, destination)`, hands back the character
-          and the room the player chose. The choice arrives as the net parameter
-          `destination`, which a **Go to** button sets (a `SetParam` command) just before
-          it steps the net.
+        - The transition function, `move_from_room_to_room(character, destination)`, hands
+          back the character and the room the player chose. The choice arrives as the net
+          parameter `destination`, which a **Go to** button sets (a `SetParam` command) just
+          before it steps the net.
         - The placement function, `direct_to_chosen_room`, turns that pair into
           `Placement([(destination, character)])`: each output arc is named after its room, so
           the room named gets the token, and the transition's other output arcs get nothing: each

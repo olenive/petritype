@@ -34,8 +34,8 @@ def reset_timeline() -> None:
 
 
 def _make_stage(name: str):
-    """Build a named async transition body: sleep one step, record when it ran, pass the
-    token on. The body is `async` and `await`s — so a concurrent run can overlap it —
+    """Build a named async transition function: sleep one step, record when it ran, pass
+    the token on. The function is `async` and `await`s — so a concurrent run can overlap it —
     and its `__name__`/`__qualname__` are set so the transition shows a clean label.
     """
 

@@ -5,9 +5,9 @@ has no input arcs, so it is always enabled; its timing, `Timings.every(SAMPLE_EV
 makes it due every five minutes on the net's clock, drawn as the row `every 5min`.
 The net goes by a simulated clock that stands still at 09:00: a run given `until`
 moves it to each instant something is due, fires what is due there, and ends with
-the clock at `until`. A firing tells its body the instant it was due
+the clock at `until`. A firing tells its transition function the instant it was due
 (`FiringInfo.due_at`), so a sample reads the level for that instant and is stamped
-with it, and the body keeps nothing between firings.
+with it, and the function keeps nothing between firings.
 
 At any point the program, the driver below or the companion notebook's Inject
 button, puts a UserRequest at `Requests` to override with a level of its own: an

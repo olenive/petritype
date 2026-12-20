@@ -124,7 +124,7 @@ def order(number: int, basket: str) -> Order:
     return Order(number=number, basket=basket, subtotal=BASKETS[basket], shipping=SHIPPING)
 
 
-# --- the body ---------------------------------------------------------------------------------
+# --- the transition function ------------------------------------------------------------------
 
 
 def price_order(order: Order, promotions: list[Promotion]) -> Results:
