@@ -289,9 +289,11 @@ class _Flight:
     reserved is, ``firing_ids.next_try_ms`` set; whether a cancel of it was asked for
     or declared (``drop``, ``cancel``): its failure as cancelled then ends no run;
     whether what it came to is its last failure whatever tries remain (``last``):
-    a deadline passed or a wait that failed while it was between tries; and the
+    a deadline passed or a wait that failed while it was between tries; the
     failure its function came to as the firing was failed for time, told after that
-    (``later``, ``_end_overdue``)."""
+    (``later``, ``_end_overdue``); and, while it is between tries, the try it last
+    failed, as its ``TryFailed`` told it (``tried``), told after a deadline or a cancel
+    that ends it there."""
 
     net: Net
     transition: Transition
@@ -312,6 +314,7 @@ class _Flight:
     cancelling: bool = False
     last: bool = False
     later: Optional[LaterFailure] = None
+    tried: Optional[_FailedTry] = None
 
 
 class _Waiter:
@@ -840,7 +843,8 @@ class Flights:
         failure, function = (None, "transition_function") if ok else Flights._failure_of(value)
         own = failure
         then = None if ok else Flights._function_failed(flight, value)
-        later: Optional[LaterFailure | _FailedTry] = flight.later
+        # Ended between tries, by a deadline, the try it last failed follows.
+        later: Optional[LaterFailure | _FailedTry] = flight.later if flight.tried is None else flight.tried
         # What no firing catches ends it whatever tries remain, also told after a limit.
         halted = Flights._cancelled(own) or (flight.later is not None and Flights._cancelled(flight.later.error))
         limited = firing_ids.timed_out or firing_ids.deadline_passed
@@ -866,12 +870,11 @@ class Flights:
                     if NetTimeDeadlines.passed(firing_ids):
                         return Flights._end_between(
                             flight, NetOperations._deadline_passed(transition, firing_ids, net, between=True),
+                            after_its_try=True,
                         )
                     return flight.handle
                 # The wait failed: the firing fails with its error, then the try it followed, as told alone.
-                in_try = later if isinstance(later, LaterFailure) else None
-                tried = _FailedTry(LaterFailure(Flights._try_kind(kind), failure, in_try))
-                failure, function, later = wait_failure, "net_function", tried
+                failure, function, later = wait_failure, "net_function", Flights._the_try(kind, failure, later)
         # Out of flight before it is told landed or failed.
         Flights._out_of_flight(flight)
         try:
@@ -938,10 +941,12 @@ class Flights:
         tokens, its room and what it reads stay its own, and the nets its tokens carry
         are held again as a reservation holds them. Its wait is asked when the next try
         is due, from the clock's reading now; it waits between tries, told
-        ``TryFailed``. Its function, if it has not returned, was abandoned as it ran out of
-        time (``AbandonedFunctions``). A wait that fails leaves it in flight and is
-        handed back, for the firing to fail with its error, as ``"net_function"``,
-        and the try after it, as ``TryFailed`` would have told it (``_FailedTry``)."""
+        ``TryFailed``, and keeps the try as that told it (``tried``), for a deadline or a
+        cancel that ends it there to tell after them. Its function, if it has not
+        returned, was abandoned as its firing ran out of time (``AbandonedFunctions``). A
+        wait that fails leaves it in flight and is handed back, for the firing to fail
+        with its error, as ``"net_function"``, and the try after it, as ``TryFailed``
+        would have told it (``_FailedTry``)."""
         net, transition, firing_ids = flight.net, flight.transition, flight.firing_ids
         start = ClockStates.reading(net._clock)
         try:
@@ -980,6 +985,7 @@ class Flights:
         flight.started = False
         flight.done = None
         flight.later = None
+        flight.tried = Flights._the_try(kind, failure, later)
         flight.returned_at = None
         flight.task = None
         flight.loop = None
@@ -994,6 +1000,14 @@ class Flights:
             ), _Refusals.twin(failure)), failure, later))
         Flights._look_again(net)
         return None
+
+    @staticmethod
+    def _the_try(kind: FailureKind, failure: BaseException, later: Optional[LaterFailure | _FailedTry]) -> _FailedTry:
+        """A try that failed as ``kind`` with ``failure``, ``later`` failing after it in
+        the try, as its ``TryFailed`` tells it, or would: told after what then ends the
+        firing, a failing wait, a deadline or a cancel (``_FailedTry``)."""
+        in_try = later if isinstance(later, LaterFailure) else None
+        return _FailedTry(LaterFailure(Flights._try_kind(kind), failure, in_try))
 
     @staticmethod
     def _launch_try(flight: _Flight, capacity: Optional[ThreadCapacity]) -> Optional[Exception]:
@@ -1030,6 +1044,7 @@ class Flights:
             firing_ids.running = None
             flight.arguments = arguments
             flight.reserved = False
+            flight.tried = None
             launched_at = ClockStates.now(net._clock)
             RealTimeLimits.start(net, transition, firing_ids)
             net._flights[flight.handle.id] = (transition.name, firing_ids.priority)
@@ -1047,10 +1062,14 @@ class Flights:
         return observer_error
 
     @staticmethod
-    def _end_between(flight: _Flight, error: BaseException) -> Firing:
+    def _end_between(flight: _Flight, error: BaseException, *, after_its_try: bool = False) -> Firing:
         """Fail ``flight``, between tries, with ``error``, its last failure whatever
         tries remain (``last``): a deadline that passed, or a wait that failed when a
-        parameter changed. It lands, failed, as a try in flight would."""
+        parameter changed, or a copy of a token as its next try launched. It lands,
+        failed, as a try in flight would; ``after_its_try``, the try it last failed
+        is told after ``error`` (``tried``), as after a failing wait."""
+        if not after_its_try:
+            flight.tried = None
         firing_ids = flight.firing_ids
         firing_ids.next_try_ms = None
         firing_ids.next_try_at = None
@@ -1092,6 +1111,7 @@ class Flights:
                 if NetTimeDeadlines.passed(firing_ids):
                     handle = Flights._end_between(
                         flight, NetOperations._deadline_passed(flight.transition, firing_ids, net, between=True),
+                        after_its_try=True,
                     )
                     if ended is not None:
                         ended.append(handle)
@@ -1280,9 +1300,15 @@ class Flights:
     @staticmethod
     def _failed(
         transition: Transition, firing_ids: FiringTokenIds, cause: BaseException, kind: FailureKind,
-        later: Optional[LaterFailure] = None,
+        later: Optional[LaterFailure | _FailedTry] = None,
     ) -> FiringOutcome:
-        error = TransitionFailedError(transition.name, NetOperations.taken_by_arc(transition, firing_ids), later=later)
+        """The outcome of a firing that failed as ``kind`` with ``cause``, ``later`` told
+        after it: a failure that followed it, or the try it last failed
+        (``_FailedTry``), whose failure is its error's ``later``."""
+        error = TransitionFailedError(
+            transition.name, NetOperations.taken_by_arc(transition, firing_ids),
+            later=later.failure if isinstance(later, _FailedTry) else later,
+        )
         error.__cause__ = cause
         return FiringOutcome.model_construct(
             landed=False, produced=(), kind=kind, error=_Refusals.keep_later_on(error, cause, later),
@@ -1337,7 +1363,9 @@ class Flights:
         (``_ended_past``). Cancelled, a failure its function came to meanwhile is told
         after the cancel (``later``), or, where its function met a refusal and went on,
         that refusal, the earlier of the two (``_refused``), as after a limit; either way
-        that failure is the cancel error's cause, as it is a limit error's. Whether the
+        that failure is the cancel error's cause, as it is a limit error's. A firing
+        between tries is told by the cancel, then the try it last failed (``tried``),
+        as after a failing wait. Whether the
         function is abandoned is settled before what it came to is read, under the lock
         its return takes (``AbandonedFunctions._let_go``): one that ends after is
         abandoned, and its error is told on its return (``FunctionReturned``). An
@@ -1361,7 +1389,8 @@ class Flights:
             else (None, "transition_function")
         )
         limited = firing_ids.timed_out or firing_ids.deadline_passed
-        later = flight.later if failure is not None else None
+        # Between tries, the try it last failed follows the cancel (``tried``).
+        later: Optional[LaterFailure | _FailedTry] = flight.later if failure is not None else flight.tried
         if not cancelled and done is not None and not limited:
             then = None if done[0] else Flights._function_failed(flight, done[1])
             if done[0] or then is not None:

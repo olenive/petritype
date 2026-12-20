@@ -1391,6 +1391,8 @@ class LaterFailure:
     which the wait's error leads (``Retries``), of the kind its ``TryFailed`` would
     have had, ``"timed_out"`` among them, and ``later`` is what failed after its first
     failure in that try, as that ``TryFailed`` would have told it; ``None`` otherwise.
+    So for the try a firing last failed where a deadline or a cancel ends it between
+    tries, as its ``TryFailed`` told it.
     ``error`` is the original exception. A frozen value."""
 
     kind: Literal["transition_function", "placement_function", "result", "timed_out"]
@@ -1410,7 +1412,8 @@ class TransitionFailedError(PetritypeError, RuntimeError):
         later: ``None`` where the firing failed once; else the failure told after
             the cause (``LaterFailure``), its kind and its original exception: one
             that followed it in the same firing before it ended, or the try a failing
-            wait between tries followed.
+            wait between tries followed, or a deadline or a cancel that ended the firing
+            between tries.
 
     The original exception is chained as __cause__. A firing that fails as it lands
     (an output that does not fit its place by its type, the nets a place of nets
@@ -17191,7 +17194,8 @@ class _LaterWords:
 @dataclass(frozen=True)
 class _FailedTry:
     """The try a firing's wait between tries followed, as it is told after the wait's
-    error, which fails the firing (``Retries``, ``NetEvents.error_words``): how the try
+    error, which fails the firing (``Retries``, ``NetEvents.error_words``), or the try it
+    last failed, told after a deadline or a cancel that ends it between tries: how the try
     failed, ``failure``, with what failed after that in the try as its ``later``, as
     its ``TryFailed`` would have told them; its ``TransitionFailedError`` gives
     ``failure`` as its ``later``."""
@@ -18538,14 +18542,15 @@ class NetOperations:
             "cancelled", "transition_function", "placement_function", "net_function", "token_copy", "timed_out",
             "deadline_passed",
         ] = "cancelled",
-        later: Optional[LaterFailure] = None,
+        later: Optional[Union[LaterFailure, "_FailedTry"]] = None,
     ) -> None:
         """End a firing that will not land: its transition function was cancelled,
         or the run that launched it let go of it first. It is a failed firing: its
         holds are released, every token it took is put back where it was
         (``put_back_taken``), and ``Failed`` is recorded and counted, of kind
         ``"cancelled"``, or with ``error`` of the kind given for a firing that had
-        failed before it was let go of, ``later`` told after it. The firing is marked
+        failed before it was let go of, ``later`` told after it, a failure that followed
+        or the try it last failed (``_FailedTry``). The firing is marked
         ended, and its function, if it has not returned, abandoned
         (``AbandonedFunctions._let_go``): it is refused every
         change to a net, what it returns goes nowhere, and no net in its tree

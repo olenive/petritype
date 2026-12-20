@@ -14,7 +14,7 @@ import threading
 
 import pytest
 
-from petritype import Arcs, ManualTime, Net, NetOperations, Place, Transition, petri_net
+from petritype import Arcs, ManualTime, Net, NetOperations, Place, Timings, Transition, petri_net
 from petritype.runner.owner import Owner
 from petritype.runner.registry import Registry
 
@@ -96,6 +96,18 @@ def fragile_till() -> Net:
     ], exposed=True)
 
 
+@petri_net(name="late-till", mode="24/7")
+def late_till() -> Net:
+    """``till`` whose firing must land within half a second of its launch, on the
+    net's clock: the deadline passes before the next try, a second after the first."""
+    return NetOperations.build([
+        Place("Orders", int, [7]), Place("Paid", int),
+        Transition("Charge", charge_once_declined(), inputs=[Arcs.take("order", "Orders")],
+                   outputs=[Arcs.output("paid", "Paid")], inline=True, tries=3,
+                   net_time_deadline=Timings.after(datetime.timedelta(milliseconds=500))),
+    ], exposed=True)
+
+
 def charge_once_declined_of_number():
     """``charge_once_declined`` for an order that carries its number."""
     charge = charge_once_declined()
@@ -108,7 +120,7 @@ class Harness:
 
     def __init__(self) -> None:
         self.source = ManualTime(datetime.datetime(2026, 12, 14, 9, tzinfo=datetime.timezone.utc))
-        self.owner = Owner(Registry.from_factories([till, hanging_till, fragile_till]), real_time=self.source)
+        self.owner = Owner(Registry.from_factories([till, hanging_till, fragile_till, late_till]), real_time=self.source)
         self.next_id = 0
         self.returning: list = []
 
@@ -208,3 +220,44 @@ async def test_a_copy_that_raises_at_a_tries_launch_is_told_as_the_firings_failu
     charge = state["transitions"]["Charge"]
     assert (charge["reserved"], charge["in_flight"], charge["between_tries"]) == ([], [], [])
     assert charge["counts"] == {"reserved": 1, "launched": 1, "landed": 0, "failed": 1}
+
+
+BETWEEN_TRIES = (
+    "DeadlinePassedError: firing 1 of transition 'Charge' had not landed by its net-time deadline, "
+    "2026-12-14T09:00:00.500Z: it was between tries, and its next try never runs"
+)
+ITS_TRY = "its try had failed: Declined: order 7 declined"
+
+
+@pytest.mark.parametrize("method", ["step", "start"])
+async def test_a_deadline_between_tries_is_told_with_the_try_it_ended_after_it(method: str):
+    """The deadline passes while the firing waits between tries: ``failed`` tells it,
+    ``deadline_passed``, then the try as its ``try_failed`` told it; and a started net
+    stops with the same words."""
+    h = Harness()
+    await h.send("load", {"net": "late-till", "clock": {"kind": "simulated", "start": NINE}})
+    if method == "step":
+        await h.send("fire", {"transition": "Charge", "wait": True})
+        await h.send("advance")
+        lines = await h.send("step")
+    else:
+        assert "try_failed" in methods(await h.send("start"))
+        lines = await h.send("advance")
+    [failed] = [line["params"] for line in lines if line.get("method") == "failed"]
+    assert (failed["kind"], failed["error"]) == ("deadline_passed", f"{BETWEEN_TRIES}; {ITS_TRY}")
+    if method == "start":
+        [stopped] = [line["params"] for line in lines if line.get("method") == "execution_stopped"]
+        assert (stopped["error_type"], stopped["message"]) == (
+            "DeadlinePassedError", f"{BETWEEN_TRIES.split(': ', 1)[1]}; {ITS_TRY}",
+        )
+
+
+async def test_a_cancel_between_tries_is_told_with_the_try_it_ended_after_it():
+    h = Harness()
+    await h.send("load", {"net": "till", "clock": {"kind": "simulated", "start": NINE}})
+    assert methods(await h.send("fire", {"transition": "Charge", "wait": True}))[:2] == ["launched", "try_failed"]
+    lines = await h.send("cancel", {"firing": 1})
+    [failed] = [line["params"] for line in lines if line.get("method") == "failed"]
+    told = f"CancelledError: the firing was cancelled before it landed; {ITS_TRY}"
+    assert (failed["kind"], failed["error"]) == ("cancelled", told)
+    assert answer(lines)["result"]["firings"][0]["error"] == told, "and the answer to the cancel"

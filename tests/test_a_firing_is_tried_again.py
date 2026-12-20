@@ -862,6 +862,125 @@ def test_the_try_a_failing_wait_followed_is_told_by_the_kind_its_try_failed_woul
         assert alone.endswith("ran past its real_time_limit of 0.03 s: it ended late, and its result is refused")
 
 
+def told_tries(net: Net) -> tuple[TryFailed, Failed]:
+    """The ``TryFailed`` and the ``Failed`` drained from ``net``, nothing else of the two."""
+    told = [event for event in net.drain_events() if isinstance(event, (TryFailed, Failed))]
+    assert [type(event).__name__ for event in told] == ["TryFailed", "Failed"]
+    tried, failed = told
+    assert isinstance(tried, TryFailed) and isinstance(failed, Failed)
+    return tried, failed
+
+
+@pytest.mark.parametrize("lands", ["between_tries", "past_it"])
+def test_a_deadline_between_tries_leads_and_the_try_it_ended_is_told_after_it(lands: str):
+    """The deadline passes while the firing waits between tries, found between them or
+    as its failed try on a thread lands: the deadline leads, ``"deadline_passed"``, and
+    the try goes on after it as its ``TryFailed`` told it, the outcome's ``later``, as
+    after a failing wait. It was told by the deadline alone."""
+    net = till(
+        Script("fail", "fail"), inline=lands == "between_tries", tries=3,
+        wait_between_tries=Timings.after(100 * MILLISECOND), net_time_deadline=Timings.after(MILLISECOND),
+    )
+
+    async def go() -> Any:
+        firing = await NetOperations.fire(net, "Charge")
+        assert firing is not None
+        if lands == "past_it":
+            await NetOperations.until_returned(net)
+        assert firing.between_tries == (lands == "between_tries")
+        NetOperations.advance(net, to=NINE + MILLISECOND)
+        assert await NetOperations.catch_up(net) == [firing]
+        return firing
+
+    firing = asyncio.run(go())
+    assert firing.outcome is not None and firing.outcome.kind == "deadline_passed"
+    assert firing.outcome.error is not None
+    cause, later = firing.outcome.error.__cause__, firing.outcome.error.later
+    assert isinstance(cause, DeadlinePassedError) and str(cause) == BETWEEN_TRIES_PAST_ITS_DEADLINE, "the deadline leads"
+    assert later == LaterFailure("transition_function", later.error) and isinstance(later.error, Declined)
+    assert later.later is None, "nothing failed after it in its try"
+    tried, failed = told_tries(net)
+    assert tried.error == "Declined: declined, call 1"
+    assert (failed.kind, failed.error) == (
+        "deadline_passed", f"DeadlinePassedError: {BETWEEN_TRIES_PAST_ITS_DEADLINE}; its try had failed: {tried.error}",
+    )
+    assert tokens(net, "Orders") == [7]
+
+
+@pytest.mark.parametrize("how", ["by_its_id", "in_flight"])
+@pytest.mark.parametrize("kind", ["transition_function", "placement_function", "timed_out"])
+def test_a_cancel_between_tries_leads_and_the_try_it_ended_is_told_after_it(kind: str, how: str):
+    """A cancel by the firing's id, or of what is in flight, ends the firing between
+    tries: the cancel leads, ``"cancelled"``, and the try goes on after it as its
+    ``TryFailed`` told it, of its kind, the outcome's ``later``, as after a failing
+    wait. It was told by the cancel alone."""
+    source = ManualTime(NINE)
+    settings: dict[str, Any] = {
+        "transition_function": {"function": Script("fail")},
+        "placement_function": {"function": lambda order: order, "placement_function": no_tray},
+        "timed_out": {"function": lands_late(source), "real_time_limit": 0.03},
+    }[kind]
+    net = till(settings.pop("function"), clock=Clock.real(source), tries=2, **settings)
+
+    async def go() -> Any:
+        firing = await NetOperations.fire(net, "Charge")
+        assert firing is not None and firing.between_tries
+        if how == "by_its_id":
+            assert await NetOperations.cancel(net, firing=firing.id) is firing
+        else:
+            assert await NetOperations.cancel_in_flight(net) == [firing]
+        return firing
+
+    firing = asyncio.run(go())
+    assert firing.outcome is not None and firing.outcome.kind == "cancelled" and firing.outcome.error is not None
+    later = firing.outcome.error.later
+    assert later is not None and later.kind == kind and later.later is None
+    tried, failed = told_tries(net)
+    assert tried.kind == kind and tried.error == f"{type(later.error).__name__}: {later.error}"
+    assert (failed.kind, failed.error) == (
+        "cancelled", f"CancelledError: the firing was cancelled before it landed; its try had failed: {tried.error}",
+    )
+    assert tokens(net, "Orders") == [7]
+
+
+def test_a_try_that_failed_twice_is_told_whole_after_the_cancel_between_tries():
+    """The try a cancel between tries ends failed twice, a write refused and then its
+    function: both follow the cancel, as its ``TryFailed`` told them, the second the
+    ``later`` of the first."""
+    unit = NetOperations.build([Place("Orders In", str, ["Order"], port=True), Place("Notes", str)], template="Unit")
+
+    def charge(order: int, field: Net) -> int:
+        try:
+            NestedNets.put(field, "Notes", ["Forged"])
+        except HeldByFiringError:
+            pass  # refused, since its firing only reads the field: it goes on
+        raise Declined(f"declined, order {order}")
+
+    net = NetOperations.build([
+        Place("Orders", int, [7]), Place("Paid", int), Place("Field", Net, [unit], nested=True),
+        Transition(
+            "Charge", charge, inputs=[Arcs.take("order", "Orders"), Arcs.read("field", "Field")],
+            outputs=[Arcs.output("paid", "Paid")], inline=True, tries=2,
+        ),
+    ], clock=Clock.simulated(NINE), record_events=True, exposed=True)
+
+    async def go() -> Any:
+        firing = await NetOperations.fire(net, "Charge")
+        assert firing is not None and firing.between_tries
+        assert await NetOperations.cancel(net, firing=firing.id) is firing
+        return firing
+
+    firing = asyncio.run(go())
+    assert firing.outcome is not None and firing.outcome.error is not None
+    later = firing.outcome.error.later
+    assert later is not None and isinstance(later.error, HeldByFiringError), "the refused write first"
+    assert later.later is not None and isinstance(later.later.error, Declined), "then the function's own failure"
+    tried, failed = told_tries(net)
+    assert tried.error.startswith("HeldByFiringError: ")
+    assert tried.error.endswith("; then its transition function failed: Declined: declined, order 7")
+    assert failed.error == f"CancelledError: the firing was cancelled before it landed; its try had failed: {tried.error}"
+
+
 def test_a_net_inside_takes_no_tries_from_the_net_around():
     inner = till(Script("fail"))
     around = NetOperations.build([
