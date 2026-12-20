@@ -2365,51 +2365,56 @@ class Launching:
         }
         once = set(timed_chosen)
         launched: list[_Flight] = []
-
-        while candidates and (limit is None or len(launched) < limit):
-            last_pick = net._last_pick
-            chosen = Selection.pick(net, list(candidates))
-            if before_launch is not None:
-                before_launch(chosen)
-            position, binding = launchable[chosen.name]
-            try:
-                flight = Flights._launch(net, chosen, maps, binding, level, capacity)
-            except ThreadUnavailableError:
-                net._last_pick = last_pick
-                if not capacity.refused:
-                    if launched:
-                        break
-                    raise
-                net._thread_refused = True
-                Launching._keep_fitting(positions, candidates, launchable, capacity)
-                continue
-            launched.append(flight)
-            if chosen.timing is not None:
-                once.add(chosen.name)
-            Flights.start(flight)
-            if after_launch is not None:
-                after_launch(flight)
-            # What the launch changed is marked (``KeptAnswers``): each member's answer
-            # is the one kept, worked out again only where the launch reached.
-            for at, transition in enumerate(transitions):
-                if transition.name not in members:
+        try:
+            while candidates and (limit is None or len(launched) < limit):
+                last_pick = net._last_pick
+                chosen = Selection.pick(net, list(candidates))
+                if before_launch is not None:
+                    before_launch(chosen)
+                position, binding = launchable[chosen.name]
+                try:
+                    flight = Flights._launch(net, chosen, maps, binding, level, capacity)
+                except ThreadUnavailableError:
+                    net._last_pick = last_pick
+                    if not capacity.refused:
+                        if launched:
+                            break
+                        raise
+                    net._thread_refused = True
+                    Launching._keep_fitting(positions, candidates, launchable, capacity)
                     continue
-                answer = KeptAnswers.answer(net, transition, maps)
-                if answer.failure is not None:
-                    raise answer.failure
-                found = answer.binding if answer.launchable else None
-                if found is not None and not ThreadCapacities.fits(capacity, transition):
-                    found = None
-                if found is not None and answer.priority != level:
-                    found = None
-                if found is not None and transition.timing is not None and (
-                    transition.name in once or not TimedTransitions.due_now(net, transition)
-                ):
-                    found = None  # chosen once in the step, or not due
-                Launching._keep_candidate(positions, candidates, launchable, at, transition, found)
-            if timed:
-                Launching._keep_due_order(net, positions, candidates, launchable)
-
+                launched.append(flight)
+                if chosen.timing is not None:
+                    once.add(chosen.name)
+                Flights.start(flight)
+                if after_launch is not None:
+                    after_launch(flight)
+                # What the launch changed is marked (``KeptAnswers``): each member's answer
+                # is the one kept, worked out again only where the launch reached.
+                for at, transition in enumerate(transitions):
+                    if transition.name not in members:
+                        continue
+                    answer = KeptAnswers.answer(net, transition, maps)
+                    if answer.failure is not None:
+                        raise answer.failure
+                    found = answer.binding if answer.launchable else None
+                    if found is not None and not ThreadCapacities.fits(capacity, transition):
+                        found = None
+                    if found is not None and answer.priority != level:
+                        found = None
+                    if found is not None and transition.timing is not None and (
+                        transition.name in once or not TimedTransitions.due_now(net, transition)
+                    ):
+                        found = None  # chosen once in the step, or not due
+                    Launching._keep_candidate(positions, candidates, launchable, at, transition, found)
+                if timed:
+                    Launching._keep_due_order(net, positions, candidates, launchable)
+        except BaseException as error:
+            if launched and not isinstance(error, Exception):
+                # What no firing catches, an inline function's once its firing has failed: the
+                # step was the net's turn, as where the function ran on a thread.
+                NestedNets.took_own_turn(net)
+            raise
         if launched:
             NestedNets.took_own_turn(net)
         return launched

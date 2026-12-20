@@ -10,6 +10,7 @@ from typing import Any, Callable
 import pytest
 
 from petritype import Arcs, ExecutionMode, Net, NetOperations, Place, RunContext, Runner, Transition
+from petritype.core.net_components import NestedNets
 
 
 def member(name: str, *, inline: bool, exits: bool) -> Net:
@@ -50,5 +51,54 @@ def test_the_next_turn_is_the_next_members_after_one_left_by_what_no_firing_catc
         assert fired is not None and fired.outcome is not None and fired.outcome.landed
         assert list(second.place("Out").tokens) == [1], "B had the next turn"
         assert list(first.place("In").tokens) == [1] and list(first.place("Out").tokens) == []
+
+    asyncio.run(go())
+
+
+def ringed(*, inline: bool) -> tuple[Net, Net]:
+    """A net whose own step launches ``A``, inline, which returns, then ``B``, which raises
+    ``SystemExit``, inline or on a thread, and whose take-turns place holds ``M``, a member
+    with nothing to fire until the test puts a token in its ``In``; and that member."""
+    def b(x: int) -> int:
+        raise SystemExit("B was switched off")
+
+    inner = NetOperations.build([
+        Place("In", int), Place("Out", int),
+        Transition("Work", lambda x: x, inline=True, inputs=[Arcs.take("x", "In")], outputs=[Arcs.output("y", "Out")]),
+    ], exposed=True)
+    outer = NetOperations.build([
+        Place("InA", int, [1]), Place("OutA", int), Place("InB", int, [2]), Place("OutB", int),
+        Place("Ring", Net, [inner], nested=True, stepping="take_turns"),
+        Transition("A", lambda x: x, inline=True, inputs=[Arcs.take("x", "InA")], outputs=[Arcs.output("y", "OutA")]),
+        Transition("B", b, inline=inline, inputs=[Arcs.take("x", "InB")], outputs=[Arcs.output("y", "OutB")]),
+    ], exposed=True)
+    return outer, inner
+
+
+STEPS: dict[str, Callable[[Net], Any]] = {
+    "step": lambda net: NetOperations.step(net),
+    "concurrent run": lambda net: Runner.run(RunContext(net, mode=ExecutionMode.CONCURRENT)),
+}
+
+
+@pytest.mark.parametrize("inline", [True, False], ids=["inline", "on a thread"])
+@pytest.mark.parametrize("call", list(STEPS))
+def test_a_nets_own_step_left_by_what_no_firing_catches_was_its_turn_so_its_member_goes_next(call: str, inline: bool):
+    """The net's own step launched ``A`` and ``B``, ``B``'s function raising what no
+    firing catches: the step was the net's own turn in its ring, so the next deep step
+    gives ``M`` its turn first, as where ``B`` ran on a thread. Before, an inline ``B``
+    left the ring's cursor where it was, and the net took its own turn again."""
+    outer, inner = ringed(inline=inline)
+
+    async def go() -> None:
+        try:
+            fired = await STEPS[call](outer)
+            if call == "step" and not inline:
+                assert await NetOperations.wait(outer, fired), "B fails on its thread"
+        except BaseException as error:  # SystemExit inline, B's failure on a thread in a run
+            assert isinstance(error, SystemExit) == inline
+        NestedNets.put(inner, "In", [1])
+        await NetOperations.fire(outer)
+        assert list(inner.place("Out").tokens) == [1], "M had the next turn"
 
     asyncio.run(go())
