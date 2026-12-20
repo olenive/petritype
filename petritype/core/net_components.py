@@ -36,7 +36,7 @@ from petritype.core.data_structures import ArgumentName, PlaceNodeName
 from petritype.core.events import (
     Added, ArcToken, CarriedPlace, Event, Failed, FunctionReturned, InnerFiring, Landed, Launched, LaunchedToken, LaunchValue,
     LeftBehind, Nested, Mutated, ParamChanged, PathStep, PlaceKey, PlaceTokenId, Port, Removed, Reserved, Resynced,
-    Switched,
+    Switched, TryFailed,
 )
 from petritype.core.filters import Filter, Guard, GuardParts, KeyValue
 from petritype.core.priorities import Priority, Selector
@@ -1179,41 +1179,48 @@ class _Refusals:
         return _Refusals.read_only(exception.asked, exception._nets[0], exception.act, exception._why)
 
     @staticmethod
-    def keep_on[E: (Failed, FunctionReturned)](event: E, refusal: Optional[PetritypeError]) -> E:
-        """``event``, a ``Failed`` or a ``FunctionReturned``, keeping ``refusal``, the
-        ``twin`` of the error it tells, if any: a private attribute, no field
-        (``Failed``)."""
+    def keep_on[E: (Failed, TryFailed, FunctionReturned)](event: E, refusal: Optional[PetritypeError]) -> E:
+        """``event``, a ``Failed``, a ``TryFailed`` or a ``FunctionReturned``, keeping
+        ``refusal``, the ``twin`` of the error it tells, if any: a private attribute, no
+        field (``Failed``)."""
         if refusal is not None:
             object.__setattr__(event, "_refusal", refusal)
         return event
 
     @staticmethod
-    def kept_on(event: Union[Failed, FunctionReturned]) -> Optional[PetritypeError]:
+    def kept_on(event: Union[Failed, TryFailed, FunctionReturned]) -> Optional[PetritypeError]:
         """The refusal ``keep_on`` kept on ``event``, if any."""
         return getattr(event, "_refusal", None)
 
     @staticmethod
-    def keep_later_on[E: (Failed, "TransitionFailedError")](
+    def keep_later_on[E: (Failed, TryFailed, "TransitionFailedError")](
         event: E, first: BaseException, later: Optional[Union["LaterFailure", "_FailedTry"]],
     ) -> E:
-        """``event``, a ``Failed`` or the ``TransitionFailedError`` of a firing that
-        tells ``later`` after ``first``, keeping the two in words, and the later's
-        ``twin`` (``_LaterWords``): a private attribute, no field, as ``keep_on`` keeps
-        the first's twin. A try a failing wait followed (``_FailedTry``) keeps the words
-        its ``TryFailed`` would have had, and no twin."""
+        """``event``, a ``Failed``, a ``TryFailed`` or the ``TransitionFailedError`` of
+        a firing that tells ``later`` after ``first``, keeping the two in words, and the
+        later's ``twin`` (``_LaterWords``): a private attribute, no field, as ``keep_on``
+        keeps the first's twin. A try a failing wait followed (``_FailedTry``) is kept
+        as its ``TryFailed`` would have kept it, what failed after its first failure in
+        that try as its ``then``."""
         if isinstance(later, _FailedTry):
-            object.__setattr__(event, "_later_words", _LaterWords(
-                NetEvents.error_words(first), later.failure.kind,
-                NetEvents.error_words(later.failure.error, later.failure.later), None, tried=True,
-            ))
+            object.__setattr__(event, "_later_words", _Refusals.later_words(first, later.failure, tried=True))
         elif later is not None:
-            object.__setattr__(event, "_later_words", _LaterWords(
-                NetEvents.error_words(first), later.kind, NetEvents.error_words(later.error), _Refusals.twin(later.error),
-            ))
+            object.__setattr__(event, "_later_words", _Refusals.later_words(first, later))
         return event
 
     @staticmethod
-    def later_on(event: Union[Failed, "TransitionFailedError"]) -> Optional["_LaterWords"]:
+    def later_words(first: BaseException, later: "LaterFailure", tried: bool = False) -> "_LaterWords":
+        """What ``keep_later_on`` keeps of ``later``, told after ``first``: the words of
+        each, the later's twin, and, for the try a failing wait followed (``tried``),
+        what failed after the try's first failure, kept likewise (``then``)."""
+        then = None if not tried or later.later is None else _Refusals.later_words(later.error, later.later)
+        return _LaterWords(
+            NetEvents.error_words(first), later.kind, NetEvents.error_words(later.error), _Refusals.twin(later.error),
+            tried=tried, then=then,
+        )
+
+    @staticmethod
+    def later_on(event: Union[Failed, TryFailed, "TransitionFailedError"]) -> Optional["_LaterWords"]:
         """What ``keep_later_on`` kept on ``event``, if anything."""
         return getattr(event, "_later_words", None)
 
@@ -17112,18 +17119,20 @@ class _FunctionFailed(Exception):
 
 @dataclass(frozen=True)
 class _LaterWords:
-    """What a ``Failed``, or a firing's ``TransitionFailedError``, that tells a later
-    failure (``LaterFailure``) keeps of the two, privately
+    """What a ``Failed``, a ``TryFailed`` or a firing's ``TransitionFailedError`` that
+    tells a later failure (``LaterFailure``) keeps of the two, privately
     (``_Refusals.keep_later_on``), for a reader that names a net in a refusal its own
     way, the protocol runner: the first failure's words, the later one's kind and
-    words, its twin where it is a refusal the library raised, and whether it is the
-    try a failing wait followed (``tried``), whose words are its ``TryFailed``'s."""
+    words, its twin where it is a refusal the library raised, whether it is the try a
+    failing wait followed (``tried``), told as its ``TryFailed`` would have told it,
+    and what failed after that try's first failure, kept likewise (``then``)."""
 
     first: str
     kind: Literal["transition_function", "placement_function", "result", "timed_out"]
     words: str
     refusal: Optional[PetritypeError]
     tried: bool = False
+    then: Optional["_LaterWords"] = None
 
 
 @dataclass(frozen=True)

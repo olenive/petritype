@@ -982,10 +982,10 @@ class Flights:
         if NetEvents.observed(net):
             if NetEvents.keeping(net):
                 NestedNets.drain(net)
-            NetEvents.tell(net, TryFailed(
+            NetEvents.tell(net, _Refusals.keep_later_on(_Refusals.keep_on(TryFailed(
                 firing=firing, transition=transition.name, try_number=firing_ids.try_number,
                 kind=Flights._try_kind(kind), error=NetEvents.error_words(failure, later), next_try_at=firing_ids.next_try_at, abandoned=abandoned,
-            ))
+            ), _Refusals.twin(failure)), failure, later))
         Flights._look_again(net)
         return None
 

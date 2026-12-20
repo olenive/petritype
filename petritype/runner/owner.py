@@ -1287,24 +1287,28 @@ class Owner:
         given."""
         return NetNames.said(error, self._wire_name, act)
 
-    def _failure(self, event: Union[core_events.Failed, core_events.FunctionReturned], error: str) -> str:
-        """``error``, what a failed firing or an abandoned function's return tells, as
-        the runner's text gives it: the refusal the library kept on the event named
-        as ``_said`` names it, any other error in the library's words; for a firing
-        that failed twice, each of the two so (``_then``)."""
+    def _failure(
+        self, event: Union[core_events.Failed, core_events.TryFailed, core_events.FunctionReturned], error: str,
+    ) -> str:
+        """``error``, what a failed firing, a failed try or an abandoned function's
+        return tells, as the runner's text gives it: the refusal the library kept on
+        the event named as ``_said`` names it, any other error in the library's words;
+        for a firing or a try that failed twice, each of the two so (``_then``)."""
         refusal = _Refusals.kept_on(event)
-        later = _Refusals.later_on(event) if isinstance(event, core_events.Failed) else None
+        later = _Refusals.later_on(event) if not isinstance(event, core_events.FunctionReturned) else None
         first = (error if later is None else later.first) if refusal is None else self._words(refusal)
         return first if later is None else self._then(first, later)
 
     def _then(self, first: str, later: _LaterWords) -> str:
         """``first``, a firing's first failure in the runner's words, then ``later``,
         what the library kept of the failure told after it, a refusal of the library's
-        named as ``_said`` names it, and the try a failing wait followed in its
-        ``try_failed``'s words (``NetEvents.then_words``)."""
-        return NetEvents.then_words(
-            first, later.kind, later.words if later.refusal is None else self._words(later.refusal), tried=later.tried,
-        )
+        named as ``_said`` names it, and the try a failing wait followed as the
+        runner's ``try_failed`` tells it, what failed after the try's first failure
+        named so too (``NetEvents.then_words``)."""
+        words = later.words if later.refusal is None else self._words(later.refusal)
+        if later.then is not None:
+            words = self._then(words, later.then)
+        return NetEvents.then_words(first, later.kind, words, tried=later.tried)
 
     def _words(self, error: BaseException) -> str:
         """``error`` as an event tells it, ``"TypeName: message"``, a refusal of the
@@ -3330,7 +3334,7 @@ class Owner:
         if isinstance(event, core_events.TryFailed):
             return wire.TryFailed(
                 firing=event.firing, transition=event.transition, try_number=event.try_number, kind=event.kind,
-                error=event.error, next_try_at=_iso(event.next_try_at),
+                error=self._failure(event, event.error), next_try_at=_iso(event.next_try_at),
                 abandoned=True if event.abandoned else None, **stamp,
             )
         if isinstance(event, core_events.TryLaunched):

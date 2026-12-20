@@ -305,7 +305,8 @@ class TryFailed:
     ``error`` the original exception (``"TypeName: message"``), as ``Failed`` gives
     them; ``next_try_at`` the instant on its net's clock its next try is due; and
     ``abandoned`` whether its function was abandoned (``FunctionReturned``). The last try's
-    failure is told as ``Failed`` alone."""
+    failure is told as ``Failed`` alone. A refusal that names a net, and a later failure,
+    are kept on it privately as on ``Failed``, for the protocol runner."""
 
     firing: int
     transition: str
@@ -314,6 +315,12 @@ class TryFailed:
     error: str
     next_try_at: datetime.datetime
     abandoned: bool = False
+
+    def __getstate__(self) -> dict:
+        state = dict(self.__dict__)
+        state.pop("_refusal", None)
+        state.pop("_later_words", None)
+        return state
 
 
 @dataclass(frozen=True)
