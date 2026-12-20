@@ -1319,9 +1319,12 @@ class Flights:
         failure of its own or a refusal it met, as a landing tells that too
         (``_ended_past``). Cancelled, a failure its function came to meanwhile is told
         after the cancel (``later``), or, where its function met a refusal and went on,
-        that refusal, the earlier of the two (``_refused``), as after a limit. An observer
-        that raises as it is told is raised once the firing has ended. Its cancel was
-        asked for (``cancelling``)."""
+        that refusal, the earlier of the two (``_refused``), as after a limit. Whether the
+        function is abandoned is settled before what it came to is read, under the lock
+        its return takes (``AbandonedFunctions._let_go``): one that ends after is
+        abandoned, and its error is told on its return (``FunctionReturned``). An
+        observer that raises as it is told is raised once the firing has ended. Its
+        cancel was asked for (``cancelling``)."""
         flight.cancelling = True
         with NetEvents.one_change():
             return Flights._drop(flight, error, cancelled=cancelled)
@@ -1332,6 +1335,8 @@ class Flights:
         task = flight.task
         if task is not None and not task.done() and not getattr(task, "cancelling", lambda: 0)():
             task.cancel()
+        # Abandoned, or found returned, first: what it came to is read once the two are settled.
+        AbandonedFunctions._let_go(net, transition.name, firing_ids)
         done = flight.done
         failure, function = (
             Flights._failure_of(done[1]) if not cancelled and done is not None and not done[0]
@@ -1732,8 +1737,10 @@ class Flights:
     async def stop(flights: Sequence[_Flight]) -> list[_Flight]:
         """Cancel the task of each of ``flights`` whose async transition function still
         runs, for a cancel of its firing, and give them one turn of the loop to stop: what
-        each of ``flights`` whose task is done came to is kept (``_task_ended``), and what
-        a function raised other than its cancellation as it stopped is logged at warning
+        each of ``flights`` whose task is done came to is kept (``_task_ended``), a task
+        that ended before the cancel and whose own call to say so has not yet come
+        included, so that its firing is not taken for one that runs on; and what a
+        function raised other than its cancellation as it stopped is logged at warning
         level, with its traceback (``_log_stopped``). Hands back those whose task it
         cancelled: their firings are cancelled whatever they came to, a failure of
         their function's told after the cancel (``drop``)."""
@@ -1743,14 +1750,14 @@ class Flights:
             task.cancel()
         if tasks:
             await asyncio.wait(tasks, timeout=0)
-            for flight in flights:
-                if flight.task is not None and flight.task.done() and flight.done is None:
-                    Flights._task_ended(flight, flight.task)
-            for flight in stopping:
-                done = flight.done
-                raised = None if done is None or done[0] else Flights._function_failed(done[1])
-                if raised is not None:
-                    Flights._log_stopped(flight, raised.error, "cancelled")
+        for flight in flights:
+            if flight.task is not None and flight.task.done() and flight.done is None:
+                Flights._task_ended(flight, flight.task)
+        for flight in stopping:
+            done = flight.done
+            raised = None if done is None or done[0] else Flights._function_failed(done[1])
+            if raised is not None:
+                Flights._log_stopped(flight, raised.error, "cancelled")
         return stopping
 
 

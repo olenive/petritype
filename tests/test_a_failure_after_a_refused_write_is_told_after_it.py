@@ -40,11 +40,11 @@ import pytest
 
 import petritype
 from petritype import (
-    Arcs, Clock, ExecutionMode, Failed, Firing, LaterFailure, ManualTime, Net, NestedNets, NetOperations, PassOn,
-    Place, Placement, RunContext, Runner, Timing, Timings, Transition, TryFailed, petri_net,
+    Arcs, Clock, ExecutionMode, Failed, Firing, FunctionReturned, LaterFailure, ManualTime, Net, NestedNets,
+    NetOperations, PassOn, Place, Placement, RunContext, Runner, Timing, Timings, Transition, TryFailed, petri_net,
 )
 from petritype.core.firings import Flights
-from petritype.core.net_components import EncapsulatedNetError, NetEvents, ReadOnlyError, _Refusals
+from petritype.core.net_components import EncapsulatedNetError, EncapsulatedNets, NetEvents, ReadOnlyError, _Refusals
 from petritype.runner.owner import Owner
 from petritype.runner.registry import Registry
 
@@ -804,6 +804,42 @@ def test_a_refused_write_is_told_after_the_cancel_of_a_function_on_a_thread():
         assert (failed.kind, failed.abandoned) == ("cancelled", True)
         assert failed.error == refusal_after(firing, CANCELLED)
         await overrun.let_go()
+
+    asyncio.run(go())
+
+
+def test_a_refused_write_is_told_after_the_cancel_and_the_error_that_then_ends_its_function_on_its_return(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """The function on a thread goes on from its refused write, and as a cancel of what
+    is in flight goes on, past its look at the firing, raises and ends: it was abandoned
+    as it ran. The cancel is told, then the refused write, and the function's own error
+    on its return; neither is lost."""
+    overrun = Overrun("thread", then="errs")
+    release = EncapsulatedNets.release
+    gated: list[bool] = []
+
+    def as_the_cancel_goes_on(firing_ids: Any) -> Optional[Exception]:
+        if not gated:
+            gated.append(True)
+            overrun.open.set()
+            [thread] = overrun.threads
+            thread.join(5)
+            assert not thread.is_alive(), "the function ended"
+        return release(firing_ids)
+
+    async def go() -> None:
+        firing = await overrun.begun()
+        monkeypatch.setattr(EncapsulatedNets, "release", staticmethod(as_the_cancel_goes_on))
+        [cancelled] = await NetOperations.cancel_in_flight(overrun.net)
+        assert cancelled is firing and gated
+        await NetOperations.catch_up(overrun.net)
+        told = overrun.net.drain_events()
+        [failed] = [event for event in told if isinstance(event, Failed)]
+        assert (failed.kind, failed.abandoned) == ("cancelled", True)
+        assert failed.error == refusal_after(firing, CANCELLED)
+        [returned] = [event for event in told if isinstance(event, FunctionReturned)]
+        assert returned.error == "Broke: the pen broke"
 
     asyncio.run(go())
 

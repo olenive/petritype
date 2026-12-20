@@ -7,7 +7,9 @@ other than its cancellation as it stops, also logged at warning level with its
 traceback, as an abandoned function's late error is; and for a function on a thread that
 raises after a call has found its firing out of time, or has set out to cancel it, and
 before the call abandons it, which is then not abandoned, so no ``FunctionReturned``
-could tell its error.
+could tell its error. One that raises once a cancel has reached its firing was abandoned
+as it ran, and its ``FunctionReturned`` tells the error; an async one whose task ended
+just before the cancel, not yet saying so, is told after the cancel, not abandoned.
 
 A function that ends past its real-time limit, or as the clock reads its net-time
 deadline or later, and that raises, or whose placement function raises, is told alike
@@ -33,7 +35,7 @@ from petritype import (
     Place, Placement, RunContext, Runner, TimedOutError, Timings, Transition, TryFailed,
 )
 from petritype.core.firings import Flights
-from petritype.core.net_components import AbandonedFunctions
+from petritype.core.net_components import AbandonedFunctions, EncapsulatedNets
 
 NINE = datetime.datetime(2026, 12, 12, 9, tzinfo=datetime.timezone.utc)
 LIMIT = 0.03
@@ -244,6 +246,96 @@ def test_a_function_on_a_thread_that_raises_as_its_cancel_is_made_is_told_after_
         "Teapot cracked as it cooled"
     )
     assert warnings_of(caplog) == []
+
+
+def test_a_function_on_a_thread_that_raises_as_its_cancel_goes_on_is_told_on_its_return(
+    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch,
+):
+    """A cancel of what is in flight has landed what had returned and reached the
+    firing, whose function still ran; the function raises and ends as the cancel goes
+    on, before the firing's holds are released. It was abandoned as it ran, so it is
+    told on its return, and logged, never lost: the firing is cancelled alone, and its
+    ``FunctionReturned`` carries the error."""
+    kiln = Kiln("raises", run_async=False)
+    release = EncapsulatedNets.release
+    gated: list[bool] = []
+
+    def as_the_cancel_goes_on(firing_ids):
+        if not gated:
+            gated.append(True)
+            kiln.open.set()
+            [thread] = kiln.threads
+            thread.join(5)
+            assert not thread.is_alive(), "the function ended"
+        return release(firing_ids)
+
+    async def go() -> list:
+        firing = await NetOperations.fire(kiln.net, "Dry")
+        assert firing is not None
+        assert await asyncio.to_thread(kiln.entered.wait, 5), "the function never began"
+        monkeypatch.setattr(EncapsulatedNets, "release", staticmethod(as_the_cancel_goes_on))
+        [cancelled] = await NetOperations.cancel_in_flight(kiln.net)
+        assert cancelled is firing and gated
+        await NetOperations.catch_up(kiln.net)
+        return kiln.net.drain_events()
+
+    with caplog.at_level(logging.WARNING):
+        told = asyncio.run(go())
+    [failed] = [event for event in told if isinstance(event, Failed)]
+    assert (failed.kind, failed.abandoned) == ("cancelled", True)
+    assert failed.error == "CancelledError: the firing was cancelled before it landed"
+    [returned] = [event for event in told if isinstance(event, FunctionReturned)]
+    assert returned.error == "Cracked: Teapot cracked as it cooled", "its error, on its return"
+    [logged] = warnings_of(caplog)
+    assert "abandoned as it was cancelled, raised after its firing had failed" in logged.getMessage()
+    assert AbandonedFunctions.of(kiln.net) == () and kiln.net.place("Rack").tokens == ["Teapot"]
+
+
+def test_an_async_function_that_ended_before_its_cancel_is_told_after_the_cancel_and_not_abandoned(
+    caplog: pytest.LogCaptureFixture,
+):
+    """An async function raises and its task ends, and before the task's own call to
+    say so has come, a cancel of what is in flight reaches its firing: its task has
+    ended, so it is not abandoned, and its error is told after the cancel, as a
+    function on a thread's that ended first is."""
+    async def go() -> list:
+        entered, go_on, ending = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+        async def dry(pot: str) -> str:
+            entered.set()
+            await go_on.wait()
+            ending.set()  # the test goes on once this step, which raises, is over
+            raise Cracked(f"{pot} cracked as it cooled")
+
+        net = NetOperations.build([
+            Place("Rack", str, ["Teapot"]), Place("Shelf", str),
+            Transition("Dry", dry, inputs=[Arcs.take("pot", "Rack")], outputs=[Arcs.output("pot", "Shelf")]),
+        ], record_events=True, exposed=True)
+        firing = await NetOperations.fire(net, "Dry")
+        assert firing is not None and firing._flight is not None
+        flight = firing._flight
+        await entered.wait()
+        go_on.set()
+        await ending.wait()
+        assert flight.task is not None and flight.task.done() and flight.done is None, (
+            "its task ended, and has not yet said so"
+        )
+        [cancelled] = await NetOperations.cancel_in_flight(net)
+        assert cancelled is firing
+        await NetOperations.catch_up(net)
+        assert net.place("Rack").tokens == ["Teapot"]
+        return net.drain_events()
+
+    with caplog.at_level(logging.WARNING):
+        told = asyncio.run(go())
+    [failed] = [event for event in told if isinstance(event, Failed)]
+    assert (failed.kind, failed.abandoned) == ("cancelled", False)
+    assert failed.error == (
+        "CancelledError: the firing was cancelled before it landed; then its transition function failed: Cracked: "
+        "Teapot cracked as it cooled"
+    )
+    assert not any(isinstance(event, FunctionReturned) for event in told), "nothing ran on"
+    assert warnings_of(caplog) == [], "told on its firing's failure, as a failure in time is"
 
 
 @pytest.mark.parametrize("mode", list(ExecutionMode))
