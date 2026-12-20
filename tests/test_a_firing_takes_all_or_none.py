@@ -1,12 +1,13 @@
 """A firing takes all its tokens or none. Its launch makes every
 copy it hands over, a take's, a read arc's and a survey arc's, and asks
-which nets the tokens it hands a body live carry, before it removes any token. A
-copy that raises, or a ``__petritype_nets__`` that raises anything but
-``TypeError``, is an error before launch, as a guard that raises is: no firing
+which nets the tokens it hands a transition function live carry, before it removes
+any token. A copy that raises, or a ``__petritype_nets__`` that raises anything
+but ``TypeError``, is an error before launch, as a guard that raises is: no firing
 launches, so none is recorded and no id is given, every
 token stays where it was with its id, the error itself reaches the caller with a
 note naming the transition and the token, and a run stops. The copies a take and a
-read hand a body are in ``test_copies_handed_to_a_transition_function.py``."""
+read hand a transition function are in
+``test_copies_handed_to_a_transition_function.py``."""
 
 import asyncio
 from dataclasses import dataclass
@@ -64,7 +65,7 @@ def take(order: Fragile) -> str:
 def looking(arc: str, view: Optional[Fragile] = None) -> Net:
     """``Look`` takes an order and copies a fragile view, ``view`` or a new one,
     through a read arc or a survey arc."""
-    body, arc_node = {
+    function, arc_node = {
         "read": (look, Arcs.read("view", "Views")),
         "survey": (look_at_all, Arcs.read("views", "Views", list_of="all")),
     }[arc]
@@ -72,7 +73,7 @@ def looking(arc: str, view: Optional[Fragile] = None) -> Net:
         Place("Orders", str, ["Order"]),
         Place("Views", Fragile, [view if view is not None else Fragile()]),
         Place("Done", str),
-        Transition("Look", body, inputs=[Arcs.take("order", "Orders"), arc_node], outputs=[Arcs.output("done", "Done")]),
+        Transition("Look", function, inputs=[Arcs.take("order", "Orders"), arc_node], outputs=[Arcs.output("done", "Done")]),
     ], record_events=True, exposed=True)
 
 
@@ -122,7 +123,7 @@ def test_a_copy_that_raises_is_an_error_before_launch_and_takes_nothing(how, arc
 class Moody:
     """A token that carries a net, and whose ``__petritype_nets__`` raises once
     when ``fail_next`` is set: what the launch meets when it asks which nets the
-    token hands the body."""
+    token hands the transition function."""
 
     def __init__(self) -> None:
         self.net = NetOperations.build([Place("In", int, port=True)])
@@ -175,9 +176,9 @@ def test_a_token_that_cannot_say_which_nets_it_carries_is_an_error_before_launch
 
 @dataclass(frozen=True)
 class SealedUnit:
-    """A frozen token that carries a net, handed to a body as itself, so that only
-    the launch's question of which nets it carries meets the error, raised once
-    when ``armed`` holds anything."""
+    """A frozen token that carries a net, handed to a transition function as
+    itself, so that only the launch's question of which nets it carries meets the
+    error, raised once when ``armed`` holds anything."""
 
     carried: Shared[Net]
     armed: Shared[list]

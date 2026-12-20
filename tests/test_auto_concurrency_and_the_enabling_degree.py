@@ -68,13 +68,13 @@ def same(x: str) -> str:
     return x
 
 
-def worker(auto_concurrency: int = 1, tokens=(1, 2, 3, 4, 5), body=keep, **arc) -> Net:
+def worker(auto_concurrency: int = 1, tokens=(1, 2, 3, 4, 5), function=keep, **arc) -> Net:
     """``Work`` takes from ``In`` (by ``arc``, one token by default) into ``Out``."""
     return construct([
         Place("In", int, list(tokens), port=True),
         Place("Out", int),
         Transition(
-            "Work", body, inputs=[Arcs.take("x", "In", **arc)], outputs=[Arcs.output("out", "Out")],
+            "Work", function, inputs=[Arcs.take("x", "In", **arc)], outputs=[Arcs.output("out", "Out")],
             auto_concurrency=auto_concurrency,
         ),
     ], exposed=True)
@@ -126,16 +126,16 @@ class TestTheEnablingDegree:
         assert NetCheck.transition_is_enabled(net.transitions[0], net, incoming, place_nodes, read) is expected.enabled
 
     def test_each_firing_counted_sets_aside_what_it_takes(self):
-        assert standing(worker(5, range(5), body=counted, list_of=2)) == degree(2), "two pairs of five"
-        assert standing(worker(3, range(4), body=counted, list_of="all", at_least=1)) == degree(1), "the first takes all"
+        assert standing(worker(5, range(5), function=counted, list_of=2)) == degree(2), "two pairs of five"
+        assert standing(worker(3, range(4), function=counted, list_of="all", at_least=1)) == degree(1), "the first takes all"
         assert standing(worker(3, range(4), filter=None)) == degree(3)
 
     def test_a_list_of_one_counts_as_one_token(self):
         """The enabling degree reads the arc weight, 1 for a list of one as for one
-        token: only what the body is handed differs."""
-        assert standing(worker(5, range(5), body=counted, list_of=1)) == degree(5)
-        assert standing(worker(3, range(2), body=counted, list_of=1)) == degree(2)
-        assert standing(worker(3, range(0), body=counted, list_of=1)) == NOT_ENABLED
+        token: only what the transition function is handed differs."""
+        assert standing(worker(5, range(5), function=counted, list_of=1)) == degree(5)
+        assert standing(worker(3, range(2), function=counted, list_of=1)) == degree(2)
+        assert standing(worker(3, range(0), function=counted, list_of=1)) == NOT_ENABLED
 
     def test_a_guard_is_asked_of_each_firing_counted(self):
         net = construct([
@@ -226,7 +226,7 @@ class TestFiringsInFlight:
             running[0] -= 1
             return x
 
-        net = worker(auto_concurrency, body=work)
+        net = worker(auto_concurrency, function=work)
         run = asyncio.ensure_future(Runner.run(RunContext(net=net, mode=ExecutionMode.CONCURRENT)))
         await until(lambda: running[0] == auto_concurrency)
         await asyncio.sleep(0.01)
@@ -248,7 +248,7 @@ class TestFiringsInFlight:
             await gate.wait()
             return x
 
-        net = worker(3, body=work)
+        net = worker(3, function=work)
         run = asyncio.ensure_future(
             Runner.run(RunContext(net=net, mode=ExecutionMode.CONCURRENT), stop_after_n_firings=1),
         )
@@ -296,7 +296,7 @@ class TestFiringsInFlight:
                 hold.wait(2.0)
             return x
 
-        net = worker(auto_concurrency, body=work)
+        net = worker(auto_concurrency, function=work)
         run = asyncio.ensure_future(
             Runner.run(RunContext(net=net, mode=ExecutionMode.CONCURRENT), stop_after_n_firings=1),
         )
@@ -311,12 +311,12 @@ class TestFiringsInFlight:
         assert FiringCounts.in_flight(net, "Work") == auto_concurrency
         assert net.place_named("Out").tokens == [], "nothing lands within the input step"
         hold.set()
-        # The loop is held until every body has returned, so the run's next round lands them
-        # all, in launch order. Let go at once, the run could land the second body, which
-        # returns first, before the system has given the first body's thread its turn.
+        # The loop is held until every call has returned, so the run's next round lands them
+        # all, in launch order. Let go at once, the run could land the second call, which
+        # returns first, before the system has given the first call's thread its turn.
         deadline = time.monotonic() + 2.0
         while any(flight.done is None for flight in net._live.values()):
-            assert time.monotonic() < deadline, "a body never returned"
+            assert time.monotonic() < deadline, "a transition function never returned"
             time.sleep(0.001)
         await asyncio.wait_for(run, 2.0)
         assert net.place_named("Out").tokens == [1, 2][:auto_concurrency]

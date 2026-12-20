@@ -54,10 +54,11 @@ PAST_THE_LIMIT = datetime.timedelta(seconds=1)
 
 
 class Gate:
-    """A body on a thread that says it has begun, then waits for ``open`` before it
-    returns, far past its limit. ``source``, real time moved by hand, is what a net
-    built for it counts its limit on: a body that has not begun when its firing ends
-    never runs, so a test moves it past the limit only once the body has begun."""
+    """A transition function on a thread that says it has begun, then waits for
+    ``open`` before it returns, far past its limit. ``source``, real time moved by
+    hand, is what a net built for it counts its limit on: a transition function that
+    has not begun when its firing ends never runs, so a test moves it past the limit
+    only once the transition function has begun."""
 
     def __init__(self):
         self.entered = threading.Event()
@@ -65,14 +66,14 @@ class Gate:
         self.returned = threading.Event()
         self.source = ManualTime(NINE)
 
-    def body(self, x: int) -> int:
+    def function(self, x: int) -> int:
         self.entered.set()
         self.open.wait(5)
         self.returned.set()
         return x
 
     async def has_begun(self) -> None:
-        assert await asyncio.to_thread(self.entered.wait, 5), "the body never began"
+        assert await asyncio.to_thread(self.entered.wait, 5), "the transition function never began"
 
 
 def gated(gate: Gate, **settings) -> Net:
@@ -80,15 +81,15 @@ def gated(gate: Gate, **settings) -> Net:
     transition of its own, ``Spare -> Out``."""
     return NetOperations.build([
         Place("In", int, [1]), Place("Spare", int, [2]), Place("Out", int),
-        Transition("Work", gate.body, inputs=[Arcs.take("x", "In")], outputs=[Arcs.output("y", "Out")],
+        Transition("Work", gate.function, inputs=[Arcs.take("x", "In")], outputs=[Arcs.output("y", "Out")],
                    real_time_limit=LIMIT),
         Transition("Free", lambda x: x, inputs=[Arcs.take("x", "Spare")], outputs=[Arcs.output("y", "Out")]),
     ], record_events=True, exposed=True, clock=Clock.real(gate.source), **settings)
 
 
 async def abandon(net: Net, gate: Gate) -> None:
-    """Fire ``Work`` and, once its body has begun, move real time past its limit: it
-    times out and its function is abandoned."""
+    """Fire ``Work`` and, once its transition function has begun, move real time
+    past its limit: it times out and its function is abandoned."""
     firing = await NetOperations.fire(net, "Work")
     assert firing is not None
     await gate.has_begun()
@@ -201,7 +202,7 @@ def test_a_cancelled_firing_whose_function_still_runs_holds_the_net_too():
     gate = Gate()
     net = NetOperations.build([
         Place("In", int, [1]), Place("Out", int),
-        Transition("Work", gate.body, inputs=[Arcs.take("x", "In")], outputs=[Arcs.output("y", "Out")]),
+        Transition("Work", gate.function, inputs=[Arcs.take("x", "In")], outputs=[Arcs.output("y", "Out")]),
     ], record_events=True)
 
     async def go():
@@ -225,9 +226,9 @@ def test_the_net_launches_again_only_once_the_last_function_has_returned():
     first, second = Gate(), Gate()
     net = NetOperations.build([
         Place("A", int, [1]), Place("B", int, [2]), Place("Out", int),
-        Transition("First", first.body, inputs=[Arcs.take("x", "A")], outputs=[Arcs.output("y", "Out")],
+        Transition("First", first.function, inputs=[Arcs.take("x", "A")], outputs=[Arcs.output("y", "Out")],
                    real_time_limit=LIMIT),
-        Transition("Second", second.body, inputs=[Arcs.take("x", "B")], outputs=[Arcs.output("y", "Out")],
+        Transition("Second", second.function, inputs=[Arcs.take("x", "B")], outputs=[Arcs.output("y", "Out")],
                    real_time_limit=LIMIT),
     ], record_events=True, clock=Clock.real(first.source))
 
@@ -316,7 +317,7 @@ class TestTheWholeTree:
         outer = NetOperations.build([
             Place("Shelf", Net, [inner], nested=True, stepping="passive"),
             Place("In", int, [1]), Place("Out", int),
-            Transition("Work", gate.body, inputs=[Arcs.take("x", "In")], outputs=[Arcs.output("y", "Out")],
+            Transition("Work", gate.function, inputs=[Arcs.take("x", "In")], outputs=[Arcs.output("y", "Out")],
                        real_time_limit=LIMIT),
         ], clock=Clock.real(gate.source))
 
@@ -353,8 +354,8 @@ DRIVERS = {
 }
 
 
-# The ways a firing is cancelled while its body runs on a thread: a run that is
-# cancelled cancels the firings in flight on its net. A firing ``fire`` launched is the
+# The ways a firing is cancelled while its transition function runs on a thread: a run that
+# is cancelled cancels the firings in flight on its net. A firing ``fire`` launched is the
 # net's, and a cancelled wait for it leaves it in flight.
 CANCELLED = {
     "a sequential run": lambda net: Runner.run(RunContext(net=net)),
@@ -373,12 +374,12 @@ class TestEveryTokenItWasHandedStaysInUse:
     def board(gate: Gate, limit: float = LIMIT, started: threading.Event | None = None) -> Net:
         """``Work``, first declared, reads the note on ``Board`` and takes from
         ``In``, gated and limited; ``Wipe`` takes the note. ``started`` is set as the
-        body starts."""
+        transition function starts."""
 
         def work(note: str, x: int) -> int:
             if started is not None:
                 started.set()
-            return gate.body(x)
+            return gate.function(x)
 
         return NetOperations.build([
             Place("Board", str, ["note"]), Place("In", int, [1]), Place("Out", int), Place("Bin", str),
@@ -471,7 +472,7 @@ class TestEveryTokenItWasHandedStaysInUse:
         gate = Gate()
 
         def work(note: str, x: int) -> int:
-            return gate.body(x)
+            return gate.function(x)
 
         net = NetOperations.build([
             Place("Board", str, ["note", "other"]), Place("In", int, [1]), Place("Out", int),
@@ -504,8 +505,8 @@ class TestEveryTokenItWasHandedStaysInUse:
         asyncio.run(go())
 
     def test_a_firing_whose_function_ended_past_its_limit_leaves_its_token_free(self):
-        """An inline body is checked when it returns: no function runs on, so nothing
-        holds the token it took."""
+        """An inline transition function is checked when it returns: no function runs
+        on, so nothing holds the token it took."""
 
         def late(x: int) -> int:
             time.sleep(LIMIT * 2)

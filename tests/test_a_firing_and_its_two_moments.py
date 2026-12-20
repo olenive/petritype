@@ -37,11 +37,11 @@ def explode(x: int) -> int:
     raise ValueError(f"cannot take {x}")
 
 
-def chain(tokens=(1, 2, 3), body=increment) -> Net:
+def chain(tokens=(1, 2, 3), function=increment) -> Net:
     """``In`` -(Inc)-> ``Out``."""
     return NetOperations.build([
         Place("In", int, list(tokens)),
-        Transition("Inc", body, inputs=[Arcs.take("x", "In")], outputs=[Arcs.output("out", "Out")]),
+        Transition("Inc", function, inputs=[Arcs.take("x", "In")], outputs=[Arcs.output("out", "Out")]),
         Place("Out", int),
     ], record_events=True)
 
@@ -91,7 +91,7 @@ class TestTheId:
             calls.append(x)
             return explode(x) if len(calls) == 1 else increment(x)
 
-        net = chain(tokens=(1,), body=explode_once)
+        net = chain(tokens=(1,), function=explode_once)
         with pytest.raises(TransitionFailedError):
             fire(net)
         fire(net)
@@ -181,7 +181,7 @@ class TestTheId:
 
 class TestTheTwoMoments:
 
-    def test_launched_is_recorded_as_the_tokens_are_taken_before_the_body_runs(self):
+    def test_launched_is_recorded_as_the_tokens_are_taken_before_the_transition_function_runs(self):
         """Told to an observer as it is recorded: the token taken, nothing landed yet."""
         net = chain(tokens=(5,))
         seen = []
@@ -238,7 +238,7 @@ class TestTheTwoMoments:
 
 class TestAFailure:
 
-    def test_a_body_that_raises_fails_of_kind_body_and_puts_back_what_it_took_not_what_it_read(self):
+    def test_a_transition_function_that_raises_fails_of_kind_transition_function_and_puts_back_what_it_took_not_what_it_read(self):
         def charge(order: int, rate: int) -> int:
             raise ValueError("no rate for that")
 
@@ -261,7 +261,7 @@ class TestAFailure:
         def wrong(x: int) -> Results:
             return Results(nowhere=x)
 
-        net = chain(tokens=(4,), body=wrong)
+        net = chain(tokens=(4,), function=wrong)
         with pytest.raises(TransitionFailedError):
             fire(net)
         launched, failed = net.drain_events()
@@ -402,7 +402,7 @@ class TestTheRunnerTellsWhatTheLibraryRecorded:
     def test_a_failed_firing_is_told_with_its_kind_and_the_tokens_put_back(self):
         @petri_net(name="breaks")
         def breaks():
-            return chain(tokens=(1,), body=explode)
+            return chain(tokens=(1,), function=explode)
 
         runner = Wire(breaks)
         runner.send("load", {"net": "breaks"})

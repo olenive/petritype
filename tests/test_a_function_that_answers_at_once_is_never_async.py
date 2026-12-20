@@ -9,9 +9,9 @@ An async function hidden behind a synchronous wrapper, one made with ``functools
 or ``functools.lru_cache``, or an object whose ``__call__`` is another object, cannot be
 seen until it is called. Its coroutine is closed, so nothing warns it was never awaited,
 and it is never an answer: a guard, filter, timing or wait that answers with one fails
-with ``TypeError`` saying what happened, and a body that returns one, or a placement
-function that answers with one, fails its firing as it lands, of kind ``"result"`` as
-before, saying so."""
+with ``TypeError`` saying what happened, and a transition function that returns one, or
+a placement function that answers with one, fails its firing as it lands, of kind
+``"result"`` as before, saying so."""
 
 import asyncio
 import datetime
@@ -118,11 +118,11 @@ async def plus_one(x: int) -> int:
     return x + 1
 
 
-def lane(body: Callable[..., Any] = lambda x: x, *, out: Any = int, arc=None, **transition):
+def lane(function: Callable[..., Any] = lambda x: x, *, out: Any = int, arc=None, **transition):
     """``In -(Work)-> Out`` with one token, 1, on a clock that stands still."""
     return NetOperations.build([
         Place("In", int, [1]), Place("Out", out),
-        Transition("Work", body, inputs=[arc or Arcs.take("x", "In")], outputs=[Arcs.output("y", "Out")],
+        Transition("Work", function, inputs=[arc or Arcs.take("x", "In")], outputs=[Arcs.output("y", "Out")],
                    **transition),
     ], exposed=True, clock=Clock.simulated(NINE))
 
@@ -194,18 +194,18 @@ class TestAnAsyncFunctionHiddenBehindASynchronousWrapper:
         assert error is not None and str(error.__cause__) == f"the wait between tries of transition 'Work' {HIDDEN}"
         assert calls == [1] and net.place("In").tokens == [1]
 
-    @pytest.mark.parametrize("body, out", [
+    @pytest.mark.parametrize("function, out", [
         (hide(plus_one), int), (hide(plus_one), Any), (functools.lru_cache(maxsize=None)(plus_one), int),
         (Outer(), int),
     ], ids=[
         "functools.wraps into a place of int", "functools.wraps into a place of Any", "functools.lru_cache",
         "an object whose __call__ is another object",
     ])
-    def test_as_a_body_fails_its_firing_as_it_lands_saying_so(self, body, out):
+    def test_as_a_transition_function_fails_its_firing_as_it_lands_saying_so(self, function, out):
         """At a place of ``Any`` the coroutine landed as a token before. An object
         whose ``__call__`` is another object has no return annotation the library
         reads, so it goes to a place of ``int`` alone."""
-        net = lane(body, out=out)
+        net = lane(function, out=out)
         with NoNeverAwaitedWarning():
             firing = asyncio.run(NetOperations.fire(net, "Work", wait=True))
         assert firing is not None and firing.outcome is not None and firing.outcome.kind == "result"
@@ -218,7 +218,7 @@ class TestAnAsyncFunctionHiddenBehindASynchronousWrapper:
         )
         assert net.place("Out").tokens == [] and net.place("In").tokens == [1]
 
-    def test_as_a_body_its_placement_function_is_not_asked(self):
+    def test_as_a_transition_function_its_placement_function_is_not_asked(self):
         asked: list[Any] = []
 
         def note(value: int) -> Placement:

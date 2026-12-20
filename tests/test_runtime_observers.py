@@ -35,7 +35,7 @@ def increment(x: int) -> int:
 
 def _chain_net(length: int, tokens=(0,), inline=False):
     """A linear chain P0 -(T1)-> P1 -(T2)-> ... -(Tn)-> Pn with tokens in P0, the
-    bodies on threads unless ``inline``."""
+    transition functions on threads unless ``inline``."""
     parts = [Place('P0', int, list(tokens))]
     for i in range(1, length + 1):
         parts += [
@@ -51,9 +51,9 @@ def _chain_net(length: int, tokens=(0,), inline=False):
 
 def _two_lane_net():
     """Two independent lanes, both enabled from the start. The concurrent sweep
-    launches both in one pass and their (synchronous) bodies complete in the
-    same ``asyncio.wait`` batch — the case where ``last_landed`` alone would
-    lose a firing."""
+    launches both in one pass and their (synchronous) transition functions
+    complete in the same ``asyncio.wait`` batch — the case where
+    ``last_landed`` alone would lose a firing."""
     return NetOperations.build([
         Place('A', int, [1]),
         Transition('Left', increment, inputs=[Arcs.take('x', 'A')], outputs=[Arcs.output("a_out", 'A Out')]),
@@ -212,13 +212,13 @@ class TestObserverSeesEveryFiring:
         assert totals_by_mode[ExecutionMode.SEQUENTIAL] == totals_by_mode[ExecutionMode.CONCURRENT]
 
 
-def _single_transition_net(body, inline=False):
-    """One transition ``Work`` from ``In`` (holding one token) to ``Out``, its body
-    on a thread unless ``inline``."""
+def _single_transition_net(function, inline=False):
+    """One transition ``Work`` from ``In`` (holding one token) to ``Out``, its
+    transition function on a thread unless ``inline``."""
     return NetOperations.build([
         Place('In', int, [1]),
         Transition(
-            'Work', body, inline=inline,
+            'Work', function, inline=inline,
             inputs=[Arcs.take('x', 'In')],
             outputs=[Arcs.output("out", 'Out')],
         ),
@@ -228,42 +228,43 @@ def _single_transition_net(body, inline=False):
 
 class TestSequentialInFlight:
     """Sequential firing names the running transition in ``net.in_flight`` for
-    the length of its body, and leaves the set empty once the body returns or
-    raises, so a heartbeat reading the net can say what is working."""
+    the length of its transition function, and leaves the set empty once the
+    transition function returns or raises, so a heartbeat reading the net can
+    say what is working."""
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("inline", [False, True], ids=["on a thread", "inline"])
-    async def test_body_sees_itself_in_flight_and_step_clears_it(self, inline):
+    async def test_transition_function_sees_itself_in_flight_and_step_clears_it(self, inline):
         seen = []
         holder = {}
 
-        def body(x: int) -> int:
+        def function(x: int) -> int:
             seen.append(set(holder['net'].in_flight))
             return x
 
-        net = _single_transition_net(body, inline)
+        net = _single_transition_net(function, inline)
         holder['net'] = net
         assert await run_one(RunContext(net=net)) == 1
         assert seen == [{'Work'}]
         assert net.in_flight == set()
 
     @pytest.mark.asyncio
-    async def test_thread_body_is_visible_from_the_event_loop(self):
-        """A slow body on a thread leaves the loop free, so a watcher
-        task on it plays the heartbeat: it must read the running transition's
-        name while the body runs."""
+    async def test_a_function_on_a_thread_is_visible_from_the_event_loop(self):
+        """A slow transition function on a thread leaves the loop free, so a
+        watcher task on it plays the heartbeat: it must read the running
+        transition's name while the transition function runs."""
         started = threading.Event()
         release = threading.Event()
         holder = {}
         seen_inside = []
 
-        def body(x: int) -> int:
+        def function(x: int) -> int:
             seen_inside.append(set(holder['net'].in_flight))
             started.set()
             release.wait(timeout=5)
             return x
 
-        net = _single_transition_net(body)
+        net = _single_transition_net(function)
         holder['net'] = net
         step = asyncio.ensure_future(run_one(RunContext(net=net)))
         await asyncio.get_running_loop().run_in_executor(None, started.wait, 5)
@@ -276,11 +277,11 @@ class TestSequentialInFlight:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("inline", [False, True], ids=["on a thread", "inline"])
-    async def test_raising_body_clears_in_flight(self, inline):
-        def body(x: int) -> int:
+    async def test_raising_transition_function_clears_in_flight(self, inline):
+        def function(x: int) -> int:
             raise ValueError('boom')
 
-        net = _single_transition_net(body, inline)
+        net = _single_transition_net(function, inline)
         with pytest.raises(TransitionFailedError):
             await run_one(RunContext(net=net))
         assert net.in_flight == set()
@@ -289,15 +290,16 @@ class TestSequentialInFlight:
     @pytest.mark.parametrize("inline", [False, True], ids=["on a thread", "inline"])
     async def test_each_write_assigns_a_fresh_set(self, inline):
         """Readers on another thread rely on the reference being replaced, never
-        mutated: a set captured during the body keeps its contents afterwards."""
+        mutated: a set captured during the transition function keeps its contents
+        afterwards."""
         holder = {}
         captured = []
 
-        def body(x: int) -> int:
+        def function(x: int) -> int:
             captured.append(holder['net'].in_flight)
             return x
 
-        net = _single_transition_net(body, inline)
+        net = _single_transition_net(function, inline)
         holder['net'] = net
         await Runner.run_to_completion(RunContext(net=net))
         assert captured[0] == {'Work'}
@@ -342,8 +344,9 @@ async def _step_until_quiet(ctx: RunContext) -> None:
 
 
 class TestTheLaunchIsTold:
-    """An observer is told of each firing as it goes in flight, before its body runs,
-    and as it lands or fails: the ``Launched`` event tells it of a launch."""
+    """An observer is told of each firing as it goes in flight, before its transition
+    function runs, and as it lands or fails: the ``Launched`` event tells it of a
+    launch."""
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("inline", [False, True], ids=["on a thread", "inline"])
@@ -385,15 +388,15 @@ class TestTheLaunchIsTold:
         assert [launch['last_landed'] for launch in launches] == [None, 'T1']
 
     @pytest.mark.asyncio
-    async def test_thread_body_agrees_with_the_launch_call(self):
+    async def test_a_function_on_a_thread_agrees_with_the_launch_call(self):
         holder = {}
         seen_inside = []
 
-        def body(x: int) -> int:
+        def function(x: int) -> int:
             seen_inside.append(set(holder['net'].in_flight))
             return x
 
-        net = _single_transition_net(body)
+        net = _single_transition_net(function)
         holder['net'] = net
         observe, calls, _launches = _in_flight_recorder()
         NetOperations.observe(net, observe)
@@ -403,11 +406,11 @@ class TestTheLaunchIsTold:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("inline", [False, True], ids=["on a thread", "inline"])
-    async def test_a_raising_body_is_seen_at_launch_and_failed_and_still_raises(self, inline):
-        def body(x: int) -> int:
+    async def test_a_raising_transition_function_is_seen_at_launch_and_failed_and_still_raises(self, inline):
+        def function(x: int) -> int:
             raise ValueError('boom')
 
-        net = _single_transition_net(body, inline)
+        net = _single_transition_net(function, inline)
         observe, calls, _launches = _in_flight_recorder()
         NetOperations.observe(net, observe)
         with pytest.raises(TransitionFailedError):
@@ -421,16 +424,17 @@ class TestTheLaunchIsTold:
     @pytest.mark.parametrize("stop", [False, True], ids=["by default", "stop on failure"])
     async def test_an_observer_raising_at_a_launch_leaves_it_whole(self, inline, mode, stop):
         """An observer's failure never disturbs the launch it was told of: the launch is whole, every
-        other observer is told of it, and the body runs and the firing lands. By
-        default the run carries on to its end; attached with ``stop_on_failure``, the
-        observer's error ends the run once the firing in flight has landed."""
+        other observer is told of it, and the transition function runs and the firing
+        lands. By default the run carries on to its end; attached with
+        ``stop_on_failure``, the observer's error ends the run once the firing in
+        flight has landed."""
         ran = []
 
-        def body(x: int) -> int:
+        def function(x: int) -> int:
             ran.append(x)
             return x
 
-        net = _single_transition_net(body, inline)
+        net = _single_transition_net(function, inline)
         net.record_events = True
         boom = ValueError('boom')
         raised: list = []
@@ -450,7 +454,7 @@ class TestTheLaunchIsTold:
         else:
             summary = await Runner.run(RunContext(net=net, mode=mode))
             assert summary.quiesced and summary.counts == Counts(reserved=1, launched=1, landed=1)
-        assert ran == [1], 'the body ran'
+        assert ran == [1], 'the transition function ran'
         assert net.place_named('In').tokens == [] and net.place_named('Out').tokens == [1]
         assert net.in_flight == set() and net.observer_failures == 1
         assert others == ['Launched', 'Landed'], 'the other observer told of each'
@@ -526,12 +530,12 @@ class TestTheLaunchIsTold:
         holder = {}
         outer_in_flight = []
 
-        def body(x: int) -> int:
+        def function(x: int) -> int:
             outer_in_flight.append(set(holder['outer'].in_flight))
             return x
 
         outer = NetOperations.build([
-            Place('Shelf', _Box, [_Box(inner=_single_transition_net(body))], nested=True),
+            Place('Shelf', _Box, [_Box(inner=_single_transition_net(function))], nested=True),
         ])
         holder['outer'] = outer
         inner = outer.place_named('Shelf').tokens[0].inner

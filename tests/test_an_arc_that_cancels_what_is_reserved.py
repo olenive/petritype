@@ -49,8 +49,8 @@ def worker(
     template: str = "Worker", tokens: tuple = (1,), concurrency: int = 1, gate: Optional[threading.Event] = None,
     capacity: Optional[int] = None, transition: str = "Work",
 ) -> Net:
-    """``In -(Work)-> Out``, ``Work`` waiting for its launch; its body waits for
-    ``gate`` where one is given."""
+    """``In -(Work)-> Out``, ``Work`` waiting for its launch; its transition
+    function waits for ``gate`` where one is given."""
 
     def work(x: int) -> int:
         if gate is not None:
@@ -414,21 +414,21 @@ async def test_a_token_passed_on_arrives_with_its_reservations_cancelled_and_the
 
 
 @pytest.mark.asyncio
-async def test_the_bodys_writes_land_after_the_cancel_within_the_places_limits():
+async def test_the_transition_function_s_writes_land_after_the_cancel_within_the_places_limits():
     """``In`` holds 3. ``Work`` reserved took token 1, so ``In`` holds 2 there and 1 out;
-    the body puts 9 into it through its reach, which reserved the room for it. As the
-    firing lands token 1 is back in its place, then 9 lands, the newest: 3, its
-    capacity, nothing coming."""
+    the transition function puts 9 into it through its reach, which reserved the room for
+    it. As the firing lands token 1 is back in its place, then 9 lands, the newest: 3,
+    its capacity, nothing coming."""
     work = worker(tokens=(1, 2), capacity=3)
 
-    def body(m: Net) -> Any:
+    def function(m: Net) -> Any:
         NestedNets.put(m, "In", [9])
         return PassOn(m)
 
     net = NetOperations.build([
         Place("Dock", Net, [work], nested=True, stepping="passive"),
         Place("Yard", Net, nested=True, stepping="passive"),
-        Transition("Move", body, inputs=[Arcs.take("m", "Dock", cancels_reserved=True,
+        Transition("Move", function, inputs=[Arcs.take("m", "Dock", cancels_reserved=True,
                                                    reaches=[Arcs.reach("In", at_most=1)])],
                    outputs=[Arcs.output("m", "Yard", passes_on="m")]),
     ])
@@ -443,7 +443,7 @@ async def test_the_bodys_writes_land_after_the_cancel_within_the_places_limits()
 
 
 @pytest.mark.asyncio
-async def test_a_reservation_the_body_moved_in_through_its_reach_stands():
+async def test_a_reservation_the_transition_function_moved_in_through_its_reach_stands():
     """``Board`` takes the bus, cancelling what is reserved in it, and passes on into its
     ``Seats`` the worker ``p`` took, whose ``Work`` is reserved: the bus's ``Go`` is
     cancelled, and ``Work``, which was not in the bus when the firing was about to land,
@@ -474,7 +474,7 @@ async def test_a_reservation_the_body_moved_in_through_its_reach_stands():
 
 
 def raises(m: Net) -> int:
-    raise RuntimeError("the body fails")
+    raise RuntimeError("the transition function fails")
 
 
 @pytest.mark.asyncio
@@ -482,7 +482,7 @@ def raises(m: Net) -> int:
     (raises, {}, "transition_function"),
     (lambda m: "not a number", {}, "result"),
     (lambda m: [1], {"at_least": 2, "at_most": 3}, "result"),
-], ids=["its body raises", "its result is of no output's type", "its result is too few for its arc"])
+], ids=["its transition function raises", "its result is of no output's type", "its result is too few for its arc"])
 async def test_a_firing_that_fails_cancels_nothing(fails, output, kind):
     work = worker()
     net = around([work], Transition("Eat", fails, inputs=[Arcs.take("m", "Dock", cancels_reserved=True)],
@@ -500,8 +500,8 @@ async def test_a_firing_that_fails_cancels_nothing(fails, output, kind):
 
 
 class Gate:
-    """A body that waits on its thread until the test opens the gate: ``entered`` once
-    it runs, ``open`` to let it return."""
+    """A transition function that waits on its thread until the test opens the gate:
+    ``entered`` once it runs, ``open`` to let it return."""
 
     def __init__(self) -> None:
         self.entered = threading.Event()
@@ -512,15 +512,15 @@ class Gate:
         assert self.open.wait(5), "the test never opened the gate"
 
     async def is_entered(self) -> None:
-        assert await asyncio.to_thread(self.entered.wait, 5), "the body never started"
+        assert await asyncio.to_thread(self.entered.wait, 5), "the transition function never started"
 
 
 def holder(kind: str, gate: Gate) -> Transition:
-    """``Hold`` holds the carrier at ``Dock`` while its body waits for ``gate``: it takes
-    it, cancelling what is reserved, and consumes it; it reads it; or it takes it and
-    passes it on to ``Yard``."""
+    """``Hold`` holds the carrier at ``Dock`` while its transition function waits for
+    ``gate``: it takes it, cancelling what is reserved, and consumes it; it reads it; or
+    it takes it and passes it on to ``Yard``."""
 
-    def body(m: Net) -> Any:
+    def function(m: Net) -> Any:
         gate.wait()
         return PassOn(m) if kind == "passes on" else 1
 
@@ -530,7 +530,7 @@ def holder(kind: str, gate: Gate) -> Transition:
         inputs, outputs = [Arcs.read("m", "Dock")], [Arcs.output("n", "Gone")]
     else:
         inputs, outputs = [Arcs.take("m", "Dock")], [Arcs.output("m", "Yard", passes_on="m")]
-    return Transition("Hold", body, inputs=inputs, outputs=outputs)
+    return Transition("Hold", function, inputs=inputs, outputs=outputs)
 
 
 def ends(events: list) -> list[tuple]:

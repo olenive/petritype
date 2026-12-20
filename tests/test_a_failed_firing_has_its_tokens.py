@@ -1,8 +1,9 @@
 """A failed firing always has its tokens: whether it fails as it
-launches, in its body or as it lands, every token it took is back in its place
-with its id, where it was among the others by order of arrival, not at the front.
-Landing is all or nothing: every output is checked, its type, its nets and its
-keys, a key function that raises included, before any token lands."""
+launches, in its transition function or as it lands, every token it took is back
+in its place with its id, where it was among the others by order of arrival, not
+at the front. Landing is all or nothing: every output is checked, its type, its
+nets and its keys, a key function that raises included, before any token
+lands."""
 
 from unittest.mock import ANY
 import asyncio
@@ -52,7 +53,7 @@ def refuse(n: int) -> int:
 
 def landed(event: object, transition: str, told: asyncio.Event) -> None:
     """An observer's part: set ``told`` once a firing of ``transition`` has landed,
-    which the program sees and a body of the net does not read."""
+    which the program sees and a transition function of the net does not read."""
     if isinstance(event, Landed) and event.transition == transition:
         told.set()
 
@@ -190,26 +191,26 @@ def landing(failure: str) -> Net:
         return {"A": result}
 
     a = Place("A", int)
-    body, b, placement = pair, Place("B", int), None
+    function, b, placement = pair, Place("B", int), None
     if failure == "a wrong type":
-        body = split
+        function = split
     elif failure == "a key function that raises":
         b = Place("B", int, keys={"k": Key(broken_key, kind=int)})
     elif failure == "a key of another kind":
         b = Place("B", int, keys={"k": Key(another_kind, kind=int)})
     elif failure == "a token that carries no net":
-        body, b = carrier, Place("B", object, nested=True)
+        function, b = carrier, Place("B", object, nested=True)
     elif failure == "one value that fits two places":
-        body, a, b = one, Place("A", list), Place("B", list)
+        function, a, b = one, Place("A", list), Place("B", list)
     elif failure == "a name that is no arc":
-        body = no_such_arc
+        function = no_such_arc
     else:  # a placement function that answers with a dict
-        body, placement = one, as_a_dict
+        function, placement = one, as_a_dict
     return NetOperations.build([
         Place("P", int, [1, 2, 3]),
         a, b,
         Transition(
-            "Make", body, inputs=[Arcs.take("n", "P", filter=Filters.function(is_two))],
+            "Make", function, inputs=[Arcs.take("n", "P", filter=Filters.function(is_two))],
             outputs=[Arcs.output("a", "A"), Arcs.output("b", "B")], placement_function=placement,
         ),
     ], record_events=True)

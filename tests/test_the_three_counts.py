@@ -137,9 +137,9 @@ class TestEachTransitionHasThreeCounts:
         assert FiringCounts.of_net(net) == Counts(reserved=3, launched=3, landed=2, failed=1)
         assert FiringCounts.of_net(net).unended == 0
 
-    def test_unended_is_reserved_less_landed_and_failed_while_a_body_runs(self):
-        """The program reads the counts while the body is held open: a body reads no
-        net of its tree."""
+    def test_unended_is_reserved_less_landed_and_failed_while_a_transition_function_runs(self):
+        """The program reads the counts while the transition function is held open:
+        a transition function reads no net of its tree."""
         release = asyncio.Event()
 
         async def look(x: int) -> int:
@@ -343,15 +343,15 @@ class TestARunsSummary:
         summary = raised.value.summary
         assert summary is not None and summary.counts == Counts(reserved=3, launched=3, landed=3)
 
-    @pytest.mark.parametrize("body", ["fails", "would not end"])
-    def test_a_firing_in_flight_as_the_fuse_ends_a_concurrent_run_and_failing_counts_as_failed(self, body):
+    @pytest.mark.parametrize("function", ["fails", "would not end"])
+    def test_a_firing_in_flight_as_the_fuse_ends_a_concurrent_run_and_failing_counts_as_failed(self, function):
         async def slow(x: int) -> int:
             await asyncio.sleep(60)
             return x
 
         net = NetOperations.build([
             Place("In", int, [1, 2]),
-            Transition("First", refuse if body == "fails" else slow,
+            Transition("First", refuse if function == "fails" else slow,
                        inputs=[Arcs.take("x", "In")], outputs=[Arcs.output("output", "Out")]),
             Transition("Second", increment, inputs=[Arcs.take("x", "In")], outputs=[Arcs.output("output", "Out")]),
             Place("Out", int),

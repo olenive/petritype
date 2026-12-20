@@ -74,11 +74,11 @@ def watching(net: Net, *, inside: bool = True) -> list:
     return seen
 
 
-def lane(body=keep, *, inline: bool = False, tokens=(1,)) -> Net:
+def lane(function=keep, *, inline: bool = False, tokens=(1,)) -> Net:
     """``In -(Work)-> Out``, exposed."""
     return NetOperations.build([
         Place("In", int, list(tokens)), Place("Out", int),
-        Transition("Work", body, inline=inline, inputs=[Arcs.take("x", "In")], outputs=[Arcs.output("y", "Out")]),
+        Transition("Work", function, inline=inline, inputs=[Arcs.take("x", "In")], outputs=[Arcs.output("y", "Out")]),
     ], exposed=True, params={"speed": 1})
 
 
@@ -210,19 +210,19 @@ class TestEveryChange:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("mode", MODES, ids=MODE_IDS)
-    async def test_a_run_tells_every_change_on_its_own_thread_never_on_a_bodys(self, mode):
-        bodies: list = []
+    async def test_a_run_tells_every_change_on_its_own_thread_never_on_a_transition_function_s(self, mode):
+        called_on: list = []
 
         def work(x: int) -> int:
-            bodies.append(threading.get_ident())
+            called_on.append(threading.get_ident())
             return x
 
         net = lane(work, tokens=(1, 2))
         seen = watching(net)
         await Runner.run(RunContext(net=net, mode=mode))
-        assert len(bodies) == 2 and len(seen) == 4
+        assert len(called_on) == 2 and len(seen) == 4
         assert {thread for *_rest, thread in seen} == {threading.get_ident()}
-        assert not set(bodies) & {thread for *_rest, thread in seen}
+        assert not set(called_on) & {thread for *_rest, thread in seen}
 
     def test_a_firing_asked_from_outside_is_told_at_both_moments(self):
         net = lane()

@@ -4,8 +4,8 @@ what has returned. A firing's handle carries its outcome; the capacity in thread
 for every way of launching; a firing by name that cannot launch is refused with the
 reason; and the hold is the nets' own state.
 
-Thread bodies are gated by ``threading.Event`` so that every order a test checks is
-fixed by the gates, never by timing."""
+Transition functions on threads are gated by ``threading.Event`` so that every order a
+test checks is fixed by the gates, never by timing."""
 
 import asyncio
 import datetime
@@ -60,15 +60,15 @@ construct = NetOperations.build
 
 
 class Gate:
-    """A body on a thread that waits for ``open``, saying ``started`` as it starts and
-    ``returned`` as it returns."""
+    """A transition function on a thread that waits for ``open``, saying ``started``
+    as it starts and ``returned`` as it returns."""
 
     def __init__(self) -> None:
         self.open = threading.Event()
         self.started = threading.Event()
         self.returned = threading.Event()
 
-    def body(self, x: int) -> int:
+    def function(self, x: int) -> int:
         self.started.set()
         try:
             if not self.open.wait(5):
@@ -78,11 +78,11 @@ class Gate:
             self.returned.set()
 
 
-def lane(body, tokens=(1,), *, inline: bool = False, auto_concurrency: int = 1, **settings) -> Net:
+def lane(function, tokens=(1,), *, inline: bool = False, auto_concurrency: int = 1, **settings) -> Net:
     return construct([
         Place("In", int, list(tokens)),
         Place("Out", int),
-        Transition("Work", body, inline=inline, auto_concurrency=auto_concurrency,
+        Transition("Work", function, inline=inline, auto_concurrency=auto_concurrency,
                    inputs=[Arcs.take("x", "In")], outputs=[Arcs.output("y", "Out")]),
     ], **settings)
 
@@ -92,8 +92,8 @@ def double(x: int) -> int:
 
 
 async def turns_until(condition, turns: int = 2000) -> None:
-    """A turn of the loop at a time until ``condition`` holds: for a body on a thread,
-    which runs beside the loop."""
+    """A turn of the loop at a time until ``condition`` holds: for a transition
+    function on a thread, which runs beside the loop."""
     for _ in range(turns):
         if condition():
             return
@@ -108,10 +108,11 @@ class TestTheCalls:
 
     @pytest.mark.asyncio
     async def test_a_fire_returns_at_launch_and_the_result_waits_with_the_net_until_a_call_lands_it(self):
-        """Rules 1, 9 and 10: the body runs on; once it returns its result waits with the
-        net, which no thread of the library changes, until ``catch_up`` lands it."""
+        """Rules 1, 9 and 10: the transition function runs on; once it returns its result
+        waits with the net, which no thread of the library changes, until ``catch_up``
+        lands it."""
         gate = Gate()
-        net = lane(gate.body)
+        net = lane(gate.function)
         firing = await NetOperations.fire(net, "Work")
         assert isinstance(firing, Firing)
         assert (firing.id, firing.transition, firing.path, firing.outcome) == (1, "Work", (), None)
@@ -143,7 +144,7 @@ class TestTheCalls:
         assert await NetOperations.step(net) == []
 
     @pytest.mark.asyncio
-    async def test_an_inline_body_lands_before_a_fire_returns(self):
+    async def test_an_inline_transition_function_lands_before_a_fire_returns(self):
         """Rule 12."""
         net = lane(double, inline=True)
         firing = await NetOperations.fire(net)
@@ -178,8 +179,8 @@ class TestTheCalls:
         first, second = Gate(), Gate()
         net = construct([
             Place("A", int, [1]), Place("B", int, [2]), Place("Out", int),
-            Transition("First", first.body, inputs=[Arcs.take("x", "A")], outputs=[Arcs.output("y", "Out")]),
-            Transition("Second", second.body, inputs=[Arcs.take("x", "B")], outputs=[Arcs.output("y", "Out")]),
+            Transition("First", first.function, inputs=[Arcs.take("x", "A")], outputs=[Arcs.output("y", "Out")]),
+            Transition("Second", second.function, inputs=[Arcs.take("x", "B")], outputs=[Arcs.output("y", "Out")]),
         ])
         one = await NetOperations.fire(net, "First")
         two = await NetOperations.fire(net, "Second")
@@ -209,21 +210,21 @@ class TestTheCalls:
     async def test_catch_up_does_not_block(self):
         """Rule 5."""
         gate = Gate()
-        net = lane(gate.body)
+        net = lane(gate.function)
         firing = await NetOperations.fire(net, "Work")
         assert await NetOperations.catch_up(net) == [] and firing is not None and firing.outcome is None
         gate.open.set()
         await NetOperations.wait(net, [firing])
 
     def test_a_fire_under_one_loop_is_waited_for_under_another(self):
-        """Rule 14: a body on a thread hands its result to the net, not to a loop."""
+        """Rule 14: a transition function on a thread hands its result to the net, not to a loop."""
         net = lane(double)
         firing = asyncio.run(NetOperations.fire(net, "Work"))
         assert firing is not None
         [outcome] = asyncio.run(NetOperations.wait(net, [firing]))
         assert outcome.landed and net.place("Out").tokens == [2]
 
-    def test_an_async_body_whose_loop_closes_first_is_cancelled_and_its_tokens_go_back(self):
+    def test_an_async_transition_function_whose_loop_closes_first_is_cancelled_and_its_tokens_go_back(self):
         """Rule 14."""
         async def slow(x: int) -> int:
             await asyncio.sleep(60)
@@ -237,11 +238,11 @@ class TestTheCalls:
         assert net.place("In").tokens == [1]
         assert FiringCounts.of_transition(net, "Work") == Counts(reserved=1, launched=1, failed=1)
 
-    def test_an_async_body_needs_a_running_loop_to_launch(self):
-        async def body(x: int) -> int:
+    def test_an_async_transition_function_needs_a_running_loop_to_launch(self):
+        async def function(x: int) -> int:
             return x
 
-        net = lane(body)
+        net = lane(function)
         ctx = RunContext(net=net, inbox=asyncio.Queue())
         ctx.inbox.put_nowait(apply_control(ctx, ControlSpec.fire("Work", "Work"), None))
         with pytest.raises(RuntimeError, match="none is running"):
@@ -251,9 +252,9 @@ class TestTheCalls:
     @pytest.mark.asyncio
     async def test_a_limit_that_passes_is_noticed_at_the_next_call_and_read_from_the_clock_on_time(self):
         """Rule 11: no timer of the library's own fails the firing; a call does, and the
-        body reads ``abandoned`` from the clock as soon as its limit has passed. Real
-        time is moved past the limit by hand once the body has begun: a body that has
-        not begun by then never runs."""
+        transition function reads ``abandoned`` from the clock as soon as its limit has
+        passed. Real time is moved past the limit by hand once the transition function
+        has begun: a transition function that has not begun by then never runs."""
         seen: list[bool] = []
         begun, past = threading.Event(), threading.Event()
         source = ManualTime(datetime.datetime(2026, 12, 12, 9, tzinfo=datetime.timezone.utc))
@@ -272,7 +273,7 @@ class TestTheCalls:
                        outputs=[Arcs.output("y", "Out")]),
         ], clock=Clock.real(source))
         firing = await NetOperations.fire(net, "Work")
-        assert await asyncio.to_thread(begun.wait, 5), "the body began"
+        assert await asyncio.to_thread(begun.wait, 5), "the transition function began"
         source.move_on(datetime.timedelta(seconds=0.06))
         await asyncio.to_thread(past.wait, 5)
         assert seen == [True], "read from the clock, on time"
@@ -286,7 +287,7 @@ class TestTheCalls:
     async def test_a_cancelled_wait_leaves_the_firing_in_flight_and_a_later_call_lands_it(self):
         """A firing ``fire`` launched is the net's: waiting is only waiting."""
         gate = Gate()
-        net = lane(gate.body)
+        net = lane(gate.function)
         waiting = asyncio.ensure_future(NetOperations.fire(net, "Work", wait=True))
         await asyncio.to_thread(gate.started.wait, 5)
         waiting.cancel()
@@ -301,7 +302,7 @@ class TestTheCalls:
     @pytest.mark.asyncio
     async def test_a_wait_is_for_the_firings_of_the_net_it_is_given(self):
         gate = Gate()
-        net, other = lane(gate.body), lane(double)
+        net, other = lane(gate.function), lane(double)
         firing = await NetOperations.fire(net, "Work")
         assert firing is not None
         with pytest.raises(ValueError, match="another net"):
@@ -320,7 +321,7 @@ class TestARun:
     async def test_a_run_takes_over_what_is_in_flight_and_lands_it(self, mode):
         """Rule 13."""
         gate = Gate()
-        net = lane(gate.body, tokens=(1, 2))
+        net = lane(gate.function, tokens=(1, 2))
         firing = await NetOperations.fire(net, "Work")
         assert firing is not None
         run = asyncio.ensure_future(Runner.run(RunContext(net=net, mode=mode)))
@@ -369,7 +370,7 @@ class TestTheCapacity:
     async def test_a_step_launches_what_fits_and_a_named_fire_that_does_not_is_refused(self):
         """Rules 15 and 16: what is in use is the net's, whoever launched it."""
         gate = Gate()
-        net = lane(gate.body, tokens=(1, 2, 3), auto_concurrency=3)
+        net = lane(gate.function, tokens=(1, 2, 3), auto_concurrency=3)
         firings = await NetOperations.step(net, threads=2)
         assert len(firings) == 2, "two fit a cap of two"
         with pytest.raises(WaitingForThreadError) as refused:
@@ -388,7 +389,7 @@ class TestTheCapacity:
         gate = Gate()
         net = construct([
             Place("In", int, [1, 2]), Place("Cheap", int, [3]), Place("Out", int),
-            Transition("Work", gate.body, priority=1, auto_concurrency=2,
+            Transition("Work", gate.function, priority=1, auto_concurrency=2,
                        inputs=[Arcs.take("x", "In")], outputs=[Arcs.output("y", "Out")]),
             Transition("Note", double, inline=True, inputs=[Arcs.take("x", "Cheap")], outputs=[Arcs.output("y", "Out")]),
         ])
@@ -402,10 +403,10 @@ class TestTheCapacity:
         await NetOperations.wait(net, [first])
 
     @pytest.mark.asyncio
-    async def test_the_bodies_of_the_nets_inside_count(self):
+    async def test_the_calls_in_the_nets_inside_count(self):
         """Rule 15."""
         gate = Gate()
-        inner = lane(gate.body)
+        inner = lane(gate.function)
         outer = construct([
             SubnetPlace("Room", inner), Place("Jobs", int, [5]), Place("Done", int),
             Transition("Own", double, inputs=[Arcs.take("x", "Jobs")], outputs=[Arcs.output("y", "Done")]),
@@ -421,14 +422,14 @@ class TestTheCapacity:
         assert own is not None and outer.place("Done").tokens == [10]
 
     @pytest.mark.asyncio
-    async def test_a_thread_refused_with_a_body_in_flight_is_a_wait_and_a_step_keeps_what_it_launched(
+    async def test_a_thread_refused_with_a_transition_function_in_flight_is_a_wait_and_a_step_keeps_what_it_launched(
         self, monkeypatch,
     ):
-        """Rule 17: below the cap, the system refuses a thread; with a body of the net
-        in flight on one it is the capacity reached, and a step hands back what it had
-        launched."""
+        """Rule 17: below the cap, the system refuses a thread; with a transition
+        function of the net in flight on one it is the capacity reached, and a step
+        hands back what it had launched."""
         gate = Gate()
-        net = lane(gate.body, tokens=(1, 2), auto_concurrency=2)
+        net = lane(gate.function, tokens=(1, 2), auto_concurrency=2)
         start = threading.Thread.start
         started: list = []
 
@@ -447,12 +448,13 @@ class TestTheCapacity:
         monkeypatch.undo()
         gate.open.set()
         await NetOperations.wait(net, firings)
-        assert not ThreadCapacities.of_net(net).refused, "asked again once a body returned"
+        assert not ThreadCapacities.of_net(net).refused, "asked again once a transition function returned"
 
     @pytest.mark.asyncio
     async def test_a_step_that_launched_something_keeps_it_when_no_thread_can_be_had(self, monkeypatch):
-        """Rule 17: with no body on a thread in flight it is ``thread_unavailable``,
-        raised by a step that launched nothing; one that launched something hands it back."""
+        """Rule 17: with no transition function on a thread in flight it is
+        ``thread_unavailable``, raised by a step that launched nothing; one that launched
+        something hands it back."""
         net = construct([
             Place("A", int, [1]), Place("B", int, [2]), Place("Out", int),
             Transition("Quick", double, inline=True, inputs=[Arcs.take("x", "A")], outputs=[Arcs.output("y", "Out")]),
@@ -474,7 +476,7 @@ class TestTheCapacity:
         gate = Gate()
         net = construct([
             Place("Hold", int, [0]), Place("In", int, [1, 2]), Place("Out", int),
-            Transition("Busy", gate.body, inputs=[Arcs.take("x", "Hold")], outputs=[Arcs.output("y", "Out")]),
+            Transition("Busy", gate.function, inputs=[Arcs.take("x", "Hold")], outputs=[Arcs.output("y", "Out")]),
             Transition("A", double, inputs=[Arcs.take("x", "In")], outputs=[Arcs.output("y", "Out")]),
             Transition("B", double, inputs=[Arcs.take("x", "In")], outputs=[Arcs.output("y", "Out")]),
         ], tie_break="round_robin", transition_selector=None)
@@ -509,7 +511,7 @@ class TestRefusals:
         gate = Gate()
         net = construct([
             Place("In", int, [1, 2]), Place("Low", int, [3]), Place("Out", int),
-            Transition("Work", gate.body, priority=1, inputs=[Arcs.take("x", "In")], outputs=[Arcs.output("y", "Out")]),
+            Transition("Work", gate.function, priority=1, inputs=[Arcs.take("x", "In")], outputs=[Arcs.output("y", "Out")]),
             Transition("Lesser", double, inputs=[Arcs.take("x", "Low")], outputs=[Arcs.output("y", "Out")]),
             Transition("Empty", double, inputs=[Arcs.take("x", "Out")], outputs=[Arcs.output("y", "Low")]),
         ], exposed=True)
@@ -536,7 +538,7 @@ class TestRefusals:
         gate = Gate()
 
         def look(box: int, _g: int) -> int:
-            return gate.body(box)
+            return gate.function(box)
 
         net = construct([
             Place("Box", int, [7]), Place("G", int, [0]), Place("Top", int), Place("Out", int),
@@ -565,7 +567,7 @@ class TestRefusals:
     @pytest.mark.asyncio
     async def test_a_carrier_whose_net_has_a_firing_in_flight(self):
         gate = Gate()
-        inner = lane(gate.body)
+        inner = lane(gate.function)
         outer = construct([
             Place("Boxes", Net, [inner], nested=True, stepping="passive"), Place("Taken", Net, nested=True),
             Transition("Grab", lambda box: box, inputs=[Arcs.take("box", "Boxes")], outputs=[Arcs.output("y", "Taken")]),
@@ -582,7 +584,7 @@ class TestRefusals:
     async def test_a_fire_naming_none_and_a_step_are_not_refused_for_what_stops_one_transition(self):
         """Rule 20: outranked, waiting for a token or a thread, they launch nothing."""
         gate = Gate()
-        net = lane(gate.body)
+        net = lane(gate.function)
         firing = await NetOperations.fire(net, "Work")
         assert await NetOperations.fire(net) is None and await NetOperations.step(net) == []
         gate.open.set()
@@ -593,7 +595,7 @@ class TestRefusals:
     async def test_a_press_that_fires_launches_or_is_refused_with_the_reason(self):
         """Rule 22: a press of a fire control is a fire, returning at launch."""
         gate = Gate()
-        net = lane(gate.body)
+        net = lane(gate.function)
         ctx = RunContext(net=net, inbox=asyncio.Queue(), strict=True)
         apply_control(ctx, ControlSpec.fire("Work", "Work"), None)
         assert Runner.drain_inbox(ctx) == 1 and FiringCounts.in_flight(net, "Work") == 1
@@ -615,7 +617,7 @@ class TestTheHold:
     def nets(gate: Gate) -> tuple[Net, Net]:
         clerk = construct([
             Place("Inbox", int, [1, 2], port=True), Place("Ledger", int),
-            Transition("File", gate.body, inputs=[Arcs.take("x", "Inbox")], outputs=[Arcs.output("y", "Ledger")]),
+            Transition("File", gate.function, inputs=[Arcs.take("x", "Inbox")], outputs=[Arcs.output("y", "Ledger")]),
         ], exposed=True)
         outer = construct([
             Place("Posts", Net, [clerk], nested=True, stepping="passive"),
@@ -725,7 +727,7 @@ class TestObservation:
         gate = Gate()
         net = construct([
             Place("A", int, [1]), Place("B", int, [2]), Place("Out", int),
-            Transition("Slow", gate.body, inputs=[Arcs.take("x", "A")], outputs=[Arcs.output("y", "Out")]),
+            Transition("Slow", gate.function, inputs=[Arcs.take("x", "A")], outputs=[Arcs.output("y", "Out")]),
             Transition("Quick", double, inline=True, inputs=[Arcs.take("x", "B")], outputs=[Arcs.output("y", "Out")]),
         ])
 
@@ -742,7 +744,7 @@ class TestObservation:
 
     @pytest.mark.asyncio
     async def test_a_fire_hands_on_the_error_of_an_observer_that_stops_once_the_launch_is_whole(self):
-        """Rule 29: the firing is in flight, its body running; a later call lands it."""
+        """Rule 29: the firing is in flight, its transition function running; a later call lands it."""
         net = lane(double)
 
         def fail_at_launch(event, _path, _net) -> None:
@@ -758,7 +760,7 @@ class TestObservation:
 
 
 async def turns_and_catch_up(net: Net) -> list[Firing]:
-    """``catch_up`` until something has ended: a body on a thread runs beside the loop."""
+    """``catch_up`` until something has ended: a transition function on a thread runs beside the loop."""
     for _ in range(2000):
         ended = await NetOperations.catch_up(net)
         if ended:

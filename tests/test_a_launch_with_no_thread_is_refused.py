@@ -1,13 +1,13 @@
-"""Where no thread can be had for a body that runs on one, the launch is refused. The thread is had
-before the firing takes any token, so a thread the library cannot start is an error
-before launch: ``ThreadUnavailableError``, the error met its cause. No token is taken,
-no firing is counted or recorded, no firing id is spent, and the body is never run
+"""Where no thread can be had for a transition function that runs on one, the launch is refused.
+The thread is had before the firing takes any token, so a thread the library cannot start is an
+error before launch: ``ThreadUnavailableError``, the error met its cause. No token is taken,
+no firing is counted or recorded, no firing id is spent, and the transition function is never run
 inline in the thread's place. So in every way of launching: a firing, a run of the
 library, a step, a run of either mode, the runtime's ``Fire``, and the protocol
 runner's ``fire``, ``step``, ``press`` and ``start``, which answer ``thread_unavailable`` or stop
 the net. A transition declared inline needs no thread and fires as before. No way of
 launching takes a pool of the program's own, since a pool does not
-say how many of its threads are free: a concurrent run waits instead while a body of
+say how many of its threads are free: a concurrent run waits instead while a transition function of
 its own is in flight (``test_a_run_has_a_capacity_in_threads.py``)."""
 
 from unittest.mock import ANY
@@ -40,20 +40,20 @@ from petritype.runner.registry import Registry
 from firing_helpers import fire_and_land, run_one
 
 
-def one_step(body, *, inline: bool = False, tokens=(1,)) -> Net:
+def one_step(function, *, inline: bool = False, tokens=(1,)) -> Net:
     """``In -(Work)-> Out`` with ``tokens`` in ``In``, recording its events."""
     return NetOperations.build([
         Place("In", int, list(tokens)),
         Place("Out", int),
-        Transition("Work", body, inputs=[Arcs.take("x", "In")], outputs=[Arcs.output("y", "Out")], inline=inline),
+        Transition("Work", function, inputs=[Arcs.take("x", "In")], outputs=[Arcs.output("y", "Out")], inline=inline),
     ], exposed=True, record_events=True)
 
 
 def counting(called: list):
-    def body(x: int) -> int:
+    def function(x: int) -> int:
         called.append(x)
         return x + 10
-    return body
+    return function
 
 
 def fire_by_name(net: Net) -> None:
@@ -65,7 +65,8 @@ def fire_by_name(net: Net) -> None:
     asyncio.run(NetOperations.catch_up(net))
 
 
-# Each way of launching a firing of the net, each body on a thread of its own.
+# Each way of launching a firing of the net, each transition function on a thread of its
+# own.
 WAYS = {
     "a fire of the net's choice": lambda net: asyncio.run(NetOperations.fire(net, wait=True)),
     "a fire by name": lambda net: asyncio.run(NetOperations.fire(net, "Work", wait=True)),
@@ -102,8 +103,8 @@ def shut_down() -> ThreadPoolExecutor:
 
 
 def assert_untouched(net: Net, called: list) -> None:
-    """Nothing moved, nothing counted or recorded, the body never called."""
-    assert called == [], "the body was run inline in the thread's place"
+    """Nothing moved, nothing counted or recorded, the transition function never called."""
+    assert called == [], "the transition function was run inline in the thread's place"
     assert net.place("In").tokens == [1] and net.place("In").token_ids == (1,)
     assert net.place("Out").tokens == []
     assert FiringCounts.of_net(net) == Counts()
@@ -177,8 +178,8 @@ def test_a_run_takes_no_executor():
 def test_a_running_net_stops_when_no_thread_can_be_had(mode, monkeypatch):
     """The first firing has its thread; the second has none, and the run raises with
     the first landed and the second's token where it was. A concurrent run waits for a
-    thread while the first body is in flight, and once it has landed no landing can
-    free one."""
+    thread while the first transition function is in flight, and once it has landed no
+    landing can free one."""
     called: list = []
     net = one_step(counting(called), tokens=(1, 2))
     only_the_first_thread_starts(monkeypatch)

@@ -9,7 +9,7 @@ the auto-concurrency. It comes after ``NotReservedError`` and before
 ``WaitingForThreadError``, on both paths. Switched on again, the firing launches as if
 nothing had happened, and a cancel fails it while it is off as while it is on.
 
-Every body that must be held open waits on a gate the test opens.
+Every transition function that must be held open waits on a gate the test opens.
 """
 
 import asyncio
@@ -28,13 +28,13 @@ from petritype.core.net_components import (
 
 
 class Gate:
-    """A body on a thread that waits until the test opens the gate."""
+    """A transition function on a thread that waits until the test opens the gate."""
 
     def __init__(self) -> None:
         self.entered = threading.Event()
         self.open = threading.Event()
 
-    def body(self, job: str) -> str:
+    def function(self, job: str) -> str:
         self.entered.set()
         assert self.open.wait(5), "the test never opened the gate"
         return job
@@ -196,7 +196,7 @@ def test_a_launch_refused_as_switched_off_comes_after_not_reserved_and_before_wa
     gate = Gate()
     net = kiln(
         ("g1", "g2"), Place("Jobs", str, ["j"]), Place("Done", str),
-        Transition("Work", gate.body, inputs=[Arcs.take("job", "Jobs")], outputs=[Arcs.output("out", "Done")]),
+        Transition("Work", gate.function, inputs=[Arcs.take("job", "Jobs")], outputs=[Arcs.output("out", "Done")]),
     )
 
     def launch(firing: int, **settings):
@@ -231,7 +231,7 @@ def test_a_function_still_running_refuses_a_launch_before_its_switch_does(named)
     gate = Gate()
     worker = NetOperations.build([
         Place("Jobs", str, ["j"]), Place("Done", str),
-        Transition("Work", gate.body, inputs=[Arcs.take("job", "Jobs")], outputs=[Arcs.output("out", "Done")]),
+        Transition("Work", gate.function, inputs=[Arcs.take("job", "Jobs")], outputs=[Arcs.output("out", "Done")]),
     ])
     net = kiln(("g1", "g2"), Place("Workers", Net, [worker], nested=True, stepping="passive"))
 

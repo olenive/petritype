@@ -7,15 +7,15 @@ so it counts tokens, filters, the guard, tokens in use, each place's minimum and
 the room at each output place. A batch transition whose ``times`` would be below
 its least is not enabled, and a refusal to fire it names the place and the limit
 that stopped the count. ``times`` is reckoned at the firing's first moment and
-fixed from then. The firing is one firing: one call of its body, handed a list
-of ``times`` times each taking arc's weight in the order of the times, and what
-one firing reads; its output arcs' numbers are for one time. Its enabling degree
-counts batch firings.
+fixed from then. The firing is one firing: one call of its transition function,
+handed a list of ``times`` times each taking arc's weight in the order of the
+times, and what one firing reads; its output arcs' numbers are for one time. Its
+enabling degree counts batch firings.
 
 The net is ``Chemistry``: ``React`` takes ``h`` 2 from ``H2`` (a list of 2) and
 ``o`` 1 from ``O2`` (a list of 1) and puts ``w`` 2 into ``Water``, of capacity
-10. Clocks stand still or are moved by hand, and bodies wait on events, so no
-test sleeps."""
+10. Clocks stand still or are moved by hand, and transition functions wait on
+events, so no test sleeps."""
 
 import asyncio
 import datetime
@@ -43,7 +43,7 @@ def react(h: list[str], o: list[str]) -> list[str]:
 
 
 def chemistry(
-    body: Callable[..., Any] = react, *, h2: int = 100, o2: Any = 3, water: int = 6, minimum: int = 0,
+    function: Callable[..., Any] = react, *, h2: int = 100, o2: Any = 3, water: int = 6, minimum: int = 0,
     capacity: Optional[int] = 10, enzyme: int = 2, oxygen_filter: Any = None, inputs: tuple = (),
     outputs: tuple = (), extra: tuple = (), **declared: Any,
 ) -> Net:
@@ -59,7 +59,7 @@ def chemistry(
         Place("Water", str, ["w"] * water, capacity=capacity),
         Place("Enzyme", str, [f"e{n}" for n in range(1, enzyme + 1)]),
         Transition(
-            "React", body,
+            "React", function,
             inputs=[Arcs.take("h", "H2", list_of=2), Arcs.take("o", "O2", list_of=1, filter=oxygen_filter), *inputs],
             outputs=[Arcs.output("w", "Water", count=2), *outputs],
             **{"batch": True, **declared},
@@ -184,7 +184,7 @@ class Parcel(BaseModel):
     number: int
 
 
-def shipping(body: Callable[..., Any], parcels: list[str], others: list[str], *, read: bool) -> Net:
+def shipping(function: Callable[..., Any], parcels: list[str], others: list[str], *, read: bool) -> Net:
     """``Parcels`` and ``Labels`` (or ``Vans``, read), each token keyed by its zone;
     ``Ship`` pairs a parcel with a label taken, or a van read, of its zone."""
     other = "van" if read else "label"
@@ -195,7 +195,7 @@ def shipping(body: Callable[..., Any], parcels: list[str], others: list[str], *,
               keys=("zone",)),
         Place("Shipped", Parcel),
         Transition(
-            "Ship", body, inputs=[Arcs.take("parcel", "Parcels", list_of=1), arc],
+            "Ship", function, inputs=[Arcs.take("parcel", "Parcels", list_of=1), arc],
             outputs=[Arcs.output("shipped", "Shipped", passes_on="parcel")],
             guard=Guards.same_key(("parcel", "zone"), (other, "zone")), batch=True,
         ),
@@ -511,10 +511,10 @@ def test_into_a_place_of_lists_an_arc_reads_a_list_as_a_list_of_tokens_each_a_li
     def pack(item: list[int]) -> list[list[int]]:
         return [[each] for each in item]
 
-    def packing(body: Callable[..., Any]) -> Net:
+    def packing(function: Callable[..., Any]) -> Net:
         return NetOperations.build([
             Place("Items", int, [1, 2, 3]), Place("Boxes", list[int]),
-            Transition("Pack", body, inputs=[Arcs.take("item", "Items", list_of=1)],
+            Transition("Pack", function, inputs=[Arcs.take("item", "Items", list_of=1)],
                        outputs=[Arcs.output("box", "Boxes")], batch=True),
         ])
 
