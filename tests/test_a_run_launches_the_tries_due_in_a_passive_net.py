@@ -10,7 +10,10 @@ instant it was given, says it waits for the clock and what is first due, and whe
 ``next_due`` says: the next try or the deadline of the firing between tries, whichever
 its transition lets come first, said as the Rust library says it, and where the firing
 is; where that is the deadline of a firing held by its switch it says so, as it does
-for one with no deadline.
+for one with no deadline. The protocol runner's started net counts them as the run
+does: on a clock that stands still it stops waiting for the clock, and on one that
+moves it runs on to them; requests alone leave such a firing there, a reservation
+passed on into the passive place and launched.
 
 ``Till`` is the net of the tries' examples: ``Charge`` takes an order from ``Orders``
 and puts it in ``Paid``, two tries a second apart. The program fires it by name on the
@@ -20,15 +23,16 @@ source moved by hand, and transition functions wait on gates."""
 import asyncio
 import datetime
 import threading
-from typing import Any, Callable
+from typing import Any, Callable, Optional
 
 import pytest
 
 from petritype import (
-    AbandonedFunctions, Arcs, Clock, ExecutionMode, Landed, ManualTime, Net, NetOperations, Place, RunContext, Runner,
-    SubnetPlace, Timings, Transition, TransitionFailedError,
+    AbandonedFunctions, Arcs, Clock, DeadlinePassedError, ExecutionMode, Landed, ManualTime, Net, NetOperations, PassOn,
+    Place, RunContext, Runner, SubnetPlace, Timings, Transition, TransitionFailedError, petri_net,
 )
 from petritype.core.net_components import Firable
+from tests.test_runner_owner import Harness
 
 UTC = datetime.timezone.utc
 NINE = datetime.datetime(2026, 12, 14, 9, 0, tzinfo=UTC)
@@ -467,3 +471,169 @@ def test_a_run_that_ends_with_a_try_held_by_its_switch_and_no_deadline_says_so_a
         assert NetOperations.next_due(outer) is None
 
     asyncio.run(go())
+
+
+# --- the protocol runner, started beside a firing between tries in a passive place's net ----------------
+
+
+TEN = "2026-12-14T09:00:10.000Z"
+# What is due 10 seconds on, with the wait between tries and the deadline in seconds: the next
+# try, or, with the next try 20 seconds on, the deadline.
+DUE: dict[str, tuple[int, Optional[int], str]] = {
+    "a try": (10, None, f"the next try of firing 1 of transition 'Charge' is due at {TEN}"),
+    "a deadline": (20, 10, f"firing 1 of transition 'Charge' reaches its net_time_deadline at {TEN}"),
+}
+
+
+def yard(what: str = "a try") -> Net:
+    """``Dock``, a place of nets the step enters, holds a till whose ``Charge`` waits for
+    its launch, two tries apart as ``DUE`` says for ``what``, the first declined, with
+    a deadline where it says so; ``Move`` passes the till on to ``Yard``, a passive
+    place."""
+    wait, deadline, _words = DUE[what]
+    charge: dict[str, Any] = {} if deadline is None else {"net_time_deadline": Timings.after(deadline * SECOND)}
+    inner = NetOperations.build([
+        Place("Orders", int, [7]), Place("Paid", int),
+        Transition(
+            "Charge", Script("fail"), inputs=[Arcs.take("order", "Orders")], outputs=[Arcs.output("paid", "Paid")],
+            inline=True, tries=2, wait_between_tries=Timings.after(wait * SECOND), waits_for_launch=True, **charge,
+        ),
+    ], template="Till")
+    return NetOperations.build([
+        Place("Dock", Net, [inner], nested=True), Place("Yard", Net, nested=True, stepping="passive"),
+        Transition("Move", lambda m: PassOn(m), inputs=[Arcs.take("m", "Dock")],
+                   outputs=[Arcs.output("m", "Yard", passes_on="m")], inline=True),
+    ])
+
+
+
+
+def yards() -> tuple[Callable[..., Net], ...]:
+    @petri_net(name="yard")
+    def plain(what: str = "a try") -> Net:
+        return yard(what)
+
+    @petri_net(name="yard 24/7", mode="24/7")
+    def continuous() -> Net:
+        return yard()
+
+    return plain, continuous
+
+
+def told(lines: list[dict]) -> list[str]:
+    """The firings' notifications and the run's, a net inside's by its event."""
+    said = []
+    for line in lines:
+        method = line.get("method")
+        if method == "nested":
+            method = line["params"]["event"]["method"]
+            if method not in ("launched", "try_launched", "try_failed", "landed", "failed"):
+                continue
+            said.append(f"nested {method}")
+        elif method in ("execution_stopped", "idle"):
+            reason = line["params"].get("reason")
+            said.append(method if reason is None else f"{method} {reason}")
+    return said
+
+
+def answer(lines: list[dict]) -> dict:
+    """The result among ``lines``, the notifications after it aside."""
+    [found] = [line["result"] for line in lines if "result" in line]
+    return found
+
+
+async def parked(h: Harness, entry: str, what: str, moving: bool) -> list[dict]:
+    """``entry`` loaded and, by requests alone, ``Charge`` left between tries in the
+    passive place's net: a fire reserves it at ``Dock``, a fire of ``Move`` passes the
+    till on to ``Yard``, and a launch of the reservation there finds its first try
+    failed."""
+    clock = {"kind": "simulated", "start": "2026-12-14T09:00:00.000Z", "rate": 1 if moving else 0}
+    params = {} if entry == "yard 24/7" else {"what": what}
+    assert "result" in (await h.send("load", {"net": entry, "params": params, "threads": 4, "clock": clock}))[-1]
+    [reserved] = answer(await h.send("fire", {}))["reserved"]
+    assert answer(await h.send("fire", {"transition": "Move"}))["firings"]
+    lines = await h.send("launch", {"transition": "Charge", "nested_id": reserved["nested_id"]}, land=not moving)
+    assert told(lines) == ["nested launched", "nested try_failed"]
+    return lines
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("what", list(DUE))
+async def test_a_started_net_on_a_clock_that_stands_still_stops_waiting_for_the_clock_as_the_librarys_run_ends(
+    what: str,
+):
+    """It stopped ``no_enabled_transitions``, counting only what is due in the nets its
+    step enters; the library's run counts the passive place's net too and ends waiting
+    for the clock."""
+    h = Harness(*yards(), real_time=ManualTime(NINE))
+    await parked(h, "yard", what, moving=False)
+    lines = await h.send("start", {})
+    [stopped] = [line["params"] for line in lines if line.get("method") == "execution_stopped"]
+    assert (stopped["reason"], stopped["next_due"]) == ("waiting_for_clock", TEN)
+    net = yard(what)
+    NetOperations.set_clock(net, Clock.simulated(NINE))
+    summary = await library_parked_run(net)
+    assert not summary.quiesced
+    assert summary.waiting == f"waits for the clock: {DUE[what][2]} (in the net of token 1 of place 'Yard')"
+
+
+async def library_parked_run(net: Net, source: Any = None) -> Any:
+    """``net``, a ``yard``, driven as ``parked`` drives the runner, by the library's own
+    calls, then run; on a clock that moves the run sleeps and ``source`` jumps 10
+    seconds."""
+    [till_] = tokens(net, "Dock")
+    assert await NetOperations.fire(net) is not None
+    assert await NetOperations.fire(net, "Move") is not None
+    firing = await NetOperations.launch(till_, "Charge")
+    assert firing.between_tries
+    if source is None:
+        return await Runner.run(RunContext(net))
+    run = asyncio.ensure_future(Runner.run(RunContext(net)))
+    await turns()
+    assert not run.done(), "the run sleeps for what is due in the passive place's net"
+    source.move_on(10 * SECOND)
+    return await asyncio.wait_for(run, 5)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("what", list(DUE))
+async def test_a_started_net_on_a_clock_that_moves_runs_on_for_what_is_due_in_a_passive_net_as_the_librarys_run(
+    what: str,
+):
+    """It stopped ``no_enabled_transitions`` at once, though its wake then launched the
+    try, or failed the firing, with the run stopped. It now runs on: the try launches and
+    lands at its instant and the run stops at rest, or the deadline fails the firing and
+    the run stops on the failure, as the library's run does."""
+    source = ManualTime(NINE)
+    h = Harness(*yards(), real_time=source)
+    await parked(h, "yard", what, moving=True)
+    lines = await h.send("start", {}, land=False)
+    assert told(lines) == [] and len(h.pending) == 1, "one timer: the run waits for the clock"
+    source.move_on(10 * SECOND)
+    lines = await h.land()
+    library = yard(what)
+    library_source = ManualTime(NINE)
+    NetOperations.set_clock(library, Clock.simulated(NINE, rate=1, source=library_source))
+    if what == "a try":
+        assert told(lines) == ["nested try_launched", "nested landed", "execution_stopped no_enabled_transitions"]
+        summary = await library_parked_run(library, library_source)
+        assert summary.quiesced and summary.counts.landed == 1
+        return
+    assert told(lines) == ["nested failed", "execution_stopped transition_failed"]
+    [stopped] = [line["params"] for line in lines if line.get("method") == "execution_stopped"]
+    assert stopped["error_type"] == "DeadlinePassedError"
+    with pytest.raises(TransitionFailedError) as failed:
+        await library_parked_run(library, library_source)
+    assert isinstance(failed.value.__cause__, DeadlinePassedError)
+
+
+@pytest.mark.asyncio
+async def test_a_24_7_net_on_a_clock_that_moves_idles_once_the_try_due_in_a_passive_net_has_landed():
+    """It idled at once."""
+    source = ManualTime(NINE)
+    h = Harness(*yards(), real_time=source)
+    await parked(h, "yard 24/7", "a try", moving=True)
+    lines = await h.send("start", {}, land=False)
+    assert told(lines) == [] and len(h.pending) == 1
+    source.move_on(10 * SECOND)
+    assert told(await h.land()) == ["nested try_launched", "nested landed", "idle"]

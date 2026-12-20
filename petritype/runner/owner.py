@@ -2269,8 +2269,10 @@ class Owner:
         nothing more due by then advances it to ``until`` and stops,
         ``"until_reached"``; on a clock that moves it waits for the timer
         (``_hand_out``), at ``until`` at the latest. Without ``until``, a net that
-        waits for the clock (``waiting_for_clock``) waits for the timer on a clock that
-        moves; on one that stands still, and with nothing timed waiting, a ``"24/7"``
+        waits for the clock as the library's run does (``waiting_for_clock`` with
+        ``passive``, a try or a deadline between tries in a passive place's net
+        counted) waits for the timer on a clock that moves; on one that stands
+        still, and with nothing timed waiting, a ``"24/7"``
         net idles, ``idle`` once per spell, carrying ``next_due``, and any other stops,
         its reason, in this order, ``"waiting_for_launch"`` while a firing reserved in
         the tree waits for its launch, ``"waiting_for_clock"``, carrying ``next_due``,
@@ -2294,7 +2296,7 @@ class Owner:
                 self._stopped("until_reached", out)
                 return
             # Due by ``until`` and not brought about by the run: it ends where the clock got to.
-        waits = waiting_for_clock(net) is not None
+        waits = waiting_for_clock(net, passive=True) is not None
         if waits and not still:
             return
         if loaded.entry.mode == CONTINUOUS_MODE:
