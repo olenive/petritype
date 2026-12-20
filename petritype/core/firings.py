@@ -2240,15 +2240,20 @@ class Launching:
         cursor moves to the member, a failed firing as well, and the member's events are
         gathered into ``net``'s log. Its handle is handed back, its path the way down from
         ``net``. A cancellation while the function runs drops the firing as cancelled and
-        goes on."""
+        goes on. So does what no firing catches, which an inline function raises once its
+        firing has failed (``Flights._end_and_raise``): the cursor moves and the events
+        are gathered as for a function on a thread that raised the same."""
         for member in NestedNets.turns(net, part):
             if KeptAnswers.quiet(member.net):
                 continue
             try:
                 found = await Launching._member(member, capacity, land=land, later=later,
                                                 before_launch=before_launch, run_inside=run_inside)
-            except asyncio.CancelledError:
-                # A firing cancelled while its transition function ran failed: it was the member's turn.
+            except BaseException as error:
+                if isinstance(error, Exception):
+                    raise
+                # A firing cancelled while its transition function ran, or ended by what no
+                # firing catches, failed: it was the member's turn.
                 NestedNets.took_turn(net, member)
                 NestedNets.drain(net)
                 raise
