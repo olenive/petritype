@@ -272,8 +272,9 @@ class Failed:
     failed, or its result could not be placed. A wait between tries that fails is
     ``"net_function"`` and leads, the try it followed after it as its ``TryFailed``
     would have told it, ``"<wait's error>; its try had failed: <try's error>"``; so
-    does a deadline or a cancel that ends a firing between tries, its kind as ever, the
-    try it last failed after it as its ``TryFailed`` told it.
+    does a deadline or a cancel that ends a firing between tries, and a copy of a token
+    that fails as its next try launches, its kind as ever, the try it last failed after
+    it as its ``TryFailed`` told it.
 
     When that exception was a refusal that names a net (``EncapsulatedNetError``,
     ``UndeclaredReachError``, ``HeldByFiringError``, ``ReadOnlyError``), the library keeps it on the event too,

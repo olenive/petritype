@@ -292,8 +292,8 @@ class _Flight:
     a deadline passed or a wait that failed while it was between tries; the
     failure its function came to as the firing was failed for time, told after that
     (``later``, ``_end_overdue``); and, while it is between tries, the try it last
-    failed, as its ``TryFailed`` told it (``tried``), told after a deadline or a cancel
-    that ends it there."""
+    failed, as its ``TryFailed`` told it (``tried``), told after a deadline, a cancel or
+    a token's copy that ends it there."""
 
     net: Net
     transition: Transition
@@ -970,8 +970,8 @@ class Flights:
         tokens, its room and what it reads stay its own, and the nets its tokens carry
         are held again as a reservation holds them. Its wait is asked when the next try
         is due, from the clock's reading now; it waits between tries, told
-        ``TryFailed``, and keeps the try as that told it (``tried``), for a deadline or a
-        cancel that ends it there to tell after them. Its function, if it has not
+        ``TryFailed``, and keeps the try as that told it (``tried``), for a deadline, a
+        cancel or a token's copy that ends it there to tell after them. Its function, if it has not
         returned, was abandoned as its firing ran out of time (``AbandonedFunctions``). A
         wait that fails leaves it in flight and is handed back, for the firing to fail
         with its error, as ``"net_function"``, and the try after it, as ``TryFailed``
@@ -1034,7 +1034,7 @@ class Flights:
     def _the_try(kind: FailureKind, failure: BaseException, later: Optional[LaterFailure | _FailedTry]) -> _FailedTry:
         """A try that failed as ``kind`` with ``failure``, ``later`` failing after it in
         the try, as its ``TryFailed`` tells it, or would: told after what then ends the
-        firing, a failing wait, a deadline or a cancel (``_FailedTry``)."""
+        firing, a failing wait, a deadline, a cancel or a token's copy (``_FailedTry``)."""
         in_try = later if isinstance(later, LaterFailure) else None
         return _FailedTry(LaterFailure(Flights._try_kind(kind), failure, in_try))
 
@@ -1049,7 +1049,8 @@ class Flights:
         transition function with no running event loop and for no thread to be had
         (``ThreadUnavailableError``). A copy of a token that raises fails the firing here,
         whatever tries remain, of kind ``"token_copy"``, its tokens back, the try never
-        launched: the caller finds it ended. An observer that raised when told of the
+        launched, and the try it last failed told after it (``tried``): the caller finds
+        it ended. An observer that raised when told of the
         launch does not stop it, as at a first launch: its error is handed back, for the
         caller to raise once the launch is whole (``NetEvents.tell_launched``)."""
         net, transition, firing_ids = flight.net, flight.transition, flight.firing_ids
@@ -1060,7 +1061,7 @@ class Flights:
         except Exception as error:
             ThreadCapacities.let_go(flight.thread)
             flight.thread = None
-            Flights._end_between(flight, _FunctionFailed(error, "token_copy"))
+            Flights._end_between(flight, _FunctionFailed(error, "token_copy"), after_its_try=True)
             return None
         observer_error: Optional[Exception] = None
         with TimedTransitions.event():

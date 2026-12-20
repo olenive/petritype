@@ -1736,11 +1736,16 @@ def fragile_till(script: Script, inline: bool) -> Net:
 
 def failed_at_the_copy(net: Net, firing: Any, orders: list, ids: list) -> None:
     """The firing failed as its second try launched, of kind ``token_copy``, with the
-    copy's error, told as any failure is; its order is back where it stood."""
+    copy's error, told as any failure is, then the try it last failed, as its
+    ``TryFailed`` told it, as after a deadline or a cancel between tries; its order is
+    back where it stood."""
     assert firing.outcome is not None and not firing.outcome.landed and firing.outcome.kind == "token_copy"
     assert firing.try_number == 1, "the second try never launched"
     cause = firing.outcome.error.__cause__ if firing.outcome.error is not None else None
     assert isinstance(cause, RuntimeError) and str(cause) == "this order cannot be copied again"
+    later = firing.outcome.error.later if firing.outcome.error is not None else None
+    assert later is not None and later.kind == "transition_function" and later.later is None
+    assert isinstance(later.error, Declined) and str(later.error) == "declined, call 1", "the try it last failed"
     assert cause.__notes__ == [
         f"Try 2 of firing {firing.id} of transition 'Charge' did not launch: copying the token {ids[0]} of place "
         f"'Orders', which its arc 'order' takes, raised this, so the firing failed and every token it took went back."
@@ -1751,9 +1756,10 @@ def failed_at_the_copy(net: Net, firing: Any, orders: list, ids: list) -> None:
         if isinstance(event, (Launched, TryFailed, TryLaunched, Landed, Failed)) and event.transition == "Charge"
     ]
     assert [type(event).__name__ for event in told] == ["Launched", "TryFailed", "Failed"]
-    failed = told[-1]
+    tried, failed = told[1:]
+    assert isinstance(tried, TryFailed) and tried.error == "Declined: declined, call 1"
     assert isinstance(failed, Failed) and failed.kind == "token_copy"
-    assert failed.error == "RuntimeError: this order cannot be copied again"
+    assert failed.error == f"RuntimeError: this order cannot be copied again; its try had failed: {tried.error}"
     counts = FiringCounts.of_transition(net, "Charge")
     assert (counts.launched, counts.landed, counts.failed) == (1, 0, 1)
 

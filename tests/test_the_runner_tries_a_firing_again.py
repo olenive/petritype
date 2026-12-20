@@ -207,12 +207,13 @@ async def test_a_copy_that_raises_at_a_tries_launch_is_told_as_the_firings_failu
     await h.send("load", {"net": "fragile-till", "clock": {"kind": "simulated", "start": NINE}})
     lines = await h.send("fire", {"transition": "Charge", "wait": True})
     assert methods(lines)[:2] == ["launched", "try_failed"]
+    assert lines[1]["params"]["error"] == ITS_TRY.split(": ", 1)[1], "the try, as try_failed told it"
     await h.send("advance")
     lines = await h.send("fire", {"transition": "Refund", "wait": True})
     assert methods(lines)[0] == "failed" and "try_launched" not in methods(lines)
     failed = lines[0]["params"]
     assert (failed["firing"], failed["transition"], failed["kind"], failed["error"]) == (
-        1, "Charge", "token_copy", "RuntimeError: this order cannot be copied again",
+        1, "Charge", "token_copy", f"RuntimeError: this order cannot be copied again; {ITS_TRY}",
     )
     assert [(token["place"], token["id"]) for token in failed["put_back"]] == [("Orders", "1")]
     assert "result" in answer(lines), "the fire goes on"
@@ -250,6 +251,19 @@ async def test_a_deadline_between_tries_is_told_with_the_try_it_ended_after_it(m
         assert (stopped["error_type"], stopped["message"]) == (
             "DeadlinePassedError", f"{BETWEEN_TRIES.split(': ', 1)[1]}; {ITS_TRY}",
         )
+
+
+async def test_a_copy_that_raises_at_a_tries_launch_stops_a_started_net_with_the_try_after_it():
+    h = Harness()
+    await h.send("load", {"net": "fragile-till", "clock": {"kind": "simulated", "start": NINE}})
+    assert "try_failed" in methods(await h.send("fire", {"transition": "Charge", "wait": True}))
+    await h.send("advance")
+    lines = await h.send("start")
+    [failed] = [line["params"] for line in lines if line.get("method") == "failed"]
+    copy = "this order cannot be copied again"
+    assert (failed["kind"], failed["error"]) == ("token_copy", f"RuntimeError: {copy}; {ITS_TRY}")
+    [stopped] = [line["params"] for line in lines if line.get("method") == "execution_stopped"]
+    assert (stopped["error_type"], stopped["message"]) == ("RuntimeError", f"{copy}; {ITS_TRY}")
 
 
 async def test_a_cancel_between_tries_is_told_with_the_try_it_ended_after_it():

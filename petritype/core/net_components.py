@@ -1391,8 +1391,8 @@ class LaterFailure:
     which the wait's error leads (``Retries``), of the kind its ``TryFailed`` would
     have had, ``"timed_out"`` among them, and ``later`` is what failed after its first
     failure in that try, as that ``TryFailed`` would have told it; ``None`` otherwise.
-    So for the try a firing last failed where a deadline or a cancel ends it between
-    tries, as its ``TryFailed`` told it.
+    So for the try a firing last failed where a deadline, a cancel or a copy of a token
+    as its next try launches ends it between tries, as its ``TryFailed`` told it.
     ``error`` is the original exception. A frozen value."""
 
     kind: Literal["transition_function", "placement_function", "result", "timed_out"]
@@ -1412,8 +1412,8 @@ class TransitionFailedError(PetritypeError, RuntimeError):
         later: ``None`` where the firing failed once; else the failure told after
             the cause (``LaterFailure``), its kind and its original exception: one
             that followed it in the same firing before it ended, or the try a failing
-            wait between tries followed, or a deadline or a cancel that ended the firing
-            between tries.
+            wait between tries followed, or a deadline, a cancel or a copy of a token as
+            its next try launched that ended the firing between tries.
 
     The original exception is chained as __cause__. A firing that fails as it lands
     (an output that does not fit its place by its type, the nets a place of nets
@@ -17197,7 +17197,8 @@ class _LaterWords:
 class _FailedTry:
     """The try a firing's wait between tries followed, as it is told after the wait's
     error, which fails the firing (``Retries``, ``NetEvents.error_words``), or the try it
-    last failed, told after a deadline or a cancel that ends it between tries: how the try
+    last failed, told after a deadline, a cancel or a token's copy that ends it between
+    tries: how the try
     failed, ``failure``, with what failed after that in the try as its ``later``, as
     its ``TryFailed`` would have told them; its ``TransitionFailedError`` gives
     ``failure`` as its ``later``."""

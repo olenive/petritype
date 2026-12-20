@@ -1071,8 +1071,9 @@ request when it arrives.
   between tries that fails as its try fails leads, and the try follows as
   its `try_failed`, which is not told, would have said it:
   `<wait's error>; its try had failed: <try's error>`; so does a deadline
-  or a cancel that ends a firing between tries, the try it last failed
-  after it as its `try_failed` told it. Every
+  or a cancel that ends a firing between tries, and a copy of a token that
+  fails as its next try launches, the try it last failed after it as its
+  `try_failed` told it. Every
   transition has a `real_time_limit` (§5.1). A firing that runs past it fails:
   `failed` of kind `timed_out`, its tokens back, and a running net stops. A
   firing whose function has not returned when the clock reads its
