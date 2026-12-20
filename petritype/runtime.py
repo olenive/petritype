@@ -1740,9 +1740,10 @@ def _why_waiting(
     not quiesced, in words, or ``None``: a firing reserved waits for its launch
     (``waiting_for_launch``), the net waits for the clock (``waiting_for_clock``, or
     ``stuck``, something due on a clock that stands still that the run cannot bring
-    about, as ``KeptAnswers.due`` tells it, which it names), a firing between tries waits for its
-    transition to be switched on (``waiting_switched_off``), or a transition waits for
-    a free token (``HeldTokens.waiting``). Where several hold, the first is told."""
+    about, as ``KeptAnswers.due`` tells it, which it names), a firing between tries
+    waits for its transition to be switched on (``waiting_switched_off``), or a
+    transition waits for a free token (``HeldTokens.waiting``). Where several hold, the
+    first is told."""
     reserved = waiting_for_launch(net)
     if reserved is not None:
         return reserved
