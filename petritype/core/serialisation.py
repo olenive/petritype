@@ -330,10 +330,10 @@ class NetJson:
         stays the engine's, so it is written in its place, where it was among the
         others by order of arrival, as if the firing had not been made: a take at a
         port of a subnet in the subnet's marking, and a token that carries a net with
-        that net as it was, since what a body writes into it lands with the firing.
-        A token being read is in its place and is written there once. The firing is
-        not saved: after a restore its tokens are free and its transition may fire
-        again."""
+        that net as it was, since what a transition function writes into it lands
+        with the firing. A token being read is in its place and is written there
+        once. The firing is not saved: after a restore its tokens are free and its
+        transition may fire again."""
         EncapsulatedNets.ensure_may_read(net, "reading the marking")
         taken: dict[int, list[tuple[int, Any]]] = {}
         for place, _, stamp, token, _keys in NetOperations._out_with_firings(net):
@@ -379,9 +379,9 @@ class NetJson:
         entry, a list of one saved form, is loaded into the subnet the place
         holds, by the subnet, and checked with the rest before anything changes;
         a subnet place not listed has its subnet's marking emptied. A whole-state
-        act, the program's: a running body is refused it on a net it holds, and
-        everyone on a net inside an encapsulated net, which is loaded with the net around
-        it (``EncapsulatedNets.ensure_whole_state``)."""
+        act, the program's: a running transition function is refused it on a net it
+        holds, and everyone on a net inside an encapsulated net, which is loaded with the
+        net around it (``EncapsulatedNets.ensure_whole_state``)."""
         EncapsulatedNets.ensure_whole_state(net, "loading a marking")
         NetJson._apply_marking(net, NetJson._marking_plan(net, marking))
 
@@ -508,7 +508,7 @@ class NetJson:
         not of it, ``JsonForm._as_param``), switches and counts (each
         must name a transition), its subnets' saved forms included. Checked at every
         depth before anything is changed. Returns the net. A whole-state act,
-        the program's, refused to a running body on a net it holds, and to
+        the program's, refused to a running transition function on a net it holds, and to
         everyone on a net inside an encapsulated net (``EncapsulatedNets.ensure_whole_state``)."""
         EncapsulatedNets.ensure_whole_state(net, "loading a saved form")
         NetJson._apply_load(net, NetJson._load_plan(net, saved))

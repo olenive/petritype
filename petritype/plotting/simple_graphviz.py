@@ -40,8 +40,9 @@ class SimpleGraphvizVisualization:
 
     @staticmethod
     def transition_node_label(node: Transition, failing: Optional[tuple[int, Timing, bool]] = None) -> str:
-        """Its rows, its body's name the last (``NodeLabel.default_transition``); ``failing``
-        what a firing of it does when it fails, as its net resolves it."""
+        """Its rows, its transition function's name the last
+        (``NodeLabel.default_transition``); ``failing`` what a firing of it does when it
+        fails, as its net resolves it."""
         return NodeLabel.default_transition(node, failing)
 
 

@@ -9,8 +9,8 @@ from typing import Any, Callable, Optional
 class AsyncFunctions:
     """Whether a function is async: a coroutine function, or a callable object whose
     ``__call__`` is one, as its class answers for it, either of them alone or within any
-    nesting of ``functools.partial``; likewise an async generator function. A transition's
-    body may be async and runs as a task of the event loop running at its launch; a
+    nesting of ``functools.partial``; likewise an async generator function. A transition
+    function may be async and runs as a task of the event loop running at its launch; a
     guard, filter, priority, selector, timing, wait, placement function or
     observer answers at once, so one that is async is refused as it is given, a
     placement function when its net is built.

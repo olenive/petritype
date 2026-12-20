@@ -78,13 +78,13 @@ class Priorities:
         """A designer's priority: ``call`` names, as its arguments, the input arcs of
         its transition and the parameters of the net it asks for, some or all, and is
         handed them as a guard is (``Guards.function``): an arc what it hands the
-        body, one token, or a list, oldest first, where it declares ``list_of``; a
-        parameter its value as it stands. Never the net. Every argument names an
-        input arc that is no inhibitor arc, or a parameter, checked when the net is
-        built. It answers a finite number; a boolean, a string, an infinity and NaN are
-        errors before launch, as is a function that raises. It goes by its own name,
-        or by ``name`` for a lambda, a partial or a callable object. It is asked as a
-        question, which changes no net (``Questions``), and handed the tokens
+        transition function, one token, or a list, oldest first, where it declares
+        ``list_of``; a parameter its value as it stands. Never the net. Every argument
+        names an input arc that is no inhibitor arc, or a parameter, checked when the
+        net is built. It answers a finite number; a boolean, a string, an infinity and
+        NaN are errors before launch, as is a function that raises. It goes by its own
+        name, or by ``name`` for a lambda, a partial or a callable object. It is asked
+        as a question, which changes no net (``Questions``), and handed the tokens
         themselves, never copies."""
         return Priority(function=_named(call, name, "Priorities.function"), call=call)
 

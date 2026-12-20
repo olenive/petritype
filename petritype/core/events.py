@@ -168,18 +168,19 @@ class LeftBehind:
 @dataclass(frozen=True)
 class Reserved:
     """A firing reserved: a firing of a transition that waits for its launch
-    (``Transition.waits_for_launch``) took its tokens and waits, its body not
-    started, until it is launched (``NetOperations.launch``) or cancelled.
-    ``firing`` is its id, ``reserved_at`` the time of its reservation on its net's
-    clock, the one ``NetOperations.firings_reserved`` gives for it, ``tokens`` every
-    token it took or read, as ``Launched`` lists them, and ``due_at`` the due instant
-    a firing of a timed transition was chosen for, ``None`` for an untimed one.
-    ``left_behind`` tells each arc that takes all and took fewer tokens than its
-    filter accepted, held back by a place's limit (``LeftBehind``), and
-    ``room_reserved`` the room it reserved for tokens coming, by place, as its
-    ``FiringReserved`` gives it: a reservation holds its room from the moment it is
-    made. ``times`` is how many times a batch firing does its transition, fixed
-    now (``Batches``), ``None`` for a firing of any other transition."""
+    (``Transition.waits_for_launch``) took its tokens and waits, its transition
+    function not started, until it is launched (``NetOperations.launch``) or
+    cancelled. ``firing`` is its id, ``reserved_at`` the time of its reservation on
+    its net's clock, the one ``NetOperations.firings_reserved`` gives for it,
+    ``tokens`` every token it took or read, as ``Launched`` lists them, and
+    ``due_at`` the due instant a firing of a timed transition was chosen for,
+    ``None`` for an untimed one. ``left_behind`` tells each arc that takes all and
+    took fewer tokens than its filter accepted, held back by a place's limit
+    (``LeftBehind``), and ``room_reserved`` the room it reserved for tokens coming,
+    by place, as its ``FiringReserved`` gives it: a reservation holds its room from
+    the moment it is made. ``times`` is how many times a batch firing does its
+    transition, fixed now (``Batches``), ``None`` for a firing of any other
+    transition."""
 
     firing: int
     transition: str
@@ -193,7 +194,7 @@ class Reserved:
 
 @dataclass(frozen=True)
 class Launched:
-    """A firing launched: its body is about to run.
+    """A firing launched: its transition function is about to run.
     ``firing`` is its id, and ``launched_at`` the time of its launch on its net's
     clock, the one ``NetOperations.firings_in_flight`` gives for it. ``tokens`` lists every
     token it took or read, input arc by input arc as declared, each arc's in the
@@ -224,12 +225,12 @@ class Launched:
 
 @dataclass(frozen=True)
 class Landed:
-    """A firing landed: its body returned and its outputs are placed. ``produced``
-    is in the order they were deposited, each with the output arc it went along.
-    A token passed on (``PassOn``) is in ``produced`` under the id it had, or under
-    its new id when it went into another net. ``duration_ms`` is the wall time of
-    the body, and ``note`` the note its body handed back (``FiringInfo.note``),
-    ``None`` when it set none."""
+    """A firing landed: its transition function returned and its outputs are
+    placed. ``produced`` is in the order they were deposited, each with the output
+    arc it went along. A token passed on (``PassOn``) is in ``produced`` under the
+    id it had, or under its new id when it went into another net. ``duration_ms``
+    is the wall time of the transition function, and ``note`` the note it handed
+    back (``FiringInfo.note``), ``None`` when it set none."""
 
     firing: int
     transition: str
@@ -253,7 +254,7 @@ class Failed:
     arc name it does not have, of the wrong type, a key that could not be worked
     out, and the like); ``"timed_out"``, it ran past its transition's real-time
     limit; ``"deadline_passed"``, it had not landed when its net's clock read its
-    net-time deadline (``Transition.net_time_deadline``); ``"cancelled"``, its body
+    net-time deadline (``Transition.net_time_deadline``); ``"cancelled"``, its transition function
     was cancelled, or the run let go of it before it landed. A function the engine
     let go of while it still ran, or on a thread not yet called,
     is abandoned, its result and writes refused, until ``FunctionReturned``;
@@ -352,10 +353,10 @@ class FunctionReturned:
 @dataclass(frozen=True)
 class Added:
     """A token arrived from outside a firing (``Extend``, ``SetTokens``, a put).
-    ``place`` is a ``PlaceKey``. ``firing`` is the id of the firing whose body made
-    the write, a firing of the net around that took the token carrying this net,
-    whose ``Landed`` follows (``CarriedWrites``); ``None`` for a write by a program's
-    call."""
+    ``place`` is a ``PlaceKey``. ``firing`` is the id of the firing whose transition
+    function made the write, a firing of the net around that took the token carrying
+    this net, whose ``Landed`` follows (``CarriedWrites``); ``None`` for a write by a
+    program's call."""
 
     place: PlaceKey
     token_id: int
@@ -376,8 +377,8 @@ class Removed:
 class Mutated:
     """A token was replaced in place from outside a firing, keeping its id and
     its position among the place's tokens (``NestedNets.replace``, ``Replace``). A firing's own
-    tokens never are: a body changes a token by taking it and putting a new one back.
-    ``place`` is a ``PlaceKey``; ``firing`` as for ``Added``."""
+    tokens never are: a transition function changes a token by taking it and putting a new one
+    back. ``place`` is a ``PlaceKey``; ``firing`` as for ``Added``."""
 
     place: PlaceKey
     token_id: int

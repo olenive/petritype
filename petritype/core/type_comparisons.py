@@ -286,9 +286,10 @@ class CompareTypes:
 
     @staticmethod
     def passed_on_types(annotation: Any) -> list[Any]:
-        """Every ``T`` a body's return annotation passes on as ``PassOn[T]``, alone
-        or inside lists, unions, ``Annotated`` and type aliases, ``Any`` for a bare
-        ``PassOn``. A tuple is a token, so what it holds is never passed on."""
+        """Every ``T`` a transition function's return annotation passes on as
+        ``PassOn[T]``, alone or inside lists, unions, ``Annotated`` and type
+        aliases, ``Any`` for a bare ``PassOn``. A tuple is a token, so what it
+        holds is never passed on."""
         if annotation is PassOn:
             return [Any]
         if isinstance(annotation, TypeAliasType):
@@ -304,11 +305,11 @@ class CompareTypes:
 
     @staticmethod
     def passed_on_as_tokens(annotation: Any) -> Any:
-        """A body's return annotation with ``PassOn[T]`` read as ``T``, a bare
-        ``PassOn`` as ``Any``, inside lists, unions, ``Annotated`` and type aliases
-        too, so that what a body passes on is checked against its places as a token
-        of its type is. A tuple is a token, so a ``PassOn`` inside one is read as it
-        is, and fits no place that takes ``T``."""
+        """A transition function's return annotation with ``PassOn[T]`` read as
+        ``T``, a bare ``PassOn`` as ``Any``, inside lists, unions, ``Annotated`` and
+        type aliases too, so that what the function passes on is checked against its
+        places as a token of its type is. A tuple is a token, so a ``PassOn`` inside
+        one is read as it is, and fits no place that takes ``T``."""
         if annotation is PassOn:
             return Any
         if isinstance(annotation, TypeAliasType):
@@ -333,8 +334,8 @@ class CompareTypes:
     def between_annotations(annotation1: Type, annotation2: Type) -> bool:
         """Whether two annotations name the same type: equal, either ``Any``, or so
         once a type alias or ``Annotated[...]`` on either side is looked through,
-        an ``Annotated`` type by the type it wraps, since a body's annotations are
-        read with ``Annotated`` stripped."""
+        an ``Annotated`` type by the type it wraps, since a transition function's
+        annotations are read with ``Annotated`` stripped."""
         if annotation1 == annotation2:
             return True
 

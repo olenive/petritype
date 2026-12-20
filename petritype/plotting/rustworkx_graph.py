@@ -42,11 +42,12 @@ class RustworkxInputArcData(BaseModel):
 class RustworkxReachArcData(BaseModel):
     """An arrow of a reach entry in a net's drawing, between the transition and the
     cell of the entry's place on the place that holds the nets: ``puts``, from the
-    transition to the cell, for what the body puts there, and otherwise from the
-    cell to the transition, for what it removes (``Reach``). ``arc`` is the input
-    arc that takes the tokens whose nets the entry reaches, and ``passes_on_arc``
-    the input arc whose tokens the entry passes on, as declared, ``None`` where it
-    passes none on: what that arc takes says whether a count of 1 is drawn."""
+    transition to the cell, for what the transition function puts there, and
+    otherwise from the cell to the transition, for what it removes (``Reach``).
+    ``arc`` is the input arc that takes the tokens whose nets the entry reaches,
+    and ``passes_on_arc`` the input arc whose tokens the entry passes on, as
+    declared, ``None`` where it passes none on: what that arc takes says whether a
+    count of 1 is drawn."""
 
     model_config = {"frozen": True}
 

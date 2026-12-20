@@ -346,16 +346,16 @@ class TopologyTransition(Tolerant):
     members do not fit its function, refuses the transition, and a designer's guard is
     kept by its name (§13.2). ``placement_function`` on one with a placement function,
     its name alone, ``{"function": name}``: one with no name, or with anything beside
-    it, refuses the transition. ``runs``, how its body runs, on a thread of its own
-    (``"thread"``), on the engine's own thread (``"inline"``) or as a task of the
-    runtime's executor (``"async"``), ``real_time_limit``,
-    the seconds of real time a firing may take, ``waits_for_launch``, whether a firing
-    chosen is reserved until a launch, ``auto_concurrency``, the most of its
-    firings in flight at once, ``per_thread``, how many of its bodies are counted for
-    each thread of a run's capacity, each running on a thread of its own, and ``priority``, a number or the name of its priority function, are
-    on every transition, and a topology read without one is refused.
-    ``reads_external_state`` is on a transition so
-    marked: ``{}``, with ``recheck_every`` in seconds and ``what`` when stated.
+    it, refuses the transition. ``runs``, how its transition function runs, on a thread
+    of its own (``"thread"``), on the engine's own thread (``"inline"``) or as a task of
+    the event loop (``"async"``), ``real_time_limit``, the seconds of real time a firing
+    may take, ``waits_for_launch``, whether a firing chosen is reserved until a launch,
+    ``auto_concurrency``, the most of its firings in flight at once, ``per_thread``, how
+    many calls of its transition function are counted for each thread of a run's
+    capacity, each running on a thread of its own, and ``priority``, a number or the
+    name of its priority function, are on every transition, and a topology read without
+    one is refused. ``reads_external_state`` is on a transition so marked: ``{}``, with
+    ``recheck_every`` in seconds and ``what`` when stated.
     ``timing`` is on a timed transition and ``net_time_deadline`` on one that declares
     a deadline, each in a filter's shape (``TimingJson``). ``tries``, how many times
     a firing's function may start, and ``switched_off_when_failed`` are on every
@@ -490,7 +490,7 @@ class AsManyAs(Wire):
 
 # What an output arc or a reach entry may carry as its count, and as its most (§5.1).
 _OutputCount = Union[_Counted, AsManyAs]
-# How many tokens an arc that takes or reads hands its body as a list (§5.1).
+# How many tokens an arc that takes or reads hands its transition function as a list (§5.1).
 _ListOf = Union[Annotated[StrictInt, Field(ge=1)], Literal["all"]]
 _OutputMost = Union[_Counted, Literal["any"], AsManyAs]
 
@@ -523,15 +523,15 @@ class ArcNumbers:
 
 class ReachEntry(Tolerant):
     """One place an input arc reaches in the nets its tokens carry (§5.1): the
-    place's name there, and, where the entry declares them, how many tokens its body
-    puts there for each net taken, ``count`` or ``at_least`` and ``at_most`` as an
-    output arc carries them, and ``passes_on``, the input arc whose tokens it moves
-    there; and how many it removes there, ``removes``, a number of 1 or more, or
-    ``removes_at_least`` and ``removes_at_most``, a number of 1 or more or
-    ``"any"``. An entry that declares no number carries ``place`` alone, and one
-    that removes and puts nothing its removal alone. A bare name, the form before
-    2026-12-12, and a most of 0 for what is put, the form before 2026-12-14, are
-    refused."""
+    place's name there, and, where the entry declares them, how many tokens its
+    transition function puts there for each net taken, ``count`` or ``at_least`` and
+    ``at_most`` as an output arc carries them, and ``passes_on``, the input arc
+    whose tokens it moves there; and how many it removes there, ``removes``, a
+    number of 1 or more, or ``removes_at_least`` and ``removes_at_most``, a number
+    of 1 or more or ``"any"``. An entry that declares no number carries ``place``
+    alone, and one that removes and puts nothing its removal alone. A bare name, the
+    form before 2026-12-12, and a most of 0 for what is put, the form before
+    2026-12-14, are refused."""
 
     place: str
     count: Optional[_OutputCount] = None
@@ -571,12 +571,12 @@ class Arc(Tolerant):
     does not know is kept as it came. ``filter`` is kept as the JSON it came as: a
     filter with no ``function``, or whose members do not fit its function, refuses
     the arc, and a designer's filter is kept by its name (§13.2). ``reaches``, on an
-    arc that takes from a place whose tokens carry nets, lists every place its body
-    changes in those nets (``ReachEntry``), in the order declared.
-    ``cancels_reserved``, ``true`` and only where declared, on an arc that takes from
-    such a place, says it cancels the firings reserved in the nets of the tokens it
-    takes; a topology that gives it to an arc that reads or inhibits, or to an output
-    arc, is refused.
+    arc that takes from a place whose tokens carry nets, lists every place its
+    transition function changes in those nets (``ReachEntry``), in the order
+    declared. ``cancels_reserved``, ``true`` and only where declared, on an arc that
+    takes from such a place, says it cancels the firings reserved in the nets of the
+    tokens it takes; a topology that gives it to an arc that reads or inhibits, or to
+    an output arc, is refused.
 
     An output arc carries how many tokens a firing produces along it: ``count``, a
     number of 1 or more or as many as an input arc took (``AsManyAs``), ``1`` for an
@@ -942,8 +942,8 @@ class Progress(Wire):
 
 
 class AbandonedFiring(Wire):
-    """A firing whose function the engine abandoned and which still runs (§5, §6.3):
-    ``kind``, why its firing failed, and ``launched_at``, when it launched;
+    """A firing whose function the engine abandoned and which has not returned (§5,
+    §6.3): ``kind``, why its firing failed, and ``launched_at``, when it launched;
     ``generation`` for a firing of an earlier generation (§6.3)."""
 
     firing: int
@@ -955,8 +955,9 @@ class AbandonedFiring(Wire):
 
 class Capacity(Wire):
     """The loaded net's capacity in threads (§5): ``threads``, the cap ``load`` set, and
-    ``in_use``, ``[per_thread, bodies]`` pairs in ascending ``per_thread``, each with
-    ``bodies`` above 0, counted over the loaded net and every net inside it."""
+    ``in_use``, ``[per_thread, count]`` pairs in ascending ``per_thread``, ``count``
+    the calls on threads of transition functions whose transitions declare that
+    ``per_thread``, above 0, counted over the loaded net and every net inside it."""
 
     threads: int
     in_use: list[tuple[int, int]]
@@ -1198,10 +1199,10 @@ class PutBackToken(Wire):
 
 
 class Reserved(PortChange):
-    """A firing reserved (§7.1): its tokens taken, its body waiting for a launch.
-    Shaped as ``launched``, ``reserved_at`` the time of its reservation, the one its
-    ``reserved`` entry gives (§5.2), with its ``times``, ``room_reserved`` and
-    ``left_behind`` as that entry has them."""
+    """A firing reserved (§7.1): its tokens taken, its transition function waiting
+    for a launch. Shaped as ``launched``, ``reserved_at`` the time of its
+    reservation, the one its ``reserved`` entry gives (§5.2), with its ``times``,
+    ``room_reserved`` and ``left_behind`` as that entry has them."""
 
     method: ClassVar[str] = "reserved"
     moves_version: ClassVar[bool] = True
@@ -1217,7 +1218,7 @@ class Reserved(PortChange):
 
 
 class Launched(PortChange):
-    """A firing launched (§7.1): its body started. ``firing`` is
+    """A firing launched (§7.1): its transition function started. ``firing`` is
     its id, a whole number counted per net from 1; ``launched_at`` the time of its
     launch, the one its ``in_flight`` entry gives (§5.2); ``tokens`` the tokens it
     took, absent for a firing that was reserved, whose ``reserved`` told them;
@@ -1241,8 +1242,8 @@ class Launched(PortChange):
 
 
 class Landed(PortChange):
-    """A firing landed: its body returned and its outputs are placed. ``note`` is the
-    note its body handed back, absent when it set none (§7.1)."""
+    """A firing landed: its transition function returned and its outputs are placed.
+    ``note`` is the note it handed back, absent when it set none (§7.1)."""
 
     method: ClassVar[str] = "landed"
     moves_version: ClassVar[bool] = True
@@ -1260,10 +1261,10 @@ class Failed(PortChange):
     its token failed as a later try launched), ``"parameter_copy"`` (a copy of a net
     parameter did, which a Rust net alone tells), ``"result"`` (its result could
     not be placed), ``"timed_out"`` (it ran past its real-time limit),
-    ``"deadline_passed"`` (past its deadline) or ``"cancelled"`` (its body was
-    cancelled, or let go of); the tokens it took are
-    back, in ``put_back``. ``abandoned``, present only as true, says its function
-    still runs."""
+    ``"deadline_passed"`` (past its deadline) or ``"cancelled"`` (its transition
+    function was cancelled, or let go of); the tokens it took are back, in
+    ``put_back``. ``abandoned``, present only as true, says its function, abandoned,
+    has not returned."""
 
     method: ClassVar[str] = "failed"
     moves_version: ClassVar[bool] = True
@@ -1330,8 +1331,8 @@ class FunctionReturned(PortChange):
 
 class Added(PortChange):
     """A token arrived from outside a firing (§7.1); ``firing``, in a net a token
-    carries, the id of the firing of the net around whose body wrote it, which lands
-    next."""
+    carries, the id of the firing of the net around whose transition function wrote
+    it, which lands next."""
 
     method: ClassVar[str] = "added"
     moves_version: ClassVar[bool] = True

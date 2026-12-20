@@ -13,7 +13,7 @@ from petritype.core.filters import _named, unfit_name
 
 @final
 class Results:
-    """A body's result by output arc name, one value for each arc it names::
+    """A transition function's result by output arc name, one value for each arc it names::
 
         def price(order: Order, promotions: list[Promotion]) -> Results:
             return Results(priced=receipt, savings=[...])
@@ -35,9 +35,9 @@ class Results:
     and a token that carries a net, go along one arc only: naming one for two fails
     the firing.
 
-    A body that returns anything else gives its result by type, to the one output
-    place it fits. A transition with a placement function lands what that function
-    answers, a ``Placement``.
+    A transition function that returns anything else gives its result by type, to
+    the one output place it fits. A transition with a placement function lands
+    what that function answers, a ``Placement``.
 
     A ``Results`` cannot be changed or subclassed, and it is never a token: no
     place takes one.
@@ -86,9 +86,9 @@ class Placement:
     tokens back in their places. One object in two pairs lands as itself in the
     first and as a copy in each other, unless it is frozen (``Copies``).
 
-    Only a placement function gives one (``Transition.placement_function``): a body
-    that returns one fails its firing. A ``Placement`` cannot be changed or
-    subclassed, and it is never a token: no place takes one.
+    Only a placement function gives one (``Transition.placement_function``): a
+    transition function that returns one fails its firing. A ``Placement`` cannot
+    be changed or subclassed, and it is never a token: no place takes one.
     """
 
     __slots__ = ("_pairs",)
@@ -169,8 +169,8 @@ class Placements:
 
     @staticmethod
     def function(call: Callable[[Any], Placement], *, name: Optional[str] = None) -> PlacementFunction:
-        """A placement function: ``call`` is handed what the body returned, as its
-        one argument and nothing else, and answers a ``Placement``. It goes by its
+        """A placement function: ``call`` is handed what the transition function returned,
+        as its one argument and nothing else, and answers a ``Placement``. It goes by its
         own name, or by ``name`` for a lambda, a partial or a callable object, which
         have none: the wire and the drawing show it by name, and the name names one
         function in its net. Its arguments, and whether it is async, are checked

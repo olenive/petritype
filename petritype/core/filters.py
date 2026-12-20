@@ -353,10 +353,11 @@ class Filters:
         """A filter over all the tokens, for an arc of ``list_of="all"`` and on no
         other: ``call`` is handed, as a list, every token of the place free to the
         arc, oldest first, and returns the ones to use, each once. The arc's least
-        counts what it returns, and the body is handed them oldest first, in
-        whatever order they were returned. A return that holds a token it was not
-        handed, or one token twice, fails whatever asked, as a guard that raises
-        does. Named as ``function`` is, and handed the tokens themselves as it is."""
+        counts what it returns, and the transition function is handed them oldest
+        first, in whatever order they were returned. A return that holds a token it
+        was not handed, or one token twice, fails whatever asked, as a guard that
+        raises does. Named as ``function`` is, and handed the tokens themselves as it
+        is."""
         return _made(_named(call, name, "Filters.over_all"), call=call, over="all")
 
 
@@ -575,7 +576,7 @@ class Guards:
     def function(call: Callable[..., Any], *, name: Optional[str] = None) -> Guard:
         """A designer's guard: ``call`` names, as its arguments, the input arcs of
         its transition and the parameters of the net it asks for, some or all, and
-        answers yes or no. An arc hands the guard what it hands the body: one
+        answers yes or no. An arc hands the guard what it hands the transition function: one
         token, or, where it declares ``list_of``, a 1 included, a list, oldest
         first; a parameter its value as it stands. Every argument names an input
         arc that is no inhibitor arc, or a parameter, checked when the net is built.

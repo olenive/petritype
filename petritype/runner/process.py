@@ -44,11 +44,12 @@ While serving
   a request becomes a ``Malformed`` that the owner answers at once with
   ``invalid_params``, and so does a line longer than the cap, which is
   discarded up to its newline without being held (``Reading.lines``).
-- The **owner loop** takes one item at a time (a request, a body that returned
-  or a run's next turn, an abandoned function's return, end of file), calls
-  ``handle``/``completed``/``function_returned``, hands the batch to the
-  writer, runs each ``Launch`` as a task that posts its ``Landing`` back to the
-  queue, and awaits each ``returning`` as a task that posts its ``Returned``.
+- The **owner loop** takes one item at a time (a request, a transition function
+  that returned or a run's next turn, an abandoned function's return, end of
+  file), calls ``handle``/``completed``/``function_returned``, hands the batch
+  to the writer, runs each ``Launch`` as a task that posts its ``Landing`` back
+  to the queue, and awaits each ``returning`` as a task that posts its
+  ``Returned``.
 - The **writer**, ``ProtocolStream``, owns the protocol stream. It writes one
   batch as one ``write`` of newline-terminated JSON and one flush, under a
   lock, so a heartbeat can never land inside a request's batch.
@@ -58,16 +59,16 @@ While serving
   views into an immutable ``Gauges`` and hands it to the writer with the
   batch, under the same lock; the heartbeat reads the latest ``Gauges``
   there. So a heartbeat describes exactly the state the lines already written
-  describe, and it still goes out while an ``async`` body blocks the loop,
-  which a ``call_soon_threadsafe`` round trip would not.
+  describe, and it still goes out while an ``async`` transition function
+  blocks the loop, which a ``call_soon_threadsafe`` round trip would not.
 - ``SIGTERM`` and ``SIGINT`` count as end of file.
 
 Exit
 ----
 On ``shutdown``, end of file or a broken protocol stream the loop stops the
-heartbeat and flushes. A body still running is abandoned with the process, as
-``shutdown`` asks: the process ends with ``os._exit(0)``. Otherwise ``main``
-returns 0.
+heartbeat and flushes. A transition function that has not returned is
+abandoned with the process, as ``shutdown`` asks: the process ends with
+``os._exit(0)``. Otherwise ``main`` returns 0.
 """
 
 from __future__ import annotations
@@ -489,8 +490,9 @@ class Process:
     async def run(
         registry: Registry, stream: ProtocolStream, period: float, max_line_bytes: int = DEFAULT_MAX_LINE_BYTES,
     ) -> None:
-        """``serve`` on stdin, then abandon a body still running: leaving
-        ``asyncio.run`` normally would wait for its executor thread."""
+        """``serve`` on stdin, then abandon a transition function that
+        has not returned: leaving ``asyncio.run`` normally would wait for
+        its executor thread."""
         if await Process.serve(registry, stream, 0, period, max_line_bytes):
             sys.stderr.flush()
             os._exit(0)

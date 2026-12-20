@@ -4,9 +4,9 @@ A tree of nets has one clock: real, following the time of day, or simulated, wit
 start, a rate and ``advance`` (``Clock``). A clock reads real time from a source
 handed in with it (``RealTime``, the machine's unless another is given;
 ``ManualTime``, moved by hand, for a test). Every instant a net tells is read from
-its clock, a whole millisecond; the real-time limit, a body's duration and the
-pace of a run are read from the clock's source. The outermost net holds the
-clock's state (``ClockState``) and every net inside it shares it
+its clock, a whole millisecond; the real-time limit, a transition function's
+duration and the pace of a run are read from the clock's source. The outermost net
+holds the clock's state (``ClockState``) and every net inside it shares it
 (``net_components.NetClocks``); the functions here read it, move it and wait on it
 (``ClockStates``). Nothing here is global: a source and a clock are values handed
 in.

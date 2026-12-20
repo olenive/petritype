@@ -690,9 +690,9 @@ class Topologies:
 
     @staticmethod
     def runs(transition: Transition) -> Literal["thread", "inline", "async"]:
-        """How ``transition``'s body runs, as the topology says: ``"inline"`` on the
-        engine's own thread, ``"async"`` as a task of the event loop (``AsyncFunctions``), and
-        ``"thread"`` on a thread of its own."""
+        """How ``transition``'s transition function runs, as the topology says: ``"inline"``
+        on the engine's own thread, ``"async"`` as a task of the event loop
+        (``AsyncFunctions``), and ``"thread"`` on a thread of its own."""
         if transition.inline:
             return "inline"
         return "async" if AsyncFunctions.is_async(transition.function) else "thread"

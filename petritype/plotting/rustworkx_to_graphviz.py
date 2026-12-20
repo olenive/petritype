@@ -171,7 +171,7 @@ class NodeLabel:
         ``tries 3, waits 1s doubling``, and ``switched off when failed`` where a failure
         switches it off, each as ``failing``, its net's resolution (``Retries``),
         gives them, else as it declares them;
-        and its body's name in round brackets: ``Load\n×2\n10 per thread\npriority
+        and its transition function's name in round brackets: ``Load\n×2\n10 per thread\npriority
         5\n[parcel.zone = van.zone and fits]\n(load)``."""
         rows = [(node.name, "the transition's name")]
         if node.auto_concurrency > 1:
@@ -465,8 +465,8 @@ class NodeLabel:
         tail for an input arc, a non-consuming one included, its head for an
         output arc; nothing for an arc on a place of the net's own. A reach
         entry's arrow ends at the cell of its place (``reach_cell``, ``reached`` as
-        ``reached_places`` gives it): its head for what the body puts, its tail
-        for what it removes."""
+        ``reached_places`` gives it): its head for what the transition function
+        puts, its tail for what it removes."""
         if isinstance(arc, RustworkxReachArcData):
             cell = NodeLabel.reach_cell(arc.place, arc.entry.place, reached or {}, cells)
             if cell is None:
@@ -496,12 +496,12 @@ class ArcMarks:
       transparent segments (``dash_dot``), each a fraction of the arc's length.
     - The tail, at the place, says how many: nothing for one token, handed as
       itself; the number wherever the arc declares ``list_of``, a 1 included, so
-      that a number says the body is handed a list, and an inhibitor arc's count
-      above 1 (``taillabel``); a small square for all (``arrowtail``), hollow for a
-      least of 0 and filled for a least of 1 or more. A higher least is written
-      beside the filled square, since Graphviz cannot write inside an arrow's
-      shape. A bare number is exact and a number at a square a least. An arc that
-      cancels what is reserved in the nets its tokens carry writes
+      that a number says the transition function is handed a list, and an inhibitor
+      arc's count above 1 (``taillabel``); a small square for all (``arrowtail``),
+      hollow for a least of 0 and filled for a least of 1 or more. A higher least
+      is written beside the filled square, since Graphviz cannot write inside an
+      arrow's shape. A bare number is exact and a number at a square a least. An
+      arc that cancels what is reserved in the nets its tokens carry writes
       ``cancels reserved`` there too, on a line of its own above the number, as an
       output arc writes ``passes on``.
 
@@ -518,9 +518,10 @@ class ArcMarks:
 
     An arc's reach is drawn as arrows between its transition and a cell for each
     place reached on the place that holds the nets (``of_reach``,
-    ``NodeLabel.reached_places``): one into the cell for what the body puts there,
-    and one out of it for what the body removes, each a plain black line that
-    writes its number at the cell as an arc of the same numbers would."""
+    ``NodeLabel.reached_places``): one into the cell for what the transition
+    function puts there, and one out of it for what it removes, each a plain black
+    line that writes its number at the cell as an arc of the same numbers
+    would."""
 
     @staticmethod
     def of(arc: InputArc, fired: bool = False) -> dict[str, str]:
@@ -603,8 +604,8 @@ class ArcMarks:
         """The Graphviz attributes of a reach entry's arrow, a plain line, black, or
         magenta and thicker when its transition fired last (``fired``), whose
         direction shows the movement. It writes its number at the cell, as an arc
-        of the same numbers would and with no sign: what the body puts, at the
-        head of the arrow into the cell, as an output arc writes it
+        of the same numbers would and with no sign: what the transition function
+        puts, at the head of the arrow into the cell, as an output arc writes it
         (``output_label``), ``passes on bus`` included, and ``0..any`` for a put of
         any number; what it removes, at the tail of the arrow out of the cell
         (``Arcs.removal_words``). Exactly one writes nothing."""
@@ -812,7 +813,7 @@ class RustworkxToGraphviz:
         named (``NodeLabel.reached_places``, ``NodeLabel.with_cells``), as a subnet place
         shows its ports; a port of a subnet place so reached holds those cells under its
         name. Each entry of the reach is an arrow between the transition and its cell, into
-        the cell for what the body puts and out of it for what it removes
+        the cell for what the transition function puts and out of it for what it removes
         (``ArcMarks.of_reach``), recoloured magenta with the arc that takes the tokens.
         """
         EncapsulatedNets.ensure_may_read(net, "drawing it")
@@ -896,7 +897,7 @@ class RustworkxToGraphviz:
                     'penwidth': '1'
                 }
                 if node.name in net.in_flight:
-                    # Body is executing right now (concurrent mode) — show it "working".
+                    # A firing of it is in flight (concurrent mode): drawn as working.
                     attrs['fillcolor'] = 'gold'
                     attrs['color'] = 'darkorange'
                     attrs['penwidth'] = '2'
