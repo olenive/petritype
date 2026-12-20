@@ -8,7 +8,7 @@ caught the error: a sequential step, a concurrent run, a put, or, for a key func
 asked as a firing lands its token, the firing. Reading is not restricted, and once
 the function has returned the program and the bodies write as before. A placement
 function, which runs with the body, is refused a change the same, its firing failing
-as for a body that raised (``test_a_placement_function_runs_with_its_body``).
+as for a body that raised (``test_a_placement_function_runs_with_its_transition_function``).
 
 A guard is handed the tokens of its transition's arcs and the net's parameters,
 never the net. Here ``Move``'s guard is handed the unit it moves, a net, and a guard

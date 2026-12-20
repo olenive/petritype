@@ -6,7 +6,7 @@ copy that raises, or a ``__petritype_nets__`` that raises anything but
 launches, so none is recorded and no id is given, every
 token stays where it was with its id, the error itself reaches the caller with a
 note naming the transition and the token, and a run stops. The copies a take and a
-read hand a body are in ``test_copies_handed_to_a_body.py``."""
+read hand a body are in ``test_copies_handed_to_a_transition_function.py``."""
 
 import asyncio
 from dataclasses import dataclass
