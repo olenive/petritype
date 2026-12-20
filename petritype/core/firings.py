@@ -1,20 +1,20 @@
 """A net's firings between their two moments, and the calls that launch and land them:
 ``fire``, ``step``, ``wait`` and ``catch_up``, with ``until_returned``, a wake at a
-body's return, and ``cancel_in_flight`` (``NetOperations``).
+transition function's return, and ``cancel_in_flight`` (``NetOperations``).
 
 A firing has two moments, its launch and its landing (or failure). ``fire`` and ``step``
 return at launch and hand back each firing as a ``Firing``. The net changes only
-inside a call the program makes on it: a body's result, once the body returns, waits
-with the net and is landed by the next call on that net that lands (``wait``,
+inside a call the program makes on it: a transition function's result, once it returns,
+waits with the net and is landed by the next call on that net that lands (``wait``,
 ``catch_up``, another ``fire`` or ``step``, ``cancel_in_flight``, or a run), which lands
 what has returned before it does anything else. No thread of the library's own lands
-anything; ``until_returned`` only wakes the program. A body on
-a thread hands its result to the net, not to an event loop, so a program may ``fire``
-under one ``asyncio.run`` and ``wait`` under another; an async body is a task on the
-loop that was running at its launch, and a firing whose loop closes first is cancelled,
-its tokens back. A real-time limit that passes is noticed at the next such call, which
-fails the firing as timed out; a body that asks its firing whether it was abandoned
-reads it from the clock, on time (``FiringInfo.abandoned``).
+anything; ``until_returned`` only wakes the program. A transition function on a thread
+hands its result to the net, not to an event loop, so a program may ``fire`` under one
+``asyncio.run`` and ``wait`` under another; an async one is a task on the loop that was
+running at its launch, and a firing whose loop closes first is cancelled, its tokens
+back. A real-time limit that passes is noticed at the next such call, which fails the
+firing as timed out; a transition function that asks its firing whether it was
+abandoned reads it from the clock, on time (``FiringInfo.abandoned``).
 
 The net keeps each firing in flight (``Net._live``) until it lands or fails, and nothing
 after: the outcome lives with the ``Firing`` the program was handed.
@@ -24,10 +24,10 @@ after: the outcome lives with the ``Firing`` the program was handed.
 run, a ``Fire`` or a deep step, and asked everything a launch asks, but is reserved:
 its tokens are taken and held as a launch holds them, its id given and ``Reserved``
 told, and nothing of the launch happens: no thread is taken, no real-time limit starts, no
-parameter is read and its body does not start. It waits on the net (``Net._live``)
-until ``launch`` launches it, the oldest of its transition first or by its id, while
-its transition is switched on, or a cancel ends it (``cancel``, ``cancel_in_flight``),
-switched on or off. A reservation is a state of rest: it is
+parameter is read and its transition function does not start. It waits on the net
+(``Net._live``) until ``launch`` launches it, the oldest of its transition first or by its
+id, while its transition is switched on, or a cancel ends it (``cancel``,
+``cancel_in_flight``), switched on or off. A reservation is a state of rest: it is
 not in flight, holds no lower priority back, is no firing a wait waits on, and leaves
 the nets its net is inside at rest; it counts against its transition's
 auto-concurrency and holds what it took and reads as a firing in flight does.
@@ -39,12 +39,12 @@ call that lands launches the tries due once it has landed (``launch_due``), and 
 waits through them on a clock that moves.
 
 **The capacity in threads** applies to every way of launching (``ThreadCapacities``): a net
-never has more than the cap's worth of bodies on threads, whoever launched them. What is
-in use is a fact about the net, its bodies in flight on threads and those of every net
-inside it, each ``1 / per_thread``; each launching call is judged against the cap it
-states, ``threads``, or 16. A ``step`` launches what fits, an unnamed ``fire`` passes
-over what does not fit, as a run does, and a named ``fire`` that does not fit is refused
-(``WaitingForThreadError``).
+never has more than the cap's worth of transition functions on threads, whoever launched
+their firings. What is in use is a fact about the net, its transition functions on
+threads and those of every net inside it, each ``1 / per_thread``; each launching call is
+judged against the cap it states, ``threads``, or 16. A ``step`` launches what fits, an
+unnamed ``fire`` passes over what does not fit, as a run does, and a named ``fire`` that
+does not fit is refused (``WaitingForThreadError``).
 
 **Refusals.** A named ``fire`` that cannot launch is refused with the first of these that
 applies, and nothing changes: ``UnknownTransitionError``, ``FunctionStillRunningError``,
@@ -125,12 +125,14 @@ _log = logging.getLogger(__name__)
 class FiringOutcome(BaseModel):
     """How a firing ended (``Firing.outcome``): ``landed``, with what it
     ``produced``, each token with the output arc it went along, its place and its id,
-    in the order deposited, and ``note``, the note its body handed back
+    in the order deposited, and ``note``, the note its transition function handed back
     (``FiringInfo.note``), ``None`` when it set none; or failed, with ``kind``,
     ``"transition_function"``, ``"placement_function"``, ``"net_function"``,
-    ``"token_copy"``, ``"parameter_copy"`` (which a Python net never tells), ``"result"``, ``"timed_out"``,
-    ``"deadline_passed"`` or ``"cancelled"`` as its ``Failed`` says, and ``error``, the ``TransitionFailedError`` it failed with, which names the
-    tokens put back and has the error met as its cause, and no note. A frozen value."""
+    ``"token_copy"``, ``"parameter_copy"`` (which a Python net never tells),
+    ``"result"``, ``"timed_out"``, ``"deadline_passed"`` or ``"cancelled"`` as its
+    ``Failed`` says, and ``error``, the ``TransitionFailedError`` it failed with, which
+    names the tokens put back and has the error met as its cause, and no note. A frozen
+    value."""
 
     model_config = ConfigDict(frozen=True, arbitrary_types_allowed=True)
 
@@ -267,7 +269,7 @@ def _below(handle: Firing, step: PathStep) -> Firing:
     return handle
 
 
-# What a body came to: whether it returned, what it returned or raised, when it ended
+# What a transition function came to: whether it returned, what it returned or raised, when it ended
 # and how long it took in milliseconds, both read from the source of real time its
 # firing's limit is counted on (``RealTimeLimits.elapsed``).
 _Done = tuple[bool, Any, float, float]
@@ -276,11 +278,11 @@ _Done = tuple[bool, Any, float, float]
 @dataclass(eq=False)
 class _Flight:
     """A firing reserved or in flight (``Flights``), kept on its net (``Net._live``)
-    until it lands or fails: the net, the transition, its ids, what its body is handed,
-    the net's places, the thread its body runs on until it is handed it, its ``Firing``,
-    the task of an async body and the loop that runs it, whether its body has started,
-    what its body came to (``done``, set by whoever sees the body end) and the
-    reading of its net's clock as it ended (``returned_at``), whether its body
+    until it lands or fails: the net, the transition, its ids, what its transition
+    function is handed, the net's places, the thread the function runs on until it is
+    handed it, its ``Firing``, the task of an async function and the loop that runs it,
+    whether the function has started, what it came to (``done``, set by whoever sees it
+    end) and the reading of its net's clock as it ended (``returned_at``), whether it
     counts in the net's capacity in threads, what an observer raised when told of
     its reservation or launch, whether it is reserved, waiting for its launch
     (``Flights._launch_reserved``), or between tries (``Retries``), as a firing
@@ -313,9 +315,10 @@ class _Flight:
 
 
 class _Waiter:
-    """A wait at a body's return on a net (``Flights.until_returned``), kept in its
-    ``Net._wakes``: the loop it waits on, and the future a launch in the net or a net
-    inside it sets so that the wait looks again (``Flights._look_again``)."""
+    """A wait at a transition function's return on a net
+    (``Flights.until_returned``), kept in its ``Net._wakes``: the loop it waits on,
+    and the future a launch in the net or a net inside it sets so that the wait looks
+    again (``Flights._look_again``)."""
 
     __slots__ = ("loop", "relook")
 
@@ -336,16 +339,17 @@ class Flights:
         priority: Optional[float] = None,
         capacity: Optional[ThreadCapacity] = None,
     ) -> _Flight:
-        """Launch a firing of ``transition`` with ``binding``: have the thread its body
-        runs on (``ThreadCapacities``), take its tokens, giving it its id and recording
-        ``Launched`` (``stage_1_extract_argument_tokens_from_places``), hold what it
-        reads (``HeldTokens``), keep it on the net in flight and count its body in the
-        net's capacity, then tell its launch. Its body is not started (``start``).
-        Raises as the take does, before anything is taken: a guard, a filter or a copy
-        that raises, or no thread to be had (``ThreadUnavailableError``, the capacity
-        ``capacity`` marked refused first when a body of the net is in flight on a
-        thread). An async body needs a running event loop, refused with
-        ``RuntimeError`` before anything is taken.
+        """Launch a firing of ``transition`` with ``binding``: have the thread its
+        transition function runs on (``ThreadCapacities``), take its tokens, giving it
+        its id and recording ``Launched`` (``stage_1_extract_argument_tokens_from_places``),
+        hold what it reads (``HeldTokens``), keep it on the net in flight and count its
+        function in the net's capacity, then tell its launch. Its function is not
+        started (``start``). Raises as the take does, before anything is taken: a guard,
+        a filter or a copy that raises, or no thread to be had
+        (``ThreadUnavailableError``, the capacity ``capacity`` marked refused first when
+        a transition function of the net is on a thread). An async transition function
+        needs a running event loop, refused with ``RuntimeError`` before anything is
+        taken.
 
         A transition that waits for its launch is reserved instead (``_reserve``)."""
         if transition.waits_for_launch:
@@ -408,8 +412,8 @@ class Flights:
 
     @staticmethod
     def _ensure_loop(transition: Transition) -> None:
-        """Refuse with ``RuntimeError`` the launch of an async body while no event loop
-        runs: its body is a task on the loop running at its launch."""
+        """Refuse with ``RuntimeError`` the launch of an async transition function while
+        no event loop runs: it is a task on the loop running at its launch."""
         if not AsyncFunctions.is_async(transition.function):
             return
         try:
@@ -434,8 +438,9 @@ class Flights:
         recording ``Reserved`` (``stage_1_extract_argument_tokens_from_places``), hold
         what it reads (``HeldTokens``) and keep it on the net, reserved, then tell its
         reservation. Its priority is worked out now and holds lower transitions back
-        from its launch. No thread is taken, no real-time limit starts and its body does not
-        start (``launch``). Raises as the take does, before anything is taken."""
+        from its launch. No thread is taken, no real-time limit starts and its transition
+        function does not start (``launch``). Raises as the take does, before anything is
+        taken."""
         with TimedTransitions.event():
             return Flights._reserve_now(net, transition, maps, binding, priority)
 
@@ -483,12 +488,13 @@ class Flights:
 
     @staticmethod
     def _launch_reserved(flight: _Flight, capacity: Optional[ThreadCapacity], value: LaunchValue) -> None:
-        """Launch a reserved firing, handing it ``value``: take the thread its body runs
-        on (``ThreadCapacities``), start its real-time limit (``RealTimeLimits``), record ``Launched``,
-        put it in flight and count its body in the net's capacity, then tell its
-        launch. Its body is not started (``start``). Raises, the reservation left
-        standing, for an async body with no running event loop (``RuntimeError``) and
-        for no thread to be had (``ThreadUnavailableError``)."""
+        """Launch a reserved firing, handing it ``value``: take the thread its transition
+        function runs on (``ThreadCapacities``), start its real-time limit
+        (``RealTimeLimits``), record ``Launched``, put it in flight and count its function
+        in the net's capacity, then tell its launch. Its function is not started
+        (``start``). Raises, the reservation left standing, for an async transition
+        function with no running event loop (``RuntimeError``) and for no thread to be had
+        (``ThreadUnavailableError``)."""
         with TimedTransitions.event():
             Flights._launch_reserved_now(flight, capacity, value)
 
@@ -515,9 +521,9 @@ class Flights:
     @staticmethod
     def _at_once(flight: _Flight) -> bool:
         """Whether a call that launches ``flight`` lands it before it returns: an inline
-        body, which ran as it launched, and a firing whose net-time deadline could not
-        be worked out, or was its launch, which failed before its body started
-        (``start``)."""
+        transition function, which ran as it launched, and a firing whose net-time
+        deadline could not be worked out, or was its launch, which failed before its
+        function started (``start``)."""
         return flight.transition.inline or flight.firing_ids.deadline_failure is not None
 
     @staticmethod
@@ -538,19 +544,19 @@ class Flights:
 
     @staticmethod
     def start(flight: _Flight) -> None:
-        """Start the body of a firing ``launch`` launched: an inline body runs here and
-        now, on the caller's thread, its limits judged as it lands, at once; an async body as a
-        task on the running loop; any other on its thread. Those two begin a moment
-        later, and one whose firing has ended, or run out of time, by then is never
-        called (``_Running.begin``); one on a thread counts as begun all the same, and
-        is abandoned. Its placement function, if any, is asked in
-        the same place, right after the body returns without failing
-        (``ResultsByArc.placed``). What it comes to is kept on
-        the flight (``done``) for a call to land. An observer that raised when told of
-        the launch does not stop it: the launch is whole, and the caller raises its
-        error once the body has started. A reserved firing's body starts after its
-        launch (``launch``). A firing whose net-time deadline could not be worked out
-        at its launch (``NetTimeDeadlines``) fails here, its body not started, of kind
+        """Start the transition function of a firing ``launch`` launched: an inline one
+        runs here and now, on the caller's thread, its limits judged as it lands, at once;
+        an async one as a task on the running loop; any other on its thread. Those two
+        begin a moment later, and one whose firing has ended, or run out of time, by then
+        is never called (``_Running.begin``); one on a thread counts as begun all the
+        same, and is abandoned. Its placement function, if any, is asked in the same
+        place, right after the transition function returns without failing
+        (``ResultsByArc.placed``). What it comes to is kept on the flight (``done``) for a
+        call to land. An observer that raised when told of the launch does not stop it:
+        the launch is whole, and the caller raises its error once the function has
+        started. A reserved firing's function starts after its launch (``launch``). A
+        firing whose net-time deadline could not be worked out at its launch
+        (``NetTimeDeadlines``) fails here, its function not started, of kind
         ``"net_function"``, and one whose deadline was its launch as past it; either
         lands at once (``_at_once``)."""
         if flight.started or flight.reserved:
@@ -559,7 +565,7 @@ class Flights:
         transition, firing_ids, net = flight.transition, flight.firing_ids, flight.net
         flight.started_at = RealTimeLimits.elapsed(firing_ids)
         if firing_ids.deadline_failure is not None:
-            # Its deadline failed, or was its launch: it fails with that error, its body never started.
+            # Its deadline failed, or was its launch: it fails with that error, its function never started.
             flight.done = (False, firing_ids.deadline_failure, flight.started_at, 0.0)
             return
         if transition.inline:
@@ -614,9 +620,9 @@ class Flights:
     async def _call_async(
         running: _Running, firing_ids: FiringTokenIds, transition: Transition, kwargs: dict[str, Any],
     ) -> Any:
-        """An async body as its task runs it: called at the task's first step, unless
-        its firing ended or ran out of time first (``_Running.begin``), when it never is.
-        Its placement function, if any, is asked in the task as it returns
+        """An async transition function as its task runs it: called at the task's first
+        step, unless its firing ended or ran out of time first (``_Running.begin``), when
+        it never is. Its placement function, if any, is asked in the task as it returns
         (``ResultsByArc.placed``)."""
         if not running.begin(firing_ids):
             raise asyncio.CancelledError("its firing ended, or ran out of time, before its transition function began")
@@ -628,24 +634,24 @@ class Flights:
 
     @staticmethod
     def _look_again(net: Net) -> None:
-        """A body of ``net`` starts on a thread or as a task, or a firing of it that a
-        run watches fails (``_told_failed``): every wait at a body's return on the net,
-        or on a net its note says it is inside, looks again (``until_returned``), so
-        that its return ends the wait too."""
+        """A transition function of ``net`` starts on a thread or as a task, or a firing
+        of it that a run watches fails (``_told_failed``): every wait at a transition
+        function's return on the net, or on a net its note says it is inside, looks
+        again (``until_returned``), so that its return ends the wait too."""
         for each in (net, *Containment.noted_around(net)):
             for waiter in each._wakes:
                 _Running.wake(waiter.loop, waiter.relook)
 
     @staticmethod
     def _returned(flight: _Flight, outcome: _Done, running: Optional[_Running] = None) -> None:
-        """A body on a thread, or an async one, ended with ``outcome``: kept on the
-        flight with the reading of its net's clock (``returned_at``) unless the firing
-        already ended (out of time or past its deadline, cancelled), the body was
-        never called (``_Running.begin``) or was abandoned, its try over, then whoever
-        waits is woken. What an abandoned one raised is kept for its ``FunctionReturned``
-        and logged (``AbandonedFunctions._raised``). ``running`` is the body's own, the
-        firing's now unless given: a later try has one of its own. Called on the body's
-        own thread, or on the loop for a task."""
+        """A transition function on a thread, or an async one, ended with ``outcome``:
+        kept on the flight with the reading of its net's clock (``returned_at``) unless
+        the firing already ended (out of time or past its deadline, cancelled), the
+        function was never called (``_Running.begin``) or was abandoned, its try over,
+        then whoever waits is woken. What an abandoned one raised is kept for its
+        ``FunctionReturned`` and logged (``AbandonedFunctions._raised``). ``running`` is
+        the function's own, the firing's now unless given: a later try has one of its
+        own. Called on the function's own thread, or on the loop for a task."""
         if running is None:
             running = flight.firing_ids.running
         assert running is not None
@@ -683,10 +689,10 @@ class Flights:
 
     @staticmethod
     def _log_stopped(flight: _Flight, error: BaseException, kind: str) -> None:
-        """Log at warning level, with its traceback, what an async body raised other
-        than its cancellation as the library stopped it, its firing out of time
-        (``kind``) or cancelled: it is told after the firing's failure (``later``), and
-        logged as an abandoned function's late error is
+        """Log at warning level, with its traceback, what an async transition function
+        raised other than its cancellation as the library stopped it, its firing out of
+        time (``kind``) or cancelled: it is told after the firing's failure
+        (``later``), and logged as an abandoned function's late error is
         (``AbandonedFunctions._log_raised``)."""
         why = {"timed_out": "it ran out of time", "deadline_passed": "its net-time deadline passed"}
         _log.warning(
@@ -700,8 +706,8 @@ class Flights:
 
     @staticmethod
     def _check_loop(flight: _Flight) -> None:
-        """An async body whose loop has closed before its task ended: the firing is
-        cancelled."""
+        """An async transition function whose loop has closed before its task
+        ended: the firing is cancelled."""
         task, loop = flight.task, flight.loop
         if flight.done is not None or task is None or loop is None or task.done() or not loop.is_closed():
             return
@@ -716,11 +722,11 @@ class Flights:
         (``AbandonedFunctions.notice``), then fail each firing of ``net`` in flight whose
         real-time limit has passed, as timed out (``RealTimeLimits``), or whose net-time
         deadline the clock reads, as past it (``NetTimeDeadlines``), the real-time
-        limit told where both have: a body on a thread that has not returned is abandoned
-        (``AbandonedFunctions``); an async one is cancelled and given one turn of the
-        loop to stop, and abandoned if it has not. And a firing whose async body's loop
-        has closed is cancelled. Each lands, failed, with what has returned, in the
-        order launched (``land_returned``)."""
+        limit told where both have: a transition function on a thread that has not
+        returned is abandoned (``AbandonedFunctions``); an async one is cancelled and
+        given one turn of the loop to stop, and abandoned if it has not. And a firing
+        whose async transition function's loop has closed is cancelled. Each lands,
+        failed, with what has returned, in the order launched (``land_returned``)."""
         AbandonedFunctions.notice(net)
         for flight in list(net._live.values()):
             Flights._check_loop(flight)
@@ -741,12 +747,12 @@ class Flights:
 
     @staticmethod
     async def _end_overdue(flight: _Flight, kind: Literal["timed_out", "deadline_passed"]) -> None:
-        """End a firing whose limit ``kind`` has passed, its function abandoned or an
-        async body cancelled; it lands, failed, with what has returned. A failure its
-        function came to meanwhile, an async body's as it stopped or one on a thread
-        that ended before it could be abandoned, is told after the limit (``later``) and
-        is the limit error's cause, the limit saying the latter failed late, and an
-        async body's is logged at warning level, with its traceback (``_log_stopped``)."""
+        """End a firing whose limit ``kind`` has passed, its function abandoned or, async,
+        cancelled; it lands, failed, with what has returned. A failure its function came
+        to meanwhile, an async one's as it stopped or one on a thread that ended before
+        it could be abandoned, is told after the limit (``later``) and is the limit
+        error's cause, the limit saying the latter failed late, and an async one's is
+        logged at warning level, with its traceback (``_log_stopped``)."""
         transition, firing_ids, net = flight.transition, flight.firing_ids, flight.net
         task = flight.task
         cancelled = False
@@ -786,8 +792,9 @@ class Flights:
 
     @staticmethod
     def _land_returned(net: Net) -> list[Firing]:
-        """Land every firing of ``net`` whose body has come to something, in the order
-        launched (``land``), and hand back the handles of those that ended."""
+        """Land every firing of ``net`` whose transition function has come to
+        something, in the order launched (``land``), and hand back the handles of
+        those that ended."""
         ended: list[Firing] = []
         for flight in list(net._live.values()):
             Flights._check_loop(flight)
@@ -800,13 +807,13 @@ class Flights:
 
     @staticmethod
     def land(flight: _Flight) -> Firing:
-        """Land a firing whose body has come to something: its outputs deposited and
-        ``Landed`` recorded (``deposit_and_record``), or, when its body raised, ended
-        past its limit, was cancelled, did what the rule on encapsulated nets refuses or
-        its result cannot be placed, its tokens put back and ``Failed`` recorded; a
-        refusal its function met and went on from fails it first, and what the function
-        came to after is told after it (``_after_refusal``). A function ended past its
-        limit by the readings taken as it ended, the real-time limit's
+        """Land a firing whose transition function has come to something: its outputs
+        deposited and ``Landed`` recorded (``deposit_and_record``), or, when it raised,
+        ended past its limit, was cancelled, did what the rule on encapsulated nets
+        refuses or its result cannot be placed, its tokens put back and ``Failed``
+        recorded; a refusal its function met and went on from fails it first, and what
+        the function came to after is told after it (``_after_refusal``). A function
+        ended past its limit by the readings taken as it ended, the real-time limit's
         (``NetOperations._ended_late``) or the net's clock's (``NetTimeDeadlines.late``),
         fails as the limit says, whatever it came to, and a failure of its own is told
         after the limit and is the limit error's cause, the limit saying it failed late,
@@ -868,7 +875,8 @@ class Flights:
                     outcome = Flights._failed(transition, firing_ids, failure, "cancelled", later)
                 elif failure is not None:
                     if not isinstance(failure, Exception):
-                        # A body that raised what no firing catches (``SystemExit``, say) fails as cancelled.
+                        # A transition function that raised what no firing catches (``SystemExit``, say)
+                        # fails as cancelled.
                         NetOperations._drop_firing(transition.name, firing_ids, place_nodes, net, failure, later=later)
                         outcome = Flights._failed(transition, firing_ids, failure, "cancelled", later)
                     else:
@@ -983,18 +991,18 @@ class Flights:
 
     @staticmethod
     def _launch_try(flight: _Flight, capacity: Optional[ThreadCapacity]) -> Optional[Exception]:
-        """Launch the next try of ``flight``, between tries: the thread its body runs
-        on taken (``ThreadCapacities``), its tokens handed afresh as the first try had them
-        (``NetOperations._handed_again``), its real-time limit started anew, in flight
-        again holding lower transitions back, its body counted in the capacity, told
-        ``TryLaunched``, and its body started (``start``). Its deadline is the one
-        worked out at its first launch. Raises, nothing changed, for an async body with
-        no running event loop and for no thread to be had (``ThreadUnavailableError``).
-        A copy of a token that raises fails the firing here, whatever tries remain, of
-        kind ``"token_copy"``, its tokens back, the try never launched: the caller finds
-        it ended. An observer that raised when told of the launch does not stop it, as at
-        a first launch: its error is handed back, for the caller to raise once the
-        launch is whole (``NetEvents.tell_launched``)."""
+        """Launch the next try of ``flight``, between tries: the thread its transition
+        function runs on taken (``ThreadCapacities``), its tokens handed afresh as the
+        first try had them (``NetOperations._handed_again``), its real-time limit started
+        anew, in flight again holding lower transitions back, its function counted in the
+        capacity, told ``TryLaunched``, and its function started (``start``). Its deadline
+        is the one worked out at its first launch. Raises, nothing changed, for an async
+        transition function with no running event loop and for no thread to be had
+        (``ThreadUnavailableError``). A copy of a token that raises fails the firing here,
+        whatever tries remain, of kind ``"token_copy"``, its tokens back, the try never
+        launched: the caller finds it ended. An observer that raised when told of the
+        launch does not stop it, as at a first launch: its error is handed back, for the
+        caller to raise once the launch is whole (``NetEvents.tell_launched``)."""
         net, transition, firing_ids = flight.net, flight.transition, flight.firing_ids
         Flights._ensure_loop(transition)
         flight.thread = ThreadCapacities.make_sure(transition, capacity)
@@ -1058,15 +1066,15 @@ class Flights:
         earliest due first, then the lower firing id. A try waits, due, while its
         transition is switched off, while a function abandoned in its tree runs, while
         the net is held still (at a port, by a carrier's firing, or for a waiting
-        transition), and while its body does not fit ``capacity``, the cap in force
-        unless given. A firing whose deadline the clock reads fails as past it, and one whose
-        wait failed when a parameter changed fails with its error, and so does one a
+        transition), and while its transition function does not fit ``capacity``, the cap in
+        force unless given. A firing whose deadline the clock reads fails as past it, and one
+        whose wait failed when a parameter changed fails with its error, and so does one a
         copy of whose tokens raises as its try launches (``_launch_try``). An inline try lands
-        here, and one that fails with its next due at once is tried again in the same
-        call. Hands back the tries launched whose bodies run on; when ``ended`` is
-        given, appends every firing that ended here, in order. What an observer
-        attached with ``stop_on_failure`` raised as a try's launch was told is raised
-        once that launch is whole, an inline try landed, and no other try launches."""
+        here, and one that fails with its next due at once is tried again in the same call.
+        Hands back the tries launched whose transition functions run on; when ``ended`` is
+        given, appends every firing that ended here, in order. What an observer attached with
+        ``stop_on_failure`` raised as a try's launch was told is raised once that launch is
+        whole, an inline try landed, and no other try launches."""
         launched: list[_Flight] = []
         while True:
             between = Flights.between_tries(net)
@@ -1284,8 +1292,8 @@ class Flights:
     @staticmethod
     def let_go(flight: _Flight) -> None:
         """What a firing held until it ended: its place among the net's firings in
-        flight, the tokens it read, the thread its body would have run on, and its share
-        of the net's capacity in threads."""
+        flight, the tokens it read, the thread its transition function would have run
+        on, and its share of the net's capacity in threads."""
         net = flight.net
         Flights._out_of_flight(flight)
         HeldTokens._let_go(net, flight.firing_ids)
@@ -1303,16 +1311,17 @@ class Flights:
     @staticmethod
     def drop(flight: _Flight, error: Optional[BaseException] = None, *, cancelled: bool = False) -> Firing:
         """End a firing that will not land (a run that is cancelled lets go of it): an
-        async body's task is cancelled, a body still running is abandoned, every token
-        it took goes back and ``Failed`` is recorded, of kind ``"cancelled"``, or, unless
-        ``cancelled``, of the kind of a failure it had come to before it was let go of,
-        after a refusal its function met as a landing tells it (``_after_refusal``), and
-        as the limit a function that ended past it says, then a failure of its own or a
-        refusal it met, as a landing tells that too (``_ended_past``). Cancelled, a failure its function came to meanwhile is told after the cancel
-        (``later``), or, where its function met a refusal and went on, that refusal, the
-        earlier of the two (``_refused``), as after a limit. An
-        observer that raises as it is told is raised once the firing has ended. Its
-        cancel was asked for (``cancelling``)."""
+        async transition function's task is cancelled, one that has not returned is
+        abandoned, every token it took goes back and ``Failed`` is recorded, of kind
+        ``"cancelled"``, or, unless ``cancelled``, of the kind of a failure it had come to
+        before it was let go of, after a refusal its function met as a landing tells it
+        (``_after_refusal``), and as the limit a function that ended past it says, then a
+        failure of its own or a refusal it met, as a landing tells that too
+        (``_ended_past``). Cancelled, a failure its function came to meanwhile is told
+        after the cancel (``later``), or, where its function met a refusal and went on,
+        that refusal, the earlier of the two (``_refused``), as after a limit. An observer
+        that raises as it is told is raised once the firing has ended. Its cancel was
+        asked for (``cancelling``)."""
         flight.cancelling = True
         with NetEvents.one_change():
             return Flights._drop(flight, error, cancelled=cancelled)
@@ -1376,10 +1385,11 @@ class Flights:
         moves, reserved, launched, landed or failed (``FiringCounts``), and the
         ``Firing`` of each firing that fails, a cancelled one included, as its outcome
         is set, in the order the failures are told, with whether it was cancelled as
-        asked for or declared (``cancelling``), which ends no run. A firing whose body
-        itself ended as cancelled, or whose event loop closed, was cancelled at no
-        one's asking. For a run, which counts what happens in its tree and which a
-        failure there ends (``Runner.run``, the protocol runner's ``start``)."""
+        asked for or declared (``cancelling``), which ends no run. A firing whose
+        transition function itself ended as cancelled, or whose event loop closed, was
+        cancelled at no one's asking. For a run, which counts what happens in its tree
+        and which a failure there ends (``Runner.run``, the protocol runner's
+        ``start``)."""
         net._runs = [*net._runs, watch]
 
     @staticmethod
@@ -1407,13 +1417,14 @@ class Flights:
 
     @staticmethod
     async def until_any_returns(flights: Sequence[_Flight], also: Sequence[asyncio.Future] = ()) -> None:
-        """Block until one of ``flights`` has a body that came to something, one of
-        ``also`` is done, or the earliest real-time limit among ``flights`` passes on
-        the source of real time it is counted on (``RealTimeLimits``), or the clock of
-        their net reads the earliest net-time deadline among them
-        (``NetTimeDeadlines``). No polling: a body on a thread wakes this loop when it
-        returns, a source moved by hand (``ManualTime``) when it is moved, and a clock
-        that stands still when it is advanced."""
+        """Block until one of ``flights`` has a transition function that came to
+        something, one of ``also`` is done, or the earliest real-time limit among
+        ``flights`` passes on the source of real time it is counted on
+        (``RealTimeLimits``), or the clock of their net reads the earliest net-time
+        deadline among them (``NetTimeDeadlines``). No polling: a transition function
+        on a thread wakes this loop when it returns, a source moved by hand
+        (``ManualTime``) when it is moved, and a clock that stands still when it is
+        advanced."""
         loop = asyncio.get_running_loop()
         woken: asyncio.Future = loop.create_future()
         registered: list[_Running] = []
@@ -1439,7 +1450,7 @@ class Flights:
                 Flights._fold(deadlines, flight.firing_ids)
                 Flights._fold_due(dues, flight.firing_ids)
             if not registered and not deadlines and not also:
-                return  # nothing that could end the wait: no body of these runs
+                return  # nothing that could end the wait: no transition function of these runs
             timers = Flights._timers(deadlines, dues)
             await asyncio.wait({woken, *also, *timers}, return_when=asyncio.FIRST_COMPLETED)
         finally:
@@ -1455,10 +1466,11 @@ class Flights:
     async def until_any_returns_or_starts(
         net: Net, flights: Sequence[_Flight], also: Sequence[asyncio.Future] = (),
     ) -> None:
-        """``until_any_returns``, ended too as a body starts on a thread or as a task in
-        ``net`` or a net inside it (``_look_again``), so that a firing launched there
-        while the wait goes on, by whoever launched it, is waited for from then on: the
-        caller looks again. The wait is kept on the net (``Net._wakes``) while it lasts."""
+        """``until_any_returns``, ended too as a transition function starts on a thread or
+        as a task in ``net`` or a net inside it (``_look_again``), so that a firing
+        launched there while the wait goes on, by whoever launched it, is waited for from
+        then on: the caller looks again. The wait is kept on the net (``Net._wakes``) while
+        it lasts."""
         waiter = _Waiter(asyncio.get_running_loop())
         net._wakes = [*net._wakes, waiter]
         try:
@@ -1560,10 +1572,10 @@ class Flights:
 
     @staticmethod
     async def function_ended(flight: _Flight) -> None:
-        """Wait, without landing, until the body of ``flight`` has come to something,
-        failing it at its real-time limit or its net-time deadline; at once for a reserved firing, on which no
-        wait waits. A cancellation of the wait drops the firing as cancelled (``drop``)
-        and goes on."""
+        """Wait, without landing, until the transition function of ``flight`` has come to
+        something, failing it at its real-time limit or its net-time deadline; at once for
+        a reserved firing, on which no wait waits. A cancellation of the wait drops the
+        firing as cancelled (``drop``) and goes on."""
         try:
             while flight.done is None and not flight.reserved:
                 Flights._check_loop(flight)
@@ -1581,7 +1593,7 @@ class Flights:
                 Flights.drop(flight)
             raise
 
-    # --- the whole tree: a wake at a body's return, and cancelling what is in flight ---
+    # --- the whole tree: a wake at a transition function's return, and cancelling what is in flight ---
 
     @staticmethod
     def _entered(net: Net) -> bool:
@@ -1601,9 +1613,9 @@ class Flights:
 
     @staticmethod
     def _to_land(flight: _Flight) -> bool:
-        """Whether a call that lands has something to do for ``flight``: its body has
-        come to something, its real-time limit has passed or the clock reads its
-        net-time deadline, or the loop of its async body has closed. Changes nothing."""
+        """Whether a call that lands has something to do for ``flight``: its transition
+        function has come to something, its real-time limit has passed or the clock reads
+        its net-time deadline, or the loop of an async one has closed. Changes nothing."""
         if flight.done is not None or Flights._overdue(flight) is not None:
             return True
         task, loop = flight.task, flight.loop
@@ -1617,16 +1629,14 @@ class Flights:
         returned and is not yet told (``AbandonedFunctions.notice``), at once if one
         has, woken as it returns when it ran under the running loop; or an answer the
         net keeps for a time stops holding, a transition that reads external state
-        rechecked after a time
-        (``NetOperations.recheck_in``). The wait is kept on the net (``Net._wakes``), so
-        that a body started in the tree while it waits has it look again
-        (``_look_again``). No polling: a body's return wakes it (``_Running``), the
-        earliest real-time limit on its source (``ClockStates.until_elapsed``), and
-        the earliest net-time deadline and the recheck when the net's clock reads its
-        instant
-        (``ClockStates.until_reading``): a clock that stands still comes to it only
-        when moved. Without ``recheck``
-        it waits for a firing or an abandoned function alone."""
+        rechecked after a time (``NetOperations.recheck_in``). The wait is kept on the
+        net (``Net._wakes``), so that a transition function started in the tree while it
+        waits has it look again (``_look_again``). No polling: a transition function's
+        return wakes it (``_Running``), the earliest real-time limit on its source
+        (``ClockStates.until_elapsed``), and the earliest net-time deadline and the
+        recheck when the net's clock reads its instant (``ClockStates.until_reading``):
+        a clock that stands still comes to it only when moved. Without ``recheck`` it
+        waits for a firing or an abandoned function alone."""
         loop = asyncio.get_running_loop()
         waiter = _Waiter(loop)
         net._wakes = [*net._wakes, waiter]
@@ -1701,12 +1711,12 @@ class Flights:
     @staticmethod
     async def cancel(flights: Sequence[_Flight]) -> list[Firing]:
         """End each of ``flights`` still in flight as cancelled, in the order given: an
-        async body's task is cancelled and given one turn of the loop to stop; a body
-        that still runs is abandoned (``AbandonedFunctions``); its tokens go back and
-        ``Failed`` is recorded (``drop``), of kind ``"cancelled"`` whatever the body
-        came to meanwhile, a failure of its function's told after the cancel and, for
-        an async body that raised as it stopped, logged at warning level, with its
-        traceback (``_log_stopped``). Hands back the handles of those it ended."""
+        async transition function's task is cancelled and given one turn of the loop to
+        stop; one that has not returned is abandoned (``AbandonedFunctions``); its tokens
+        go back and ``Failed`` is recorded (``drop``), of kind ``"cancelled"`` whatever the
+        function came to meanwhile, a failure of its told after the cancel and, for an
+        async one that raised as it stopped, logged at warning level, with its traceback
+        (``_log_stopped``). Hands back the handles of those it ended."""
         pending = [flight for flight in flights if flight.handle.outcome is None]
         for flight in pending:
             flight.cancelling = True  # whoever lands it while its task stops
@@ -1720,10 +1730,10 @@ class Flights:
 
     @staticmethod
     async def stop(flights: Sequence[_Flight]) -> list[_Flight]:
-        """Cancel the task of each of ``flights`` whose async body still runs, for a
-        cancel of its firing, and give them one turn of the loop to stop: what each of
-        ``flights`` whose task is done came to is kept (``_task_ended``), and what a
-        body raised other than its cancellation as it stopped is logged at warning
+        """Cancel the task of each of ``flights`` whose async transition function still
+        runs, for a cancel of its firing, and give them one turn of the loop to stop: what
+        each of ``flights`` whose task is done came to is kept (``_task_ended``), and what
+        a function raised other than its cancellation as it stopped is logged at warning
         level, with its traceback (``_log_stopped``). Hands back those whose task it
         cancelled: their firings are cancelled whatever they came to, a failure of
         their function's told after the cancel (``drop``)."""
@@ -1767,10 +1777,10 @@ class Launching:
         before_launch: Optional[Callable[[Transition], None]] = None,
     ) -> _Flight:
         """Launch the transition named ``name``, chosen by no selector, and start its
-        body, or refuse with the first reason that applies (``Flights`` module
-        docstring); nothing changes on a refusal. A guard, a filter or a priority that
-        raises as it is asked raises as it is. ``before_launch`` is asked once it would
-        launch (a run's fuse)."""
+        transition function, or refuse with the first reason that applies (``Flights``
+        module docstring); nothing changes on a refusal. A guard, a filter or a
+        priority that raises as it is asked raises as it is. ``before_launch`` is
+        asked once it would launch (a run's fuse)."""
         transition = net.transition_named(name) if isinstance(name, str) else None
         if transition is None:
             raise UnknownTransitionError(name, act)
@@ -1847,12 +1857,12 @@ class Launching:
     ) -> _Flight:
         """Launch the oldest firing reserved of the transition named ``transition``, or
         the reserved firing whose id is ``firing``, handing it ``value``, and start its
-        body; or refuse with the first reason that applies, and the reservation stands:
-        ``UnknownTransitionError``, ``FunctionStillRunningError`` (for a function
-        abandoned in ``tree``, ``net``'s own unless given), ``NetHeldError``,
-        ``NotReservedError``, ``NotEnabledError`` while its transition is switched off,
-        ``WaitingForThreadError``. ``before_launch`` is asked once it would launch (a
-        run's fuse)."""
+        transition function; or refuse with the first reason that applies, and the
+        reservation stands: ``UnknownTransitionError``, ``FunctionStillRunningError``
+        (for a function abandoned in ``tree``, ``net``'s own unless given),
+        ``NetHeldError``, ``NotReservedError``, ``NotEnabledError`` while its
+        transition is switched off, ``WaitingForThreadError``. ``before_launch`` is
+        asked once it would launch (a run's fuse)."""
         named = Launching._named(net, transition, act)
         AbandonedFunctions.ensure_none(net if tree is None else tree, act)
         Launching.held(net, act)
@@ -1927,7 +1937,7 @@ class Launching:
         ``cancel_in_flight`` fails each reservation (``Flights.drop``), switched on or
         off, and hand back its handle; or refuse with the first reason that applies,
         and nothing changes: ``UnknownTransitionError``, ``NotReservedError``. Nothing
-        that keeps a body from starting refuses it."""
+        that keeps a transition function from starting refuses it."""
         named = Launching._named(net, transition, act)
         flight = Launching._reserved(net, named, firing, act, cancel=True)
         NestedNets.drain(net)
@@ -1973,17 +1983,17 @@ class Launching:
         own (its inner-first places, then the ring after its cursor), its own selector's
         choice among what it offers (``Firable.offer``), then the turns behind (the rest
         of the ring, then its outer-first places), each net by its own rules. A turn
-        inside launches there and runs the body within the call: with ``land`` it lands
-        it and hands back its handle, its path the way down; without, it puts the
-        firing in ``later`` once its body has returned, for a run to land. Without
-        ``run_inside`` (the protocol runner, which serves other requests while a body
-        runs) a turn inside hands back the handle of a firing whose body is started and
-        not waited for, landed within the call only when its body is inline. The net's
-        own choice is launched and its body started, the flight handed back. A
-        transition whose body does not fit the capacity waits for a thread, not
-        offered; a thread the system refuses with a body of the net in flight is the
-        same, the choice made again with the cursors put back. ``None`` when nothing
-        could launch."""
+        inside launches there and runs its transition function within the call: with
+        ``land`` it lands it and hands back its handle, its path the way down; without, it
+        puts the firing in ``later`` once its function has returned, for a run to land.
+        Without ``run_inside`` (the protocol runner, which serves other requests while a
+        transition function runs) a turn inside hands back the handle of a firing whose
+        function is started and not waited for, landed within the call only when its
+        function is inline. The net's own choice is launched and its function started,
+        the flight handed back. A transition whose transition function does not fit the
+        capacity waits for a thread, not offered; a thread the system refuses with a
+        transition function of the net on a thread is the same, the choice made again
+        with the cursors put back. ``None`` when nothing could launch."""
         NestedNets.drain(net)
         since = net._gen
         deep = NestedNets.any_nested(net)
@@ -2011,8 +2021,8 @@ class Launching:
         before_launch: Optional[Callable[[Transition], None]] = None,
     ) -> Optional[_Flight]:
         """The net's own turn: its selector's choice among the transitions it offers,
-        launched with its body started, its ring's cursor moved to it; ``None`` when it
-        offers nothing. A net held still makes no choice."""
+        launched with its transition function started, its ring's cursor moved to it;
+        ``None`` when it offers nothing. A net held still makes no choice."""
         if Firable.holding_it(net) is not None:
             return None
         maps = NetOperations.maps(net)
@@ -2051,13 +2061,13 @@ class Launching:
         run_inside: bool = True,
     ) -> Optional[Firing]:
         """One firing among the turns of one part of ``net``'s round
-        (``NestedNets.turns``): the first member whose deep step launches. Its body
-        runs within the call; it lands here with ``land``, else goes in ``later``;
-        without ``run_inside`` it is not waited for (``choice``). The ring's cursor
-        moves to the member, a failed firing as well, and the member's events are
-        gathered into ``net``'s log. Its handle is handed back, its path the way down
-        from ``net``. A cancellation while the body runs drops the firing as cancelled
-        and goes on."""
+        (``NestedNets.turns``): the first member whose deep step launches. Its
+        transition function runs within the call; it lands here with ``land``, else goes
+        in ``later``; without ``run_inside`` it is not waited for (``choice``). The ring's
+        cursor moves to the member, a failed firing as well, and the member's events are
+        gathered into ``net``'s log. Its handle is handed back, its path the way down from
+        ``net``. A cancellation while the function runs drops the firing as cancelled and
+        goes on."""
         for member in NestedNets.turns(net, part):
             if KeptAnswers.quiet(member.net):
                 continue
@@ -2065,7 +2075,7 @@ class Launching:
                 found = await Launching._member(member, capacity, land=land, later=later,
                                                 before_launch=before_launch, run_inside=run_inside)
             except asyncio.CancelledError:
-                # A firing cancelled while its body ran failed: it was the member's turn.
+                # A firing cancelled while its transition function ran failed: it was the member's turn.
                 NestedNets.took_turn(net, member)
                 NestedNets.drain(net)
                 raise
@@ -2130,29 +2140,31 @@ class Launching:
         """Launch one step of the net, the literature's maximal step, honouring
         priority, the net's selector or tie-break, its switches, auto-concurrency, its
         guards and the capacity in threads, up to ``limit`` launches, and hand back the
-        firings launched, in launch order, each body started. Nothing in the nets inside.
+        firings launched, in launch order, each transition function started. Nothing
+        in the nets inside.
 
         The step is judged on the marking before it: only the transitions firable when it
         starts that can launch then (``Firable.offer``), at the priority level fixed then,
         may launch in it. Timed ones launch in the order they came due, each once in the
         step, though a timing that answers its own start, a delay of 0, is due again at
         once (``TimedTransitions``); ``timed_chosen`` names those a run's round chose in
-        an earlier step, which this one passes over. They are handed to the net's selector in declaration order
-        (``Selection.pick``), the one chosen is launched (``before_launch`` asked first,
-        a run's fuse), and the selector is asked again among those of them that can still
-        launch, until none can. A transition may be picked again while its
-        auto-concurrency allows; a priority function is asked again of its next binding,
-        which launches only at the step's level. A launch never lets another transition
-        into the same step. An inline body runs as it launches, and nothing lands here.
+        an earlier step, which this one passes over. They are handed to the net's
+        selector in declaration order (``Selection.pick``), the one chosen is launched
+        (``before_launch`` asked first, a run's fuse), and the selector is asked again
+        among those of them that can still launch, until none can. A transition may be
+        picked again while its auto-concurrency allows; a priority function is asked
+        again of its next binding, which launches only at the step's level. A launch
+        never lets another transition into the same step. An inline transition function
+        runs as it launches, and nothing lands here.
 
         What a launch changes is all that is looked at again: each member's answer is
         the one its net keeps (``KeptAnswers``), worked out again only where the launch
         reached, a place it took from or read at, or the transition itself. A member
-        launches only while its body fits the capacity (``ThreadCapacities.fits``); one that
-        does not, as the step starts or after a launch,
-        waits for a thread and leaves the step. A thread the system refuses while a body
-        of the net is in flight on one is a wait for every member whose body needs one,
-        the tie-break's cursor put back; with none in flight it is
+        launches only while its transition function fits the capacity
+        (``ThreadCapacities.fits``); one that does not, as the step starts or after a
+        launch, waits for a thread and leaves the step. A thread the system refuses while
+        a transition function of the net is on one is a wait for every member whose
+        function needs one, the tie-break's cursor put back; with none on a thread it is
         ``ThreadUnavailableError``, raised unless the step launched something already,
         which it keeps and hands back. A net held still makes no step."""
         if Firable.holding_it(net) is not None:
@@ -2281,10 +2293,11 @@ class Launching:
         launchable: dict[str, tuple[int, Stage1Binding]],
         capacity: ThreadCapacity,
     ) -> None:
-        """Take out of a step's candidates each whose body no longer fits the
-        capacity (``ThreadCapacities.fits``): it waits for a thread."""
+        """Take out of a step's candidates each whose transition function no
+        longer fits the capacity (``ThreadCapacities.fits``): it waits for a
+        thread."""
         if not capacity.refused and capacity.cap - ThreadCapacities.in_use(capacity) >= 1:
-            return  # a whole thread is free, and no body uses more
+            return  # a whole thread is free, and no transition function uses more
         for at in reversed(range(len(candidates))):
             transition = candidates[at]
             if not ThreadCapacities.fits(capacity, transition):
@@ -2309,8 +2322,8 @@ class Launching:
         run_inside: bool = True,
     ) -> Optional[Firing]:
         """``NetOperations.fire``. Without ``run_inside`` (the protocol runner), a turn
-        that falls to a net inside is handed back in flight unless its body is inline
-        (``choice``)."""
+        that falls to a net inside is handed back in flight unless its transition
+        function is inline (``choice``)."""
         act = "a firing" if transition is None else f"firing {transition!r} by name"
         EncapsulatedNets.ensure_not_driven(net, act)
         await Flights.notice(net)
@@ -2352,8 +2365,8 @@ class Launching:
         """``NetOperations.launch``. ``within``, a net ``net`` is inside, is the tree
         the launch is judged in, as the protocol runner judges a launch in a net inside
         the net it loaded: the functions abandoned anywhere in it refuse the launch, and
-        the bodies on threads anywhere in it count against ``threads``; ``net``'s own
-        tree unless given."""
+        the transition functions on threads anywhere in it count against ``threads``;
+        ``net``'s own tree unless given."""
         if (transition is None) == (firing is None):
             raise TypeError("a launch names a transition or a firing: one of the two, not both and not neither")
         value = Launching.checked_value(value)
