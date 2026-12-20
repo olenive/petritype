@@ -6095,24 +6095,25 @@ class _FunctionThread:
 
 @dataclass(eq=False)
 class ThreadCapacity:
-    """A net's capacity in threads as a launching call judges by it
-    (``ThreadCapacities.of_net``): ``cap``, how many threads the call may use, one
-    number for the net and every net inside it, at any depth; ``in_flight``, the
-    net's count (``ThreadCapacities.in_flight_of``), how many calls of transition
-    functions on threads count against the cap at each ``per_thread`` value, so that
-    the capacity in use is an exact fraction (``ThreadCapacities.in_use``); and
+    """The capacity in threads of a tree, as a launching call on any net of it judges
+    by it (``ThreadCapacities.of_net``): ``cap``, how many threads the call may use, one
+    number for the outermost net and every net inside it, at any depth; ``in_flight``,
+    the tree's count (``ThreadCapacities.in_flight_of`` of the outermost net), how many
+    calls of transition functions on threads count against the cap at each
+    ``per_thread`` value, so that the capacity in use is an exact fraction
+    (``ThreadCapacities.in_use``); and
     ``refused``, set when the system refused a thread while a call counted, which
     holds back every transition function that needs one until a call's share is
     given back. The call counts each launch it makes as it makes it
-    (``ThreadCapacities.took``), and reads the count from the net again after it has
+    (``ThreadCapacities.took``), and reads the count from the tree again after it has
     landed a firing (``ThreadCapacities._recount``). ``RunContext.capacity`` while a
     run goes, read afresh each round."""
 
     cap: int
     in_flight: dict[int, int] = field(default_factory=dict)
     refused: bool = False
-    # The net the count was read from (``ThreadCapacities.of_net``), read again by ``ThreadCapacities._recount``;
-    # ``None`` for a capacity built by hand.
+    # The outermost net the count was read from (``ThreadCapacities.of_net``), read again by
+    # ``ThreadCapacities._recount``; ``None`` for a capacity built by hand.
     _net: Optional["Net"] = field(default=None, init=False, repr=False)
 
 
@@ -6126,18 +6127,20 @@ class ThreadCapacities:
     wake of a waiting thread a firing.
 
     **The capacity in threads** applies to every way of launching:
-    a run, a ``step``, a ``fire`` and a ``Fire`` command. Each call states a cap, a
-    number of threads (``ThreadCapacity``, ``RunContext.threads``, ``threads=``), 16
-    (``available``) unless the program states another. What is in use is a fact about
-    the net, whoever launched them: each call of a transition function on a thread, in
-    the net and in every net inside it, uses ``1 / per_thread`` of it (``share``,
-    ``in_flight_of``) from the launch of its try until the net records how that try
-    ended: its firing landed or failed, or its try failed; and a function abandoned as
-    its firing or its try ended, until its return is told (``FunctionReturned``). So the
-    count changes only at a launch, a landing, a failure, a try's failure and an
-    abandoned function's told return, never at the instant a function happens to
-    return; between its return and the call that lands it, or tells it, a call holds
-    its share. An inline and an async transition
+    a run, a ``step``, a ``fire``, a ``launch``, a call that launches the tries due and
+    a ``Fire`` command, on the outermost net or on any net inside it. Each call states a
+    cap, a number of threads (``ThreadCapacity``, ``RunContext.threads``, ``threads=``),
+    16 (``available``) unless the program states another, which is in force in the whole
+    tree from then on: a call that states none, a ``catch_up`` or a ``wait``, judges by
+    it. What is in use is a fact about the tree, whoever launched them: each call of a
+    transition function on a thread, in the outermost net and in every net inside it,
+    uses ``1 / per_thread`` of it (``share``, ``in_flight_of``) from the launch of its
+    try until the net records how that try ended: its firing landed or failed, or its
+    try failed; and a function abandoned as its firing or its try ended, until its
+    return is told (``FunctionReturned``). So the count changes only at a launch, a
+    landing, a failure, a try's failure and an abandoned function's told return, never
+    at the instant a function happens to return; between its return and the call that
+    lands it, or tells it, a call holds its share. An inline and an async transition
     function use none. A firing launches only when its transition function can start
     now (``fits``): one whose function needs a thread only while the capacity in use
     plus its share is no more than the cap, compared exactly, and a thread is had for
@@ -6282,17 +6285,22 @@ class ThreadCapacities:
 
     @staticmethod
     def of_net(net: "Net", cap: Optional[int] = None) -> ThreadCapacity:
-        """``net``'s capacity in threads as a launching call judges by it, and as part
-        two of step 7 reads it: ``cap``, or the cap in force at the last call that
-        launched in it (16 before any, ``available``), the net's count (``in_flight_of``),
-        and whether the system refused a thread since a call's share was last given
-        back. A value: launches made with it count in it (``took``) and in the net, and
-        ``_recount`` reads the net's count into it again."""
+        """The capacity in threads of the tree ``net`` is in, as a launching call in any
+        net of it judges by it, and as part two of step 7 reads it: ``cap``, or the cap
+        in force in the tree, that of the last call that launched in it, kept by its
+        outermost net (16 before any, ``available``); the count of the outermost net
+        (``in_flight_of``), every call in the tree; and whether the system refused a
+        thread since a call's share was last given back. So a call on a net inside
+        another, a scope's included, counts the calls of the nets around it too, and
+        every net of a tree reads the one count. A value: launches made with it count
+        in it (``took``) and in the net, and ``_recount`` reads the tree's count into it
+        again."""
         EncapsulatedNets.ensure_may_read(net, "reading its capacity in threads")
+        tree = Containment.outermost(net)
         if cap is None:
-            cap = net._threads if net._threads is not None else ThreadCapacities.available()
-        capacity = ThreadCapacity(cap=cap, in_flight=ThreadCapacities.in_flight_of(net), refused=net._thread_refused)
-        capacity._net = net
+            cap = tree._threads if tree._threads is not None else ThreadCapacities.available()
+        capacity = ThreadCapacity(cap=cap, in_flight=ThreadCapacities.in_flight_of(tree), refused=net._thread_refused)
+        capacity._net = tree
         return capacity
 
     @staticmethod
@@ -19417,9 +19425,10 @@ class NetOperations:
         engine abandoned has not returned or the net is held still.
 
         ``threads`` is the capacity in threads the call is judged by (``ThreadCapacities``),
-        16 unless given: a transition function on a thread launches only while what is
-        in use in the net and the nets inside it, whoever launched them, leaves room
-        for it. A guard, a filter, a priority or a selector that fails raises as it is,
+        16 unless given, in force in the whole tree from then on: a transition function
+        on a thread launches only while what is in use in the tree the net is in, its
+        outermost net and every net inside that, whoever launched them, leaves room for
+        it. A guard, a filter, a priority or a selector that fails raises as it is,
         before anything launches. An observer that raises when told of the launch does
         not stop it: the firing is in flight, and the observer's error is raised.
 
@@ -19525,8 +19534,10 @@ class NetOperations:
     @staticmethod
     async def catch_up(net: Net) -> list["Firing"]:
         """Land whatever of ``net`` has returned and fail whatever is out of time,
-        without blocking, and hand back the firings it ended, in that order:
-        for a program that draws frames and must not stop to wait."""
+        without blocking, then launch the tries due there within the capacity in
+        threads in force in the tree (``ThreadCapacities``), and hand back the firings it
+        ended, in that order: for a program that draws frames and must not stop to
+        wait."""
         from petritype.core.firings import Launching
         return await Launching.catch_up(net)
 

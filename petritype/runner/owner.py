@@ -1933,12 +1933,10 @@ class Owner:
             raise ProtocolError(ErrorCode.INVALID_PARAMS, str(error)) from error
         wait = _flag(params, "wait")
         record = self._target(params)
-        loaded = self._loaded
-        outer, threads = loaded.outer.net, loaded.threads
-        within = None if record.is_outer else outer
+        threads = self._loaded.threads
         handle = await self._launching(
             Launching.act(name, firing),
-            lambda: Launching.launch(record.net, name, firing=firing, value=value, threads=threads, within=within), out,
+            lambda: Launching.launch(record.net, name, firing=firing, value=value, threads=threads), out,
         )
         self._flush(out)
         self._answer(request_id, [handle], wait, out, record)

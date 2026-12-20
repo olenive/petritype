@@ -1199,9 +1199,11 @@ class Flights:
         earliest due first, then the lower firing id. A try waits, due, while its
         transition is switched off, while a function abandoned in its tree runs, while
         the net is held still (at a port, by a carrier's firing, or for a waiting
-        transition), and while its transition function does not fit ``capacity``, the cap in
-        force unless given, its count read from its net again first, so that what the
-        caller landed before has given its share back (``ThreadCapacities._recount``). A
+        transition), and while its transition function does not fit ``capacity``, that of
+        the tree the net is in at the cap in force there unless given
+        (``ThreadCapacities.of_net``), its count read from the tree again first, so that
+        what the caller landed before has given its share back
+        (``ThreadCapacities._recount``). A
         firing whose deadline the clock reads fails as past it, and one
         whose wait failed when a parameter changed fails with its error, and so does one a
         copy of whose tokens raises as its try launches (``_launch_try``). An inline try lands
@@ -2050,18 +2052,16 @@ class Launching:
         value: LaunchValue = None,
         *,
         before_launch: Optional[Callable[[Transition], None]] = None,
-        tree: Optional[Net] = None,
     ) -> _Flight:
         """Launch the oldest firing reserved of the transition named ``transition``, or
         the reserved firing whose id is ``firing``, handing it ``value``, and start its
         transition function; or refuse with the first reason that applies, and the
         reservation stands: ``UnknownTransitionError``, ``FunctionStillRunningError``
-        (for a function abandoned in ``tree``, ``net``'s own unless given),
-        ``NetHeldError``, ``NotReservedError``, ``NotEnabledError`` while its
+        (for a function abandoned in the tree ``net`` is in), ``NetHeldError``, ``NotReservedError``, ``NotEnabledError`` while its
         transition is switched off, ``WaitingForThreadError``. ``before_launch`` is
         asked once it would launch (a run's fuse)."""
         named = Launching._named(net, transition, act)
-        AbandonedFunctions.ensure_none(net if tree is None else tree, act)
+        AbandonedFunctions.ensure_none(net, act)
         Launching.held(net, act)
         flight = Launching._reserved(net, named, firing, act)
         chosen = flight.transition
@@ -2516,11 +2516,12 @@ class Launching:
 
     @staticmethod
     def capacity(net: Net, threads: Optional[int]) -> ThreadCapacity:
-        """The capacity a launching call judges by: the cap it states, or 16
-        (``ThreadCapacities.available``), kept on the net as the cap in force
-        (``ThreadCapacities.of_net``)."""
+        """The capacity a launching call on ``net`` judges by, that of the tree ``net``
+        is in (``ThreadCapacities.of_net``): the cap it states, or 16
+        (``ThreadCapacities.available``), kept by the tree's outermost net as the cap in
+        force in the tree."""
         cap = ThreadCapacities.checked_cap(threads) if threads is not None else ThreadCapacities.available()
-        net._threads = cap
+        Containment.outermost(net)._threads = cap
         return ThreadCapacities.of_net(net, cap)
 
     @staticmethod
@@ -2568,13 +2569,8 @@ class Launching:
         value: LaunchValue = None,
         wait: bool = False,
         threads: Optional[int] = None,
-        within: Optional[Net] = None,
     ) -> Firing:
-        """``NetOperations.launch``. ``within``, a net ``net`` is inside, is the tree
-        the launch is judged in, as the protocol runner judges a launch in a net inside
-        the net it loaded: the functions abandoned anywhere in it refuse the launch, and
-        the transition functions on threads anywhere in it count against ``threads``;
-        ``net``'s own tree unless given."""
+        """``NetOperations.launch``."""
         if (transition is None) == (firing is None):
             raise TypeError("a launch names a transition or a firing: one of the two, not both and not neither")
         value = Launching.checked_value(value)
@@ -2582,9 +2578,9 @@ class Launching:
         EncapsulatedNets.ensure_not_driven(net, act)
         await Flights.notice(net)
         Flights._land_returned(net)
-        capacity = Launching.capacity(net if within is None else within, threads)
+        capacity = Launching.capacity(net, threads)
         Flights.launch_due(net, capacity)
-        flight = Launching.reservation(net, transition, firing, capacity, act, value, tree=within)
+        flight = Launching.reservation(net, transition, firing, capacity, act, value)
         observer_error = flight.observer_error
         if Flights._at_once(flight):
             with NetEvents.after_launch(observer_error):
