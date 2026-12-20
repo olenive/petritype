@@ -99,7 +99,8 @@ its firing, are reached by ``nested_id`` (``_held_nets``), as they stood at the
 launch, since a transition function's writes land with its firing. What a state tells
 of firings, the firings in flight, the tokens they hold, the nets they hold, what
 outranks and why a function was abandoned, is the library's reading
-(``NetOperations``), passed on as it is. """
+(``NetOperations``), passed on as it is.
+"""
 
 from __future__ import annotations
 
