@@ -7,34 +7,35 @@ Layers built so far:
 - **Execution:** `SEQUENTIAL` / `CONCURRENT` firing, built on the engine's launch and landing.
 - **Rounds:** a run goes by rounds. A round takes the input that has
   arrived, launches step after step (``NetOperations.step``'s maximal step), and lands every
-  firing in the net and the nets inside it whose body has returned, net by net, each net's
-  in the order launched. Nothing lands while it launches, so a net that can always fire
-  makes one move a round. A round that changed anything is followed by the next at once;
-  otherwise the run waits, blocked, for a body to return, input, a stop, a real-time limit
-  or a deadline, never on a fixed time. In sequential mode a round is one firing, launched
-  and landed. The firings in flight are the nets' (``petritype.core.firings``): a run lands
-  every firing in flight in its net and every net inside it, at any depth, whoever
-  launched it, the nets of passive places included, and launches the tries due there
-  too, and a ``Fire`` given as input
-  launches in the input step and lands with the round's firings.
+  firing in the net and the nets inside it whose transition function has returned, net by
+  net, each net's in the order launched. Nothing lands while it launches, so a net that can
+  always fire makes one move a round. A round that changed anything is followed by the next
+  at once; otherwise the run waits, blocked, for a transition function to return, input, a
+  stop, a real-time limit or a deadline, never on a fixed time. In sequential mode a round
+  is one firing, launched and landed. The firings in flight are the nets'
+  (``petritype.core.firings``): a run lands every firing in flight in its net and every net
+  inside it, at any depth, whoever launched it, the nets of passive places included, and
+  launches the tries due there too, and a ``Fire`` given as input launches in the input
+  step and lands with the round's firings.
 - **Observation:** an observer belongs to the net, not the run
   (``NetOperations.observe``): it is called at every change, each input
   applied, each launch, each landing or failure, in the net and the nets inside it, in
   order, on the run's thread, with the event and the live net (``NetEvents``). The run
   calls nothing else. ``net.in_flight`` names the transitions with a firing in flight, so a
-  thread reading the net during a long synchronous body can tell what is working; a
-  transition has up to its ``auto_concurrency`` firings in flight. A body on a thread, the
-  default for a synchronous body, leaves the loop free; a body declared ``inline`` holds the
-  loop until it returns.
+  thread reading the net during a long synchronous transition function can tell what is
+  working; a transition has up to its ``auto_concurrency`` firings in flight. A transition
+  function on a thread, the default for a synchronous one, leaves the loop free; one declared
+  ``inline`` holds the loop until it returns.
 - **Input:** typed commands placed on `RunContext.inbox` (an `asyncio.Queue` the caller
   owns) and **taken at the start of each round** — the runner is the only thing that mutates
   the net. A control/UI produces commands; it never touches the net.
 - **Real-time:** `run_indefinitely` drives the net by rounds until `stop` is set,
   waiting for input when nothing can fire (it never stops just because nothing is enabled);
   its `pace` is the least time between the starts of two rounds.
-- **Bodies on threads:** a synchronous body runs on a thread unless its transition declares
-  it `inline`, so blocking user code can't stall the runner, and every firing ends by its
-  transition's `real_time_limit` (`RealTimeLimits`, `AbandonedFunctions`).
+- **Transition functions on threads:** a synchronous transition function runs on a thread
+  unless its transition declares it `inline`, so blocking user code can't stall the runner,
+  and every firing ends by its transition's `real_time_limit` (`RealTimeLimits`,
+  `AbandonedFunctions`).
 - **Arcs that leave their tokens:** a transition can be handed a place's tokens as an
   argument without taking them, through a read or survey arc (`transition_names_to_read_arcs`).
 - **Limits:** `Runner.run(ctx, stop_after_n_firings=N)` limits its firings — it always returns a
@@ -58,7 +59,7 @@ Layers built so far:
   steps, which are the outer net's turn: an inner firing ahead of it
   (inner-first places, then the ring after its cursor), else the sweep, else one behind it
   (the rest of the ring, then the outer-first places once nothing outer is in flight). An
-  inner firing runs inline while outer bodies may be in flight, never in a token one of
+  inner firing runs inline while outer firings may be in flight, never in a token one of
   them holds through a read arc, and never in the subnet of a subnet place one of whose
   ports an outer firing reserved or in flight has an arc on, other than an inhibitor arc. An inner
   firing is counted by the net it fires in, and against the run's fuse and its
@@ -79,10 +80,10 @@ Design notes realised here:
   `RunContext` drives included. A command the program makes is outside the net, so
   `Extend` and `SetTokens` at a place of an encapsulated net that is not one of its ports are
   refused with `EncapsulatedNetError`, raised in every context, strict or not, since the place
-  not being a port is a matter of the net's definition; a command a control of the net gives (`apply_control`, `by_control`) is
-  inside and lands, pressed by the program or a viewer, and is refused to a body that holds the net,
-  and to everyone while a body holds it, until the firing lands. The knobs and `Fire` stay with the
-  program (`EncapsulatedNets`).
+  not being a port is a matter of the net's definition; a command a control of the net gives
+  (`apply_control`, `by_control`) is inside and lands, pressed by the program or a viewer, and
+  is refused to a transition function that holds the net, and to everyone while a firing holds
+  it, until it lands. The knobs and `Fire` stay with the program (`EncapsulatedNets`).
 - **Controls:** a control-map ``{name: ControlSpec}`` binds widgets to commands; a net
   declares one with ``@petri_net(controls=...)`` and its place styles (``PlaceStyle``) with
   ``place_styles=...``, which the protocol runner serves to viewers (PROTOCOL.md §5.1, §6).
@@ -362,15 +363,16 @@ class RunContext:
                       number, at least 1, 16 unless given (``ThreadCapacities.available``);
                       0, a negative, a number that is not whole, a boolean and text
                       are refused. One number for the net and every net inside it.
-                      Each body in flight on a thread uses ``1 / per_thread`` of it
-                      (``Transition.per_thread``); an inline or async body uses none.
-                      A firing launches only when its body can start now, else its
-                      transition waits for a thread, its tokens in their places
-                      (``ThreadCapacities``). Each synchronous body that is not inline
-                      runs on a daemon thread of its own, had before the firing takes any
-                      token; one the system refuses is a wait while a body of the run is
-                      in flight, and with none ``ThreadUnavailableError``. A sequential run
-                      has one body in flight at a time, which every cap allows. In
+                      Each call of a transition function on a thread uses ``1 /
+                      per_thread`` of it (``Transition.per_thread``); an inline or async
+                      one uses none. A firing launches only when its transition function
+                      can start now, else its transition waits for a thread, its tokens
+                      in their places (``ThreadCapacities``). Each synchronous transition
+                      function that is not inline runs on a daemon thread of its own, had
+                      before the firing takes any token; one the system refuses is a wait
+                      while a transition function of the run is on a thread, and with
+                      none ``ThreadUnavailableError``. A sequential run has one firing in
+                      flight at a time, which every cap allows. In
                       standard Python one thread runs Python code at a time, whatever the
                       cap.
     - ``capacity``  — while a concurrent run goes, its capacity in use (``ThreadCapacity``),
@@ -629,11 +631,12 @@ def apply_control(ctx: RunContext, spec: ControlSpec, value: Any) -> Optional[Co
 
     A control is the net's own, so the command it gives is applied as from inside the net
     (``by_control``): an ``Extend`` it gives lands at any place of an
-    encapsulated net, as a ``press`` of the protocol runner does. The program and a viewer press it; a body
-    that holds the net, or a net it is inside, is refused with ``HeldByFiringError``, which fails
-    its firing. While a body holds the net the program is refused it too,
-    with ``HeldByFiringError``, until the firing lands, and the body is not failed for it: it is
-    refused the net's knobs and a load into it likewise (``EncapsulatedNets.ensure_press``).
+    encapsulated net, as a ``press`` of the protocol runner does. The program and a viewer
+    press it; a transition function that holds the net, or a net it is inside, is refused
+    with ``HeldByFiringError``, which fails its firing. While a firing holds the net the
+    program is refused it too, with ``HeldByFiringError``, until the firing lands, and the
+    firing is not failed for it: it is refused the net's knobs and a load into it likewise
+    (``EncapsulatedNets.ensure_press``).
     So it is while a firing holds a net it is inside, at any depth
     (``EncapsulatedNets.ensure_not_held_still``). A refused press asks the control nothing
     and queues nothing."""
@@ -662,9 +665,10 @@ _BY_CONTROL = "_petritype_by_control"
 def by_control(command: Command) -> Command:
     """A copy of ``command`` marked as given by one of the net's own controls.
     ``_apply_command`` applies it as from inside the net, so the rule on encapsulated
-    nets (``EncapsulatedNets``) does not refuse it, unless a body that holds the net applies it, or
-    anyone applies it while a body holds the net. ``apply_control`` and the protocol runner's ``press`` mark what a
-    control gives; a command the program makes itself is outside.
+    nets (``EncapsulatedNets``) does not refuse it, unless a transition function that holds
+    the net applies it, or anyone applies it while a firing holds the net. ``apply_control``
+    and the protocol runner's ``press`` mark what a control gives; a command the program
+    makes itself is outside.
     Anything that is not a command is returned as it is, for ``_apply_command`` to refuse."""
     if not dataclasses.is_dataclass(command) or isinstance(command, type):
         return command
@@ -673,7 +677,7 @@ def by_control(command: Command) -> Command:
     return copy
 
 
-# Why a body that holds a net may not press one of its controls.
+# Why a transition function that holds a net may not press one of its controls.
 _CONTROL_WHY = (
     "its controls are pressed by the program and the viewer. Give the command to the program, or put a token "
     "at a port the arc reaches for a transition of the net's own to act on."
@@ -682,8 +686,8 @@ _CONTROL_WHY = (
 
 def _ensure_pressable(net: Net, act: str) -> None:
     """Refuse with ``HeldByFiringError`` a control of ``net`` pressed or applied by a
-    running body that holds it, or a net it is inside, and by anyone while a body holds
-    it (``EncapsulatedNets.ensure_press``)."""
+    running transition function that holds it, or a net it is inside, and by anyone while
+    a firing holds it (``EncapsulatedNets.ensure_press``)."""
     EncapsulatedNets.ensure_press(net, act, _CONTROL_WHY)
 
 
@@ -718,7 +722,7 @@ def _fire_now(ctx: RunContext, cmd: Fire) -> bool:
     ``NotEnabledError``, ``NotDueError``, ``OutrankedError``, ``TokensBeingReadError``,
     ``CarrierBusyError`` or ``WaitingForThreadError``, raised under ``strict`` and
     otherwise logged at warning level (``_refuse``): the reason is not lost, and a
-    run goes on. While a body holds the net, the program is refused with
+    run goes on. While a firing holds the net, the program is refused with
     ``HeldByFiringError`` the same way, and so is anyone while a firing holds a net it is
     inside, at any depth (``_controls_allowed``). A guard, a filter or a
     priority that raises, and no thread to be had (``ThreadUnavailableError``), raise
@@ -766,7 +770,7 @@ def _launch_now(ctx: RunContext, cmd: Launch) -> bool:
     and a text, is rejected (``_reject``); one the net cannot take now is refused with
     the reason, ``UnknownTransitionError``, ``FunctionStillRunningError``,
     ``NetHeldError``, ``NotReservedError`` or ``WaitingForThreadError``, as ``Fire`` is
-    (``_refuse``), and with ``HeldByFiringError`` while a body holds the net or a firing
+    (``_refuse``), and with ``HeldByFiringError`` while a firing holds the net or
     holds it still, at any depth, as ``Fire`` is."""
     net = ctx.net
     if (cmd.transition is None) == (cmd.firing is None):
@@ -802,7 +806,7 @@ def _cancel_now(ctx: RunContext, cmd: Cancel) -> bool:
     by its id, by the rules ``NetOperations.cancel`` cancels by, counted as failed.
     Returns True iff it cancelled. A ``Cancel`` that names both or neither is rejected
     (``_reject``); one the net cannot take now is refused with the reason,
-    ``UnknownTransitionError``, ``HeldByFiringError``, while a body holds the net or a
+    ``UnknownTransitionError``, ``HeldByFiringError``, while a firing holds the net or a
     firing holds it still at any depth, or ``NotReservedError``, as a ``Launch`` is
     (``_refuse``)."""
     net = ctx.net
@@ -853,10 +857,10 @@ def _tokens_allowed(ctx: RunContext, cmd: Command, act: str) -> bool:
     lets it (``EncapsulatedNets.ensure_tokens``). An encapsulated net's refusal is raised as it is,
     ``EncapsulatedNetError``, in every context, strict or not: the place is not a port, which
     is a matter of the net's definition and not of the input, so dropping the command
-    would leave a program waiting for a token that never arrives. So is a body's command
-    at a place of a net it took that its arc's reach does not name (``UndeclaredReachError``),
-    which fails its firing. A control's command
-    applied by a body that holds the net is refused through ``_refuse``
+    would leave a program waiting for a token that never arrives. So is a transition
+    function's command at a place of a net it took that its arc's reach does not name
+    (``UndeclaredReachError``), which fails its firing. A control's command applied by a
+    transition function that holds the net is refused through ``_refuse``
     (``_control_allowed``), and so is any while a firing holds the net still, at any
     depth, as the program's is (``_not_held_still``)."""
     if getattr(cmd, _BY_CONTROL, False):
@@ -867,8 +871,8 @@ def _tokens_allowed(ctx: RunContext, cmd: Command, act: str) -> bool:
 
 def _controls_allowed(ctx: RunContext, cmd: Command, act: str) -> bool:
     """True when ``cmd`` may work a knob, fire by name, launch or cancel: it is
-    inside (``by_control``) and no body that holds the net applies it, or no body
-    holds the net (``EncapsulatedNets.ensure_controls``), and no firing holds a net it
+    inside (``by_control``) and no transition function that holds the net applies it, or no
+    firing holds the net (``EncapsulatedNets.ensure_controls``), and no firing holds a net it
     is inside (``_not_held_still``); otherwise refused through ``_refuse``."""
     if getattr(cmd, _BY_CONTROL, False):
         return _control_allowed(ctx, act) and _not_held_still(ctx, act)
@@ -880,10 +884,10 @@ def _controls_allowed(ctx: RunContext, cmd: Command, act: str) -> bool:
 
 
 def _control_allowed(ctx: RunContext, act: str) -> bool:
-    """True when a control's command (``by_control``) may be applied: unless a body
-    that holds the net, or a net it is inside, applies it, or anyone applies it while
-    a body holds the net, which is refused through ``_refuse``.
-    The program's and a viewer's land while no body holds the net."""
+    """True when a control's command (``by_control``) may be applied: unless a
+    transition function that holds the net, or a net it is inside, applies it, or anyone
+    applies it while a firing holds the net, which is refused through ``_refuse``. The
+    program's and a viewer's land while no firing holds the net."""
     try:
         _ensure_pressable(ctx.net, f"{act} by a control")
     except HeldByFiringError as refusal:
@@ -927,31 +931,34 @@ def _apply(ctx: RunContext, cmd: Command) -> bool:
     ``_remove_now`` and ``_replace_now`` say; ``SetParam`` tells
     ``ParamChanged``; ``SwitchOn``/``SwitchOff`` tell ``Switched`` only when the switch
     changed; ``Fire`` tells the firing's events when it fires (``_fire_now``) and
-    nothing when it does not, which is not a rejection (False, nothing logged). A ``SetTokens`` that would remove a token a
-    firing reads (a body's failing its firing), and a ``Fire`` of a transition that fits only such tokens, are
-    refused with ``HeldByFiringError`` naming the firing (``HeldTokens``), raised under
-    ``strict``, else dropped and logged; so are an ``Extend`` and a ``SetTokens``, a body's
-    included, whose token carries a net on another clock with a firing reserved or in
-    flight in its tree (``NetClocks.ensure_may_enter``), and a body's firing then fails.
+    nothing when it does not, which is not a rejection (False, nothing logged). A
+    ``SetTokens`` that would remove a token a firing reads (a transition function's failing
+    its firing), and a ``Fire`` of a transition that fits only such tokens, are refused
+    with ``HeldByFiringError`` naming the firing (``HeldTokens``), raised under
+    ``strict``, else dropped and logged; so are an ``Extend`` and a ``SetTokens``, a
+    transition function's included, whose token carries a net on another clock with a
+    firing reserved or in flight in its tree (``NetClocks.ensure_may_enter``), and that
+    function's firing then fails.
     So are an ``Extend`` or a ``SetTokens`` that would take a place over its capacity
     (``PlaceFullError``) and a ``SetTokens`` that would leave fewer tokens than before
     and fewer than its minimum (``BelowMinimumError``, ``PlaceLimits``), nothing
-    changed, a body's counted with its earlier writes and failing its firing; and,
+    changed, a transition function's counted with its earlier writes and failing its firing; and,
     last, a ``SetTokens`` while a token of the place carries a net with a firing
     reserved or in flight, at any depth (``HeldByFiringError``,
-    ``NetClocks.ensure_may_leave``), a body's failing its firing.
+    ``NetClocks.ensure_may_leave``), a transition function's failing its firing.
 
     Encapsulated nets (``EncapsulatedNets``): a command the program makes is outside the net, so
     ``Extend`` and ``SetTokens`` at a place of an encapsulated net (every net not declared
     exposed) that is not one of its ports are refused with ``EncapsulatedNetError``, raised in
-    every context, strict or not, and so is a body's at a place its arc's reach does not
-    name (``UndeclaredReachError``); and while a body of the net around it holds the
-    net, or a firing holds a net it is inside, at any depth, the knobs, ``Fire``,
-    ``Launch`` and ``Cancel`` with ``HeldByFiringError``: raised under ``strict``,
-    else dropped and logged, as any command the net cannot take at that moment. A command a control of the net gives
-    (``by_control``) is inside, and the rule does not refuse it, unless a body that holds the net applies it,
-    or anyone applies it while a body holds the net or a firing holds a net it is inside
-    (``HeldByFiringError``, raised or dropped likewise)."""
+    every context, strict or not, and so is a transition function's at a place its arc's
+    reach does not name (``UndeclaredReachError``); and while a firing of the net around it
+    holds the net, or a firing holds a net it is inside, at any depth, the knobs, ``Fire``,
+    ``Launch`` and ``Cancel`` with ``HeldByFiringError``: raised under ``strict``, else
+    dropped and logged, as any command the net cannot take at that moment. A command a
+    control of the net gives (``by_control``) is inside, and the rule does not refuse it,
+    unless a transition function that holds the net applies it, or anyone applies it while
+    a firing holds the net or a net it is inside (``HeldByFiringError``, raised or dropped
+    likewise)."""
     net = ctx.net
 
     if isinstance(cmd, Fire):
@@ -992,7 +999,7 @@ def _apply(ctx: RunContext, cmd: Command) -> bool:
             NetClocks.ensure_may_enter(net, cmd.tokens, f"{act} at {_place_words(cmd.place)}")
         except HeldByFiringError as refusal:
             return _refuse(ctx, refusal)
-        # A body's write into a net it took with its token lands with its firing.
+        # A transition function's write into a net it took with its token lands with its firing.
         firing = CarriedWrites.recording(net)
         removing = len(place.tokens) if isinstance(cmd, SetTokens) else 0
         if firing is not None:
@@ -1125,12 +1132,12 @@ def _remove_now(ctx: RunContext, cmd: Remove) -> bool:
     included (``KeyError``), one a firing reads (``HeldByFiringError``), the
     place's minimum (``BelowMinimumError``) and a token whose net has a firing reserved
     or in flight (``HeldByFiringError``), each raised under ``strict`` and otherwise
-    logged (``_refuse``). A body's removal from a net its firing took lands with its
-    firing (``CarriedWrites``), and is refused first where its arc's reach does not allow
-    it (``CarriedWrites.ensure_removal_reached``), then for a token the place does not
-    hold, one a firing reads and one whose net has a firing reserved or in flight as
-    the program's is, failing its firing; the place's minimum is judged as the firing
-    lands, on the whole of the body's writes there.
+    logged (``_refuse``). A transition function's removal from a net its firing took
+    lands with its firing (``CarriedWrites``), and is refused first where its arc's reach
+    does not allow it (``CarriedWrites.ensure_removal_reached``), then for a token the
+    place does not hold, one a firing reads and one whose net has a firing reserved or in
+    flight as the program's is, failing its firing; the place's minimum is judged as the
+    firing lands, on the whole of the function's writes there.
     Returns True if applied."""
     net = ctx.net
     place = _one_token(ctx, cmd)
@@ -1170,11 +1177,11 @@ def _remove_now(ctx: RunContext, cmd: Remove) -> bool:
 def _replace_now(ctx: RunContext, cmd: Replace) -> bool:
     """Apply a ``Replace``: the token ``cmd.token`` becomes ``cmd.value``, keeping its id
     and its position, telling ``Mutated``, by the refusals ``NestedNets.replace`` gives,
-    in its order, the rule on encapsulated nets judged as for ``Extend``: a body replaces
-    no token (``ValueError``, failing its firing), the new token is checked as an
-    ``Extend``'s is (``_reject``), then a token the place does not hold (``KeyError``), one
-    a firing in flight reads, a net the new token carries with a firing reserved or in
-    flight on another clock, and a net the old token carries with one
+    in its order, the rule on encapsulated nets judged as for ``Extend``: a transition
+    function replaces no token (``ValueError``, failing its firing), the new token is
+    checked as an ``Extend``'s is (``_reject``), then a token the place does not hold
+    (``KeyError``), one a firing in flight reads, a net the new token carries with a firing
+    reserved or in flight on another clock, and a net the old token carries with one
     (``HeldByFiringError``), each raised under ``strict`` and otherwise
     logged (``_refuse``). Returns True if applied."""
     net = ctx.net
@@ -1216,8 +1223,8 @@ def _prepare(net: Net) -> tuple[dict, dict, dict]:
     """Build the adjacency maps, once as a run starts: ``(place_nodes, incoming,
     read)``. The marking is not swept: each token was checked where it entered.
 
-    A body runs no net it took or read with its token, nor a net inside one
-    (``EncapsulatedNets.ensure_not_driven``); no net runs while a
+    A transition function runs no net it took or read with its token, nor a net
+    inside one (``EncapsulatedNets.ensure_not_driven``); no net runs while a
     function abandoned in its tree still runs, unless its transition is switched off
     when it fails, when the run waits for it (``Retries.ensure_run_may_launch``),
     nor while it is held still (``NetHeldError``)."""
@@ -1337,15 +1344,15 @@ def _land(ctx: RunContext, flight: _Flight) -> Firing:
 
 
 def _started(net: Net) -> list[_Flight]:
-    """The firings of ``net`` in flight whose bodies have started, in launch order: a
-    reservation is not among them."""
+    """The firings of ``net`` in flight whose transition functions have started, in
+    launch order: a reservation is not among them."""
     return [flight for flight in net._live.values() if flight.started]
 
 
 def _started_in_tree(net: Net, besides: Sequence[_Flight] = ()) -> list[_Flight]:
-    """The firings in flight whose bodies have started (``_started``) in ``net`` and
-    every net inside it, at any depth, whoever launched them, the nets of passive
-    places included: net by net in walk order, a net before the nets inside it
+    """The firings in flight whose transition functions have started (``_started``) in
+    ``net`` and every net inside it, at any depth, whoever launched them, the nets of
+    passive places included: net by net in walk order, a net before the nets inside it
     (``Flights.tree``), each net's in launch order. Those in ``besides`` are left out."""
     return [flight for each in Flights.tree(net) for flight in _started(each) if flight not in besides]
 
@@ -1354,15 +1361,15 @@ async def _land_returned(
     ctx: RunContext, later: Sequence[_Flight] = (), raised: Optional[Callable[[str, Exception], None]] = None,
 ) -> int:
     """Land every firing in flight in the net and every net inside it, at any depth,
-    whoever launched it, whose body has returned, those out of time failed first
-    (``Flights.notice``): net by net in walk order, each net's in the order launched
-    (``_started_in_tree``), the round's inner firing (``later``) left to
-    ``_land_inner``. Each is tallied (``_land``). After each landing a failure told in
-    the run's tree ends the run (``_ends_on_a_failure``), whoever launched and landed
-    the firing, and what is left lands as the run ends. While the run goes, each
-    net's tries that are due launch once it has landed (``_launch_due``). As the run
-    ends, ``raised`` is given: a failure ends nothing then, no try launches, and what
-    an observer raises as a landing is told is handed to it with the transition's
+    whoever launched it, whose transition function has returned, those out of time
+    failed first (``Flights.notice``): net by net in walk order, each net's in the
+    order launched (``_started_in_tree``), the round's inner firing (``later``) left
+    to ``_land_inner``. Each is tallied (``_land``). After each landing a failure told
+    in the run's tree ends the run (``_ends_on_a_failure``), whoever launched and
+    landed the firing, and what is left lands as the run ends. While the run goes,
+    each net's tries that are due launch once it has landed (``_launch_due``). As the
+    run ends, ``raised`` is given: a failure ends nothing then, no try launches, and
+    what an observer raises as a landing is told is handed to it with the transition's
     name, and the landing goes on. Returns how many ended or launched."""
     count = 0
     for each in Flights.tree(ctx.net):
@@ -1431,10 +1438,10 @@ def _land_one(ctx: RunContext, flight: _Flight, raised: Optional[Callable[[str, 
 def _land_inner(
     ctx: RunContext, later: list[_Flight], raised: Optional[Callable[[str, Exception], None]] = None,
 ) -> int:
-    """Land the inner firings in ``later``, whose bodies have returned, in the order
-    they were launched, each gathered into the outer net's log as it lands and tallied
-    (``_land_one``): while the run goes a failure told ends it, the rest left in
-    ``later``. Returns how many landed."""
+    """Land the inner firings in ``later``, whose transition functions have returned,
+    in the order they were launched, each gathered into the outer net's log as it
+    lands and tallied (``_land_one``): while the run goes a failure told ends it, the
+    rest left in ``later``. Returns how many landed."""
     landed = 0
     while later:
         flight = later.pop(0)
@@ -1454,10 +1461,11 @@ def _lands_first(ending_with: Optional[BaseException]) -> bool:
 
 
 async def _land_in_flight(ctx: RunContext, later: list[_Flight], ending_with: Optional[BaseException]) -> None:
-    """Let every body in flight in the net and every net inside it finish, whoever
+    """Let every firing in flight in the net and every net inside it finish, whoever
     launched it, each by its own real-time limit or deadline at the latest, and land
-    each as a round does (``_land_returned``), then the round's inner firing whose body
-    had returned (``later``), launched after them all. Then the failures told in the
+    each as a round does (``_land_returned``), then the round's inner firing whose
+    transition function had returned (``later``), launched after them all. Then the
+    failures told in the
     run's tree while it went, a cancelled one left out (``_told``), whoever landed them,
     and what an observer that stops on failure raised as a landing was told: on an
     error, ``ending_with``, each other than the error itself is told in a note on it,
@@ -1514,9 +1522,9 @@ def _said(error: BaseException) -> str:
 async def _end_run(ctx: RunContext, later: list[_Flight], ending_with: Optional[BaseException]) -> None:
     """How a run ends, from its ``finally``, ``ending_with`` the error it ends with, if
     any: the firings in flight in the net and the nets inside it, and an inner firing
-    whose body has returned (``later``), land first unless the run is cancelled
-    (``_lands_first``), and whatever is still in flight then is cancelled and let go
-    of (``_cancel_and_cleanup``)."""
+    whose transition function has returned (``later``), land first unless the run is
+    cancelled (``_lands_first``), and whatever is still in flight then is cancelled and
+    let go of (``_cancel_and_cleanup``)."""
     if _lands_first(ending_with):
         try:
             await _land_in_flight(ctx, later, ending_with)
@@ -1531,7 +1539,8 @@ async def _cancel_and_cleanup(
 ) -> None:
     """Cancel every firing in flight in the net and every net inside it, whoever
     launched it, in the order a round lands them (``_started_in_tree``), and an inner
-    firing whose body had returned (``later``): an async body's task is cancelled and
+    firing whose transition function had returned (``later``): an async transition
+    function's task is cancelled and
     given one turn of the loop to stop (``Flights.stop``), its firing then cancelled
     whatever it came to as it stopped, as ``NetOperations.cancel_in_flight`` cancels
     it; each other firing fails as cancelled, or of the kind of the failure it had
@@ -1580,8 +1589,8 @@ async def _cancel_and_cleanup(
 
 
 async def _fire_inner(ctx: RunContext, part: Literal["ahead", "behind"], later: list[_Flight]) -> bool:
-    """A concurrent run's turn for the nets inside: one inner firing, its body run
-    here, among the turns of one part of the outer net's round
+    """A concurrent run's turn for the nets inside: one inner firing, its transition
+    function run here, among the turns of one part of the outer net's round
     (``Launching.turn``): ``"ahead"`` of its launch steps, or ``"behind"`` them, where
     the outer-first places wait until nothing outer is in flight. The nets of tokens
     an outer firing in flight reads are skipped (``HeldTokens``), and so is the
@@ -1590,8 +1599,9 @@ async def _fire_inner(ctx: RunContext, part: Literal["ahead", "behind"], later: 
     part could launch, a transition that waits for its launch passed over at every
     depth. The firing is put in ``later`` to land in the land phase
     (``_land_inner``). Counted by the inner net, and by the run as it is counted
-    there (``_counted``), a cancel while its body runs included. Its body counts in
-    the run's capacity (``ctx.capacity``). Returns True iff something fired."""
+    there (``_counted``), a cancel while its transition function runs included. Its
+    function counts in the run's capacity (``ctx.capacity``). Returns True iff
+    something fired."""
     net = ctx.net
     if not NestedNets.any_nested(net):
         return False
@@ -1959,12 +1969,12 @@ async def _wait_for_a_change(
     ctx: RunContext, held: list[Command], *, stoppable: bool, at: Optional[int] = None,
     returns: Sequence[AbandonedFunction] = (),
 ) -> None:
-    """Block a run whose round changed nothing until one of these: a body in flight in
-    the net or a net inside it returns, whoever launched it (``_started_in_tree``), or
-    one starts there, a firing launched meanwhile, which the next round waits for
-    (``Flights.until_any_returns_or_starts``), or a firing there fails, which ends the
-    run (``Flights.watch``), at once if one has; a real-time limit or a net-time
-    deadline of one passes; input arrives in ``ctx.inbox``;
+    """Block a run whose round changed nothing until one of these: a transition function
+    running in the net or a net inside it returns, whoever launched it
+    (``_started_in_tree``), or one starts there, a firing launched meanwhile, which the
+    next round waits for (``Flights.until_any_returns_or_starts``), or a firing there
+    fails, which ends the run (``Flights.watch``), at once if one has; a real-time limit
+    or a net-time deadline of one passes; input arrives in ``ctx.inbox``;
     the net's clock reads the due instant of a timed transition, or of a try, the
     nets of passive places' included, that the last round found not yet due
     (``TimedTransitions.earliest``), or ``at``; for a run that
@@ -2028,8 +2038,8 @@ async def _between_rounds(ctx: RunContext, started: float, pace: Optional[float]
     """Before the next round: what is left of ``pace`` since this one started at
     ``started``, both real time read from the source of the net's clock
     (``RealTime.elapsed``), ended early by a stop, or else one turn of the event loop,
-    so that bodies, the program's own tasks and a stop get their turn however fast
-    the rounds go."""
+    so that async transition functions, the program's own tasks and a stop get their
+    turn however fast the rounds go."""
     source = ctx.net._clock.source
     if pace is None or started + pace - source.elapsed() <= 0:
         await asyncio.sleep(0)
@@ -2079,7 +2089,7 @@ class Runner:
         ``stop_after_n_firings`` is set, until that many firings have launched this
         call — and report what happened. A round takes the input in ``ctx.inbox``,
         launches and lands what has returned (``run_indefinitely``); a round that
-        changes nothing, with nothing in flight, ends the call, and with bodies in
+        changes nothing, with nothing in flight, ends the call, and with firings in
         flight waits for one to return or for input. ``ctx.stop`` does not end this
         call; a cancellation does.
 
@@ -2087,31 +2097,32 @@ class Runner:
         any depth, whoever launched it, the nets of passive places included, where
         it launches nothing new: one in flight as it starts, and one the program
         launches while it goes. It waits for such a firing as for one of its own,
-        waking as its body returns and at its real-time limit or deadline, when it
-        fails it. A try is its firing carrying on, so the run launches the tries due
-        there too, as in its own net, and sleeps to their due instants. The
-        program's handle on it tells the outcome afterwards. The run counts every
-        reservation, launch, landing and failure in its tree while it goes, whoever
-        made it (``RunSummary.counts``): one launched before it started counts as
-        landed or failed, and the program's launches count against its limit and its
-        fuse as its own do. A firing reserved, which waits for its launch,
-        is none of these until it is launched: the run launches no reservation
-        itself, and a ``Launch`` given as input launches only one of the net's own.
+        waking as its transition function returns and at its real-time limit or
+        deadline, when it fails it. A try is its firing carrying on, so the run
+        launches the tries due there too, as in its own net, and sleeps to their due
+        instants. The program's handle on it tells the outcome afterwards. The run
+        counts every reservation, launch, landing and failure in its tree while it
+        goes, whoever made it (``RunSummary.counts``): one launched before it
+        started counts as landed or failed, and the program's launches count against
+        its limit and its fuse as its own do. A firing reserved, which waits for its
+        launch, is none of these until it is launched: the run launches no
+        reservation itself, and a ``Launch`` given as input launches only one of the
+        net's own.
 
         While a run goes, a firing that fails in its net or in a net inside it, at
         any depth, ends it, whoever launched the firing and whoever landed it: the
         run, the program's own wait or catch-up, a fire that waited, or the
-        program's fire of an inline body. The run ends at its first chance after the
-        failure: it launches nothing more, lets what is in flight land, as below,
-        and raises the first such failure told, with a note for each other; a stop
-        does not keep it from raising. A firing that was cancelled ends nothing: one
-        the program cancels, reserved or in flight, one a ``Cancel`` cancels, given
-        as input or by a control, and one an arc's ``cancels_reserved`` cancels,
-        whoever launched it; it is counted failed, and the run goes on. A firing
-        whose body itself ended as cancelled or raised what no firing catches
-        (``SystemExit``), or whose event loop closed under it, was cancelled at no
-        one's asking: it ends the run. A failure before the run started ends
-        nothing.
+        program's fire of an inline transition function. The run ends at its first
+        chance after the failure: it launches nothing more, lets what is in flight
+        land, as below, and raises the first such failure told, with a note for each
+        other; a stop does not keep it from raising. A firing that was cancelled
+        ends nothing: one the program cancels, reserved or in flight, one a
+        ``Cancel`` cancels, given as input or by a control, and one an arc's
+        ``cancels_reserved`` cancels, whoever launched it; it is counted failed, and
+        the run goes on. A firing whose transition function itself ended as
+        cancelled or raised what no firing catches (``SystemExit``), or whose event
+        loop closed under it, was cancelled at no one's asking: it ends the run. A
+        failure before the run started ends nothing.
 
         Always returns a ``RunSummary``. ``summary.quiesced`` distinguishes "nothing
         left to fire" from "the limit stopped this call — work may remain"; a stopped
@@ -2186,12 +2197,12 @@ class Runner:
         reports what fired), returning the net instead of a summary.
 
         Cancellation — e.g. ``asyncio.wait_for(Runner.run_to_completion(ctx), timeout=...)``
-        — lands between rounds and at ``await`` points inside async transition bodies,
-        which are cancelled. An inline body delays it until the body returns; a body on
-        a thread cannot be interrupted at all. Every firing in flight in the net and the
-        nets inside it, whoever launched it, is cancelled on the way out and fails as
-        cancelled: what it took is back where it was, ``Failed`` of kind
-        ``"cancelled"`` is recorded and counted, and a function that still runs is
+        — lands between rounds and at ``await`` points inside async transition
+        functions, which are cancelled. An inline transition function delays it until it
+        returns; one on a thread cannot be interrupted at all. Every firing in flight in
+        the net and the nets inside it, whoever launched it, is cancelled on the way out
+        and fails as cancelled: what it took is back where it was, ``Failed`` of kind
+        ``"cancelled"`` is recorded and counted, and a function that has not returned is
         abandoned (``AbandonedFunctions``): refused any change to a net, its result
         going nowhere, and the net launching nothing until it returns. The
         ``asyncio.CancelledError`` goes on to the caller. ``until`` is as for ``run``.
@@ -2205,12 +2216,12 @@ class Runner:
         cancelled), taking input from ``ctx.inbox`` each round.
 
         Unlike ``run_to_completion`` it does **not** stop when nothing can fire: it waits,
-        blocked, with no polling, until a body returns, input arrives in ``ctx.inbox``,
-        ``ctx.stop`` is set, a real-time limit passes, or the net's clock reads the next
-        due instant of a timed transition (a clock that stands still reads it only
-        when advanced, and the run is idle meanwhile). A round that changed anything is
-        followed by the next at once (after one turn of the event loop), so a net that
-        never rests runs as fast as the machine allows.
+        blocked, with no polling, until a transition function returns, input arrives in
+        ``ctx.inbox``, ``ctx.stop`` is set, a real-time limit passes, or the net's clock
+        reads the next due instant of a timed transition (a clock that stands still reads
+        it only when advanced, and the run is idle meanwhile). A round that changed
+        anything is followed by the next at once (after one turn of the event loop), so a
+        net that never rests runs as fast as the machine allows.
 
         ``pace``, in seconds, a number above 0 or ``None`` (the default, none), is the
         least time from the start of one round to the start of the next: it slows the
@@ -2257,12 +2268,12 @@ class Runner:
 
         A round that took input, launched or landed anything is followed by the next at
         once (``_between_rounds``). Otherwise a run that ``ends`` ends with nothing in
-        flight in its net or a net inside it, and else waits, blocked, for a body there
-        to return, its limit or deadline, input or, for a run that does not end, a stop
-        (``_wait_for_a_change``). Returns
-        whether the net quiesced, and why not when nothing could fire though a
-        transition is enabled (``_why_waiting``): False if ``stop_after_n_firings`` ended
-        the call first (work may remain), or with the reason."""
+        flight in its net or a net inside it, and else waits, blocked, for a transition
+        function there to return, its limit or deadline, input or, for a run that does
+        not end, a stop (``_wait_for_a_change``). Returns whether the net quiesced, and
+        why not when nothing could fire though a transition is enabled
+        (``_why_waiting``): False if ``stop_after_n_firings`` ended the call first (work
+        may remain), or with the reason."""
         net = ctx.net
         maps = _prepare(net)
         place_nodes, incoming, read = maps
@@ -2336,18 +2347,20 @@ class Runner:
         step after another until one launches nothing (``_launch_steps``, which moves
         the ring's cursor to the outer net when it launches something), else, when they
         launched nothing, an inner firing behind it; the land phase, every firing in
-        the net and the nets inside it whose body has returned, whoever launched it,
-        landed net by net, each net's in the order launched, those out of time failed
-        (``_land_returned``), and then the round's inner firing, without waiting for a
-        body. Nothing lands in the launch phase: an inline body runs as it launches and
-        an inner firing's body as it is chosen, and both land in the land phase, so a
-        net that can always fire makes one move a round.
+        the net and the nets inside it whose transition function has returned, whoever
+        launched it, landed net by net, each net's in the order launched, those out of
+        time failed (``_land_returned``), and then the round's inner firing, without
+        waiting for a transition function. Nothing lands in the launch phase: an inline
+        transition function runs as it launches and an inner firing's as it is chosen,
+        and both land in the land phase, so a net that can always fire makes one move a
+        round.
 
         A round that took input, launched or landed anything is followed by the next
         at once (``_between_rounds``). Otherwise a run that ``ends`` ends when nothing
         is in flight in the net or a net inside it, and else waits, blocked, until a
-        body there returns, a real-time limit or deadline passes, input arrives, or,
-        for a run that does not end, ``ctx.stop`` is set (``_wait_for_a_change``).
+        transition function there returns, a real-time limit or deadline passes, input
+        arrives, or, for a run that does not end, ``ctx.stop`` is set
+        (``_wait_for_a_change``).
 
         Returns whether the net quiesced, and why not when nothing could launch though
         a transition is enabled: False if ``stop_after_n_firings`` capped this call's
@@ -2356,12 +2369,12 @@ class Runner:
         while the run goes counts against ``stop_after_n_firings``, whoever made it
         (``_launches_left``). The capacity in threads
         (``ctx.threads``, ``ctx.capacity``) bounds every launch, inner ones included,
-        and counts every body in flight in the net and the nets inside it, whoever
-        launched it (``ThreadCapacities``)."""
+        and counts every transition function on a thread in the net and the nets inside
+        it, whoever launched its firing (``ThreadCapacities``)."""
         net = ctx.net
         maps = _prepare(net)
         cap = ThreadCapacities.checked_cap(ctx.threads)
-        # The round's inner firing once its body has returned, until it lands.
+        # The round's inner firing once its transition function has returned, until it lands.
         later: list[_Flight] = []
         held: list[Command] = []
         at_start = ctx.n_launched
@@ -2386,12 +2399,12 @@ class Runner:
                     took += _launch_due(ctx)  # the tries due first, before anything new is chosen
                 if not waiting_on and _launches_left(ctx, stop_after_n_firings, at_start) != 0:
                     inner_turn = await _fire_inner(ctx, "ahead", later)
-                    _ends_on_a_failure(ctx)  # told while the inner body ran: nothing more launches
+                    _ends_on_a_failure(ctx)  # told while the inner firing ran: nothing more launches
                     if not inner_turn:
                         chosen = _launch_steps(ctx, remaining_cap=_launches_left(ctx, stop_after_n_firings, at_start))
                         if not chosen:
                             # The turns behind the outer net's own: the rest of the ring,
-                            # bodies in flight or not, then the outer-first places once none is.
+                            # firings in flight or not, then the outer-first places once none is.
                             inner_turn = await _fire_inner(ctx, "behind", later)
 
                 # The land phase.
@@ -2412,7 +2425,7 @@ class Runner:
                         await _wait_for_a_change(ctx, held, stoppable=not ends, returns=waiting_on)
                 await _between_rounds(ctx, started, pace, stoppable=not ends)
         finally:
-            # Don't orphan in-flight bodies: on an error, a failed firing's included,
+            # Orphan no firing in flight: on an error, a failed firing's included,
             # and on a stop, the firings in flight land first; on a cancellation they
             # are cancelled.
             try:
