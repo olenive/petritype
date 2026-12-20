@@ -37,7 +37,7 @@ construct = NetOperations.build
 
 
 class Gate:
-    """An async body that holds its firing in flight until ``release``."""
+    """An async transition function that holds its firing in flight until ``release``."""
 
     def __init__(self) -> None:
         self.release = asyncio.Event()
@@ -86,9 +86,10 @@ def test_a_load_is_refused_while_a_firing_of_the_net_is_in_flight_and_lands_afte
     asyncio.run(go())
 
 
-def test_a_body_is_refused_a_load_of_its_own_net():
-    """A body changes no net of its own tree: that refusal comes before the one of a
-    load under a firing in flight, and fails the firing though the body caught it."""
+def test_a_transition_function_is_refused_a_load_of_its_own_net():
+    """A transition function changes no net of its own tree: that refusal comes
+    before the one of a load under a firing in flight, and fails the firing though
+    the transition function caught it."""
     net: list[Net] = []
 
     def reload(a: int) -> int:
@@ -155,7 +156,7 @@ def test_a_load_of_a_subnet_is_refused_while_a_firing_of_the_net_around_on_its_p
 GATES: list[Gate] = []
 
 
-@petri_net(name="gated-worker", description="A worker whose body waits for a gate")
+@petri_net(name="gated-worker", description="A worker whose transition function waits for a gate")
 def gated_worker() -> Net:
     GATES.append(Gate())
     return worker(GATES[-1], exposed=True)
@@ -258,8 +259,8 @@ def test_a_load_of_a_subnet_is_refused_while_a_reservation_of_the_net_around_on_
 
 
 def waiting_worker(gate: Gate) -> Net:
-    """``In -(Work)-> Out``, ``Work`` waiting for its launch, its body held until
-    ``gate`` opens."""
+    """``In -(Work)-> Out``, ``Work`` waiting for its launch, its transition
+    function held until ``gate`` opens."""
     return construct([
         Place("In", int, [1], port=True), Place("Out", int, port=True),
         Transition("Work", gate.work, inputs=[Arcs.take("a", "In")], outputs=[Arcs.output("out", "Out")],

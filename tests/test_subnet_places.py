@@ -583,13 +583,13 @@ def walking_world(door=(), lobby=None, enter=same):
 
 
 class Gate:
-    """A body that runs on its thread until the gate opens, so that its firing is in
-    flight until the test lands it."""
+    """A transition function that runs on its thread until the gate opens, so that
+    its firing is in flight until the test lands it."""
 
     def __init__(self) -> None:
         self.open = threading.Event()
 
-    def body(self, hero: Hero) -> Hero:
+    def function(self, hero: Hero) -> Hero:
         self.open.wait(5)
         return hero
 
@@ -600,8 +600,9 @@ class Gate:
 
 def test_a_firing_in_flight_on_a_port_holds_its_subnet_still():
     gate = Gate()
-    w = walking_world(door=[hero("Bo")], enter=gate.body)
-    # Enter launched and not landed: its hero out of the door, its body running.
+    w = walking_world(door=[hero("Bo")], enter=gate.function)
+    # Enter launched and not landed: its hero out of the door, its transition function
+    # running.
     enter = run(NetOperations.fire(w, "Enter"))
     assert w.in_flight == {"Enter"}
     assert NestedNets.held_subnets(w) == {"Level 3": "Enter"}
@@ -662,7 +663,7 @@ def test_a_port_token_a_subnet_firing_reads_waits_for_a_taker_of_the_net_around(
             Place("Lobby", Hero, [hero("Ada")], port=True),
             Place("Seen", Hero),
             Transition(
-                "Look", gate.body, waits_for_launch=reserved,
+                "Look", gate.function, waits_for_launch=reserved,
                 inputs=[Arcs.read("hero", "Lobby")], outputs=[Arcs.output("seen", "Seen")],
             ),
         ], template="Level")),
@@ -694,7 +695,7 @@ def test_a_port_token_a_subnet_firing_reads_waits_for_a_taker_of_the_net_around(
     assert (names(w, "Gone"), names(w, "Hall"), names(w, LOBBY)) == (["Ada"], ["Bo"], [])
 
 
-def test_a_sequential_firing_holds_its_subnet_still_while_its_body_runs():
+def test_a_sequential_firing_holds_its_subnet_still_while_its_transition_function_runs():
     w = walking_world(door=[hero("Bo")])
     seen = []
 
@@ -722,7 +723,7 @@ def test_a_firing_in_flight_holds_only_the_subnet_it_reaches():
         SubnetPlace("Level 1", level(walk=True, lobby=[hero("Ada")])),
         SubnetPlace("Level 2", level(walk=True, lobby=[hero("Bo")])),
         Transition(
-            "Enter", gate.body,
+            "Enter", gate.function,
             inputs=[Arcs.take("hero", "Door")],
             outputs=[Arcs.output("lobby", Port("Level 1", "Lobby"))],
         ),
@@ -738,7 +739,7 @@ def test_one_firing_on_ports_of_two_subnets_holds_both_still():
         SubnetPlace("Level 1", level(walk=True, lobby=[hero("Ada")], hall=[hero("Cy")])),
         SubnetPlace("Level 2", level(walk=True, lobby=[hero("Bo")])),
         Transition(
-            "Transfer", gate.body,
+            "Transfer", gate.function,
             inputs=[Arcs.take("hero", Port("Level 1", "Exit Hall"))],
             outputs=[Arcs.output("lobby", Port("Level 2", "Lobby"))],
         ),
@@ -1132,10 +1133,10 @@ def test_loading_a_marking_checks_every_depth_before_changing_anything():
 
 
 def arc_to(place, argument_type=Hero):
-    def body(hero: argument_type) -> Hero:  # type: ignore[valid-type]
+    def function(hero: argument_type) -> Hero:  # type: ignore[valid-type]
         return hero
     return [
-        Transition("Leave", body, inputs=[Arcs.take("hero", place)], outputs=[Arcs.output("gone", "Gone")]),
+        Transition("Leave", function, inputs=[Arcs.take("hero", place)], outputs=[Arcs.output("gone", "Gone")]),
     ]
 
 
@@ -1189,7 +1190,7 @@ def test_the_concurrent_runtime_runs_a_world_with_a_subnet():
     assert FiringCounts.by_transition(w.subnet("Level 3")) == {"Walk": five, "Out": five}
 
 
-def test_the_concurrent_runtime_holds_a_subnet_still_while_a_body_on_its_port_runs():
+def test_the_concurrent_runtime_holds_a_subnet_still_while_a_transition_function_on_its_port_runs():
     inside = level(walk=True)
 
     async def slow_enter(hero: Hero) -> Hero:
@@ -1202,13 +1203,13 @@ def test_the_concurrent_runtime_holds_a_subnet_still_while_a_body_on_its_port_ru
         Transition("Quick", same, inputs=[Arcs.take("hero", "Bench")], outputs=[Arcs.output("lobby", LOBBY)]),
         door=[hero("Ada")],
     )
-    # The world's level is the one the bodies reach.
+    # The world's level is the one the transition functions reach.
     w = NetOperations.build(
         [place.model_copy() if place.name != "Level 3" else SubnetPlace("Level 3", inside) for place in w.places]
         + list(w.transitions),
         record_events=True,
     )
-    # The program watches the world: a body reads no net of its tree.
+    # The program watches the world: a transition function reads no net of its tree.
     told: list[tuple[str, str, bool]] = []
     NetOperations.observe(w, lambda event, path, _net: told.append(
         (type(event).__name__, getattr(event, "transition", ""), bool(path)),

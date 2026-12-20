@@ -44,8 +44,8 @@ def worker() -> Net:
 
 def held(work: Net, depth: int, does: str, gate: threading.Event) -> Net:
     """The net around ``work``, ``depth`` levels down, whose ``Hold`` takes, passing it
-    on, or reads the token that carries the outermost of them, its body waiting for
-    ``gate``; every net exposed, so that only the hold refuses a load."""
+    on, or reads the token that carries the outermost of them, its transition function
+    waiting for ``gate``; every net exposed, so that only the hold refuses a load."""
     carried = work
     for _ in range(depth):
         carried = NetOperations.build(

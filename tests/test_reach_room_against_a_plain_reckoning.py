@@ -3,8 +3,8 @@ small nets (``Arcs.reach``, ``PlaceLimits``).
 
 Each net has garages, each a carried net whose place ``Bays`` has a capacity or none,
 buses, and one or two transitions that take a garage, name ``Bays`` in their reach with
-a number and hand the garage back; a reach that removes and states no put has its body
-take a token from the bays instead, putting none, and a swap has it take one and put
+a number and hand the garage back; a reach that removes and states no put has its transition
+function take a token from the bays instead, putting none, and a swap has it take one and put
 its count. The reckoning, kept here, works out the room each firing holds in the bays
 from the firings reserved or in flight themselves, never from what the engine keeps;
 and which garage and how many buses the next firing takes, trying the garages its
@@ -38,7 +38,8 @@ from firing_helpers import landed
 
 FOLLOWS_ALL = ("as_many", "passes_on", "most_as_many")  # the number follows ``buses``, which takes all
 FOLLOWS_BUS = ("most_as_bus", "passes_on_bus")  # the number follows ``bus``, which takes one or two
-# "none": the entry removes and puts none, the body only takes; "swap": it removes 1 and puts its count.
+# "none": the entry removes and puts none, the transition function only takes; "swap": it removes 1 and
+# puts its count.
 ENTRIES = ("count", "range", "none", "swap", *FOLLOWS_ALL, *FOLLOWS_BUS)
 
 
@@ -77,8 +78,8 @@ class Spec:
 
 
 def allows(spec: Spec, took: int) -> tuple[int, int]:
-    """The least and the most the body may put into ``Bays``, read as an output arc's
-    number is, ``took`` the buses its bus arc took."""
+    """The least and the most the transition function may put into ``Bays``, read as
+    an output arc's number is, ``took`` the buses its bus arc took."""
     if spec.entry in ("count", "swap"):
         return spec.k, spec.k
     if spec.entry == "none":
@@ -91,8 +92,9 @@ def allows(spec: Spec, took: int) -> tuple[int, int]:
 
 
 def puts(spec: Spec, present: list[int], taken: list[int]) -> list[int]:
-    """What the body puts into ``Bays``: the buses for an entry that passes them on,
-    else new tokens, as many as the entry allows chosen by the firing's values."""
+    """What the transition function puts into ``Bays``: the buses for an entry that
+    passes them on, else new tokens, as many as the entry allows chosen by the
+    firing's values."""
     if spec.entry in ("passes_on", "passes_on_bus"):
         return list(taken)
     least, most = allows(spec, len(taken))
@@ -100,8 +102,9 @@ def puts(spec: Spec, present: list[int], taken: list[int]) -> list[int]:
 
 
 def removes(spec: Spec, present: list[int]) -> int:
-    """How many of the bays' oldest tokens the body takes: one, where there is one,
-    for an entry that puts none, one for a swap, and none otherwise."""
+    """How many of the bays' oldest tokens the transition function takes: one,
+    where there is one, for an entry that puts none, one for a swap, and none
+    otherwise."""
     return 1 if (spec.entry == "none" and present) or spec.entry == "swap" else 0
 
 
@@ -112,7 +115,7 @@ def reserves(spec: Spec, took: int) -> int:
 
 
 def _transition(spec: Spec) -> Transition:
-    """The transition ``spec`` tells, its body putting what ``puts`` says."""
+    """The transition ``spec`` tells, its transition function putting what ``puts`` says."""
     reach = {
         "count": Arcs.reach("Bays", count=spec.k),
         "range": Arcs.reach("Bays", at_least=0, at_most=spec.k),
@@ -311,7 +314,7 @@ def _compare(net: Net, specs: dict[str, Spec], where: str) -> tuple[State, dict[
 async def _acts(net: Net, specs: dict[str, Spec], seed: int) -> Counter:
     """Twenty random acts on ``net``, the engine and the reckoning compared before each
     and after the last, and what the bays hold compared too as each firing launches,
-    in flight before its inline body runs; what was done, counted."""
+    in flight before its inline transition function runs; what was done, counted."""
     rng = random.Random(10_000 + seed)
     events: list[Any] = []
     done: Counter = Counter()
@@ -430,9 +433,10 @@ def test_the_engine_reads_the_room_in_carried_nets_as_the_plain_reckoning_does(b
     ``Bays`` a count of 1 to 3, a range from none to 1 to 3, as many as an arc that
     takes all the buses took, with a least of 0 or 1, as a count, a most or passing
     the buses on, or as many as an arc that takes one or two buses took, as a most or
-    passing them on, or a removal alone, whose body takes a bay and puts none, or a
-    swap of a count of 1 to 3, whose body takes a bay and puts its count;
-    auto-concurrency 1 or 2, waiting for their launch now and then. Twenty acts each."""
+    passing them on, or a removal alone, whose transition function takes a bay and puts
+    none, or a swap of a count of 1 to 3, whose transition function takes a bay and puts
+    its count; auto-concurrency 1 or 2, waiting for their launch now and then. Twenty
+    acts each."""
     done = run_block(block)
     assert done["nets"] == 50
     assert done["fired"] >= 150 and done["launched"] >= 15, f"the nets do something: {done}"

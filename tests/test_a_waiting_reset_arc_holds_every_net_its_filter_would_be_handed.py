@@ -12,7 +12,7 @@ none launches anything new, and a fire, a step, a run and the launch of a
 reservation there are refused, but no cancel or write. The firing in flight lands as
 usual, and the next such step or fire fires ``Sweep``, which ends the hold.
 
-Every body that must be held open waits on a gate the test opens.
+Every transition function that must be held open waits on a gate the test opens.
 """
 
 import threading
@@ -34,7 +34,8 @@ DEPTHS = {"in the carried net": 0, "one level deeper": 1}
 
 def worker(gate: threading.Event, jobs: int = 2) -> Net:
     """``Todo -(Work)-> Done``, both ports, ``Todo`` holding ``jobs`` jobs; ``Work``
-    waits for its launch, two firings at once, and its body for ``gate``."""
+    waits for its launch, two firings at once, and its transition function for
+    ``gate``."""
 
     def work(job: int) -> int:
         assert gate.wait(5), "the test never opened the gate"
@@ -333,8 +334,8 @@ async def test_while_sweep_waits_for_a_worker_at_another_place_its_filter_over_a
 
 
 def inspected(gate: threading.Event) -> Transition:
-    """``Inspect`` reads the oldest worker at ``Yard`` and takes a ticket, its body
-    waiting for ``gate``."""
+    """``Inspect`` reads the oldest worker at ``Yard`` and takes a ticket, its
+    transition function waiting for ``gate``."""
 
     def inspect(work: Net, ticket: int) -> int:
         assert gate.wait(5), "the test never opened the gate"

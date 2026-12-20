@@ -6,21 +6,21 @@ net-carrying tokens declares no ports of its own: each token's net shows its own
 when it is read by path or nested id. The Graphviz drawing gives a port one dotted
 ring in the drawing of its own net, whichever net that is.
 
-An arc that takes from a place of net-carrying tokens may name the ports its body
-reaches in those tokens' nets, ``reaches=("Orders In",)``. A read or survey arc
-reaches no port, since a body that reads a token only reads the net it carries:
-it is refused a reach as it is made. The build
+An arc that takes from a place of net-carrying tokens may name the ports its transition
+function reaches in those tokens' nets, ``reaches=("Orders In",)``. A read or survey arc
+reaches no port, since a transition function that reads a token only reads the net it
+carries: it is refused a reach as it is made. The build
 refuses one on a place that holds no nets and for an empty name. The reach is
-enforced, so that the drawing shows every way a body reaches into an encapsulated net
-(every net not declared exposed): a body puts tokens in, or takes them from, a port
-of an encapsulated net it holds only if its arc names the port. A write at another port
-is refused with ``UndeclaredReachError`` and fails the firing;
-a write at a port of an encapsulated net inside the net it holds is refused whatever the
-arc names (``deeper``, ``tests/test_encapsulated_nets.py``). The program, the runner, a
-body writing a net it built and a net declared exposed are not affected, and naming
-a port the body never uses, or one the net lacks, changes nothing. The program and
-the runner write a unit's port only when the field around it is declared exposed,
-an encapsulated net shielding the nets inside it.
+enforced, so that the drawing shows every way a transition function reaches into an
+encapsulated net (every net not declared exposed): a transition function puts tokens in,
+or takes them from, a port of an encapsulated net it holds only if its arc names the
+port. A write at another port is refused with ``UndeclaredReachError`` and fails the
+firing; a write at a port of an encapsulated net inside the net it holds is refused
+whatever the arc names (``deeper``, ``tests/test_encapsulated_nets.py``). The program,
+the runner, a transition function writing a net it built and a net declared exposed are
+not affected, and naming a port the transition function never uses, or one the net
+lacks, changes nothing. The program and the runner write a unit's port only when the
+field around it is declared exposed, an encapsulated net shielding the nets inside it.
 """
 
 import asyncio
@@ -208,8 +208,8 @@ def every(order: str, units: list[Net]) -> str:
     return order
 
 
-# Each input arc, as it stands on the place of units ``Field``, with the body it
-# needs; the first four take, and only an arc that takes reaches a port.
+# Each input arc, as it stands on the place of units ``Field``, with the transition function
+# it needs; the first four take, and only an arc that takes reaches a port.
 INPUT_ARCS = (
     (lambda **reach: Arcs.take("unit", "Field", **reach), one, "take"),
     (lambda **reach: Arcs.take("units", "Field", list_of="all", at_least=1, **reach), every, "take all, at least 1"),
@@ -234,12 +234,12 @@ ON_THE_WIRE = {
 }
 
 
-def field_with(arc, body, nested: bool = True, net: Net | None = None,
+def field_with(arc, function, nested: bool = True, net: Net | None = None,
                inline: bool = False, exposed: bool = False, back: bool = False) -> Net:
     """A place of units, ``Field``, holding ``net`` (a new unit by default), read by
     ``Use`` through ``arc``, which also takes an order and produces it into ``Done``;
-    ``Use`` runs its body inline when ``inline`` says so, on a thread otherwise, and
-    ``exposed`` declares the field exposed.
+    ``Use`` runs its transition function inline when ``inline`` says so, on a thread
+    otherwise, and ``exposed`` declares the field exposed.
     With ``back``, ``Use`` has an output arc back to ``Field`` named as ``arc`` is,
     which passes on what ``arc`` took."""
     return NetOperations.build([
@@ -247,7 +247,7 @@ def field_with(arc, body, nested: bool = True, net: Net | None = None,
         Place("Orders", str, ["Hold"]),
         Place("Done", str),
         Transition(
-            "Use", body, inline=inline,
+            "Use", function, inline=inline,
             inputs=[Arcs.take("order", "Orders"), arc],
             outputs=[
                 Arcs.output("done", "Done"),
@@ -259,12 +259,12 @@ def field_with(arc, body, nested: bool = True, net: Net | None = None,
 
 class TestTheReachDeclared:
 
-    @pytest.mark.parametrize("make, body, label", TAKING_ARCS, ids=TAKING_IDS)
-    def test_every_arc_that_takes_declares_it_in_order(self, make, body, label):
+    @pytest.mark.parametrize("make, function, label", TAKING_ARCS, ids=TAKING_IDS)
+    def test_every_arc_that_takes_declares_it_in_order(self, make, function, label):
         arc = make(reaches=("Shots Out", "Orders In"))
         assert arc.reaches == (Arcs.reach("Shots Out"), Arcs.reach("Orders In")), "kept in the order declared"
         assert make().reaches == (), "empty by default"
-        field_with(arc, body)
+        field_with(arc, function)
 
     def test_it_is_given_by_keyword_alone(self):
         """An arc takes its name and its place by position, and the rest, its filter
@@ -275,8 +275,8 @@ class TestTheReachDeclared:
         with pytest.raises(TypeError):
             Arcs.take("unit", "Field", ANY_SIZE)  # type: ignore[misc]
 
-    @pytest.mark.parametrize("make, body, label", TAKING_ARCS, ids=TAKING_IDS)
-    def test_it_is_a_tuple_or_a_list_of_names_and_never_a_bare_string(self, make, body, label):
+    @pytest.mark.parametrize("make, function, label", TAKING_ARCS, ids=TAKING_IDS)
+    def test_it_is_a_tuple_or_a_list_of_names_and_never_a_bare_string(self, make, function, label):
         """A list is kept as the tuple. A string alone is refused, so that
         ``reaches=("Orders In")``, a string for want of a comma, does not pass as
         the ports ``"O"``, ``"r"`` and so on."""
@@ -285,10 +285,10 @@ class TestTheReachDeclared:
         with pytest.raises(ValueError, match="valid tuple"):
             make(reaches="Orders In")
 
-    @pytest.mark.parametrize("make, body, label", TAKING_ARCS, ids=TAKING_IDS)
-    def test_the_build_refuses_it_on_a_place_that_holds_no_nets(self, make, body, label):
+    @pytest.mark.parametrize("make, function, label", TAKING_ARCS, ids=TAKING_IDS)
+    def test_the_build_refuses_it_on_a_place_that_holds_no_nets(self, make, function, label):
         with pytest.raises(ValueError, match="holds no nets"):
-            field_with(make(reaches=("Orders In",)), body, nested=False)
+            field_with(make(reaches=("Orders In",)), function, nested=False)
 
     def test_a_port_of_a_subnet_place_counts_by_its_own_nested(self):
         def subnet(nested: bool) -> Net:
@@ -328,8 +328,8 @@ class TestTheReachDeclared:
 
 
 class TestOnlyAnArcThatTakesReaches:
-    """A body that reads a token only reads the net it carries, so a read or survey
-    arc reaches no port: it is refused a reach as it is made, and
+    """A transition function that reads a token only reads the net it carries, so a
+    read or survey arc reaches no port: it is refused a reach as it is made, and
     ``Arcs.read`` takes none."""
 
     @pytest.mark.parametrize("does, list_of, words", [
@@ -350,12 +350,12 @@ class TestOnlyAnArcThatTakesReaches:
         with pytest.raises(TypeError):
             Arcs.read("unit", "Field", reaches=("Orders In",))  # type: ignore[call-arg]
 
-    @pytest.mark.parametrize("list_of, body", [(None, one), ("all", every)], ids=["take", "take all"])
-    def test_an_arc_that_takes_keeps_its_reach_and_its_net_builds(self, list_of, body):
+    @pytest.mark.parametrize("list_of, function", [(None, one), ("all", every)], ids=["take", "take all"])
+    def test_an_arc_that_takes_keeps_its_reach_and_its_net_builds(self, list_of, function):
         arc = InputArc(name="unit" if list_of is None else "units", place="Field", does="take", list_of=list_of,
                        reaches=("Orders In",))
         assert arc.reaches == (Arcs.reach("Orders In"),)
-        assert field_with(arc, body).transition_named("Use").inputs[1].reaches == (Arcs.reach("Orders In"),)
+        assert field_with(arc, function).transition_named("Use").inputs[1].reaches == (Arcs.reach("Orders In"),)
 
 
 def hand_over(order: str, unit: Net) -> PassOn[Net]:
@@ -397,9 +397,9 @@ def putting(port: str, catch: bool = False):
     return act
 
 
-def body_doing(action, many: bool = False):
-    """A body that hands ``action`` the unit it is given (the first, for a list) and
-    produces its order."""
+def function_doing(action, many: bool = False):
+    """A transition function that hands ``action`` the unit it is given (the first,
+    for a list) and produces its order."""
     if many:
         def use_every(order: str, units: list[Net]) -> str:
             action(units[0])
@@ -413,8 +413,8 @@ def body_doing(action, many: bool = False):
 
 
 def passing_on(action):
-    """A body that hands ``action`` the unit it took, produces its order and passes
-    the unit on back along the output arc ``unit``."""
+    """A transition function that hands ``action`` the unit it took, produces its
+    order and passes the unit on back along the output arc ``unit``."""
     def use(order: str, unit: Net) -> Results:
         action(unit)
         return Results(done=order, unit=PassOn(unit))
@@ -479,7 +479,7 @@ class TestTheReachIsEnforced:
         assert tokens(net, "Orders") == ["Hold"] and tokens(net, "Done") == []
         assert tokens(net, "Field") == [unit_net] and not unit_net._held_by_firing
 
-    def test_a_refusal_the_body_caught_fails_the_firing_all_the_same(self):
+    def test_a_refusal_the_transition_function_caught_fails_the_firing_all_the_same(self):
         unit_net = unit()
         fails(field_passing_on(putting("Shots Out", catch=True), REACHES_ORDERS_IN, net=unit_net))
         assert tokens(unit_net, "Shots Out") == []
@@ -505,7 +505,7 @@ class TestTheReachIsEnforced:
 
     @pytest.mark.parametrize("command", [Extend("Shots Out", ["Hold"]), SetTokens("Shots Out", ["Hold"])],
                              ids=["Extend", "SetTokens"])
-    def test_the_runtimes_commands_from_a_body_are_held_to_it_even_when_dropped(self, command):
+    def test_the_runtimes_commands_from_a_transition_function_are_held_to_it_even_when_dropped(self, command):
         """A context that is not strict drops the refused command and logs it, and
         the firing fails all the same."""
         def command_it(net: Net) -> None:
@@ -520,9 +520,9 @@ class TestTheReachIsEnforced:
         fails(field_passing_on(command_it, REACHES_ORDERS_IN, net=other))
         assert tokens(other, "Shots Out") == []
 
-    def test_the_runtimes_remove_from_a_body_lands_with_its_firing_at_a_port_it_reaches(self):
-        """A ``Remove`` from a body is held to its arc's reach, as a take is, and the
-        token leaves as the firing lands."""
+    def test_the_runtimes_remove_from_a_transition_function_lands_with_its_firing_at_a_port_it_reaches(self):
+        """A ``Remove`` from a transition function is held to its arc's reach, as a
+        take is, and the token leaves as the firing lands."""
         def remove_it(net: Net) -> None:
             ctx = RunContext(net=net, inbox=asyncio.Queue(), strict=False)
             ctx.inbox.put_nowait(Remove("Shots Out", net.place("Shots Out").token_ids[0]))
@@ -536,9 +536,10 @@ class TestTheReachIsEnforced:
         fails(field_passing_on(remove_it, REACHES_ORDERS_IN, net=other))
         assert tokens(other, "Shots Out") == ["Shot: Ready"]
 
-    def test_a_body_replaces_no_token_of_a_net_its_firing_took(self):
-        """A body changes such a token by taking it and putting a new one, so its
-        ``Replace`` fails its firing, dropped or not, and the token stays."""
+    def test_a_transition_function_replaces_no_token_of_a_net_its_firing_took(self):
+        """A transition function changes such a token by taking it and putting a
+        new one, so its ``Replace`` fails its firing, dropped or not, and the
+        token stays."""
         def replace_it(net: Net) -> None:
             ctx = RunContext(net=net, inbox=asyncio.Queue(), strict=False)
             ctx.inbox.put_nowait(Replace("Shots Out", net.place("Shots Out").token_ids[0], "Shot: Spent"))
@@ -552,21 +553,22 @@ class TestTheReachIsEnforced:
             and "a transition function changes a token of a net it took by taking it" in str(refusal)
         assert tokens(unit_net, "Shots Out") == ["Shot: Ready"]
 
-    @pytest.mark.parametrize("make, body, label", TAKING_ARCS, ids=TAKING_IDS)
-    def test_every_arc_that_takes_is_held_to_its_reach(self, make, body, label):
-        many = body is every
+    @pytest.mark.parametrize("make, function, label", TAKING_ARCS, ids=TAKING_IDS)
+    def test_every_arc_that_takes_is_held_to_its_reach(self, make, function, label):
+        many = function is every
         unit_net = unit()
-        run(field_with(make(reaches=REACHES_ORDERS_IN), body_doing(putting("Orders In"), many), net=unit_net))
+        run(field_with(make(reaches=REACHES_ORDERS_IN), function_doing(putting("Orders In"), many), net=unit_net))
         assert tokens(unit_net, "Orders In") == ["Hold"] and not unit_net._held_by_firing
         other = unit()
-        fails(field_with(make(reaches=REACHES_ORDERS_IN), body_doing(putting("Shots Out"), many), net=other))
+        fails(field_with(make(reaches=REACHES_ORDERS_IN), function_doing(putting("Shots Out"), many), net=other))
         assert tokens(other, "Shots Out") == [] and not other._held_by_firing
 
-    @pytest.mark.parametrize("make, body, label", READING_ARCS, ids=["read", "survey"])
-    def test_a_read_and_a_survey_hand_over_the_net_itself_which_no_reach_opens(self, make, body, label):
-        """The body is handed the net in the place and only reads it, so a write at
-        any port fails the firing and the net is untouched. The same body handed the
-        net by an arc that takes it is held to that arc's reach."""
+    @pytest.mark.parametrize("make, function, label", READING_ARCS, ids=["read", "survey"])
+    def test_a_read_and_a_survey_hand_over_the_net_itself_which_no_reach_opens(self, make, function, label):
+        """The transition function is handed the net in the place and only reads it,
+        so a write at any port fails the firing and the net is untouched. The same
+        transition function handed the net by an arc that takes it is held to that
+        arc's reach."""
         handed = []
 
         def keep_and_put(net: Net) -> None:
@@ -574,7 +576,7 @@ class TestTheReachIsEnforced:
             NestedNets.put(net, "Shots Out", ["Hold"])
 
         unit_net = unit()
-        net = field_with(make(), body_doing(keep_and_put, body is every), net=unit_net)
+        net = field_with(make(), function_doing(keep_and_put, function is every), net=unit_net)
         with pytest.raises(TransitionFailedError) as failed:
             run(net)
         assert isinstance(failed.value.__cause__, HeldByFiringError), failed.value.__cause__
@@ -592,14 +594,14 @@ class TestTheReachIsEnforced:
                 return Results(done=order, front=PassOn(front), back=PassOn(back))
             return use
 
-        def two_fields(body, front: Net, back: Net) -> Net:
+        def two_fields(function, front: Net, back: Net) -> Net:
             return NetOperations.build([
                 Place("Orders", str, ["Hold"]),
                 Place("Front", Net, [front], nested=True),
                 Place("Back", Net, [back], nested=True),
                 Place("Done", str),
                 Transition(
-                    "Use", body,
+                    "Use", function,
                     inputs=[
                         Arcs.take("order", "Orders"),
                         Arcs.take("front", "Front", reaches=("Orders In",)),
@@ -626,7 +628,7 @@ class TestTheReachIsEnforced:
 
     @pytest.mark.parametrize("inline", [False, True], ids=["on a thread", "inline"])
     @pytest.mark.parametrize("catch", [False, True], ids=["raised", "caught"])
-    def test_a_body_on_a_thread_or_inline_is_held_to_it(self, catch, inline):
+    def test_a_transition_function_on_a_thread_or_inline_is_held_to_it(self, catch, inline):
         threads = []
 
         def recording(action):
@@ -644,7 +646,7 @@ class TestTheReachIsEnforced:
         assert len(threads) == 2
         assert all(thread is threading.main_thread() for thread in threads) == inline
 
-    def test_the_concurrent_runner_holds_a_body_to_it(self):
+    def test_the_concurrent_runner_holds_a_transition_function_to_it(self):
         unit_net = unit()
         net = field_passing_on(putting("Shots Out"), REACHES_ORDERS_IN, net=unit_net)
         with pytest.raises(TransitionFailedError) as failed:
@@ -653,8 +655,8 @@ class TestTheReachIsEnforced:
         assert tokens(unit_net, "Shots Out") == [] and not unit_net._held_by_firing
         assert tokens(net, "Field")[0] is unit_net, "the failed firing put the unit back"
 
-    def test_a_body_seeds_a_net_it_builds_at_any_port_but_not_the_net_it_holds(self):
-        """A net the body built is a new net, which no hold covers."""
+    def test_a_transition_function_seeds_a_net_it_builds_at_any_port_but_not_the_net_it_holds(self):
+        """A net the transition function built is a new net, which no hold covers."""
         def built_beside(seed_the_held_one: bool) -> Net:
             def build(order: str, held: Net) -> Results:
                 fresh = unit()
@@ -678,7 +680,7 @@ class TestTheReachIsEnforced:
         fails(net)
         assert tokens(tokens(net, "Field")[0], "Orders In") == []
 
-    def test_the_program_writes_any_port_where_the_body_was_refused(self):
+    def test_the_program_writes_any_port_where_the_transition_function_was_refused(self):
         """Once the field around the unit is declared exposed: an encapsulated field shields
         the unit from the program too, which is refused there
         as the net around, ``around``, not as a place its arc's reach leaves out."""
@@ -701,7 +703,7 @@ class TestTheReachIsEnforced:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("exposed", [False, True], ids=["encapsulated field", "exposed field"])
-    async def test_the_runner_fails_the_bodys_write_and_injects_at_the_same_port(self, exposed):
+    async def test_the_runner_fails_the_transition_function_s_write_and_injects_at_the_same_port(self, exposed):
         """The inject lands when the field around the unit is declared exposed, and is
         refused, ``encapsulated_net``, inside an encapsulated field."""
         arc = Arcs.take("unit", "Field", reaches=REACHES_ORDERS_IN)
@@ -723,11 +725,12 @@ class TestTheReachIsEnforced:
         assert (await wire_.state(path=held["path"]))["marking"]["places"]["Shots Out"]["count"] == (1 if exposed else 0)
 
     def test_a_net_declared_exposed_is_written_at_every_place_its_arc_reaches_and_at_no_other(self):
-        """A net declared exposed, whether it marks ports or not, is written by a body
-        at every place its arc's reach names, a port or not, and refused (``UndeclaredReachError``)
-        at a place it does not name, nothing landing; the same body is refused at a port
-        of an encapsulated net its arc does not name, and at a place of a net that marks
-        no port, which is encapsulated with nothing an arc could name."""
+        """A net declared exposed, whether it marks ports or not, is written by a transition
+        function at every place its arc's reach names, a port or not, and refused
+        (``UndeclaredReachError``) at a place it does not name, nothing landing; the same
+        transition function is refused at a port of an encapsulated net its arc does not name, and
+        at a place of a net that marks no port, which is encapsulated with nothing an arc could
+        name."""
         def everywhere(net: Net) -> None:
             for place in ("Orders In", "Shots Out", "Log"):
                 NestedNets.put(net, place, ["Hold"])
@@ -750,8 +753,9 @@ class TestTheReachIsEnforced:
         assert tokens(portless, "Orders In") == []
 
     def test_a_place_that_is_no_port_stays_private_whatever_the_arc_names(self):
-        """A reach lets a body in at ports alone: naming a private place lets nothing in, and the
-        write is refused as any write there is, not as a place its arc's reach leaves out."""
+        """A reach lets a transition function in at ports alone: naming a private place lets
+        nothing in, and the write is refused as any write there is, not as a place its arc's
+        reach leaves out."""
         unit_net = unit()
         net = field_passing_on(putting("Log"), ("Log",), net=unit_net)
         with pytest.raises(TransitionFailedError) as failed:
@@ -760,10 +764,10 @@ class TestTheReachIsEnforced:
         assert type(refusal) is EncapsulatedNetError and tokens(unit_net, "Log") == []
         fails(field_passing_on(putting("Orders In"), ("Log",), net=unit()))
 
-    def test_naming_a_port_the_body_never_uses_or_one_the_net_lacks_changes_nothing(self):
-        """``reaches`` is an upper bound on what the body may write: naming more fires
-        exactly as naming what it writes, with the same firings, marking, ids and
-        events, and leaving out what it writes is refused."""
+    def test_naming_a_port_the_transition_function_never_uses_or_one_the_net_lacks_changes_nothing(self):
+        """``reaches`` is an upper bound on what the transition function may write:
+        naming more fires exactly as naming what it writes, with the same firings,
+        marking, ids and events, and leaving out what it writes is refused."""
 
         def outcome(net: Net):
             asyncio.run(fire_and_land(net, times=10))
@@ -786,13 +790,13 @@ class TestTheReachIsEnforced:
 # --- 3b: the reach on the wire ----------------------------------------------------------------------------
 
 
-def served(arc, body, exposed: bool = False, back: bool = False):
+def served(arc, function, exposed: bool = False, back: bool = False):
     """A net ``use`` whose ``Use`` reads the place of units through ``arc``; ``exposed``
     declares it exposed, and ``back`` gives ``Use`` an output arc back to the place."""
 
     @petri_net(name="use", description="One arc on a place of units")
     def use() -> Net:
-        return field_with(arc, body, exposed=exposed, back=back)
+        return field_with(arc, function, exposed=exposed, back=back)
 
     return use
 
@@ -800,8 +804,8 @@ def served(arc, body, exposed: bool = False, back: bool = False):
 class TestTheReachOnTheWire:
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("make, body, label", INPUT_ARCS, ids=LABELS)
-    async def test_an_input_arc_writes_it_in_order_and_leaves_it_out_when_empty(self, make, body, label):
+    @pytest.mark.parametrize("make, function, label", INPUT_ARCS, ids=LABELS)
+    async def test_an_input_arc_writes_it_in_order_and_leaves_it_out_when_empty(self, make, function, label):
         """An arc that takes, with a reach and without; any other arc, which has none."""
         expected = {"place": "Field", "transition": "Use", "direction": "in", **ON_THE_WIRE[label]}
         if label.endswith("with a filter"):
@@ -810,7 +814,7 @@ class TestTheReachOnTheWire:
         if label in TAKING_IDS:
             arcs_and_written.insert(0, (make(reaches=("Shots Out", "Orders In")), {"reaches": [{"place": "Shots Out"}, {"place": "Orders In"}]}))
         for arc, written in arcs_and_written:
-            arcs = (await (await loaded(served(arc, body), "use")).state())["topology"]["arcs"]
+            arcs = (await (await loaded(served(arc, function), "use")).state())["topology"]["arcs"]
             assert [arc for arc in arcs if arc["place"] == "Field"] == [{**expected, **written}]
             assert all("reaches" not in arc for arc in arcs if arc["place"] != "Field")
 
@@ -914,15 +918,15 @@ def drawn_edges(net: Net, place: str = "Field") -> list[tuple[str, dict]]:
 
 class TestTheReachDrawn:
 
-    @pytest.mark.parametrize("make, body, label", TAKING_ARCS, ids=TAKING_IDS)
-    def test_every_arc_that_takes_draws_an_arrow_into_a_cell_for_each_place_it_reaches(self, make, body, label):
+    @pytest.mark.parametrize("make, function, label", TAKING_ARCS, ids=TAKING_IDS)
+    def test_every_arc_that_takes_draws_an_arrow_into_a_cell_for_each_place_it_reaches(self, make, function, label):
         """The arc is drawn as it would be with no reach, with no words and no
         diamond, its tooltip its filter alone; each entry, a place's name that puts
         any number, is an arrow from the transition into its cell on ``Field``,
         writing ``0..any``."""
         first = "size = 0" if label.endswith("with a filter") else None
-        declared = drawn_edges(field_with(make(reaches=("Orders In", "Shots Out")), body))
-        plain = drawn_arc(field_with(make(), body))
+        declared = drawn_edges(field_with(make(reaches=("Orders In", "Shots Out")), function))
+        plain = drawn_arc(field_with(make(), function))
         assert declared[0] == ("arc", plain)
         assert plain.get("tooltip") == first and "label" not in plain
         assert plain.get("arrowhead", "normal") == "normal"

@@ -7,7 +7,7 @@ port through the net around too), a setting, a clock act, a control's press and 
 load are refused with ``SubnetHeldError``, nothing changed, until that firing ends;
 then each goes ahead. Not refused: reading it; landing a firing it had in flight when
 the hold began (a wait or a catch-up on its own handle, a deep cancel from the net
-around); the holding firing's own arcs and body at the port.
+around); the holding firing's own arcs and transition function at the port.
 """
 
 import asyncio
@@ -66,8 +66,8 @@ def worker() -> Net:
 class Hold:
     """A world whose subnet place ``Level`` holds the worker, ``depth`` levels down
     through subnets, and whose ``Enter`` puts a token at a port of ``Level``: reserved,
-    or in flight with its body held until the gate opens. Every net exposed, so that
-    only the hold refuses a write."""
+    or in flight with its transition function held until the gate opens. Every net
+    exposed, so that only the hold refuses a write."""
 
     def __init__(self, depth: int, hold: str) -> None:
         self.gate = threading.Event()
@@ -285,10 +285,10 @@ async def test_a_read_goes_ahead_while_it_is_held(depth, hold):
 
 
 def gated(gate: threading.Event) -> Callable[[int], int]:
-    def body(x: int) -> int:
+    def function(x: int) -> int:
         assert gate.wait(5), "the test never opened the gate"
         return x
-    return body
+    return function
 
 
 @pytest.mark.asyncio
@@ -352,7 +352,7 @@ async def test_a_deep_cancel_from_the_net_around_goes_through(hold):
 
 
 @pytest.mark.asyncio
-async def test_the_holding_firings_arcs_and_body_work_at_the_port():
+async def test_the_holding_firings_arcs_and_transition_function_work_at_the_port():
     """The firing that holds the subnet takes a carrier at its port and, through its
     reach, writes into the net that carrier holds, while the subnet is held still."""
     gate = threading.Event()

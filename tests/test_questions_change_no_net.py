@@ -6,9 +6,10 @@ functions refuse every change to every net with ``ReadOnlyError``: a put, a take
 setting a parameter, loading a marking. Whatever asked fails, also when the function
 caught the error: a sequential step, a concurrent run, a put, or, for a key function
 asked as a firing lands its token, the firing. Reading is not restricted, and once
-the function has returned the program and the bodies write as before. A placement
-function, which runs with the body, is refused a change the same, its firing failing
-as for a body that raised (``test_a_placement_function_runs_with_its_transition_function``).
+the function has returned the program and the transition functions write as before. A
+placement function, which runs with the transition function, is refused a change the same,
+its firing failing as for a transition function that raised
+(``test_a_placement_function_runs_with_its_transition_function``).
 
 A guard is handed the tokens of its transition's arcs and the net's parameters,
 never the net. Here ``Move``'s guard is handed the unit it moves, a net, and a guard
@@ -73,7 +74,7 @@ def field(
     priority: Union[float, Priority] = 0,
     selector: Optional[Selector] = None,
     placement: Optional[Callable] = None,
-    body: Callable = same,
+    function: Callable = same,
     exposed: bool = False,
 ) -> Net:
     """A net with one unit in ``Field`` and a transition ``Move`` that carries it
@@ -82,7 +83,7 @@ def field(
         Place("Field", Net, [unit(exposed)], nested=True, port=True),
         Place("Done", Net, nested=True),
         Transition(
-            "Move", body, guard=guard, priority=priority, placement_function=placement,
+            "Move", function, guard=guard, priority=priority, placement_function=placement,
             inputs=[Arcs.take("x", "Field", reaches=("Orders In",))],
             outputs=[Arcs.output("done", "Done")],
         ),
@@ -237,7 +238,7 @@ class TestAGuardChangesNoNet:
         assert len(net.place("Done").tokens) == 1
 
     @pytest.mark.asyncio
-    async def test_once_the_guard_has_returned_the_program_and_the_body_write_as_before(self):
+    async def test_once_the_guard_has_returned_the_program_and_the_transition_function_write_as_before(self):
         def puts(x: Net) -> bool:
             try:
                 NestedNets.put(x, "Orders In", ["from the guard"])
@@ -248,8 +249,8 @@ class TestAGuardChangesNoNet:
         def passes(x: Net) -> bool:
             return True
 
-        def body(x: Net) -> Net:
-            NestedNets.put(x, "Orders In", ["from the body"])
+        def function(x: Net) -> Net:
+            NestedNets.put(x, "Orders In", ["from the transition function"])
             return x
 
         # Declared exposed, so that the program reaches the unit's port: an encapsulated field
@@ -260,9 +261,9 @@ class TestAGuardChangesNoNet:
         NestedNets.put(the_unit(refused), "Orders In", ["from the program"])
         assert orders(refused) == ["standing order", "from the program"]
 
-        net = field(guard=Guards.function(passes), body=body)
+        net = field(guard=Guards.function(passes), function=function)
         await step(net)
-        assert orders(net) == ["standing order", "from the body"]
+        assert orders(net) == ["standing order", "from the transition function"]
 
 
 class TestTheOtherQuestionsChangeNoNet:
@@ -407,18 +408,18 @@ class TestTheOtherQuestionsChangeNoNet:
         assert raised.value.asked == "a key function of place 'Shelf'"
 
     @pytest.mark.asyncio
-    async def test_a_body_that_catches_what_a_key_function_it_asked_was_refused_fails_its_firing(self):
+    async def test_a_transition_function_that_catches_what_a_key_function_it_asked_was_refused_fails_its_firing(self):
         target = unit()
         shelf = self.shelf(target)
 
-        def body(x: Net) -> Net:
+        def function(x: Net) -> Net:
             try:
                 Keys.of(shelf.place("Shelf"), "apple")
             except ReadOnlyError:
                 pass
             return x
 
-        net = field(body=body)
+        net = field(function=function)
         with pytest.raises(TransitionFailedError) as raised:
             await step(net)
         assert isinstance(raised.value.__cause__, ReadOnlyError)

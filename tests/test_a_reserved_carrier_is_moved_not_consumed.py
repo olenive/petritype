@@ -8,8 +8,8 @@ passes over it, the transition waiting for a free token, until the reservation i
 launched and has landed or failed, or is cancelled; a fire by name is refused with
 ``CarrierBusyError``, on the wire ``carrier_busy``. An arc whose every token is passed
 on (``PassingOn.whole``) takes it, and the reservation is launched where it arrives. A
-read takes nothing and goes ahead. A body's removal of such a token fails its firing.
-While a firing holds the net, a launch or a cancel of its reservation is refused.
+read takes nothing and goes ahead. A transition function's removal of such a token fails its
+firing. While a firing holds the net, a launch or a cancel of its reservation is refused.
 """
 
 import asyncio
@@ -50,8 +50,9 @@ FREE = Enabling(enabled=True, enabling_degree=1)
 
 
 def worker(gate: Optional[threading.Event] = None, fails: bool = False) -> Net:
-    """``In -(Work)-> Out``, ``Work`` waiting for its launch; its body waits for
-    ``gate`` where one is given, and raises with ``fails``."""
+    """``In -(Work)-> Out``, ``Work`` waiting for its launch; its transition
+    function waits for ``gate`` where one is given, and raises with
+    ``fails``."""
 
     def work(x: int) -> int:
         if gate is not None:
@@ -273,7 +274,8 @@ SOME = {
 async def test_an_arc_whose_tokens_are_not_all_passed_on_as_the_net_is_built_waits(declared):
     """Only an output arc or a reach entry that passes the arc on with nothing else
     declared, the reach's own arc passed on so, guarantees every token is passed on:
-    the smallest rule. Any other declaration waits, however the body would behave."""
+    the smallest rule. Any other declaration waits, however the transition function
+    would behave."""
     work = worker()
     bus = NetOperations.build([Place("Seats", Net, nested=True, port=True)], template="Bus")
     transition = SOME[declared]()
@@ -302,18 +304,19 @@ def test_whole_names_each_arc_passed_on_with_nothing_else_declared_through_the_r
     assert PassingOn.whole(passed) == {"a", "b", "c"}
 
 
-# --- a body does not remove a busy carrier ----------------------------------------------------------
+# --- a transition function does not remove a busy carrier -------------------------------------------
 
 
 def holding(work: Net, depth: int) -> Net:
-    """The net whose ``Seats`` the body writes: its token carries ``work``, or a net
-    whose token carries it."""
+    """The net whose ``Seats`` the transition function writes: its token carries
+    ``work``, or a net whose token carries it."""
     return NetOperations.build([Place("Seats", Net, [carrying(work, depth)], nested=True, port=True)], template="Hall")
 
 
 def writer(how: str) -> Transition:
-    """``Drop`` takes the hall, its body removing its seat's token ``how`` says: by
-    ``NestedNets.remove`` or ``take``, or by a ``Remove`` or a ``SetTokens`` command."""
+    """``Drop`` takes the hall, its transition function removing its seat's token
+    ``how`` says: by ``NestedNets.remove`` or ``take``, or by a ``Remove`` or a
+    ``SetTokens`` command."""
 
     def drop(hall: Net) -> PassOn:
         [seat] = hall.place("Seats").token_ids
@@ -334,7 +337,7 @@ def writer(how: str) -> Transition:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("depth", [0, 1], ids=["the token carries the net", "one level deeper"])
 @pytest.mark.parametrize("how", ["remove", "take", "Remove", "SetTokens"])
-async def test_a_bodys_removal_of_a_carrier_whose_net_has_a_firing_reserved_fails_its_firing(how, depth):
+async def test_a_transition_function_s_removal_of_a_carrier_whose_net_has_a_firing_reserved_fails_its_firing(how, depth):
     work = worker()
     hall = holding(work, depth)
     [carrier] = hall.place("Seats").tokens
@@ -366,7 +369,8 @@ async def test_a_bodys_removal_of_a_carrier_whose_net_has_a_firing_reserved_fail
 
 def holding_net(carried: Net, does: str, holder: str, gate: threading.Event) -> Net:
     """The net around ``carried`` whose ``Hold`` takes, passing it on, or reads the token
-    that carries it, its body waiting for ``gate``; reserved, or launched as fired."""
+    that carries it, its transition function waiting for ``gate``; reserved, or launched
+    as fired."""
 
     def hold(m: Net) -> Any:
         assert gate.wait(5), "the test never opened the gate"
@@ -428,7 +432,8 @@ def drain(net: Net, *commands: Any) -> int:
 @pytest.mark.parametrize("given", ["by the program", "by a control"])
 async def test_a_launch_and_a_cancel_command_in_a_net_a_firing_holds_are_refused(given, does, depth, holder):
     """At any depth, as ``NetOperations.launch`` and ``cancel`` are; in the net whose
-    token the firing holds, with the refusal of a command while a body holds the net."""
+    token the firing holds, with the refusal of a command while a transition function
+    holds the net."""
     gate = threading.Event()
     work = worker()
     net = holding_net(carrying(work, depth), does, holder, gate)

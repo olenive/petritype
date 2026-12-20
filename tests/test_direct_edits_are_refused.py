@@ -542,23 +542,23 @@ class TestRemoveAndReplace:
         NestedNets.replace(net, "Shelf", 1, Item(name="b", size=2))
         assert NestedNets.remove(net, "Shelf", 1) == Item(name="b", size=2)
 
-    def test_a_body_removes_from_a_net_it_took_as_its_firing_lands_and_replaces_nothing(self):
+    def test_a_transition_function_removes_from_a_net_it_took_as_its_firing_lands_and_replaces_nothing(self):
         def unload(truck: Net) -> Net:
             assert NestedNets.remove(truck, "Lobby", 2) == 2
-            assert truck.place_named("Lobby").tokens == [1, 2], "a body does not see its own removal"
+            assert truck.place_named("Lobby").tokens == [1, 2], "a transition function does not see its own removal"
             return truck
 
         def repaint(truck: Net) -> Net:
             NestedNets.replace(truck, "Lobby", 1, 5)
             return truck
 
-        for body, lobby in ((unload, [1]), (repaint, [1, 2])):
+        for function, lobby in ((unload, [1]), (repaint, [1, 2])):
             net = NetOperations.build([
                 Place("Yard", Net, [inner()], nested=True), Place("Done", Net, nested=True),
-                Transition("Go", body, inputs=[Arcs.take("truck", "Yard", reaches=[Arcs.reach("Lobby", at_most="any", removes_at_most="any")])],
+                Transition("Go", function, inputs=[Arcs.take("truck", "Yard", reaches=[Arcs.reach("Lobby", at_most="any", removes_at_most="any")])],
                            outputs=[Arcs.output("done", "Done")]),
             ])
             firing = asyncio.run(NetOperations.fire(net, "Go", wait=True))
             truck = (net.place_named("Done").tokens or net.place_named("Yard").tokens)[0]
             assert truck.place_named("Lobby").tokens == lobby
-            assert firing.outcome is not None and (firing.outcome.error is None) == (body is unload)
+            assert firing.outcome is not None and (firing.outcome.error is None) == (function is unload)

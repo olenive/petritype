@@ -286,8 +286,8 @@ class TestTheFireCommand:
         asyncio.run(run())
 
     def test_drain_launches_outside_an_event_loop_too_and_another_loop_lands_it(self):
-        """A body on a thread hands its result to the net, not to an event loop: launched
-        with no loop running, it lands under a loop of its own."""
+        """A transition function on a thread hands its result to the net, not to an event
+        loop: launched with no loop running, it lands under a loop of its own."""
         net = build_numbers()
         ctx = RunContext(net=net, inbox=asyncio.Queue())
         assert self.drained(ctx, Fire("Move")) == 1
@@ -471,8 +471,8 @@ class TestPress:
 
     @pytest.mark.asyncio
     async def test_a_fire_is_answered_at_launch_with_its_firing(self):
-        """A fire control is a ``fire`` of the transition it names (§6.6), and its body
-        on a thread lands after the answer."""
+        """A fire control is a ``fire`` of the transition it names (§6.6), and its
+        transition function on a thread lands after the answer."""
         owner = await loaded()
         lines = await press(owner, control="move")
         assert methods(lines) == ["launched", "enabled", "result", "landed", "enabled"]
@@ -486,7 +486,7 @@ class TestPress:
         assert lines[2] == {"id": "1", "result": {
             "status": "pressed", "firings": [{"firing": 1, "transition": "Move"}],
             "marking_version": lines[0]["params"]["marking_version"],
-        }}, "no status: a body on a thread lands after the answer"
+        }}, "no status: a transition function on a thread lands after the answer"
         assert lines[3]["params"]["produced"] == [{"arc": "out", "place": "Out", "id": "2", "label": "2"}]
         assert lines[4]["params"] == {
             "transitions": {}, "capacity": {"threads": THREADS, "in_use": []}, "marking_version": 2, "running": False,
@@ -638,7 +638,7 @@ class TestPress:
 
         def held_move(n: int) -> int:
             entered.set()
-            assert release.wait(5), "the test never released the body"
+            assert release.wait(5), "the test never released the transition function"
             return n
 
         @petri_net(name="held", controls={"add": CONTROLS["add"], "move": CONTROLS["move"]})
@@ -654,7 +654,7 @@ class TestPress:
         out = await owner.handle({"id": "f", "method": "fire", "params": {}})
         assert methods(out.lines) == ["launched", "enabled", "result"], "the fire is answered at launch"
         [launch] = out.launches
-        assert await asyncio.to_thread(entered.wait, 5), "the body never started"
+        assert await asyncio.to_thread(entered.wait, 5), "the transition function never started"
         pressed = await owner.handle({"id": "p", "method": "press", "params": {"control": "add"}})
         assert methods(pressed.lines) == ["added", "result"] and pressed.launches == []
         assert pressed.lines[0]["params"]["label"] == "2"

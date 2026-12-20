@@ -17,15 +17,15 @@ working none of it out itself (PROTOCOL.md §5.2, §5.3, §7.1).
   transition back by priority, the one the ``OutrankedError`` refusal names.
 - ``Failed.abandoned``, and the record of an abandoned function with its ``kind`` and
   ``launched_at``.
-- The ``Added`` and ``Removed`` of a body's write into a net its token carries name
-  the firing.
+- The ``Added`` and ``Removed`` of a transition function's write into a net its token
+  carries name the firing.
 - An abandoned function's return is told by the next call on its net, never by
   itself; and ``until_returned`` does not end over and over for a net its step passes
   over.
 - ``NetOperations.in_flight_summary``: the firings in flight and the abandoned
   functions of a tree, and the firing launched earliest, for the heartbeat.
 
-Every body that matters to an order waits on a gate the test opens.
+Every transition function that matters to an order waits on a gate the test opens.
 """
 
 import asyncio
@@ -58,13 +58,13 @@ ONE_INSTANT = datetime.datetime(2026, 12, 8, 12, 0, tzinfo=datetime.timezone.utc
 
 
 class Gate:
-    """A body on a thread that waits until the test opens the gate."""
+    """A transition function on a thread that waits until the test opens the gate."""
 
     def __init__(self) -> None:
         self.entered = threading.Event()
         self.open = threading.Event()
 
-    def body(self, parcel: int, rate: str) -> int:
+    def function(self, parcel: int, rate: str) -> int:
         self.entered.set()
         assert self.open.wait(5), "the test never opened the gate"
         return parcel
@@ -84,7 +84,7 @@ def sorting(gate: Gate, clock: Optional[Clock] = None, **settings) -> Net:
     """``Sort`` takes a parcel and reads the rates; it may launch twice at once."""
     return NetOperations.build([
         Place("Parcels", int, [1, 2]), Place("Rates", str, ["r"]), Place("Out", int),
-        Transition("Sort", gate.body, inputs=[Arcs.take("parcel", "Parcels"), Arcs.read("rate", "Rates")],
+        Transition("Sort", gate.function, inputs=[Arcs.take("parcel", "Parcels"), Arcs.read("rate", "Rates")],
                    outputs=[Arcs.output("y", "Out")], auto_concurrency=2, **settings),
     ], record_events=True, clock=clock)
 
@@ -163,7 +163,7 @@ def test_a_timed_out_firing_whose_function_runs_on_is_failed_abandoned_and_recor
     async def go():
         handle = await NetOperations.fire(net, threads=4)
         assert handle is not None
-        assert await asyncio.to_thread(gate.entered.wait, 5), "the body began"
+        assert await asyncio.to_thread(gate.entered.wait, 5), "the transition function began"
         source.move_on(datetime.timedelta(seconds=31))
         [outcome] = await NetOperations.wait(net, [handle])
         assert outcome.kind == "timed_out"
@@ -248,10 +248,10 @@ def test_a_port_token_is_held_by_the_firings_of_both_nets_at_the_port_whichever_
     inner, outer = Gate(), Gate()
 
     def peek(x: str) -> int:
-        return inner.body(1, x)
+        return inner.function(1, x)
 
     def look(x: str) -> int:
-        return outer.body(2, x)
+        return outer.function(2, x)
 
     net = NetOperations.build([
         SubnetPlace("Level", NetOperations.build([
@@ -386,7 +386,7 @@ def test_a_net_at_a_port_is_held_by_the_firings_of_both_nets_and_a_write_there_n
     inner, outer = Gate(), Gate()
 
     def peek(tick: int, x: Net) -> int:
-        return inner.body(tick, "")
+        return inner.function(tick, "")
 
     def look(x: Net) -> int:
         return outer.read(x)
@@ -447,7 +447,7 @@ def test_holders_launched_at_one_instant_are_listed_the_net_around_first_then_by
     inner, outer = Gate(), Gate()
 
     def peek(tick: int, x: Net) -> int:
-        return inner.body(tick, "")
+        return inner.function(tick, "")
 
     def look(x: Net) -> int:
         return outer.read(x)
@@ -503,7 +503,7 @@ def ranked(gate: Gate, failing: bool = False) -> Net:
         Place("Out", int),
         Transition("Low", lambda x: x, inputs=[Arcs.take("x", "A")], outputs=[Arcs.output("y", "Out")], priority=0),
         Transition("Mid", lambda x: x, inputs=[Arcs.take("x", "A")], outputs=[Arcs.output("y", "Out")], priority=1),
-        Transition("High", lambda parcel: gate.body(parcel, ""), inputs=[Arcs.take("parcel", "B")],
+        Transition("High", lambda parcel: gate.function(parcel, ""), inputs=[Arcs.take("parcel", "B")],
                    outputs=[Arcs.output("y", "Out")], priority=2),
         Transition("Peer", lambda x: x, inputs=[Arcs.take("x", "P")], outputs=[Arcs.output("y", "Out")], priority=2),
         Transition("Odd", lambda x: x, inputs=[Arcs.take("x", "C")], outputs=[Arcs.output("y", "Out")],
@@ -556,10 +556,10 @@ def test_a_transition_whose_priority_function_failed_says_so_and_names_no_outran
     )
 
 
-# --- a body's write into a net its token carries -------------------------------------------
+# --- a transition function's write into a net its token carries ----------------------------
 
 
-def test_a_bodys_write_into_a_net_its_token_carries_names_its_firing():
+def test_a_transition_function_s_write_into_a_net_its_token_carries_names_its_firing():
     def unload(x: Net) -> Net:
         NestedNets.take(x, "Hold", 1)
         NestedNets.put(x, "Hold", [8])
@@ -613,12 +613,13 @@ def test_an_abandoned_functions_return_is_told_by_the_next_call_on_its_net_and_n
     asyncio.run(go())
 
 
-# --- the wait at a body's return and a net held ---------------------------------------------
+# --- the wait at a transition function's return and a net held ------------------------------
 
 
 def test_the_wait_at_a_return_does_not_end_over_and_over_for_a_held_nets_answer_past_its_time():
     """The net a token carries rechecks an answer after a microsecond; while a firing
-    reads the token, no step enters it to ask again, so the wait waits for the body."""
+    reads the token, no step enters it to ask again, so the wait waits for the
+    transition function."""
     gate = Gate()
     inner = NetOperations.build([
         Place("Sky", int, [1]), Place("Seen", int),

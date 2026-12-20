@@ -1,18 +1,19 @@
 """A token that carries a net, along an arc that takes or reads.
 
-A body is handed a copy of the token that shares its nets: the token's own data is
-handed like any token's, and only the net it carries is shared, never copied. A
-changed copy is returned as a new token, which carries the net on under a new id;
-a ``PassOn`` of a copy is compared as for any token, and of a copy carrying another
-net is refused. A net lands in at most one token per firing, and never one still
-resting in a place.
+A transition function is handed a copy of the token that shares its nets: the
+token's own data is handed like any token's, and only the net it carries is shared,
+never copied. A changed copy is returned as a new token, which carries the net on
+under a new id; a ``PassOn`` of a copy is compared as for any token, and of a copy
+carrying another net is refused. A net lands in at most one token per firing, and
+never one still resting in a place.
 
-What a body that took the token writes at the ports of its net lands with its
-firing, all or nothing with its outputs, in the order written; the body does not
-see its own writes, and a failed firing, wherever it fails, leaves the net as it
-was. A taken token is moved into a port by passing it on there, and takes an id of
-that net. A body that only read the token only reads the net, so a read arc reaches
-no port, and no body fires or steps a net it took or read."""
+What a transition function that took the token writes at the ports of its net lands
+with its firing, all or nothing with its outputs, in the order written; the
+transition function does not see its own writes, and a failed firing, wherever it
+fails, leaves the net as it was. A taken token is moved into a port by passing it
+on there, and takes an id of that net. A transition function that only read the
+token only reads the net, so a read arc reaches no port, and no transition function
+fires or steps a net it took or read."""
 
 import asyncio
 import inspect
@@ -116,7 +117,7 @@ def bus(*seated: str, **settings) -> Vehicle:
 
 
 def changed(place: str) -> Reach:
-    """A place a body may put any number into and remove any number from."""
+    """A place a transition function may put any number into and remove any number from."""
     return Arcs.reach(place, at_most="any", removes_at_most="any")
 
 
@@ -124,7 +125,7 @@ def changed(place: str) -> Reach:
 DOOR_AND_SEATS = (changed("Door"), changed("Seats"))
 
 
-def city(body, *, does: str = "take", reaches=DOOR_AND_SEATS, vehicle: Optional[Vehicle] = None,
+def city(function, *, does: str = "take", reaches=DOOR_AND_SEATS, vehicle: Optional[Vehicle] = None,
          platform=(), spare: Optional[Vehicle] = None, out: bool = True, record_events: bool = False,
          passes_on: Optional[str] = None) -> Net:
     """``Depot`` to ``Away`` by ``Depart``, which takes the vehicle at the depot,
@@ -143,7 +144,7 @@ def city(body, *, does: str = "take", reaches=DOOR_AND_SEATS, vehicle: Optional[
         Place("Platform", str, list(platform)),
         Place("Spare", Vehicle, [spare] if spare is not None else [], nested=True, stepping="passive"),
         Transition(
-            "Depart", body, inputs=inputs, outputs=[Arcs.output("away", "Away", passes_on=passes_on)] if out else [],
+            "Depart", function, inputs=inputs, outputs=[Arcs.output("away", "Away", passes_on=passes_on)] if out else [],
         ),
     ], record_events=record_events)
 
@@ -157,7 +158,7 @@ def as_it_stood(vehicle: Vehicle) -> tuple:
     )
 
 
-# --- the copy a body is handed ---------------------------------------------------------------------------
+# --- the copy a transition function is handed ------------------------------------------------------------
 
 
 class TestACarrierIsHandedACopyThatSharesItsNet:
@@ -203,7 +204,7 @@ class TestACarrierIsHandedACopyThatSharesItsNet:
         net = city(depart, passes_on="vehicle")
         [original], [old_id] = tokens(net, "Depot"), ids(net, "Depot")
         asyncio.run(fire(net, how))
-        assert handed[0] is not original, "the body passed on its copy"
+        assert handed[0] is not original, "the transition function passed on its copy"
         assert tokens(net, "Away")[0] is original and ids(net, "Away") == [old_id]
 
     @pytest.mark.parametrize("how", HOW)
@@ -248,7 +249,7 @@ class TestACarrierIsHandedACopyThatSharesItsNet:
         assert "carries another net" in str(failed.__cause__)
         assert tokens(net, "Depot")[0] is original and as_it_stood(original) == before
 
-    def test_a_copy_that_carries_a_net_the_body_built_lands_as_a_new_token(self):
+    def test_a_copy_that_carries_a_net_the_transition_function_built_lands_as_a_new_token(self):
         def refit(vehicle: Vehicle) -> Vehicle:
             vehicle.cabin = cabin("Zed")
             return vehicle
@@ -340,7 +341,7 @@ class TestANetLandsOnceAndNeverFromAPlace:
 class TestWritesLandWithTheFiring:
 
     @pytest.mark.parametrize("how", HOW)
-    def test_a_put_and_a_removal_land_as_the_firing_lands_and_the_body_does_not_see_them(self, how):
+    def test_a_put_and_a_removal_land_as_the_firing_lands_and_the_transition_function_does_not_see_them(self, how):
         seen = {}
 
         def board(vehicle: Vehicle) -> PassOn[Vehicle]:
@@ -355,7 +356,7 @@ class TestWritesLandWithTheFiring:
         [ada] = ids(vehicle.cabin, "Seats")
         counter = vehicle.cabin.next_token_id
         asyncio.run(fire(net, how))
-        assert seen == {"put": [], "removed": ["Ada"], "door": [], "seats": ["Ada"]}, "the body sees none of it"
+        assert seen == {"put": [], "removed": ["Ada"], "door": [], "seats": ["Ada"]}, "the transition function sees none of it"
         assert tokens(vehicle.cabin, "Door") == ["Bram"] and tokens(vehicle.cabin, "Seats") == []
         assert ids(vehicle.cabin, "Door") == [counter] and ada not in ids(vehicle.cabin, "Door")
 
@@ -477,9 +478,9 @@ def garage() -> Net:
 
 
 def parking(as_new: bool, seen: Optional[list] = None):
-    """A body that moves the bus, a net taken from the road, into a bay of the
-    garage, passed on or as a new token that carries its net on, and adds what it
-    then sees in the bays to ``seen``."""
+    """A transition function that moves the bus, a net taken from the road, into
+    a bay of the garage, passed on or as a new token that carries its net on, and
+    adds what it then sees in the bays to ``seen``."""
     def park_it(bus_net: Net, garage_net: Net) -> Results:
         NestedNets.put(garage_net, "Bays", [bus_net if as_new else PassOn(bus_net)])
         if seen is not None:
@@ -505,14 +506,14 @@ def landing_badly(park_it):
     return park_and_land_badly
 
 
-def road(body, passed_on: bool = True) -> Net:
+def road(function, passed_on: bool = True) -> Net:
     """The road and a garage, ``Park`` reaching the garage's ``Bays``: passing the
     bus on there, or, unless ``passed_on``, putting new tokens there."""
     bays = Arcs.reach("Bays", passes_on="bus_net") if passed_on else "Bays"
     return NetOperations.build([
         Place("Road", Net, [cabin("Ada")], nested=True, stepping="passive"),
         Place("Garages", Net, [garage()], nested=True, stepping="passive"),
-        Transition("Park", body,
+        Transition("Park", function,
                    inputs=[Arcs.take("bus_net", "Road"), Arcs.take("garage_net", "Garages", reaches=(bays,))],
                    outputs=[
                        Arcs.output("garage", "Garages", passes_on="garage_net"),
@@ -556,12 +557,12 @@ class TestAFailedFiringLeavesTheNetAsItWas:
 
     @pytest.mark.parametrize("how", HOW)
     @pytest.mark.parametrize("write", WRITES)
-    @pytest.mark.parametrize("failure", ["the body raises", "an output does not fit"])
+    @pytest.mark.parametrize("failure", ["the transition function raises", "an output does not fit"])
     def test_a_write_and_then_a_failure(self, how, write, failure):
         def board(vehicle: Vehicle, passenger: str):
             vehicle.destination = "Harbour"
             WRITES[write](vehicle, passenger)
-            if failure == "the body raises":
+            if failure == "the transition function raises":
                 raise RuntimeError("after the write")
             return Results(away=vehicle, platform=42)
 
@@ -605,7 +606,7 @@ class TestAFailedFiringLeavesTheNetAsItWas:
         net = road(parking(as_new, seen), passed_on=not as_new)
         [bus_net], [the_garage], [garage_id] = tokens(net, "Road"), tokens(net, "Garages"), ids(net, "Garages")
         asyncio.run(fire(net, how))
-        assert seen == [[]], "the body does not see its own put"
+        assert seen == [[]], "the transition function does not see its own put"
         assert tokens(net, "Road") == [] and tokens(the_garage, "Bays")[0] is bus_net
         assert ids(the_garage, "Bays") == [1], "an id of the garage's"
         assert tokens(net, "Garages")[0] is the_garage and ids(net, "Garages") == [garage_id]
@@ -630,10 +631,11 @@ class TestAFailedFiringLeavesTheNetAsItWas:
         assert isinstance(bus_net, Net) and bus_net.place("Seats").tokens == ["Ada"]
 
 
-# --- what a body may do with a carried net -------------------------------------------------------------------
+# --- what a transition function may do with a carried net ----------------------------------------------------
 
 
-# What a body may not do with a carried net, each returning what the body awaits, if anything.
+# What a transition function may not do with a carried net, each returning what the transition
+# function awaits, if anything.
 ACTS = {
     "a firing": lambda vehicle: fire_and_land(vehicle.cabin),
     "a step": lambda vehicle: fire_one(vehicle.cabin),
@@ -663,15 +665,15 @@ def _queued(command) -> asyncio.Queue:
     return queue
 
 
-class TestWhatABodyMayDoWithACarriedNet:
+class TestWhatATransitionFunctionMayDoWithACarriedNet:
 
     def refused(self, act, does: str, exposed: bool = False) -> tuple[Exception, Vehicle, tuple]:
-        """Fire a body that tries ``act`` on the net of the vehicle it took or read,
-        catches the refusal and returns: the firing fails all the same, and the
-        vehicle and its net are as they were."""
+        """Fire a transition function that tries ``act`` on the net of the vehicle
+        it took or read, catches the refusal and returns: the firing fails all the
+        same, and the vehicle and its net are as they were."""
         caught = []
 
-        async def body(vehicle: Vehicle) -> None:
+        async def function(vehicle: Vehicle) -> None:
             try:
                 done = act(vehicle)
                 if inspect.isawaitable(done):
@@ -680,18 +682,18 @@ class TestWhatABodyMayDoWithACarriedNet:
                 caught.append(error)
 
         vehicle = Vehicle(name="Bus", cabin=cabin("Ada", "Cato", door=("Eve",), exposed=exposed, engine=True))
-        net = city(body, does=does, vehicle=vehicle, out=False)
+        net = city(function, does=does, vehicle=vehicle, out=False)
         before = as_it_stood(vehicle)
         failed = fails(net)
-        assert caught, "refused as the body runs"
-        assert failed.__cause__ is caught[0], "the firing fails though the body caught it"
+        assert caught, "refused as the transition function runs"
+        assert failed.__cause__ is caught[0], "the firing fails though the transition function caught it"
         assert tokens(net, "Depot")[0] is vehicle and as_it_stood(vehicle) == before
         assert tokens(vehicle.cabin.subnet("Engine"), "Door") == ["Finn"]
         return caught[0], vehicle, before
 
     @pytest.mark.parametrize("does", ["take", "read"])
     @pytest.mark.parametrize("act", ACTS)
-    def test_a_body_does_none_of_these_with_a_net_it_took_or_read(self, act, does):
+    def test_a_transition_function_does_none_of_these_with_a_net_it_took_or_read(self, act, does):
         refusal, _, _ = self.refused(ACTS[act], does)
         assert isinstance(refusal, HeldByFiringError)
         if act in ("a firing", "a step", "a sequential run", "a concurrent run", "a runner's step", "a turn"):
@@ -701,30 +703,30 @@ class TestWhatABodyMayDoWithACarriedNet:
 
     @pytest.mark.parametrize("exposed", [False, True], ids=["encapsulated", "exposed"])
     @pytest.mark.parametrize("write", WRITES_BY_A_READER)
-    def test_a_body_that_read_the_token_writes_nothing_in_its_net(self, write, exposed):
+    def test_a_transition_function_that_read_the_token_writes_nothing_in_its_net(self, write, exposed):
         refusal, _, _ = self.refused(WRITES_BY_A_READER[write], "read", exposed=exposed)
         assert isinstance(refusal, HeldByFiringError) and "only reads the net it carries" in str(refusal)
 
-    def test_a_body_that_read_the_token_writes_nothing_in_a_net_inside_it(self):
+    def test_a_transition_function_that_read_the_token_writes_nothing_in_a_net_inside_it(self):
         refusal, _, _ = self.refused(
             lambda vehicle: NestedNets.put(vehicle.cabin.subnet("Engine"), "Door", ["Bram"]), "read", exposed=True,
         )
         assert isinstance(refusal, HeldByFiringError) and refusal.holder == "inside"
 
-    def test_a_body_that_took_the_token_writes_at_the_ports_its_arc_reaches_and_a_refusal_lands_nothing(self):
-        def body(vehicle: Vehicle) -> PassOn[Vehicle]:
+    def test_a_transition_function_that_took_the_token_writes_at_the_ports_its_arc_reaches_and_a_refusal_lands_nothing(self):
+        def function(vehicle: Vehicle) -> PassOn[Vehicle]:
             NestedNets.put(vehicle.cabin, "Seats", ["Bram"])
             NestedNets.put(vehicle.cabin, "Door", ["Cato"])
             return PassOn(vehicle)
 
-        net = city(body, reaches=("Seats",), passes_on="vehicle")
+        net = city(function, reaches=("Seats",), passes_on="vehicle")
         [vehicle] = tokens(net, "Depot")
         failed = fails(net)
         assert isinstance(failed.__cause__, UndeclaredReachError) and failed.__cause__.place == "Door"
         assert tokens(vehicle.cabin, "Seats") == ["Ada"] and tokens(vehicle.cabin, "Door") == []
 
 
-# --- a body writes only in the net its own token carries ---------------------------------------------
+# --- a transition function writes only in the net its own token carries ------------------------------
 
 
 def deep_cabin(exposed: bool) -> Net:
@@ -755,8 +757,8 @@ DEEP_WRITES = {
 }
 
 
-class TestABodyWritesOnlyInTheNetItsTokenCarries:
-    """A body that took a token writes in the net that token
+class TestATransitionFunctionWritesOnlyInTheNetItsTokenCarries:
+    """A transition function that took a token writes in the net that token
     carries and in no net inside it, at any depth, whether or not the nets on
     the way are exposed; what goes deeper is put at a place of the carried net
     and moved on by a transition of that net. The program still writes there
@@ -767,7 +769,7 @@ class TestABodyWritesOnlyInTheNetItsTokenCarries:
         ``write`` with them, catches the refusal and passes the vehicle on."""
         caught: list = []
 
-        def body(vehicle: Vehicle, passenger: str) -> PassOn[Vehicle]:
+        def function(vehicle: Vehicle, passenger: str) -> PassOn[Vehicle]:
             try:
                 write(vehicle, passenger)
             except Exception as error:
@@ -775,16 +777,16 @@ class TestABodyWritesOnlyInTheNetItsTokenCarries:
             return PassOn(vehicle)
 
         vehicle = Vehicle(name="Bus", cabin=deep_cabin(exposed))
-        return city(body, vehicle=vehicle, platform=("Bram",), passes_on="vehicle"), vehicle, caught
+        return city(function, vehicle=vehicle, platform=("Bram",), passes_on="vehicle"), vehicle, caught
 
     def refused_deeper(self, net: Net, vehicle: Vehicle, caught: list, inner: Net, place: str) -> None:
-        """The firing failed for the refusal the body caught, named for the inner
-        net and its place, and every net is as it was."""
+        """The firing failed for the refusal the transition function caught,
+        named for the inner net and its place, and every net is as it was."""
         before = as_it_stood(vehicle), list(inner.place("Door").tokens), list(inner.place("Door").token_ids)
         counter = inner.next_token_id
         failed = fails(net)
         [refusal] = caught
-        assert failed.__cause__ is refusal, "the firing fails though the body caught the refusal"
+        assert failed.__cause__ is refusal, "the firing fails though the transition function caught the refusal"
         assert type(refusal) is EncapsulatedNetError and refusal.deeper and refusal.around is None
         assert (refusal.net, refusal.place) == (f"#{inner.net_id}", place)
         assert "a transition function writes only in the net its own token carries" in str(refusal)
@@ -812,13 +814,13 @@ class TestABodyWritesOnlyInTheNetItsTokenCarries:
         net, vehicle, caught = self.writing(by_the_pair, exposed)
         self.refused_deeper(net, vehicle, caught, vehicle.cabin.subnet("Engine"), "Door")
 
-    def test_the_program_writes_deeper_between_firings_where_a_body_is_refused(self):
+    def test_the_program_writes_deeper_between_firings_where_a_transition_function_is_refused(self):
         """Every net exposed, the city included: the program's writes land in both
-        nets inside the cabin, by the net and by the pair, and a body's write into
-        one of them is still refused."""
+        nets inside the cabin, by the net and by the pair, and a transition
+        function's write into one of them is still refused."""
         caught: list = []
 
-        def body(vehicle: Vehicle, passenger: str) -> PassOn[Vehicle]:
+        def function(vehicle: Vehicle, passenger: str) -> PassOn[Vehicle]:
             try:
                 NestedNets.put(vehicle.cabin.subnet("Engine"), "Door", [PassOn(passenger)])
             except Exception as error:
@@ -830,7 +832,7 @@ class TestABodyWritesOnlyInTheNetItsTokenCarries:
             Place("Depot", Vehicle, [vehicle], nested=True, stepping="passive"),
             Place("Away", Vehicle, nested=True, stepping="passive"),
             Place("Platform", str, ["Bram"]),
-            Transition("Depart", body, inputs=[Arcs.take("vehicle", "Depot", reaches=("Door",)),
+            Transition("Depart", function, inputs=[Arcs.take("vehicle", "Depot", reaches=("Door",)),
                                                Arcs.take("passenger", "Platform")],
                        outputs=[Arcs.output("away", "Away", passes_on="vehicle")]),
         ], exposed=True)

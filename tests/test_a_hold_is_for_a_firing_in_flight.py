@@ -11,7 +11,7 @@ launched, the worker is held again while that firing is in flight, and once it l
 reserved can end holds no net still; one for a token a launched firing reads still
 does, as before.
 
-Every body that must be held open waits on a gate the test opens.
+Every transition function that must be held open waits on a gate the test opens.
 """
 
 import asyncio
@@ -32,8 +32,8 @@ RESERVED_INSIDE = "a firing of transition 'Work' in a net inside waits for a lau
 
 def worker(gates: dict[int, threading.Event]) -> Net:
     """``In -(Work)-> Out``, ``In`` holding the keys of ``gates``; ``Work`` waits for
-    its launch, two firings at once, and the body of the firing that took ``x`` waits
-    for ``gates[x]``."""
+    its launch, two firings at once, and the transition function of the firing that
+    took ``x`` waits for ``gates[x]``."""
 
     def work(x: int) -> int:
         assert gates[x].wait(5), "the test never opened the gate"
@@ -247,8 +247,8 @@ async def test_with_two_carriers_both_nets_are_held_while_one_has_a_firing_in_fl
 
 
 def looking(gate: threading.Event, waits_for_launch: bool) -> tuple[tuple[Place, ...], Transition, Transition]:
-    """``Eat`` takes the carrier and the paper; ``Look``, once, reads the paper, its body
-    waiting for ``gate``."""
+    """``Eat`` takes the carrier and the paper; ``Look``, once, reads the paper, its
+    transition function waiting for ``gate``."""
 
     def look(ticket: int, paper: str) -> int:
         assert gate.wait(5), "the test never opened the gate"

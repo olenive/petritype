@@ -43,8 +43,8 @@ NINE = datetime.datetime(2026, 12, 12, 9, 0, tzinfo=datetime.timezone.utc)
 
 
 def worker(gate: threading.Event, **build: Any) -> Net:
-    """``In -(Work)-> Out``, ``Work`` waiting for its launch, its body held until the
-    test opens ``gate``."""
+    """``In -(Work)-> Out``, ``Work`` waiting for its launch, its transition function
+    held until the test opens ``gate``."""
 
     def held(x: int) -> int:
         assert gate.wait(5), "the test never opened the gate"
