@@ -35,7 +35,9 @@ from typing import Optional
 
 import pytest
 
-from petritype import Arcs, Clock, ManualTime, Net, NetOperations, Place, Priorities, SubnetPlace, Transition
+from petritype import (
+    Arcs, Clock, ManualTime, Net, NetOperations, PassOn, Place, Priorities, SubnetPlace, Timings, Transition,
+)
 from petritype.core.events import (
     Added, Failed, FunctionReturned, Launched, LaunchedToken, Nested, PathStep, Port, Removed,
 )
@@ -711,5 +713,57 @@ def test_the_summary_counts_a_trees_firings_and_abandoned_functions_and_names_th
             await asyncio.wait_for(AbandonedFunctions.returned(record), 5)
         await NetOperations.catch_up(built_anew)
         assert NetOperations.in_flight_summary(built_anew).abandoned == 0
+
+    asyncio.run(go())
+
+
+class Declined(Exception):
+    """The card was declined."""
+
+
+def test_a_net_taken_through_a_window_leaves_the_subnet_s_summary_as_it_lands():
+    """A till whose ``Charge`` is between tries sits at the port ``Bay`` of the subnet
+    ``Desk``; ``Move``, of the net around, takes it through that port, reserved, then
+    launched, and passes it on to ``Moved``. Each summary counts the till's firing where
+    the till is: in both at the port; in neither while ``Move``'s reservation has taken
+    it out of its place (``rules/arcs.md`` 7), so that no walk finds it; and in the net
+    around alone once ``Move`` has landed, the subnet counting it no longer."""
+
+    def charge(order: int) -> int:
+        raise Declined(f"order {order} declined")
+
+    def move(till: Net) -> PassOn[Net]:
+        return PassOn(till)
+
+    till = NetOperations.build([
+        Place("Orders", int, [1]), Place("Paid", int),
+        Transition("Charge", charge, inputs=[Arcs.take("order", "Orders")], outputs=[Arcs.output("paid", "Paid")],
+                   inline=True, tries=2, wait_between_tries=Timings.after(datetime.timedelta(seconds=60))),
+    ], exposed=True)
+    desk = NetOperations.build([Place("Bay", Net, [till], nested=True, port=True)])
+    net = NetOperations.build([
+        SubnetPlace("Desk", desk), Place("Moved", Net, nested=True),
+        Transition("Move", move, inputs=[Arcs.take("till", Port("Desk", "Bay"))],
+                   outputs=[Arcs.output("till", "Moved", passes_on="till")], waits_for_launch=True, inline=True),
+    ], clock=Clock.simulated(ONE_INSTANT))
+
+    def counted() -> tuple[int, int, int]:
+        """The net around's reserved and between tries, and the subnet's between tries."""
+        around, subnet = NetOperations.in_flight_summary(net), net.subnet("Desk")
+        assert subnet is not None
+        return around.reserved, around.between_tries, NetOperations.in_flight_summary(subnet).between_tries
+
+    async def go() -> None:
+        charging = await NetOperations.fire(till, "Charge")
+        assert charging is not None and charging.between_tries
+        assert counted() == (0, 1, 1), "at the port"
+        reserved = await NetOperations.fire(net, "Move")
+        assert reserved is not None and reserved.reserved
+        assert counted() == (1, 0, 0), "taken from the port by the reservation"
+        landed = await NetOperations.launch(net, "Move", wait=True)
+        assert landed is not None and landed.outcome is not None and landed.outcome.landed
+        assert net.place("Moved").tokens == [till] and desk.place("Bay").tokens == []
+        assert charging.between_tries
+        assert counted() == (0, 1, 0), "in Moved alone"
 
     asyncio.run(go())
