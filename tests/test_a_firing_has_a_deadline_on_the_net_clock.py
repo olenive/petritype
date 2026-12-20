@@ -23,7 +23,8 @@ import pytest
 from petritype import (
     Arcs, Clock, DeadlinePassedError, DueFirstError, ExecutionMode, ExternalState, Failed, FiringInfo,
     FunctionStillRunningError, Guards, HeldByFiringError, Launched, ManualTime, Net, NetOperations, Parameter, Place,
-    Reserved, RunContext, Runner, SubnetPlace, TimedOutError, Timings, Transition, TransitionFailedError, petri_net,
+    Reserved, RunContext, Runner, SubnetPlace, TimedOutError, Timings, Transition, TransitionFailedError, TryFailed,
+    petri_net,
 )
 from petritype.runtime import Extend, Replace, SetTokens
 from petritype.core.net_components import AbandonedFunctions, Containment, NestedNets, NetParams
@@ -371,11 +372,20 @@ def a_minute_before(launch: datetime.datetime) -> datetime.datetime:
     return launch - MINUTE
 
 
-@pytest.mark.parametrize("how", ["fire", "step", "launch", "inline", "async", "sequential", "concurrent"])
+# What every way of telling a firing whose deadline was its launch says, the wire's included.
+AT_THE_LAUNCH = (
+    "firing 1 of transition 'Work' had not landed by its net-time deadline, 2026-12-12T09:00:00.000Z: its deadline "
+    "was its launch, so its transition function never started"
+)
+
+
+@pytest.mark.parametrize("how", ["fire", "step", "launch", "inline", "async", "tries", "sequential", "concurrent"])
 @pytest.mark.parametrize("deadline", [
     Timings.after(datetime.timedelta(0)), Timings.function(a_minute_before),
 ], ids=["after nothing", "an answer before the launch"])
 def test_a_deadline_at_the_launch_fails_the_firing_at_once_before_its_transition_function_starts(deadline, how):
+    """Told in the same words however it launched, on its outcome, on ``Failed`` and by
+    the error a run ends with; with tries left, it fails the firing, no try told."""
     called: list[int] = []
 
     def function(x: int) -> int:
@@ -387,7 +397,7 @@ def test_a_deadline_at_the_launch_fails_the_firing_at_once_before_its_transition
         return x
 
     net = working(later if how == "async" else function, deadline=deadline, inline=how == "inline",
-                  waits_for_launch=how == "launch")
+                  waits_for_launch=how == "launch", tries=2 if how == "tries" else None)
 
     async def go() -> BaseException:
         if how in ("sequential", "concurrent"):
@@ -413,17 +423,15 @@ def test_a_deadline_at_the_launch_fails_the_firing_at_once_before_its_transition
     assert (cause.transition_name, cause.firing, cause.deadline_at, cause.abandoned, cause.begun) == (
         "Work", 1, NINE, False, False,
     )
-    assert str(cause) == (
-        "firing 1 of transition 'Work' had not landed by its net-time deadline, 2026-12-12T09:00:00.000Z: its deadline "
-        "was its launch, so its transition function never started"
-    )
+    assert str(cause) == AT_THE_LAUNCH
     assert called == [], "its transition function never started"
     assert net.place_named("In").tokens == [1] and net.place_named("Out").tokens == [], "the token is back"
     told = net.drain_events()
     [launched] = [event for event in told if isinstance(event, Launched)]
     [failed] = [event for event in told if isinstance(event, Failed)]
     assert launched.deadline_at == NINE, "its launch tells its deadline"
-    assert (failed.kind, failed.abandoned) == ("deadline_passed", False)
+    assert (failed.kind, failed.abandoned, failed.error) == ("deadline_passed", False, f"DeadlinePassedError: {AT_THE_LAUNCH}")
+    assert not any(isinstance(event, TryFailed) for event in told), "no try is told"
     assert AbandonedFunctions.of(net) == () and NetOperations.firings_in_flight(net) == ()
 
 

@@ -486,6 +486,46 @@ async def test_a_firing_tells_its_deadline_wherever_it_tells_its_launch_and_pass
     assert methods(await h.returned())[0] == "function_returned"
 
 
+def at_the_launch(waits: bool):
+    """``Work`` takes ``In``'s token, its net-time deadline its launch, and waits for
+    its launch where ``waits``."""
+
+    @petri_net(name="at-the-launch")
+    def factory() -> Net:
+        return NetOperations.build([
+            Place("In", int, [1]), Place("Out", int),
+            Transition("Work", same, inputs=[Arcs.take("x", "In")], outputs=[Arcs.output("y", "Out")],
+                       net_time_deadline=Timings.after(timedelta(0)), waits_for_launch=waits),
+        ])
+
+    return factory
+
+
+@pytest.mark.parametrize("method", ["fire", "step", "launch", "start"])
+async def test_a_deadline_at_the_launch_is_told_in_one_sentence_whatever_launched_it(method):
+    """The library's words, on ``failed``, and as the run a ``start`` began stops on
+    it."""
+    said = (
+        "firing 1 of transition 'Work' had not landed by its net-time deadline, 2026-12-12T09:00:00.000Z: its "
+        "deadline was its launch, so its transition function never started"
+    )
+    h = await loaded(at_the_launch(waits=method == "launch"), clock=STILL, net="at-the-launch")
+    if method == "launch":
+        assert notes(await h.send("fire"), "reserved"), "reserved, not launched"
+        lines = await h.send("launch", {"transition": "Work"})
+    else:
+        lines = await h.send(method)
+    [failed] = notes(lines, "failed")
+    assert (failed["kind"], failed.get("abandoned", False), failed["error"]) == (
+        "deadline_passed", False, f"DeadlinePassedError: {said}",
+    )
+    if method == "start":
+        [stopped] = notes(lines, "execution_stopped")
+        assert (stopped["reason"], stopped["error_type"], stopped["message"]) == (
+            "transition_failed", "DeadlinePassedError", said,
+        )
+
+
 def owner_beat(h: Harness) -> dict:
     beat = h.owner.beat
     assert beat is not None and beat.longest is not None
