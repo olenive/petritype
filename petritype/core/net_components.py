@@ -63,7 +63,7 @@ DEFAULT_REAL_TIME_LIMIT = 300.0
 # The wait between tries of a transition and a net that declare none (``Retries``): a frozen value.
 DEFAULT_WAIT_BETWEEN_TRIES = Timings.doubling(datetime.timedelta(seconds=1))
 
-# The argument by which a body asks for its firing (``FiringInfo``).
+# The argument by which a transition function asks for its firing (``FiringInfo``).
 FIRING_ARGUMENT = "firing"
 
 # Every net built in this process gets the next id: the stable identity of an
@@ -89,9 +89,10 @@ _Entry = tuple[Any, Optional[dict[str, KeyValue]], _Carried]
 # The names are the protocol's (PROTOCOL.md §12.3).
 Stepping = Literal["inner_first", "take_turns", "outer_first", "passive"]
 
-# The types whose values never change, so that a body is handed such a token itself
-# (``Copies``): exactly these, a subclass being free to carry attributes of its own,
-# and ``Shared``, which holds what the designer has said a body leaves unchanged.
+# The types whose values never change, so that a transition function is handed such a
+# token itself (``Copies``): exactly these, a subclass being free to carry attributes of
+# its own, and ``Shared``, which holds what the designer has said a function leaves
+# unchanged.
 _FROZEN_TYPES: frozenset[type] = frozenset({
     type(None), bool, int, float, complex, str, bytes, Decimal, Fraction, UUID,
     datetime.date, datetime.datetime, datetime.time, datetime.timedelta, datetime.timezone,
@@ -291,9 +292,9 @@ def _fixed_at_build_words(attribute: str, act: str) -> str:
     )
 
 
-# Identifies the firing currently executing a transition body (propagated across
-# async awaits and thread-pool offload) so ``EncapsulatedNets.note`` scopes refusals to
-# the offending body rather than tainting concurrent peers holding the same net.
+# The firing whose transition function is running (carried across async awaits and
+# onto its thread), so that ``EncapsulatedNets.note`` gives a refusal to that firing
+# alone, not to others in flight that hold the same net.
 _ACTIVE_FIRING_IDS: contextvars.ContextVar[Optional["FiringTokenIds"]] = contextvars.ContextVar(
     "_petritype_active_firing_ids", default=None,
 )
@@ -324,9 +325,10 @@ def _function_type_hints(fn: Any) -> dict[str, Any]:
 
     Keyed weakly by ``fn`` and validated against ``__annotations__`` identity so
     callables can be garbage-collected and rare runtime annotation mutations are
-    never stale. A body with no hints to read, a ``functools.partial`` or an
-    object with ``__call__``, gives none on every Python: ``get_type_hints``
-    raises ``TypeError`` for one before 3.14 and returns ``{}`` from 3.14 on.
+    never stale. A transition function with no hints to read, a
+    ``functools.partial`` or an object with ``__call__``, gives none on every
+    Python: ``get_type_hints`` raises ``TypeError`` for one before 3.14 and
+    returns ``{}`` from 3.14 on.
     """
     annotations = getattr(fn, "__annotations__", None)
     try:
@@ -360,16 +362,17 @@ class EncapsulatedNetError(PetritypeError, ValueError):
     Putting, taking or replacing tokens there through the library's own functions
     (``NestedNets.put``, ``NestedNets.take``), the runtime's ``Extend`` and
     ``SetTokens``, or the runner's ``inject``; a write at the port of one of its
-    subnet places, which is never one of its own ports; or, found when a body
-    returns, a body's own edit of such a place's list.
+    subnet places, which is never one of its own ports; or, found when a transition
+    function returns, its own edit of such a place's list.
 
-    A body writes only in the net its own token carries: at any
-    place of a net inside it, exposed or not, it is refused
-    (``deeper``). At a place of the net it carries that its arc's reach does not name,
-    a port of an encapsulated net or any place of an exposed one, it is refused with
-    ``UndeclaredReachError``. So a drawing of the net shows every way a body reaches into a net.
-    Any other net of its own tree a body does not change at all (``ReadOnlyError``), so
-    this rule judges a body's write into a net its firing took, or into a net of another tree.
+    A transition function writes only in the net its own token carries: at any place
+    of a net inside it, exposed or not, it is refused (``deeper``). At a place of the
+    net it carries that its arc's reach does not name, a port of an encapsulated net or
+    any place of an exposed one, it is refused with ``UndeclaredReachError``. So a
+    drawing of the net shows every way a transition function reaches into a net. Any
+    other net of its own tree a transition function does not change at all
+    (``ReadOnlyError``), so this rule judges its write into a net its firing took, or
+    into a net of another tree.
 
     The program and the runner are refused at every place of a net inside an
     encapsulated net, its ports included (``around``): a subnet of it or a net
@@ -382,8 +385,9 @@ class EncapsulatedNetError(PetritypeError, ValueError):
         place: The place, as the write named it (a ``Port`` pair for a port of a
             subnet place).
         act: What was refused, in a few words (``"a put"``, ``"an inject"``).
-        deeper: True when the place is in a net inside the net the body's token
-            carries, ``net`` that inner net and ``place`` its place there.
+        deeper: True when the place is in a net inside the net the transition
+            function's token carries, ``net`` that inner net and ``place`` its place
+            there.
         around: When the program or the runner wrote at a net inside an encapsulated net,
             that encapsulated net, named as ``net`` is; ``None`` otherwise. ``place`` is
             then ``None`` for the loading of a marking or a saved form, which
@@ -409,19 +413,20 @@ class EncapsulatedNetError(PetritypeError, ValueError):
 
 
 class UndeclaredReachError(PetritypeError, ValueError):
-    """A body's change to a place of a net its token carries that the reach of the
-    arc which took the token does not name (``InputArc.reaches``, ``Arcs.reach``):
-    a put, a take or a removal through ``NestedNets``, or the runtime's ``Extend``
-    or ``SetTokens``, at a port of an encapsulated net or at any place of an exposed
-    one (``EncapsulatedNets.ensure_tokens``). It fails the firing, even if the body
-    caught it, as a body's refused write does. So the arc's reach, which the
-    drawing shows, names every place its body changes.
+    """A transition function's change to a place of a net its token carries that
+    the reach of the arc which took the token does not name (``InputArc.reaches``,
+    ``Arcs.reach``): a put, a take or a removal through ``NestedNets``, or the
+    runtime's ``Extend`` or ``SetTokens``, at a port of an encapsulated net or at
+    any place of an exposed one (``EncapsulatedNets.ensure_tokens``). It fails the
+    firing, even if the function caught it, as any refused write of a transition
+    function does. So the arc's reach, which the drawing shows, names every place
+    its transition function changes.
 
     Attributes:
         net: The net the token carries, as for ``EncapsulatedNetError``.
         place: The place, by its name in that net.
         act: What was refused, in a few words (``"a put"``).
-        transition: The transition whose firing's body made the change.
+        transition: The transition whose transition function made the change.
         arc: The input arc that took the token, whose reach does not name the place.
     """
 
@@ -437,19 +442,20 @@ class UndeclaredReachError(PetritypeError, ValueError):
 
 
 class HeldByFiringError(PetritypeError, ValueError):
-    """A body of the net around a net asked to work one of its knobs, or to fire
-    one of its transitions by name, while it held the net (``EncapsulatedNets``):
-    setting a parameter (``NetParams.set``, ``NestedNets.set_param``), the
-    runtime's ``SetParam``, ``SwitchOn``, ``SwitchOff`` and ``Fire``,
-    ``NetOperations.switch_on`` and ``switch_off``, or, found when the body returns,
-    a change it made past the library to a parameter's value, a stepping rule or a
-    transition (``EncapsulatedNets.record``). Refused on every net a body holds, exposed or encapsulated. Also a
-    body's whole-state act (``NetJson.import_marking``, ``NetJson.load_into``) on a
-    net it holds or a net inside one. The program, its drivers and the runner keep
-    all of them on every net. A body of the same tree meets ``ReadOnlyError`` first on
-    every net it does not hold (``EncapsulatedNets.ensure_may_change``).
+    """A transition function of the net around a net asked to work one of its knobs,
+    or to fire one of its transitions by name, while its firing held the net
+    (``EncapsulatedNets``): setting a parameter (``NetParams.set``,
+    ``NestedNets.set_param``), the runtime's ``SetParam``, ``SwitchOn``, ``SwitchOff``
+    and ``Fire``, ``NetOperations.switch_on`` and ``switch_off``, or, found when the
+    function returns, a change it made past the library to a parameter's value, a
+    stepping rule or a transition (``EncapsulatedNets.record``). Refused on every net
+    a firing holds, exposed or encapsulated. Also a transition function's whole-state
+    act (``NetJson.import_marking``, ``NetJson.load_into``) on a net it holds or a net
+    inside one. The program, its drivers and the runner keep all of them on every net.
+    A transition function of the same tree meets ``ReadOnlyError`` first on every net
+    it does not hold (``EncapsulatedNets.ensure_may_change``).
 
-    A body is also refused three acts on a net it holds or a net
+    A transition function is also refused three acts on a net it holds or a net
     inside one: draining its events (``drain_events``), moving its tie-break cursor
     without firing it (``default_transition_selector`` called directly,
     ``forget_cursors``), and a control of it (``apply_control``, a command marked
@@ -459,22 +465,24 @@ class HeldByFiringError(PetritypeError, ValueError):
     its ports holds the subnet still: ``SubnetHeldError``);
     so is a take, a removal, a replacement or a set of a place's tokens that would send
     away a token whose net has one, in it or in a net inside it, since the firing
-    lands in the tree it began in (``NetClocks.ensure_may_leave``), a body's take or
-    removal from a net it holds included, which fails its firing. The
-    program, its drivers and a body of another tree are refused a control of a net
-    while a body holds it, until the firing lands (``EncapsulatedNets.ensure_press``).
+    lands in the tree it began in (``NetClocks.ensure_may_leave``), a transition
+    function's take or removal from a net it holds included, which fails its firing.
+    The program, its drivers and a transition function of another tree are refused a
+    control of a net while a firing holds it, until the firing lands
+    (``EncapsulatedNets.ensure_press``).
 
-    A body that took or read the token that carries a net is
+    A transition function whose firing took or read the token that carries a net is
     refused a firing, a step or a turn of it, or of a net inside it
-    (``EncapsulatedNets.ensure_not_driven``), and a body that only read the token
+    (``EncapsulatedNets.ensure_not_driven``), and one whose firing only read the token
     any write there (``EncapsulatedNets.ensure_not_read``). And while a firing reads a
-    token, until it lands (``HeldTokens``), the program, its drivers and a body of
-    another tree are refused its removal or replacement, a write into or a run of a net it
-    carries, or of a net inside one, the same while a body has such a token taken;
-    ``holder`` is ``"other"``, and the message names the firing by its id and
-    transition, every firing that holds such a net (``NetOperations.net_held_by``),
-    a firing of the net around a subnet at a port among them. A firing by name of a
-    transition that fits only tokens being read is ``TokensBeingReadError``.
+    token, until it lands (``HeldTokens``), the program, its drivers and a transition
+    function of another tree are refused its removal or replacement, a write into or a
+    run of a net it carries, or of a net inside one, the same while a firing has such
+    a token taken; ``holder`` is ``"other"``, and the message names the firing by its
+    id and transition, every firing that holds such a net
+    (``NetOperations.net_held_by``), a firing of the net around a subnet at a port
+    among them. A firing by name of a transition that fits only tokens being read is
+    ``TokensBeingReadError``.
 
     Attributes:
         net: The net, as for ``EncapsulatedNetError``.
@@ -596,8 +604,8 @@ class PlaceFullError(PetritypeError, ValueError):
     """A write from outside a firing that would take a place over its capacity
     (``Place.capacity``), counted as the place counts what it holds
     (``PlaceLimits``): a put, an ``Extend`` or an inject, a ``SetTokens``, a load,
-    or a body's write into a net its token carries, which fails its firing.
-    Refused whole: nothing changed.
+    or a transition function's write into a net its token carries, which fails
+    its firing. Refused whole: nothing changed.
 
     Attributes:
         act: What was refused, in a few words.
@@ -627,9 +635,9 @@ class PlaceFullError(PetritypeError, ValueError):
 class BelowMinimumError(PetritypeError, ValueError):
     """A write from outside a firing that would leave fewer tokens in a place than
     before and fewer than its minimum (``Place.minimum``): a removal, a take, a
-    ``SetTokens`` that clears or replaces its tokens; or the writes of a body into a
-    net its token carries, judged on the whole as its firing lands, which fail the
-    firing. Refused whole: nothing changed.
+    ``SetTokens`` that clears or replaces its tokens; or the writes of a
+    transition function into a net its token carries, judged on the whole as its
+    firing lands, which fail the firing. Refused whole: nothing changed.
 
     Attributes:
         act: What was refused, in a few words.
@@ -637,7 +645,7 @@ class BelowMinimumError(PetritypeError, ValueError):
         minimum: The place's minimum.
         present: The tokens present.
         left: How many the write would leave.
-        why: What follows, for a body's writes: when they are judged.
+        why: What follows, for a transition function's writes: when they are judged.
     """
 
     def __init__(self, act: str, place: Any, minimum: int, present: int, left: int, why: Optional[str] = None):
@@ -727,16 +735,17 @@ class CarrierBusyError(PetritypeError, ValueError):
 
 
 class WaitingForThreadError(PetritypeError, RuntimeError):
-    """A ``fire`` naming a transition whose body needs a thread when the net's
-    capacity in threads is reached (``ThreadCapacities``), or when the
-    system refused a thread while a body of the net was in flight. Nothing changed;
-    asked again once a body has returned, it may launch.
+    """A ``fire`` naming a transition whose transition function needs a thread when
+    the net's capacity in threads is reached (``ThreadCapacities``), or when the
+    system refused a thread while a transition function of the net was on one.
+    Nothing changed; asked again once a transition function has returned, it may
+    launch.
 
     Attributes:
         transition: The transition named.
         act: What was refused, in a few words.
         cap: The capacity in threads the call stated.
-        in_use: The capacity its bodies in flight on threads use, exactly.
+        in_use: The capacity the transition functions on threads use, exactly.
     """
 
     def __init__(self, transition: str, act: str, cap: int, in_use: Fraction, refused: bool = False):
@@ -868,20 +877,21 @@ class ReadOnlyError(PetritypeError, RuntimeError):
     was doing when it asked fails with this error, also when the function caught it.
 
     A placement function is refused the same, with a reason of its own: it
-    is handed what the body returned and nothing else, and its firing fails, of kind
-    ``"placement_function"`` (``ResultsByArc.placed``).
+    is handed what the transition function returned and nothing else, and its firing
+    fails, of kind ``"placement_function"`` (``ResultsByArc.placed``).
 
-    A body is refused the same, and any other act that changes a net
+    A transition function is refused the same, and any other act that changes a net
     (``EncapsulatedNets.ensure_may_change``): every act once its firing has ended
     without landing, its function abandoned (``AbandonedFunctions``); and every act on
     a net of the tree its own net is in but a net a token its firing took carries, its
-    firing failing with this error, also when the body caught it. A body hands a result
-    on through an output arc, or a port of a net its firing took. Reading such a net
-    is refused it too, with ``NotCarriedError``.
+    firing failing with this error, also when the function caught it. A transition
+    function hands a result on through an output arc, or a port of a net its firing
+    took. Reading such a net is refused it too, with ``NotCarriedError``.
 
     Attributes:
         asked: The function that was running, in a few words (``"the guard of
-            transition 'Board'"``, ``"the body of transition 'Board'"``).
+            transition 'Board'"``, ``"the transition function of transition
+            'Board'"``).
         net: The net, as for ``EncapsulatedNetError``.
         act: What was refused, in a few words (``"a put at place 'Door'"``).
     """
@@ -897,29 +907,29 @@ class ReadOnlyError(PetritypeError, RuntimeError):
 
 
 class NotCarriedError(PetritypeError, RuntimeError):
-    """A body asked to read a net of the tree its own net is in, or of the tree of a
-    body whose call launched its firing, that its firing does not carry
-    (``EncapsulatedNets.ensure_may_read``). A body reads only a net a token its
-    firing took or read carries, a net inside one, and a net of another tree: one it
-    built, or one no place holds. It is handed its tokens through its arcs, its
-    parameters by name and its firing by ``firing``. Its firing fails with this
-    error, also when the body caught it, as for a change it may not make
+    """A transition function asked to read a net of the tree its own net is in, or of
+    the tree of a transition function whose call launched its firing, that its firing
+    does not carry (``EncapsulatedNets.ensure_may_read``). A transition function reads
+    only a net a token its firing took or read carries, a net inside one, and a net of
+    another tree: one it built, or one no place holds. It is handed its tokens through
+    its arcs, its parameters by name and its firing by ``firing``. Its firing fails
+    with this error, also when the function caught it, as for a change it may not make
     (``ReadOnlyError``).
 
     Every reading the library offers as a function or a method is judged: the marking
     and a place's tokens, what is enabled and why not, firings in flight and holders,
     counts, outranking, events, a saved form, a copy or a drawing of the net, a
     search of the nets inside. Python cannot refuse a plain attribute of a net object
-    (``net.places``, ``net.params``), nor judge a thread the body starts itself, which
-    carries no record of the firing.
+    (``net.places``, ``net.params``), nor judge a thread the transition function
+    starts itself, which carries no record of the firing.
 
-    A placement function reads no net at all, a net in what the body
+    A placement function reads no net at all, a net in what the transition function
     returned included, and is refused every such reading with this error, a reason of
     its own given (``ResultsByArc.placed``).
 
     Attributes:
-        asked: The function that asked, in a few words (``"the body of transition
-            'Board'"``, ``"the placement function of transition 'Board'"``).
+        asked: The function that asked, in a few words (``"the transition function of
+            transition 'Board'"``, ``"the placement function of transition 'Board'"``).
         net: The net, as for ``EncapsulatedNetError``.
         act: What was refused, in a few words (``"reading the marking"``).
     """
@@ -958,7 +968,7 @@ class _Refusals:
 
     @staticmethod
     def undeclared_reach(net: "Net", place: Any, act: str, transition: str, arc: str) -> UndeclaredReachError:
-        """The ``UndeclaredReachError`` a body meets, keeping the net."""
+        """The ``UndeclaredReachError`` a transition function meets, keeping the net."""
         refusal = UndeclaredReachError(EncapsulatedNets.label(net), place, act, transition, arc)
         refusal._nets = (net,)
         return refusal
@@ -966,8 +976,8 @@ class _Refusals:
     @staticmethod
     def undeclared_reach_words(net: str, place: Any, act: str, transition: str, arc: str) -> str:
         """``UndeclaredReachError``'s sentence, ``net`` as first named, with the
-        entry to name: the place alone for a put, which lets the body put any number
-        there, and with what the body removes for a change that removes."""
+        entry to name: the place alone for a put, which lets the transition function put
+        any number there, and with what it removes for a change that removes."""
         if act in ("a take", "a removal", "a Remove"):
             entry = f"Arcs.reach({place!r}, removes_at_most=\"any\")"
         elif act in ("a SetTokens", "a replacement", "a Replace"):
@@ -998,14 +1008,14 @@ class _Refusals:
 
     @staticmethod
     def read_only(asked: str, net: "Net", act: str, why: Optional[str] = None) -> ReadOnlyError:
-        """The ``ReadOnlyError`` a question or a body meets, keeping the net."""
+        """The ``ReadOnlyError`` a question or a transition function meets, keeping the net."""
         refusal = ReadOnlyError(asked, EncapsulatedNets.label(net), act, why)
         refusal._nets = (net,)
         return refusal
 
     @staticmethod
     def not_carried(asked: str, net: "Net", act: str, why: Optional[str] = None) -> NotCarriedError:
-        """The ``NotCarriedError`` a body or a placement function meets,
+        """The ``NotCarriedError`` a transition function or a placement function meets,
         keeping the net."""
         refusal = NotCarriedError(asked, EncapsulatedNets.label(net), act, why)
         refusal._nets = (net,)
@@ -1297,8 +1307,8 @@ class _Refusals:
 
     @staticmethod
     def not_carried_words(asked: str, net: str, act: str, why: Optional[str] = None) -> str:
-        """``NotCarriedError``'s sentence, ``net`` as named; ``why`` in place of a
-        body's reason."""
+        """``NotCarriedError``'s sentence, ``net`` as named; ``why`` in place of the
+        reason a transition function is given (``_CARRIED_WHY``)."""
         return f"{act} of {net} is refused: {asked} asked for it, and {_CARRIED_WHY if why is None else why}"
 
     @staticmethod
@@ -1374,8 +1384,8 @@ class LaterFailure:
 
 
 class TransitionFailedError(PetritypeError, RuntimeError):
-    """A firing failed: as it launched, in its body, or as it landed, its result
-    given by output arc name included (``ResultsByArc``).
+    """A firing failed: as it launched, in its transition function, or as it
+    landed, its result given by output arc name included (``ResultsByArc``).
 
     Attributes:
         transition_name: Name of the transition whose firing failed.
@@ -1393,11 +1403,11 @@ class TransitionFailedError(PetritypeError, RuntimeError):
     raises this too, with ``landing`` the error it met, which the
     message names; nothing it would have produced lands.
 
-    The body was handed copies of what it took unless their type is frozen
-    (``Copies``), so a change it made to a copy before failing is not in the place,
-    and what it wrote into a net it took with its token lands only with the firing
-    (``CarriedWrites``). Putting the tokens back undoes nothing
-    else the body did outside the net, a file it wrote say.
+    The transition function was handed copies of what it took unless their type is
+    frozen (``Copies``), so a change it made to a copy before failing is not in
+    the place, and what it wrote into a net it took with its token lands only with
+    the firing (``CarriedWrites``). Putting the tokens back undoes nothing else
+    the function did outside the net, a file it wrote say.
     """
 
     def __init__(
@@ -1465,11 +1475,11 @@ class TimedOutError(PetritypeError, TimeoutError):
         limit: The limit, in seconds of real time from the launch.
         abandoned: True when the function still ran, or on a thread had not yet been
             called, and the engine let go of it (``AbandonedFunctions``); False when
-            nothing runs on: it returned late, or an async body was cancelled, or had
-            not begun and never runs.
-        begun: False when an async body had not begun as its firing ended, so it
-            never runs (``_Running.begin``); True otherwise, as for a body on a
-            thread or inline.
+            nothing runs on: it returned late, or an async transition function was
+            cancelled, or had not begun and never runs.
+        begun: False when an async transition function had not begun as its firing
+            ended, so it never runs (``_Running.begin``); True otherwise, as for one
+            on a thread or inline.
     """
 
     def __init__(
@@ -1570,12 +1580,12 @@ class FunctionStillRunningError(PetritypeError, RuntimeError):
 
 
 class ThreadUnavailableError(PetritypeError, RuntimeError):
-    """A launch refused because no thread could be had for its body.
-    A synchronous body runs on a thread unless its transition is
+    """A launch refused because no thread could be had for its transition function.
+    A synchronous transition function runs on a thread unless its transition is
     declared inline, and the thread is had before the firing takes any token
     (``ThreadCapacities``): a thread the library cannot start refuses the launch. It is an
     error before launch: no token is taken, no firing is recorded, no firing id is
-    spent, and a run stops on it. The body is never run inline in its place. Every
+    spent, and a run stops on it. The function is never run inline in its place. Every
     way of launching: a firing, a step, a run, the runtime's ``Fire``, and the
     protocol runner's ``step`` and a press that fires, answered
     ``thread_unavailable``, and a started net, which stops. The error met is the
@@ -2267,32 +2277,32 @@ OutputMost = Union[StrictInt, Literal["any"], AsManyAs]
 
 
 class Reach(BaseModel):
-    """A place of the nets an input arc's tokens carry that the arc's body changes:
-    one entry of the arc's ``reaches``, made by ``Arcs.reach`` or given as the
-    place's name alone. A body changes no place of a carried net that its arc's
-    reach does not name: a put, a removal, a token moved in. An encapsulated net
-    is reached only at its ports, an exposed one at any place; reading needs no
-    reach. The entry states what the body puts there and what it removes, each for
-    each net taken that has the place; either may be left out:
+    """A place of the nets an input arc's tokens carry that the transition function
+    changes: one entry of the arc's ``reaches``, made by ``Arcs.reach`` or given as
+    the place's name alone. A transition function changes no place of a carried net
+    that its arc's reach does not name: a put, a removal, a token moved in. An
+    encapsulated net is reached only at its ports, an exposed one at any place;
+    reading needs no reach. The entry states what the function puts there and what it
+    removes, each for each net taken that has the place; either may be left out:
 
     - ``place``: the place's name in the carried net.
-    - ``count``, ``at_least`` and ``at_most``: how many tokens the body puts there,
+    - ``count``, ``at_least`` and ``at_most``: how many tokens the function puts there,
       as an output arc's exact count or range (``OutputArc``); a least with no most
       has any for its most.
-    - ``passes_on``: the input arc whose tokens the body moves there (``PassOn``).
-      With nothing else declared it puts exactly as many as that arc took, all of
-      them passed on.
+    - ``passes_on``: the input arc whose tokens the function moves there
+      (``PassOn``). With nothing else declared it puts exactly as many as that
+      arc took, all of them passed on.
     - ``removes``, or ``removes_at_least`` and ``removes_at_most``: how many tokens
-      the body removes there, in an input arc's words: an exact number, 1 or more,
-      or a least, 0 unless given, and a most, 1 or more or ``"any"``, which a least
-      alone has. A removal is a number or any, never as many as an arc took.
+      the function removes there, in an input arc's words: an exact number, 1 or
+      more, or a least, 0 unless given, and a most, 1 or more or ``"any"``, which a
+      least alone has. A removal is a number or any, never as many as an arc took.
 
-    An entry that states neither lets the body put any number of new tokens there,
-    none included, and remove none. One that states a removal and no put puts
-    nothing there; one that states no removal removes nothing there. Into a place
-    with a capacity an entry that puts declares a most, a number or as many as an
-    input arc took, and a firing reserves room as it takes the token for that most
-    less the least it removes (``PlaceLimits``). ``Arcs.allows`` and
+    An entry that states neither lets the function put any number of new tokens
+    there, none included, and remove none. One that states a removal and no put
+    puts nothing there; one that states no removal removes nothing there. Into a
+    place with a capacity an entry that puts declares a most, a number or as many
+    as an input arc took, and a firing reserves room as it takes the token for
+    that most less the least it removes (``PlaceLimits``). ``Arcs.allows`` and
     ``Arcs.count_words`` read and write what it puts, ``Arcs.removals`` and
     ``Arcs.removal_words`` what it removes."""
 
@@ -2346,7 +2356,7 @@ class Reach(BaseModel):
 
     @staticmethod
     def _sound_removal(entry: "Reach", said: str) -> None:
-        """What an entry may declare of what its body removes (``_sound``)."""
+        """What an entry may declare of what its transition function removes (``_sound``)."""
         for name, value in (
             ("removes", entry.removes), ("removes_at_least", entry.removes_at_least),
             ("removes_at_most", entry.removes_at_most),
@@ -2384,11 +2394,11 @@ class Reach(BaseModel):
             )
 
     def states_a_put(self) -> bool:
-        """Whether the entry states what its body puts: a number, or passing on."""
+        """Whether the entry states what its transition function puts: a number, or passing on."""
         return any(value is not None for value in (self.count, self.at_least, self.at_most, self.passes_on))
 
     def states_a_removal(self) -> bool:
-        """Whether the entry states what its body removes."""
+        """Whether the entry states what its transition function removes."""
         return any(value is not None for value in (self.removes, self.removes_at_least, self.removes_at_most))
 
     def declares_a_most(self) -> bool:
@@ -2407,8 +2417,8 @@ class Reach(BaseModel):
 # What an input arc does with the tokens it is given, in the definition's words.
 InputDoes = Literal["take", "read", "inhibit"]
 
-# How many tokens an arc that takes or reads hands its body as a list: a number, the
-# arc weight, or every token.
+# How many tokens an arc that takes or reads hands its transition function as a list:
+# a number, the arc weight, or every token.
 ListOf = Union[StrictInt, Literal["all"]]
 
 
@@ -2416,8 +2426,9 @@ class InputArc(BaseModel):
     """An input arc of a transition, declared inside it (``Transition(...,
     inputs=[...])``) and made by ``Arcs``. The fields are the definition's:
 
-    - ``name``: the body's argument, unique among the transition's inputs. An
-      inhibitor arc's name is not an argument: the body is handed nothing by it.
+    - ``name``: the transition function's argument, unique among the transition's
+      inputs. An inhibitor arc's name is not an argument: the function is handed
+      nothing by it.
     - ``place``: a place of the net by its name, or a port of one of its subnet
       places by the pair, ``Port("Level 3", "Lobby")``.
     - ``does``: ``"take"`` takes the tokens; ``"read"`` hands them over to look at
@@ -2427,8 +2438,8 @@ class InputArc(BaseModel):
     - ``list_of``, on an arc that takes or reads: a number, the arc weight, 1 or
       more, the oldest tokens its filter accepts; or ``"all"``, every token of the
       place its filter accepts. Either is handed as a list, oldest first, a 1
-      included. ``None``, where none is declared, hands the body one token, the
-      oldest its filter accepts, as itself.
+      included. ``None``, where none is declared, hands the transition function
+      one token, the oldest its filter accepts, as itself.
     - ``count``, on an inhibitor arc alone: how many tokens hold its transition
       back, 1 where none is declared.
     - ``at_least``: with ``list_of="all"``, how many of those tokens must be
@@ -2439,13 +2450,14 @@ class InputArc(BaseModel):
       filter over all (``Filters.over_all``) goes only on an arc that takes or
       reads all. ``None`` accepts any token.
     - ``reaches``: on an arc that takes, from a place whose tokens carry nets,
-      every place of those nets its body changes, in order, each a ``Reach`` with
-      what the body puts and removes there: at a port of an encapsulated net, at
-      any place of an exposed one (``EncapsulatedNets.ensure_tokens``). Given as a tuple or a list of places'
+      every place of those nets its transition function changes, in order, each a
+      ``Reach`` with what the function puts and removes there: at a port of an
+      encapsulated net, at any place of an exposed one
+      (``EncapsulatedNets.ensure_tokens``). Given as a tuple or a list of places'
       names and ``Reach`` entries (``Arcs.reach``), mixed, and kept as a tuple of
       ``Reach``; a bare string is refused, and so is a place named twice, and a
-      reach on any arc that does not take, since only a body that took a token
-      writes into its net.
+      reach on any arc that does not take, since only a transition function whose
+      firing took a token writes into its net.
     - ``cancels_reserved``: on an arc that takes, from a place whose tokens carry
       nets, that it cancels what is reserved in them (``CancelsReserved``): it is not
       held back by a firing reserved in a net a token it would take carries, at any
@@ -2459,15 +2471,16 @@ class InputArc(BaseModel):
     **survey arc** reads all, and an **inhibitor arc** inhibits. A reset or survey
     arc with ``at_least=n`` holds its transition back while fewer than n tokens
     its filter accepts are in its place; one with ``at_least=0`` never does, and
-    may hand the body an empty list.
+    may hand the transition function an empty list.
 
-    A take or a read hands the body copies of the tokens unless they are frozen, a
-    copy sharing the nets a token carries (``Copies``), so a change the body makes
-    to what it is handed never reaches the place. What a body that took the token
-    writes into its nets lands with its firing (``CarriedWrites``), and a body that
-    read it only reads them (``EncapsulatedNets.ensure_not_read``).
+    A take or a read hands the transition function copies of the tokens unless they
+    are frozen, a copy sharing the nets a token carries (``Copies``), so a change the
+    function makes to what it is handed never reaches the place. What it writes into
+    the nets of a token its firing took lands with its firing (``CarriedWrites``),
+    and the nets of a token it read it only reads
+    (``EncapsulatedNets.ensure_not_read``).
 
-    The body's annotation of its argument agrees with ``list_of``, checked when the
+    The transition function's annotation of its argument agrees with ``list_of``, checked when the
     net is built: the place's type, or none, where none is declared; ``list[T]``
     for the place's ``T`` where one is. ``list_of`` is never read off the
     annotation. Whatever only counts tokens reads the arc weight
@@ -2612,15 +2625,17 @@ class OutputArc(BaseModel):
     """An output arc of a transition, declared inside it (``Transition(...,
     outputs=[...])``) and made by ``Arcs.output``. The fields are the definition's:
 
-    - ``name``: unique among the transition's outputs, names the body's result. A
-      body gives its result along it by this name (``Results``), or by type, or
-      through the transition's ``placement_function`` (``ResultsByArc``).
+    - ``name``: unique among the transition's outputs, names the transition
+      function's result. The function gives its result along it by this name
+      (``Results``), or by type, or through the transition's ``placement_function``
+      (``ResultsByArc``).
     - ``place``: a place's name or a port's ``Port`` pair, as for an input.
     - ``count``: how many tokens each firing produces along it, the arc weight: a
       number, 1 or more, or as many as an input arc took (``Arcs.as_many_as``).
-    - ``at_least`` and ``at_most``: a range in place of a count, for a body that
-      decides how many. The least is 0 unless given; the most is a number, 1 or
-      more, ``"any"``, or as many as an input arc took.
+    - ``at_least`` and ``at_most``: a range in place of a count, for a
+      transition function that decides how many. The least is 0 unless given;
+      the most is a number, 1 or more, ``"any"``, or as many as an input arc
+      took.
     - ``passes_on``: the input arc whose tokens it passes on (``PassOn``). Every
       token along it is one that arc took, and no token is passed on along an arc
       that does not declare it. With nothing else declared it carries as many as
@@ -2631,11 +2646,11 @@ class OutputArc(BaseModel):
     Into a place of lists, a list given along an arc of exactly 1 or 0 to 1 is one
     token, and along any other a list of tokens, each a list
     (``NetCheck.at_most_one_along``). What it declares is checked when its
-    transition and its net are built, the body's return annotation included where
-    it tells (``NetCheck``), and as each firing lands: a firing that produces along
-    it a number it does not allow, or a token it does not declare, fails, its
-    tokens put back. ``Arcs.allows`` reads the least and the most it allows, and
-    ``Arcs.count_words`` writes them as the drawing does."""
+    transition and its net are built, the transition function's return annotation
+    included where it tells (``NetCheck``), and as each firing lands: a firing
+    that produces along it a number it does not allow, or a token it does not
+    declare, fails, its tokens put back. ``Arcs.allows`` reads the least and the
+    most it allows, and ``Arcs.count_words`` writes them as the drawing does."""
 
     model_config = {"extra": "forbid", "frozen": True}
 
@@ -2704,11 +2719,12 @@ class Arcs:
         ``list_of=n`` a list of the n oldest, a 1 included, and its transition
         waits for n; or with ``list_of="all"`` a list of every token its filter
         accepts, a reset arc, which with ``at_least=n`` waits for n. ``reaches``
-        names every place of the nets its tokens carry that its body changes, by
-        name or by ``Arcs.reach``. ``cancels_reserved=True``, at a place whose
-        tokens carry nets, takes a token whose net has a firing reserved, and
-        cancels every firing reserved in the nets of the tokens it took, at any
-        depth, as its firing lands (``CancelsReserved``)."""
+        names every place of the nets its tokens carry that its transition
+        function changes, by name or by ``Arcs.reach``.
+        ``cancels_reserved=True``, at a place whose tokens carry nets, takes a
+        token whose net has a firing reserved, and cancels every firing
+        reserved in the nets of the tokens it took, at any depth, as its firing
+        lands (``CancelsReserved``)."""
         return InputArc(
             name=name, place=place, does="take", list_of=list_of, at_least=at_least, filter=filter, reaches=reaches,
             cancels_reserved=cancels_reserved,
@@ -2727,16 +2743,18 @@ class Arcs:
         arc; with ``list_of=n`` a list of the n oldest, a 1 included; or with
         ``list_of="all"`` a list of every token its filter accepts, a survey arc,
         which with ``at_least=n`` waits for n and with none needs none. It reaches
-        no port of the nets its tokens carry: its body only reads them."""
+        no port of the nets its tokens carry: its transition function only reads
+        them."""
         return InputArc(name=name, place=place, does="read", list_of=list_of, at_least=at_least, filter=filter)
 
     @staticmethod
     def inhibit(name: str, place: PlaceKey, *, count: int = 1, filter: Optional[Filter] = None) -> InputArc:
         """An inhibitor arc: its transition is enabled only while fewer than
         ``count`` tokens its filter accepts are in the place, so by default while
-        there is none. It hands the body nothing, holds nothing and takes nothing,
-        and may share its place with any other arc of its transition. Its name is
-        no argument of the body: a body with an argument by that name is refused.
+        there is none. It hands the transition function nothing, holds nothing and
+        takes nothing, and may share its place with any other arc of its transition.
+        Its name is no argument of the function: one with an argument by that name is
+        refused.
         A token out with a firing is not in its place and is not counted; a token
         being read is."""
         return InputArc(name=name, place=place, does="inhibit", count=count, filter=filter)
@@ -2745,8 +2763,8 @@ class Arcs:
     def weight(arc: InputArc) -> Union[int, Literal["all"]]:
         """The arc weight of an input arc, which whatever only counts tokens reads:
         for an arc that takes or reads its ``list_of``, a number or ``"all"``, and 1
-        where it declares none; for an inhibitor arc its count. Whether the body is
-        handed a list is the declaration's, not the weight's
+        where it declares none; for an inhibitor arc its count. Whether the
+        transition function is handed a list is the declaration's, not the weight's
         (``NetCheck.hands_a_list``)."""
         if arc.does == "inhibit":
             return arc.count if arc.count is not None else 1
@@ -2762,13 +2780,14 @@ class Arcs:
         at_most: Optional[Union[int, Literal["any"], AsManyAs]] = None,
         passes_on: Optional[str] = None,
     ) -> OutputArc:
-        """An output arc, along which a body gives its result by ``name``
-        (``Results``): one token for each firing; with ``count=n`` exactly n, or
-        ``count=Arcs.as_many_as("parcels")`` as many as that input arc took; or a
-        range, ``at_least`` (0 unless given) to ``at_most``, a number, ``"any"``
-        or as many as an input arc took. ``passes_on="parcels"`` declares that
-        the arc passes on the tokens input arc ``parcels`` took, as many as it
-        took unless a count or a range says otherwise (``OutputArc``)."""
+        """An output arc, along which a transition function gives its result by
+        ``name`` (``Results``): one token for each firing; with ``count=n``
+        exactly n, or ``count=Arcs.as_many_as("parcels")`` as many as that input
+        arc took; or a range, ``at_least`` (0 unless given) to ``at_most``, a
+        number, ``"any"`` or as many as an input arc took.
+        ``passes_on="parcels"`` declares that the arc passes on the tokens input
+        arc ``parcels`` took, as many as it took unless a count or a range says
+        otherwise (``OutputArc``)."""
         return OutputArc(
             name=name, place=place, count=count, at_least=at_least, at_most=at_most, passes_on=passes_on,
         )
@@ -2786,15 +2805,16 @@ class Arcs:
         removes_at_most: Optional[Union[int, Literal["any"]]] = None,
     ) -> Reach:
         """An entry of an input arc's ``reaches``: the place of the nets its tokens
-        carry named ``place``, which its body changes (``Reach``). What the body
-        puts there is in an output arc's words: ``count=n``, or a range,
-        ``at_least`` (0 unless given) to ``at_most``, and ``passes_on="bus"`` for
-        the tokens input arc ``bus`` took, moved there. What it removes is in an
-        input arc's words: ``removes=n``, or ``removes_at_least`` (0 unless given)
-        to ``removes_at_most``, a number or ``"any"``. With none of these the body
-        puts any number of new tokens there, none included, and removes none; with
-        a removal and no put it puts none:
-        ``Arcs.take("taxi", "Rank", reaches=[Arcs.reach("Driver", count=1, removes=1), "Log"])``."""
+        carry named ``place``, which its transition function changes (``Reach``).
+        What the function puts there is in an output arc's words: ``count=n``, or
+        a range, ``at_least`` (0 unless given) to ``at_most``, and
+        ``passes_on="bus"`` for the tokens input arc ``bus`` took, moved there.
+        What it removes is in an input arc's words: ``removes=n``, or
+        ``removes_at_least`` (0 unless given) to ``removes_at_most``, a number or
+        ``"any"``. With none of these the function puts any number of new tokens
+        there, none included, and removes none; with a removal and no put it puts
+        none: ``Arcs.take("taxi", "Rank", reaches=[Arcs.reach("Driver", count=1,
+        removes=1), "Log"])``."""
         return Reach(
             place=place, count=count, at_least=at_least, at_most=at_most, passes_on=passes_on, removes=removes,
             removes_at_least=removes_at_least, removes_at_most=removes_at_most,
@@ -2825,9 +2845,10 @@ class Arcs:
         arc: Union[OutputArc, Reach], took: Optional[int] = None, *, times: int = 1,
     ) -> tuple[int, Optional[int]]:
         """The least and the most tokens one firing may produce along ``arc``, or,
-        for a reach entry, its body may put into the place for each net taken, the
-        most ``None`` for any. ``took`` is how many tokens the input arc it is
-        counted by (``counted_by``) took in the firing, needed only where there is
+        for a reach entry, its transition function may put into the place for each
+        net taken, the most ``None`` for any. ``took`` is how many tokens the
+        input arc it is counted by (``counted_by``) took in the firing, needed
+        only where there is
         one: ``ValueError`` without it. An output arc that declares nothing carries
         exactly 1; a reach entry that declares nothing allows any number, none
         included, one that states a removal and no put none, and a least alone has
@@ -2910,10 +2931,10 @@ class Arcs:
 
     @staticmethod
     def removals(entry: Reach) -> tuple[int, Optional[int]]:
-        """The least and the most tokens the body may remove at the place of a reach
-        entry, for each net taken, the most ``None`` for any: an exact number, or a
-        range, a least 0 unless given and a least alone having any for its most;
-        ``(0, 0)`` where the entry states no removal."""
+        """The least and the most tokens the transition function may remove at the
+        place of a reach entry, for each net taken, the most ``None`` for any: an
+        exact number, or a range, a least 0 unless given and a least alone having
+        any for its most; ``(0, 0)`` where the entry states no removal."""
         if isinstance(entry.removes, int):
             return entry.removes, entry.removes
         least = entry.removes_at_least if isinstance(entry.removes_at_least, int) else 0
@@ -2955,10 +2976,10 @@ class ReadOnlyConstants(Mapping[str, Any]):
     It keeps a private deep copy of the values it was built with, checked as plain
     data JSON can hold (``Constants``), so a change to what was given changes
     nothing here. A list or a dict read from it is a copy of its own: changing it
-    changes neither what is kept nor what a firing is handed. A body is handed its
-    own copy of each constant at each firing (``Constants.handed``), of the type
-    declared, as it is handed copies of its tokens. Equal to any mapping with the
-    same items."""
+    changes neither what is kept nor what a firing is handed. A transition
+    function is handed its own copy of each constant at each firing
+    (``Constants.handed``), of the type declared, as it is handed copies of its
+    tokens. Equal to any mapping with the same items."""
 
     __slots__ = ("_transition", "_values", "_flat")
 
@@ -3167,32 +3188,33 @@ class Transition(PositionalArgsBaseModel):
 
     Attributes:
         name: Unique identifier for the transition
-        function: The function to execute when this transition fires
+        function: Its transition function, called when the transition fires
         inputs, outputs: Its arcs (``InputArc``, ``OutputArc``, made by ``Arcs``), in
             order, given by keyword alone: ``Transition("Bill", bill,
             inputs=[Arcs.take("order", "Orders")], outputs=[Arcs.output("invoice",
-            "Invoices")])``. Each is named, the inputs by the body's arguments; a
-            name given twice in one direction is refused. Kept as tuples.
+            "Invoices")])``. Each is named, the inputs by the transition
+            function's arguments; a name given twice in one direction is refused.
+            Kept as tuples.
         placement_function: Given by keyword alone. Optional function that is handed
-            what the body returned, as its one argument and nothing else, and answers a
-            ``Placement``: an ordered list of output arc names and tokens, the order in
-            which the tokens land. A function goes by its own name; a lambda, a partial
-            or a callable object is named by ``Placements.function(f, name=...)``, and
-            the name names one function in the net. It runs with the body, where the
-            body runs, under its real-time limit and its tries, and what it raises
-            fails the firing as the body raising would, but of kind
-            ``"placement_function"``; it reads no net and changes
-            none (``ResultsByArc.placed``). Its answer is judged as the firing lands.
-            Read once built as a ``PlacementFunction``. Drawn, and sent in the topology.
-        kwargs: Optional constants handed to the body by keyword: plain data that JSON
-            can hold (``Constants``), checked when the transition is built and kept
-            read-only (``ReadOnlyConstants``). A body is handed its
-            own copy of each at each firing.
-        inline: Given by keyword alone. ``False`` (the default): a synchronous body
-            runs on a thread the library starts for it, so the engine can fail it on
-            time and the event loop stays free. ``True``: it
-            runs on the engine's own thread, and its real-time limit is checked when it
-            returns. An async body runs on the event loop and cannot be inline.
+            what the transition function returned, as its one argument and nothing else,
+            and answers a ``Placement``: an ordered list of output arc names and tokens,
+            the order in which the tokens land. A function goes by its own name; a lambda,
+            a partial or a callable object is named by ``Placements.function(f,
+            name=...)``, and the name names one function in the net. It runs with the
+            transition function, where that runs, under its real-time limit and its
+            tries, and what it raises fails the firing as the transition function raising
+            would, but of kind ``"placement_function"``; it reads no net and changes none
+            (``ResultsByArc.placed``). Its answer is judged as the firing lands. Read
+            once built as a ``PlacementFunction``. Drawn, and sent in the topology.
+        kwargs: Optional constants handed to the transition function by keyword: plain
+            data that JSON can hold (``Constants``), checked when the transition is built
+            and kept read-only (``ReadOnlyConstants``). The function is handed its own
+            copy of each at each firing.
+        inline: Given by keyword alone. ``False`` (the default): a synchronous transition
+            function runs on a thread the library starts for it, so the engine can fail
+            it on time and the event loop stays free. ``True``: it runs on the engine's
+            own thread, and its real-time limit is checked when it returns. An async
+            transition function runs on the event loop and cannot be inline.
         real_time_limit: Given by keyword alone. The seconds of real time, from its
             launch, one firing may take (``RealTimeLimits``): a number above zero and
             finite. Left out, the net's. ``None`` given is refused: no firing is
@@ -3202,13 +3224,14 @@ class Transition(PositionalArgsBaseModel):
             (``EnablingDegrees``). Above 1 no order is promised between its firings,
             and two of them may read one token. Anything else is refused when the
             transition is built.
-        per_thread: Given by keyword alone. How many of its bodies are counted for
-            each thread of a run's capacity, each running on a thread of its own: a
-            whole number, at least 1, 1 by default, checked as ``auto_concurrency`` is. Each of its bodies in
-            flight on a thread uses ``1 / per_thread`` of the run's capacity
-            (``ThreadCapacities``), so ``per_thread=10`` suits a body that mostly waits on
-            the world outside. An inline body and an async body use no thread, and
-            declaring another number for one is refused when it is built.
+        per_thread: Given by keyword alone. How many calls of its transition function
+            are counted for each thread of a run's capacity, each running on a thread
+            of its own: a whole number, at least 1, 1 by default, checked as
+            ``auto_concurrency`` is. Each call on a thread uses ``1 / per_thread`` of
+            the run's capacity (``ThreadCapacities``), so ``per_thread=10`` suits a
+            transition function that mostly waits on the world outside. An inline and an
+            async transition function use no thread, and declaring another number for
+            one is refused when it is built.
         guard: Optional ``Guard`` made by ``Guards``, never a bare function: a
             condition on a choice of tokens for the input arcs, enforced in every
             execution mode. The transition is enabled when some choice its arcs
@@ -3237,13 +3260,13 @@ class Transition(PositionalArgsBaseModel):
             topology.
         waits_for_launch: Given by keyword alone. ``False`` (the default): a firing launches
             as it is chosen. ``True``: a firing chosen is reserved, its tokens taken and its
-            body not started, and waits for a launch (``NetOperations.launch``, the
-            runtime's ``Launch``, a ``launch`` control), which a switched-off transition
-            refuses, or a cancel (``NetOperations.cancel``): at the launch, and only then, its
-            thread is taken, its parameters read and its real-time limit started. A reservation is
-            refused nothing for want of a thread, counts against the auto-concurrency, holds
-            no lower priority back and has no real-time limit (``Flights``). Drawn, and sent
-            in the topology.
+            transition function not started, and waits for a launch
+            (``NetOperations.launch``, the runtime's ``Launch``, a ``launch`` control),
+            which a switched-off transition refuses, or a cancel (``NetOperations.cancel``):
+            at the launch, and only then, its thread is taken, its parameters read and its
+            real-time limit started. A reservation is refused nothing for want of a thread,
+            counts against the auto-concurrency, holds no lower priority back and has no
+            real-time limit (``Flights``). Drawn, and sent in the topology.
         timing: Given by keyword alone. A ``Timing`` made by ``Timings``, never a bare
             function, or ``None`` (the default) for an untimed transition. A timed
             transition is due at the instant its timing answers for its start, the
@@ -3281,8 +3304,8 @@ class Transition(PositionalArgsBaseModel):
             parameter; a least above the most, and a bound beside ``batch=False``, are
             refused. Read once built: ``batch`` is ``True`` on a batch transition and
             ``batch_at_least`` its least, ``None`` on any other. Every arc of it that
-            takes declares a list of a number, and its body gives a list along every
-            output arc. Drawn, and sent in the topology.
+            takes declares a list of a number, and its transition function gives a
+            list along every output arc. Drawn, and sent in the topology.
 
     A transition is frozen once built, as in the Rust library:
     setting or deleting any of its attributes raises ``AttributeError``, and its
@@ -3311,7 +3334,7 @@ class Transition(PositionalArgsBaseModel):
     inputs: tuple[InputArc, ...] = ()
     outputs: tuple[OutputArc, ...] = ()
     # Process-level parallelism is the function's own concern (bring your own process
-    # pool inside the body): the engine never pickles a token.
+    # pool inside the transition function): the engine never pickles a token.
     inline: bool = False
     real_time_limit: Optional[float] = None
     auto_concurrency: int = 1
@@ -3394,7 +3417,8 @@ class Transition(PositionalArgsBaseModel):
     def check_names(self) -> "Transition":
         """No name of the transition is empty: its own, its group's and each of its
         keywords'. No name is given to two of its input arcs, or
-        to two of its output arcs: a body's argument, and its result, is one."""
+        to two of its output arcs: a transition function's argument, and
+        its result, is one."""
         _ensure_named(self.name, "a transition")
         _ensure_named(self.group, f"the group of transition {self.name!r}")
         for keyword in self.kwargs or ():
@@ -3505,10 +3529,10 @@ class Transition(PositionalArgsBaseModel):
 
     @model_validator(mode="after")
     def check_how_it_runs(self) -> "Transition":
-        """An async body runs on the event loop and cannot be declared inline:
-        only a synchronous body is run on a thread or inline. A body that runs on
-        no thread declares no ``per_thread`` but 1. An async generator function is
-        no body (``AsyncFunctions``)."""
+        """An async transition function runs on the event loop and cannot be declared
+        inline: only a synchronous one is run on a thread or inline. One that runs on
+        no thread declares no ``per_thread`` but 1. An async generator function is no
+        transition function (``AsyncFunctions``)."""
         if AsyncFunctions.is_async_generator(self.function):
             raise ValueError(
                 f"transition {self.name!r} has the transition function {TypeNames.callable_name(self.function)!r}, "
@@ -3828,12 +3852,12 @@ class Net(BaseModel):
             (seed tokens at construction, in place order, from 1; then deposits,
             ``Extend`` and ``SetTokens``), and no other token ever gets it. It keeps
             the id while it rests in a place, when a failed firing puts it back, and
-            when a body passes it on (``PassOn``) to another place of this net; a token
-            passed on into another net takes an id of that net. A place keeps its
-            tokens in order of arrival, which a token passed on joins as the newest,
-            or, passed on to the place it was taken from, where it stood, so ids
-            need not rise along a place. Read them with ``place.token_ids``;
-            find one with ``TokenIds.locate``.
+            when a transition function passes it on (``PassOn``) to another place of
+            this net; a token passed on into another net takes an id of that net. A
+            place keeps its tokens in order of arrival, which a token passed on
+            joins as the newest, or, passed on to the place it was taken from, where
+            it stood, so ids need not rise along a place. Read them with
+            ``place.token_ids``; find one with ``TokenIds.locate``.
         record_events: When True the engine and the runtime append event records
             (``petritype.core.events``) to the net, read with ``drain_events()``.
             Off by default, so a program that never drains does not grow a list
@@ -3845,14 +3869,15 @@ class Net(BaseModel):
             (``NetEvents``, ``NetOperations.observe``).
         params: Net-level parameters by name, declared at construction (through
             ``build(params=...)``) and handed to the guards, priorities and
-            selector that ask for them. A body receives a net parameter as a
-            keyword argument when it declares a parameter of that name that no
-            ``kwargs`` entry supplies; an input arc named as a parameter is refused
-            when the net is built. Read as a ``ReadOnlyParams``; set one with
-            ``NetParams.set``, which records ``ParamChanged``; the runtime's
-            ``SetParam`` command and the protocol's ``set_param`` go through it.
-            An inner net's parameters are the program's and the runner's to set
-            (a capacity); a body of the net around it reads them and may not set
+            selector that ask for them. A transition function receives a net
+            parameter as a keyword argument when it declares a parameter of
+            that name that no ``kwargs`` entry supplies; an input arc named as
+            a parameter is refused when the net is built. Read as a
+            ``ReadOnlyParams``; set one with ``NetParams.set``, which records
+            ``ParamChanged``; the runtime's ``SetParam`` command and the
+            protocol's ``set_param`` go through it. An inner net's parameters
+            are the program's and the runner's to set (a capacity); a
+            transition function of the net around it reads them and may not set
             them (``EncapsulatedNets``).
         net_id: This net's own id, minted from a counter shared by every net
             built in the process. It is what names an inner net stably across the
@@ -3878,16 +3903,18 @@ class Net(BaseModel):
             of the definition: a copy, a duplicate and a net restored from its template
             keep it, and a saved form does not mention it.
 
-    Encapsulated nets (``EncapsulatedNets``): every net is encapsulated unless its definition declares
-    it exposed. Outside a net are a body, guard or key function of a transition of the
-    net around it, the program and its drivers, and the runner's requests; inside it
-    are its own transitions, the handlers of its own controls, the tokens its
-    definition starts it with, and the engine's own moves. An encapsulated net refuses a
-    write from outside at a place that is not one of its ports with
-    ``EncapsulatedNetError``, and a body writes only the places its arc names in
-    ``reaches``, ports of an encapsulated net (``UndeclaredReachError``). A body of the net around a net cannot set its knobs, fire it by
-    name, load a marking into it, drain its events, move its tie-break cursor or
-    press its controls while it holds it (``HeldByFiringError``). A guard,
+    Encapsulated nets (``EncapsulatedNets``): every net is encapsulated unless its
+    definition declares it exposed. Outside a net are a transition function, guard or
+    key function of a transition of the net around it, the program and its drivers,
+    and the runner's requests; inside it are its own transitions, the handlers of its
+    own controls, the tokens its definition starts it with, and the engine's own
+    moves. An encapsulated net refuses a write from outside at a place that is not one
+    of its ports with ``EncapsulatedNetError``, and a transition function writes only
+    the places its arc names in ``reaches``, ports of an encapsulated net
+    (``UndeclaredReachError``). A transition function of the net around a net cannot
+    set its knobs, fire it by name, load a marking into it, drain its events, move its
+    tie-break cursor or press its controls while its firing holds it
+    (``HeldByFiringError``). A guard,
     a priority, a timing, a key function, a selector and a placement function change
     no net at all (``ReadOnlyError``, ``Questions``), and a placement function reads
     none either (``NotCarriedError``). Reading
@@ -3993,17 +4020,18 @@ class Net(BaseModel):
     # by id in the order launched: each until it lands or fails. Kept in
     # memory only: neither saved, copied nor pickled.
     _live: dict = PrivateAttr(default_factory=dict)
-    # The waits at a body's return on this net (``NetOperations.until_returned``), each
-    # told by a launch in this net or a net inside it to look again; every change assigns
-    # a fresh list. Kept in memory only: neither saved, copied nor pickled.
+    # The waits at a transition function's return on this net
+    # (``NetOperations.until_returned``), each told by a launch in this net or a net
+    # inside it to look again; every change assigns a fresh list. Kept in memory only:
+    # neither saved, copied nor pickled.
     _wakes: list = PrivateAttr(default_factory=list)
     # The runs going on this net, each told of every count that moves and every firing
     # that fails in the net or a net inside it (``Flights.watch``); every change assigns
     # a fresh list. Kept in memory only: neither saved, copied nor pickled.
     _runs: list = PrivateAttr(default_factory=list)
     # The cap stated by the last call that launched in this net (``ThreadCapacities``), and
-    # whether the system refused a thread while one of its bodies was in flight, until a
-    # firing of it ends. Kept in memory only.
+    # whether the system refused a thread while one of its transition functions was on one,
+    # until a firing of it ends. Kept in memory only.
     _threads: Optional[int] = PrivateAttr(default=None)
     _thread_refused: bool = PrivateAttr(default=False)
     # This net's version, raised at every change of its own (``NetEvents.changed``), and
@@ -4029,9 +4057,9 @@ class Net(BaseModel):
     # over to it (``AbandonedFunctions._carry_over``): they hold it, unlisted, until
     # they return. Kept in memory only: neither saved nor copied.
     _elsewhere: list = PrivateAttr(default_factory=list)
-    # The holds of the bodies that hold this net now (``_Hold``, ``EncapsulatedNets``): set
-    # when a firing of the net around it launches and released when the body returns or
-    # the firing ends. Kept in memory only: neither saved nor copied.
+    # The holds of the firings that hold this net now (``_Hold``, ``EncapsulatedNets``):
+    # set when a firing of the net around it launches and released as it lands or
+    # otherwise ends. Kept in memory only: neither saved nor copied.
     _holds: list = PrivateAttr(default_factory=list)
     # Where the token that carries this net was taken from, the step down to it from
     # the net it was taken from, while the firing that took it lands and cancels the
@@ -4153,16 +4181,17 @@ class Net(BaseModel):
         own ``net_id``, so a duplicated nested token is told apart from the original,
         every token gets the id a restore gives it (``TokenIds._renumber``), it gives
         its firings ids from 1, its round-robin tie-break and its ring start afresh,
-        the cursors being the original's alone (``forget_cursors``), no body holds it
-        and nothing observes it, no transition landed last and its record holds what a
-        restore tells (``_told_as_loaded``), and it goes by a clock of its own that starts
-        as a copy of the one the original goes by (``NetClocks``). It keeps every parameter, switch
-        and landed and failed count, and counts as reserved and launched their sum
-        (``FiringCounts``). A firing reserved or in flight, which a copy cannot carry, is
-        as if never made, its tokens in their places in the copy, each where it was
-        among the others (``_unmade``); so is a firing of the net around a subnet that
-        took at its ports. Every start of a timed transition starts over in the copy,
-        as in a net just made (``TimedTransitions``)."""
+        the cursors being the original's alone (``forget_cursors``), no firing holds
+        it and nothing observes it, no transition landed last and its record holds
+        what a restore tells (``_told_as_loaded``), and it goes by a clock of its own
+        that starts as a copy of the one the original goes by (``NetClocks``). It
+        keeps every parameter, switch and landed and failed count, and counts as
+        reserved and launched their sum (``FiringCounts``). A firing reserved or in
+        flight, which a copy cannot carry, is as if never made, its tokens in their
+        places in the copy, each where it was among the others (``_unmade``); so is a
+        firing of the net around a subnet that took at its ports. Every start of a
+        timed transition starts over in the copy, as in a net just made
+        (``TimedTransitions``)."""
         EncapsulatedNets.ensure_may_read(self, "copying it")
         memo = {} if memo is None else memo
         memo.setdefault(id(self._holds), [])  # the holds are this net's, not the copy's
@@ -4290,9 +4319,9 @@ class Net(BaseModel):
         """A net loaded by ``pickle`` is a new net, as a deep copy is: it gets its
         own ``net_id``, its tokens the ids a restore gives them, its record and last
         landing a restore's, it gives its firings ids from 1, its cursors start afresh, no
-        body holds it, no place holds it yet, the nets inside it are inside it, and it goes by a clock of its
-        own with the reading and rate pickled. It keeps its counts, reserved and
-        launched made their landed plus failed."""
+        firing holds it, no place holds it yet, the nets inside it are inside it, and it
+        goes by a clock of its own with the reading and rate pickled. It keeps its counts,
+        reserved and launched made their landed plus failed."""
         super().__setstate__(state)
         TokenIds._renumber(self)
         FiringCounts._as_restored(self)
@@ -4327,8 +4356,9 @@ class Net(BaseModel):
         ``exposed`` and its ``template``. Its ``params``, ``switched_off``,
         ``in_flight``, ``next_token_id``, ``last_landed`` and ``net_id`` change only
         through the library. Assigning any of them raises ``AttributeError`` naming
-        what to do instead; ``record_events`` is the program's to switch, and a body's
-        on a net of its own tree is refused (``EncapsulatedNets.ensure_may_change``)."""
+        what to do instead; ``record_events`` is the program's to switch, and a
+        transition function's on a net of its own tree is refused
+        (``EncapsulatedNets.ensure_may_change``)."""
         if name in _FIXED_AT_BUILD:
             raise AttributeError(_fixed_at_build_words(name, "set on it"))
         if name in _CHANGED_BY_THE_LIBRARY:
@@ -4375,8 +4405,8 @@ class Net(BaseModel):
 
     @property
     def _held_by_firing(self) -> bool:
-        """Whether a body of the net around this net holds it now (``_Hold``):
-        from that firing's launch until its body returns or the firing ends."""
+        """Whether a firing of the net around this net holds it now (``_Hold``):
+        from that firing's launch until it lands or otherwise ends."""
         return bool(self._holds)
 
     def export_marking(self) -> dict[str, list]:
@@ -4413,9 +4443,9 @@ class Net(BaseModel):
         wrapped as ``Nested``, so the result is complete; they come after whatever
         this net recorded before they were gathered.
 
-        A body is refused this on a net it holds, or a net inside one, with
-        ``HeldByFiringError``: the net around it gathers those
-        events into its own log when the firing lands."""
+        A transition function is refused this on a net it holds, or a
+        net inside one, with ``HeldByFiringError``: the net around it
+        gathers those events into its own log when the firing lands."""
         EncapsulatedNets.ensure_not_by_its_holder(
             self, "draining its events",
             "its events go to the log of the net around it, which gathers them as the firing lands. Read the "
@@ -4436,8 +4466,8 @@ class Net(BaseModel):
     def forget_cursors(self) -> None:
         """Start the round-robin tie-break and the ring of the deep step afresh, as
         a freshly built net does. Loading a saved form does this: the cursors are
-        kept in memory only. A body is refused this on a net it holds, or a net
-        inside one, with ``HeldByFiringError``, as it is the
+        kept in memory only. A transition function is refused this on a net it
+        holds, or a net inside one, with ``HeldByFiringError``, as it is the
         tie-break."""
         EncapsulatedNets.ensure_not_by_its_holder(self, "forgetting its cursors", _CURSOR_WHY)
         self._last_pick = None
@@ -4611,7 +4641,7 @@ class Net(BaseModel):
         places (``_arc_place``), and each input's argument agrees with its list_of
         (``NetCheck.ensure_argument_agrees_with_list_of``), but an inhibitor arc's,
         whose name is no argument (``NetCheck.ensure_inhibitor_is_no_argument``). The
-        body has an argument for each input that takes or reads
+        transition function has an argument for each input that takes or reads
         (``NetCheck.ensure_arc_is_an_argument``) and for each constant
         (``NetCheck.ensure_constants_are_arguments``), and something supplies each of
         its arguments that has no default (``NetCheck.ensure_arguments_are_supplied``). A
@@ -4627,15 +4657,15 @@ class Net(BaseModel):
         (``NetCheck.ensure_room_can_be_reserved``), and several into one place
         no more than the capacity in all (``NetCheck.ensure_room_together_can_be_reserved``). An inhibitor arc is
         not judged, nor a minimum where there is no capacity. Each output's place
-        fits what the body returns (``NetCheck.ensure_outputs_fit_results``), and so does what each
-        output arc declares, where the return annotation tells
-        (``NetCheck.ensure_results_fit_output_counts``), and a body has a return
+        fits what the transition function returns (``NetCheck.ensure_outputs_fit_results``), and so
+        does what each output arc declares, where the return annotation tells
+        (``NetCheck.ensure_results_fit_output_counts``), and a transition function has a return
         annotation where a ``None`` it returns would be a token
         (``NetCheck.ensure_none_token_is_annotated``). An
         input is not named as a net parameter or a constant of its transition is, nor
-        a constant as a net parameter is: the body takes one argument by that name. A
-        placement function asks for what the body returned alone
-        (``NetCheck.ensure_placement_asks_for_the_result_alone``), and a body's return
+        a constant as a net parameter is: the transition function takes one argument by
+        that name. A placement function asks for what the transition function returned alone
+        (``NetCheck.ensure_placement_asks_for_the_result_alone``), and the transition function's return
         annotation shows no ``Placement`` (``NetCheck.ensure_transition_function_gives_no_placement``)."""
         places_by_name = {place.name: place for place in self.places}
         for transition in self.transitions:
@@ -5003,10 +5033,10 @@ class FiringIds:
 
 class Counts(BaseModel):
     """The four counts of the firings of one transition, or of a net: ``reserved``,
-    when a firing's tokens are taken; ``launched``, when its body is launched;
-    ``landed``, when its outputs are placed; and ``failed``, when it fails, a
-    cancelled firing included, a reservation cancelled before its launch among them.
-    A firing of a transition that does not wait for its launch
+    when a firing's tokens are taken; ``launched``, when its transition function is
+    launched; ``landed``, when its outputs are placed; and ``failed``, when it
+    fails, a cancelled firing included, a reservation cancelled before its launch
+    among them. A firing of a transition that does not wait for its launch
     (``Transition.waits_for_launch``) is reserved and launched at one moment, and
     counts in both then. So ``reserved`` is the landed, the failed, the still
     reserved and those in flight together; ``unended`` is the last two, worked out,
@@ -5145,76 +5175,78 @@ class FiringTokenIds:
     consumed (per argument, in the order taken) and what it handed over through read
     arcs; its landing records what it deposited, each token with
     the output arc it went along.
-    ``taken`` holds the tokens themselves that each arc took, one
-    token or a list, beside their ids in ``consumed``: the body is handed copies
-    (``Copies``), and a failed firing puts these back (``NetOperations._put_back_taken``).
-    Beside them, index for index, ``given`` holds what the body was handed for each,
-    which a ``PassOn`` names (``PassingOn``), ``arrivals`` the stamp each had in
-    its place (``Place._arrivals``), which says where it goes back, and ``keys`` the
-    keys it rested with (``_KeptKeys``), which it goes back with, an arc on a place
-    that declares no key having none.
-    ``read`` is told by no event: the concurrent runtime reads it for the tokens
-    whose inner nets no inner firing may touch while the body runs.
-    Places are named by their ``PlaceKey``, a port by its ``Port`` pair. ``held``
-    is the holds its launch set on the nets the body was handed
-    (``EncapsulatedNets.lend``), which the firing releases when the body returns.
-    ``writes`` is what the body wrote into the nets it took with
-    their tokens, in order, which lands with the firing (``CarriedWrites``), and
-    ``memo`` the memo of every copy the firing hands its body (``Copies``).
-    ``ended`` is set when the firing ends without landing while
-    its body may still run, cancelled (``NetOperations._drop_firing``) or out of time
-    (``RealTimeLimits``): the body is then refused every change to a net
-    (``EncapsulatedNets.ensure_may_change``), and is abandoned (``AbandonedFunctions``).
-    ``limit`` and ``deadline`` are the firing's real-time limit and the reading of
-    ``source``, the source of real time of its net's clock (``RealTime.elapsed``), at
-    which it runs out, set at its launch; ``timed_out`` is set
-    when it ran out; ``running`` is its function while it runs on a thread or as a
-    task (``_Running``). ``priority`` is the priority worked out
-    at its launch, or its reservation, which holds lower transitions back while it is in
-    flight (``Firable``).
-    ``to_tell`` is its ``Launched``, or its ``Reserved``, made only where its net is
-    observed and told once the launch, or the reservation, is done, and ``write_events`` the ``Removed`` and ``Added``
-    of its writes, each with the net written, told as it lands (``NetEvents``).
-    ``net`` and ``transition`` are the net the firing is in and its transition's name,
-    and ``within`` the firing whose body launched it, if one did: its body changes no
-    net of their trees but the nets its firing took (``EncapsulatedNets.ensure_may_change``),
-    nor reads one but the nets its firing carries (``ensure_may_read``).
-    ``refusal`` is the first refusal its body met that the firing keeps, which fails
-    the firing as it lands, also when the body caught the error, and ``refusal_kind``
-    whose it was: its placement function's, met as it was asked (``Questions``), or
-    its transition function's. ``tokens`` is every token it took or
-    read, as its ``Launched`` lists them, ``reserved_at`` the instant its tokens were taken
-    and ``launched_at`` the instant of its launch, on its net's clock, the two one
-    moment unless its transition waits for its launch, ``None`` until then
+    ``taken`` holds the tokens themselves that each arc took, one token or a list,
+    beside their ids in ``consumed``: the transition function is handed copies
+    (``Copies``), and a failed firing puts these back
+    (``NetOperations._put_back_taken``). Beside them, index for index, ``given``
+    holds what the function was handed for each, which a ``PassOn`` names
+    (``PassingOn``), ``arrivals`` the stamp each had in its place
+    (``Place._arrivals``), which says where it goes back, and ``keys`` the keys it
+    rested with (``_KeptKeys``), which it goes back with, an arc on a place that
+    declares no key having none. ``read`` is told by no event: the concurrent
+    runtime reads it for the tokens whose inner nets no inner firing may touch while
+    the transition function runs. Places are named by their ``PlaceKey``, a port by
+    its ``Port`` pair. ``held`` is the holds its launch set on the nets the function
+    was handed (``EncapsulatedNets.lend``), which the firing releases as it lands or
+    ends. ``writes`` is what the function wrote into the nets it took with their
+    tokens, in order, which lands with the firing (``CarriedWrites``), and ``memo``
+    the memo of every copy the firing hands its function (``Copies``). ``ended`` is
+    set when the firing ends without landing while its function may still run,
+    cancelled (``NetOperations._drop_firing``) or out of time (``RealTimeLimits``):
+    the function is then refused every change to a net
+    (``EncapsulatedNets.ensure_may_change``), and is abandoned
+    (``AbandonedFunctions``). ``limit`` and ``deadline`` are the firing's real-time
+    limit and the reading of ``source``, the source of real time of its net's clock
+    (``RealTime.elapsed``), at which it runs out, set at its launch; ``timed_out``
+    is set when it ran out; ``running`` is its function while it runs on a thread or
+    as a task (``_Running``). ``priority`` is the priority worked out at its launch,
+    or its reservation, which holds lower transitions back while it is in flight
+    (``Firable``). ``to_tell`` is its ``Launched``, or its ``Reserved``, made only
+    where its net is observed and told once the launch, or the reservation, is done,
+    and ``write_events`` the ``Removed`` and ``Added`` of its writes, each with the
+    net written, told as it lands (``NetEvents``). ``net`` and ``transition`` are
+    the net the firing is in and its transition's name, and ``within`` the firing
+    whose transition function launched it, if one did: its function changes no net
+    of their trees but the nets its firing took
+    (``EncapsulatedNets.ensure_may_change``), nor reads one but the nets its firing
+    carries (``ensure_may_read``). ``refusal`` is the first refusal its function met
+    that the firing keeps, which fails the firing as it lands, also when the
+    function caught the error, and ``refusal_kind`` whose it was: its placement
+    function's, met as it was asked (``Questions``), or its transition function's.
+    ``tokens`` is every token it took or read, as its ``Launched`` lists them,
+    ``reserved_at`` the instant its tokens were taken and ``launched_at`` the
+    instant of its launch, on its net's clock, the two one moment unless its
+    transition waits for its launch, ``None`` until then
     (``NetOperations.firings_in_flight``, ``firings_reserved``); ``due_at`` the due
     instant a firing of a timed transition was chosen for (``TimedTransitions``),
-    ``None`` for an untimed one. ``deadline_at`` is its net-time deadline, worked out
-    at its launch (``NetTimeDeadlines``), with ``deadline_ms`` the same instant in
-    whole milliseconds since the Unix epoch, ``None`` for a transition that declares
-    none; ``deadline_failure`` what its deadline function raised at the launch, or
-    the ``DeadlinePassedError`` of a deadline at the launch, which fails the firing
-    before its body starts; ``deadline_passed`` is set when it failed for passing
-    its deadline. ``launch_value`` is
-    what its launch handed it (``FiringInfo.launch_value``), and ``note`` the note its
-    body handed back (``FiringInfo.note``), told only if it lands. ``holds`` is what
-    it holds in each place with a capacity from its reservation until it lands or
+    ``None`` for an untimed one. ``deadline_at`` is its net-time deadline, worked
+    out at its launch (``NetTimeDeadlines``), with ``deadline_ms`` the same instant
+    in whole milliseconds since the Unix epoch, ``None`` for a transition that
+    declares none; ``deadline_failure`` what its deadline function raised at the
+    launch, or the ``DeadlinePassedError`` of a deadline at the launch, which fails
+    the firing before its transition function starts; ``deadline_passed`` is set
+    when it failed for passing its deadline. ``launch_value`` is what its launch
+    handed it (``FiringInfo.launch_value``), and ``note`` the note its function
+    handed back (``FiringInfo.note``), told only if it lands. ``holds`` is what it
+    holds in each place with a capacity from its reservation until it lands or
     fails, the tokens it took from the place and the room it reserved there for
-    tokens coming beyond them, and in each place of a carried net its reach
-    entries reserve room in; ``room_reserved`` that room by place, as its
-    transition names the place, where it is more than none, in the order of the
-    output arcs, then by ``CarriedPlace``; and ``left_behind`` what its arcs that
-    take all left behind for a place's limit (``PlaceLimits``). ``reaching`` is each
-    net a token it took carries, with the arc that took the token, where that arc
-    declares a reach: its body's puts there are checked against the reach as the
-    firing lands (``CarriedWrites.planned``), and ``lent`` each net its body is handed,
+    tokens coming beyond them, and in each place of a carried net its reach entries
+    reserve room in; ``room_reserved`` that room by place, as its transition names
+    the place, where it is more than none, in the order of the output arcs, then by
+    ``CarriedPlace``; and ``left_behind`` what its arcs that take all left behind
+    for a place's limit (``PlaceLimits``). ``reaching`` is each net a token it took
+    carries, with the arc that took the token, where that arc declares a reach: its
+    transition function's puts there are checked against the reach as the firing
+    lands (``CarriedWrites.planned``), and ``lent`` each net its function is handed,
     with the arc that hands it, held again for each try (``EncapsulatedNets.lend``).
     ``try_number`` is the number of its try, 1 for the first; while it is between
     tries (``Retries``), ``try_failed_at`` is the instant, whole milliseconds on its
     net's clock, its last try was found failed, ``next_try_ms`` and ``next_try_at``
-    the instant its next try is due, and ``wait_failure`` what its wait raised when a
-    changed parameter had it worked out again; ``next_try_ms`` is ``None`` otherwise.
-    ``times`` is how many times a batch firing does its transition, fixed at its
-    first moment (``Batches``), ``None`` for a firing of any other transition.
+    the instant its next try is due, and ``wait_failure`` what its wait raised when
+    a changed parameter had it worked out again; ``next_try_ms`` is ``None``
+    otherwise. ``times`` is how many times a batch firing does its transition, fixed
+    at its first moment (``Batches``), ``None`` for a firing of any other
+    transition.
     """
 
     firing: Optional[int] = None
@@ -5280,10 +5312,10 @@ class RealTimeLimits:
 
     A firing that runs out fails, ``Failed`` of kind ``"timed_out"``, its tokens back,
     and a run stops as after any failure, raising ``TransitionFailedError`` whose
-    cause is ``TimedOutError``. An async body is cancelled. A body on a thread cannot
-    be stopped: it is abandoned and runs on (``AbandonedFunctions``). An inline body's
-    limit is checked when it returns: a firing that ends past its limit fails, its
-    result refused; one that never returns holds its caller for ever."""
+    cause is ``TimedOutError``. An async transition function is cancelled. One on a
+    thread cannot be stopped: it is abandoned and runs on (``AbandonedFunctions``). An
+    inline one's limit is checked when it returns: a firing that ends past its limit
+    fails, its result refused; one that never returns holds its caller for ever."""
 
     @staticmethod
     def checked(value: Any, what: str) -> float:
@@ -5341,20 +5373,22 @@ class NetTimeDeadlines:
     the net's parameters as they are then: a parameter set later does not move it,
     and a reserved firing has none until it is launched. A deadline function that
     fails (raises, answers no aware datetime, or an instant the clock cannot keep)
-    fails the firing at its launch, before its body starts: ``Failed`` of kind
-    ``"net_function"``, its tokens back, the error its cause. A deadline
-    at the launch (``after`` of length 0, or an answer at or before the launch) makes
-    the firing late at once, by the same path: its body never starts, ``Launched``
-    tells its ``deadline_at``, and it fails, ``"deadline_passed"``, its tokens back
-    and nothing abandoned, within the call that launched it.
+    fails the firing at its launch, before its transition function starts:
+    ``Failed`` of kind ``"net_function"``, its tokens back, the error its cause. A
+    deadline at the launch (``after`` of length 0, or an answer at or before the
+    launch) makes the firing late at once, by the same path: its transition function
+    never starts, ``Launched`` tells its ``deadline_at``, and it fails,
+    ``"deadline_passed"``, its tokens back and nothing abandoned, within the call
+    that launched it.
 
     The deadline is the first instant at which the firing is late: a firing whose
     function has not returned when the clock reads it, or later, has failed, of kind
     ``"deadline_passed"`` (``DeadlinePassedError``); one whose function returned
     while the clock read an earlier instant lands. Everything else is as for the
     real-time limit (``RealTimeLimits``), which applies beside it: the next call that
-    lands notices it, the tokens go back, a function that still runs is abandoned
-    (``AbandonedFunctions``) and a body learns it from ``FiringInfo.abandoned``. Where
+    lands notices it, the tokens go back, a function that has not returned is abandoned
+    (``AbandonedFunctions``) and a transition function learns it from
+    ``FiringInfo.abandoned``. Where
     one look finds both passed, the real-time limit is told. On a clock that moves a
     run wakes for the earliest deadline as for the earliest real-time limit; on a
     clock that stands still a deadline is one of the things that are due
@@ -5653,10 +5687,10 @@ class Retries:
 
 
 class Constants:
-    """Functions of the constants a transition hands its body: what
+    """Functions of the constants a transition hands its transition function: what
     it hands beside the tokens, the net's parameters and the firing is a constant,
     ``Transition.kwargs``, plain data that JSON can hold, so that the definition says
-    all a body is handed. ``None``, ``True`` and ``False``, a whole number, a finite
+    all the function is handed. ``None``, ``True`` and ``False``, a whole number, a finite
     number with a fraction, a string, and a list or a dict with string keys of these,
     to any depth; each of exactly these types, so a tuple, a set, a subclass (an
     enumeration's member, say) and any other object are refused, with the
@@ -5667,7 +5701,7 @@ class Constants:
 
     @staticmethod
     def handed(constants: "ReadOnlyConstants") -> dict[str, Any]:
-        """What a body is handed for ``constants`` at a firing, as a
+        """What a transition function is handed for ``constants`` at a firing, as a
         dict: a deep copy of each, its own, of the type declared, so that what one
         firing does to a list it was handed no later firing sees."""
         values = constants._values
@@ -5726,7 +5760,7 @@ def _short_repr(value: Any) -> str:
 
 
 class FiringInfo:
-    """What a body is handed when it asks for its firing, by an
+    """What a transition function is handed when it asks for its firing, by an
     argument named ``firing``, as it asks for a net parameter by its name: a view of
     the firing it runs in, read-only but for its note. ``id`` is the firing's id
     (``FiringIds``); ``real_time_left`` the seconds of real time left before it runs
@@ -5739,10 +5773,10 @@ class FiringInfo:
     instant a firing of a timed transition was chosen for; ``deadline_at`` its
     net-time deadline (``NetTimeDeadlines``); ``times`` how many times a batch
     firing does its transition (``Batches``); and ``note``, called with a
-    text, hands back what the firing meant, told with its landing. So a body can give
-    its own calls a shorter timeout, end itself once abandoned, and mark what it does
-    outside the net with the id. A body that does not ask is called as before; no body
-    is handed its net."""
+    text, hands back what the firing meant, told with its landing. So a transition
+    function can give its own calls a shorter timeout, end itself once abandoned, and
+    mark what it does outside the net with the id. One that does not ask is called as
+    before; no transition function is handed its net."""
 
     __slots__ = ("_ids",)
 
@@ -5857,12 +5891,12 @@ class AbandonedFunction:
 
 
 class _Running:
-    """A body's function on a thread or as a task, the task kept: whether it has
+    """A transition function on a thread or as a task, the task kept: whether it has
     begun and whether it has returned, and its record once the engine abandons it. The
     function's thread or task and the engine meet here, under ``lock``, so that a
-    function that returns as it is abandoned is told once, and so that whether the body
-    is called is decided once: by its start (``begin``) or by its firing's end
-    (``AbandonedFunctions._let_go``), whichever takes the lock first. A body whose
+    function that returns as it is abandoned is told once, and so that whether the
+    function is called is decided once: by its start (``begin``) or by its firing's end
+    (``AbandonedFunctions._let_go``), whichever takes the lock first. One whose
     firing ended, or ran out of time, first is never called. One on a thread
     (``on_thread``) has begun once handed to its thread, so its firing's end abandons
     it all the same, until its thread lets go of it; an async one is not abandoned."""
@@ -5871,8 +5905,8 @@ class _Running:
 
     def __init__(self, on_thread: bool = True) -> None:
         self.lock = threading.Lock()
-        # ``None`` until decided: ``True`` once the body is called, ``False`` once its firing ended or ran out of
-        # time first.
+        # ``None`` until decided: ``True`` once the function is called, ``False`` once its firing ended or ran
+        # out of time first.
         self.begun: Optional[bool] = None
         # Set once the function returned, or its thread let go of it uncalled.
         self.returned = False
@@ -5880,17 +5914,17 @@ class _Running:
         # Who waits for the function to return (``Flights``): each a loop and a future
         # on it, set once it returns.
         self.wakers: list[tuple[asyncio.AbstractEventLoop, asyncio.Future]] = []
-        # The task an async body runs as; ``None`` for a body on a thread.
+        # The task an async transition function runs as; ``None`` for one on a thread.
         self.task: Optional[asyncio.Future] = None
         self.on_thread = on_thread
 
     def begin(self, firing_ids: "FiringTokenIds") -> bool:
-        """The body of the firing ``firing_ids`` is about to be called, on its thread or
-        as its task's first step: whether it may be. Not once its firing has ended, nor
-        once it has run past its real-time limit or its net-time deadline, which the
-        engine finds at its next look: it could only be late. Then it is never called:
-        a thread lets go of it as a return (``finish``), and for a task whoever waits
-        for its return is woken."""
+        """The transition function of the firing ``firing_ids`` is about to be called,
+        on its thread or as its task's first step: whether it may be. Not once its
+        firing has ended, nor once it has run past its real-time limit or its net-time
+        deadline, which the engine finds at its next look: it could only be late. Then
+        it is never called: a thread lets go of it as a return (``finish``), and for a
+        task whoever waits for its return is woken."""
         out_of_time = RealTimeLimits.past(firing_ids) or NetTimeDeadlines.passed(firing_ids)
         with self.lock:
             if self.begun is None:
@@ -5962,10 +5996,10 @@ class _Running:
 
 
 class _FunctionThread:
-    """A thread had for one body before its firing takes any token (``ThreadCapacities``),
-    waiting on ``slot`` for the body, or for ``None`` when there is none.
-    ``release`` puts ``None`` there once: when the firing lets it go, or when this
-    record is collected without having handed a body over."""
+    """A thread had for one transition function before its firing takes any token
+    (``ThreadCapacities``), waiting on ``slot`` for the call, or for ``None`` when
+    there is none. ``release`` puts ``None`` there once: when the firing lets it go,
+    or when this record is collected without having handed a call over."""
 
     __slots__ = ("slot", "release", "__weakref__")
 
@@ -5977,13 +6011,14 @@ class _FunctionThread:
 @dataclass(eq=False)
 class ThreadCapacity:
     """A net's capacity in threads as a launching call judges by it
-    (``ThreadCapacities.of_net``): ``cap``, how many threads the call may use, one number for
-    the net and every net inside it, at any depth; ``in_flight``, how many bodies are in
-    flight on a thread in them at each ``per_thread`` value, from launch until the
-    firing lands or fails, so that the capacity in use is an exact fraction
-    (``ThreadCapacities.in_use``); and ``refused``, set when the system refused a thread
-    while a body was in flight, which holds every body that needs one back until a
-    body returns. ``RunContext.capacity`` while a run goes."""
+    (``ThreadCapacities.of_net``): ``cap``, how many threads the call may use, one
+    number for the net and every net inside it, at any depth; ``in_flight``, how many
+    transition functions are on a thread in them at each ``per_thread`` value, from
+    launch until the firing lands or fails, so that the capacity in use is an exact
+    fraction (``ThreadCapacities.in_use``); and ``refused``, set when the system
+    refused a thread while a transition function was on one, which holds back every
+    transition function that needs one until one returns. ``RunContext.capacity``
+    while a run goes."""
 
     cap: int
     in_flight: dict[int, int] = field(default_factory=dict)
@@ -5991,50 +6026,51 @@ class ThreadCapacity:
 
 
 class ThreadCapacities:
-    """Functions of the thread a synchronous body runs on. Where no
+    """Functions of the thread a synchronous transition function runs on. Where no
     thread can be had the launch is refused (``ThreadUnavailableError``), so the
-    thread is had before the firing takes any token: ``make_sure`` starts one, and
-    it waits until the firing hands it the body
-    (``hand``), or lets it go (``let_go``) when the body will not run: the take
-    raised, or the firing failed or was cancelled first. Against starting the
-    thread with the body, this costs one more wake of a waiting thread a firing.
+    thread is had before the firing takes any token: ``make_sure`` starts one, and it
+    waits until the firing hands it the call (``hand``), or lets it go (``let_go``)
+    when the function will not run: the take raised, or the firing failed or was
+    cancelled first. Against starting the thread with the call, this costs one more
+    wake of a waiting thread a firing.
 
     **The capacity in threads** applies to every way of launching:
     a run, a ``step``, a ``fire`` and a ``Fire`` command. Each call states a cap, a
     number of threads (``ThreadCapacity``, ``RunContext.threads``, ``threads=``), 16
     (``available``) unless the program states another. What is in use is a fact about
-    the net, whoever launched them: each body of a firing in flight on a thread, in the
-    net and in every net inside it, uses ``1 / per_thread`` of it (``share``,
-    ``in_flight_of``) until it returns; an inline body and an async body use none. A firing
-    launches only when its body can start now (``fits``): one whose body needs a thread
-    only while the capacity in use plus its share is no more than the cap, compared
-    exactly, and a thread is had for it. A transition that would
-    launch but for the capacity waits for a thread: it stays firable with its tokens in
-    their places, holds lower transitions back and is not offered to the selector
-    (``Firable.offer``); named by a ``fire``, it is refused (``WaitingForThreadError``).
-    A thread the system refuses while a body of the net is in flight is a wait too,
-    until a firing ends (``make_sure``); with none in flight it is
-    ``ThreadUnavailableError``. In standard Python only one thread runs Python code at
-    a time, whatever the cap: threads overlap bodies that wait, such as on the network
-    or a sleep."""
+    the net, whoever launched them: each transition function of a firing in flight on
+    a thread, in the net and in every net inside it, uses ``1 / per_thread`` of it
+    (``share``, ``in_flight_of``) until it returns; an inline and an async transition
+    function use none. A firing launches only when its transition function can start
+    now (``fits``): one whose function needs a thread only while the capacity in use
+    plus its share is no more than the cap, compared exactly, and a thread is had for
+    it. A transition that would launch but for the capacity waits for a thread: it
+    stays firable with its tokens in their places, holds lower transitions back and is
+    not offered to the selector (``Firable.offer``); named by a ``fire``, it is
+    refused (``WaitingForThreadError``). A thread the system refuses while a
+    transition function of the net is on one is a wait too, until a firing ends
+    (``make_sure``); with none on a thread it is ``ThreadUnavailableError``. In
+    standard Python only one thread runs Python code at a time, whatever the cap:
+    threads overlap transition functions that wait, such as on the network or a
+    sleep."""
 
     @staticmethod
     def needs_one(transition: "Transition") -> bool:
-        """Whether ``transition``'s body runs on a thread: a synchronous body whose
-        transition is not declared inline."""
+        """Whether ``transition``'s transition function runs on a thread: a synchronous
+        one whose transition is not declared inline."""
         return not transition.inline and not AsyncFunctions.is_async(transition.function)
 
     @staticmethod
     def make_sure(
         transition: "Transition", capacity: Optional[ThreadCapacity] = None,
     ) -> Optional[_FunctionThread]:
-        """A thread waiting for ``transition``'s body, or ``None`` for a body that
-        runs on none: a daemon thread the library starts for it, never one of a pool
-        of the program's own, since a pool does not say how many
+        """A thread waiting for ``transition``'s transition function, or ``None``
+        for one that runs on none: a daemon thread the library starts for it, never
+        one of a pool of the program's own, since a pool does not say how many
         of its threads are free. A start that raises is ``ThreadUnavailableError``,
-        with that error its cause. In a run (``capacity``) that has a body in flight
-        on a thread, the capacity is marked ``refused`` first, so that the run takes
-        the error as a wait for a thread."""
+        with that error its cause. In a run (``capacity``) that has a transition
+        function on a thread, the capacity is marked ``refused`` first, so that the
+        run takes the error as a wait for a thread."""
         if not ThreadCapacities.needs_one(transition):
             return None
         try:
@@ -6047,9 +6083,10 @@ class ThreadCapacities:
     @staticmethod
     def available() -> int:
         """A capacity in threads no call states: 16 on every machine, so that a net
-        behaves alike everywhere. Threads are not processors: a body that waits on a
-        file or the network needs no processor of its own. A program that wants
-        another number, the machine's processor count say, states it."""
+        behaves alike everywhere. Threads are not processors: a transition function
+        that waits on a file or the network needs no processor of its own. A
+        program that wants another number, the machine's processor count say,
+        states it."""
         return 16
 
     @staticmethod
@@ -6066,34 +6103,37 @@ class ThreadCapacities:
 
     @staticmethod
     def share(transition: "Transition") -> Fraction:
-        """The part of a run's capacity one body of ``transition`` uses while it is in
-        flight: ``1 / per_thread`` for a body on a thread, none for one on no thread."""
+        """The part of a run's capacity one call of ``transition``'s transition function
+        uses while it is on a thread: ``1 / per_thread`` for one on a thread, none for
+        one on no thread."""
         return Fraction(1, transition.per_thread) if ThreadCapacities.needs_one(transition) else Fraction(0)
 
     @staticmethod
     def in_use(capacity: ThreadCapacity) -> Fraction:
-        """The capacity the run's bodies in flight use now, exactly: each count of
-        ``in_flight`` over its ``per_thread``, summed."""
+        """The capacity the run's transition functions on threads use now,
+        exactly: each count of ``in_flight`` over its ``per_thread``, summed."""
         return sum((Fraction(count, per_thread) for per_thread, count in capacity.in_flight.items()), Fraction(0))
 
     @staticmethod
     def busy(capacity: ThreadCapacity) -> bool:
-        """Whether a body of the run is in flight on a thread."""
+        """Whether a transition function of the run is on a thread."""
         return any(capacity.in_flight.values())
 
     @staticmethod
     def fits(capacity: Optional[ThreadCapacity], transition: "Transition") -> bool:
         """Whether a firing of ``transition`` chosen now fits the run's capacity: one
         whose transition waits for its launch always, since it is reserved and takes no
-        thread until its launch; any other as its body does (``fits_function``)."""
+        thread until its launch; any other as its transition function does
+        (``fits_function``)."""
         return transition.waits_for_launch or ThreadCapacities.fits_function(capacity, transition)
 
     @staticmethod
     def fits_function(capacity: Optional[ThreadCapacity], transition: "Transition") -> bool:
-        """Whether a body of ``transition`` can start now as far as the run's capacity
-        goes: one on no thread always; one on a thread while the capacity in use plus
-        its share is no more than the cap and no thread has been refused since a body
-        last returned. Always outside a run (``capacity`` ``None``)."""
+        """Whether ``transition``'s transition function can start now as far as the
+        run's capacity goes: one on no thread always; one on a thread while the
+        capacity in use plus its share is no more than the cap and no thread has been
+        refused since a transition function last returned. Always outside a run
+        (``capacity`` ``None``)."""
         if capacity is None or not ThreadCapacities.needs_one(transition):
             return True
         if capacity.refused:
@@ -6102,8 +6142,8 @@ class ThreadCapacities:
 
     @staticmethod
     def took(capacity: Optional[ThreadCapacity], transition: "Transition") -> None:
-        """A firing of ``transition`` launched in the run: its body, on a thread, is
-        counted in flight."""
+        """A firing of ``transition`` launched in the run: its transition function,
+        on a thread, is counted in flight."""
         if capacity is not None and ThreadCapacities.needs_one(transition):
             capacity.in_flight[transition.per_thread] = capacity.in_flight.get(transition.per_thread, 0) + 1
 
@@ -6122,10 +6162,10 @@ class ThreadCapacities:
 
     @staticmethod
     def in_flight_of(net: "Net") -> dict[int, int]:
-        """The bodies on threads of the firings in flight in ``net`` and in every net
-        inside it, at any depth, how many at each ``per_thread`` value: what is in use is
-        a fact about the net, whoever launched them. A body counts
-        from its launch until it returns, or until its firing fails first; one that has
+        """The transition functions on threads of the firings in flight in ``net`` and
+        in every net inside it, at any depth, how many at each ``per_thread`` value:
+        what is in use is a fact about the net, whoever launched them. One counts from
+        its launch until it returns, or until its firing fails first; one that has
         returned uses no thread while its firing waits to land."""
         EncapsulatedNets.ensure_may_read(net, "reading the functions it has running on threads")
         total: dict[int, int] = {}
@@ -6140,10 +6180,10 @@ class ThreadCapacities:
     def of_net(net: "Net", cap: Optional[int] = None) -> ThreadCapacity:
         """``net``'s capacity in threads as a launching call judges by it, and as part
         two of step 7 reads it: ``cap``, or the cap in force at the last call that
-        launched in it (16 before any, ``available``), the bodies in flight on threads
-        in it and in the nets inside it (``in_flight_of``), and whether the system refused
-        a thread since a body last returned. A value: launches made with it count in it
-        (``took``) and in the net."""
+        launched in it (16 before any, ``available``), the transition functions on
+        threads in it and in the nets inside it (``in_flight_of``), and whether the
+        system refused a thread since a transition function last returned. A value:
+        launches made with it count in it (``took``) and in the net."""
         EncapsulatedNets.ensure_may_read(net, "reading its capacity in threads")
         if cap is None:
             cap = net._threads if net._threads is not None else ThreadCapacities.available()
@@ -6159,8 +6199,8 @@ class ThreadCapacities:
 
     @staticmethod
     def start(transition: "Transition") -> _FunctionThread:
-        """A daemon thread waiting for ``transition``'s body (``make_sure``), whatever
-        the body."""
+        """A daemon thread waiting for ``transition``'s transition function
+        (``make_sure``), whatever the function."""
         slot: queue.SimpleQueue = queue.SimpleQueue()
         try:
             threading.Thread(
@@ -6172,14 +6212,14 @@ class ThreadCapacities:
 
     @staticmethod
     def hand(thread: _FunctionThread, run: Callable[[], None]) -> None:
-        """Have ``thread`` call ``run``. A thread takes one body, and none once let go."""
+        """Have ``thread`` call ``run``. A thread takes one call, and none once let go."""
         if thread.release.detach() is None:
             raise RuntimeError("a transition function was handed to a thread that had been let go")
         thread.slot.put(run)
 
     @staticmethod
     def let_go(thread: Optional[_FunctionThread]) -> None:
-        """Tell ``thread`` there is no body for it, unless it was handed one: it
+        """Tell ``thread`` there is no call for it, unless it was handed one: it
         ends."""
         if thread is not None:
             thread.release()
@@ -6218,11 +6258,11 @@ class AbandonedFunctions:
     @staticmethod
     def _let_go(net: Optional["Net"], transition_name: str, firing_ids: FiringTokenIds) -> Optional[AbandonedFunction]:
         """The firing ends without landing: it is marked ended, and its function, if
-        it has not returned, is abandoned and recorded on ``net``. A body that has not
-        been called never will be (``_Running.begin``): one on a thread is abandoned
-        all the same, recorded returned once its thread lets go of it; for an async
-        one nothing is abandoned, and whoever waits for its return is woken. Returns
-        the record, or None when no function runs."""
+        it has not returned, is abandoned and recorded on ``net``. A transition
+        function that has not been called never will be (``_Running.begin``): one on
+        a thread is abandoned all the same, recorded returned once its thread lets
+        go of it; for an async one nothing is abandoned, and whoever waits for its
+        return is woken. Returns the record, or None when no function runs."""
         firing_ids.ended = True
         running = firing_ids.running
         if running is None or net is None or firing_ids.firing is None:
