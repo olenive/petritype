@@ -1035,8 +1035,8 @@ request when it arrives.
   its `reason`, in this order, `"waiting_for_launch"` while a firing reserved in
   the tree waits for its launch, `"waiting_for_clock"`, with `next_due`, while a
   timed transition is enabled and not yet due, and `"no_enabled_transitions"`.
-  On a clock that moves a net waiting for the clock neither stops nor idles: its
-  timer wakes it at the next due instant and it goes on. A turn that reserves is
+  On a clock that moves a net waiting for the clock neither stops nor idles,
+  whatever is reserved: its timer wakes it at the next due instant and it goes on. A turn that reserves is
   followed by the next at once. With nothing to fire and something in flight it
   waits for a landing. `until`, an instant, is the library's: `invalid_params`
   when it is no instant or before the clock's reading. On a clock that stands

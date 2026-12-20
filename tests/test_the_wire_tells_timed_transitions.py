@@ -15,8 +15,8 @@ from typing import Optional
 import pytest
 
 from petritype import (
-    Arcs, ControlSpec, ExternalState, Guards, ManualTime, Net, NetOperations, Parameter, Place, SubnetPlace, Timings,
-    Transition, petri_net,
+    Arcs, Clock, ControlSpec, ExternalState, Guards, ManualTime, Net, NetOperations, Parameter, Place, RunContext,
+    Runner, SubnetPlace, Timings, Transition, petri_net,
 )
 from petritype.runner.protocol import Topology, TopologyTransition
 from tests.test_runner_owner import Harness, methods, result
@@ -693,6 +693,108 @@ async def test_a_run_waiting_for_a_launch_says_so_before_the_clock_and_one_with_
     assert notes(await h.send("start"), "execution_stopped")[0] == {
         "reason": "no_enabled_transitions", "marking_version": 0, "running": False,
     }
+
+
+def beside(mode=None):
+    """``Hold``, which waits for its launch, and ``Ring``, due 10 seconds on, of places
+    of their own: a reservation beside something due later."""
+
+    @petri_net(name="beside", **({"mode": mode} if mode else {}))
+    def factory() -> Net:
+        return NetOperations.build([
+            Place("Door", int, [1]), Place("Held", int), Place("Bell", int, [1]), Place("Rung", int),
+            Transition("Hold", same, inputs=[Arcs.take("x", "Door")], outputs=[Arcs.output("y", "Held")],
+                       waits_for_launch=True, inline=True),
+            Transition("Ring", same, inputs=[Arcs.take("x", "Bell")], outputs=[Arcs.output("y", "Rung")], inline=True,
+                       timing=Timings.after(timedelta(seconds=10))),
+        ])
+
+    return factory
+
+
+async def started_beside(h: Harness, reserved_by: str, params: Optional[dict] = None) -> list[dict]:
+    """``Hold`` reserved by a ``fire`` before the run starts, or by the run's own first
+    turn, and the run started, its turns followed and its timer held."""
+    lines: list[dict] = []
+    if reserved_by == "a fire":
+        lines += await h.send("fire", {"transition": "Hold"})
+        assert [line["result"]["reserved"] for line in lines if "result" in line][0]
+    lines += await h.send("start", params, land=False)
+    lines += await turns(h)
+    assert [note["transition"] for note in notes(lines, "reserved")] == ["Hold"]
+    return lines
+
+
+def runs(lines: list[dict]) -> list[str]:
+    """What a run's lines tell of firings and of its stopping or idling."""
+    told = []
+    for line in lines:
+        method = line.get("method")
+        if method in ("launched", "landed"):
+            told.append(f"{method} {line['params']['transition']}")
+        elif method == "execution_stopped":
+            told.append(f"stopped {line['params']['reason']}")
+        elif method == "idle":
+            told.append("idle")
+    return told
+
+
+RESERVED_BY = ["a fire", "the run's own turn"]
+
+
+@pytest.mark.parametrize("mode", [None, "24/7"])
+@pytest.mark.parametrize("reserved_by", RESERVED_BY)
+async def test_a_started_net_beside_a_reservation_on_a_clock_that_moves_runs_on_for_what_is_due_later(
+    reserved_by, mode,
+):
+    """It neither stops nor idles while ``Ring`` is due later, whatever is reserved: it
+    sleeps, fires ``Ring`` at its instant, then stops ``waiting_for_launch``, or idles,
+    as the library's run sleeps and fires it, then ends waiting for the launch."""
+    source = ManualTime(NINE)
+    h = await loaded(beside(mode), clock=MOVING, real_time=source, net="beside")
+    lines = await started_beside(h, reserved_by)
+    assert runs(lines) == [] and len(h.pending) == 1, "one timer: it sleeps for Ring"
+    source.move_on(timedelta(seconds=10))
+    lines = await h.land(again=False)
+    lines += await turns(h)
+    ended = "idle" if mode else "stopped waiting_for_launch"
+    assert runs(lines) == ["launched Ring", "landed Ring", ended]
+    assert notes(lines, "launched")[0]["due_at"] == at(10)
+
+
+@pytest.mark.parametrize("reserved_by", RESERVED_BY)
+async def test_a_started_net_beside_a_reservation_on_a_clock_that_stands_still_stops_waiting_for_launch(reserved_by):
+    """It stops ``waiting_for_launch`` at once, ``Ring`` unfired, as the library's run
+    ends at once waiting for the launch; given ``until``, it moves the clock to ``Ring``,
+    fires it, and stops there; a ``"24/7"`` net idles."""
+    h = await loaded(beside(), clock=STILL, net="beside")
+    assert runs(await started_beside(h, reserved_by)) == ["stopped waiting_for_launch"]
+    h = await loaded(beside(), clock=STILL, net="beside")
+    lines = await started_beside(h, reserved_by, {"until": at(20)})
+    assert runs(lines) == ["launched Ring", "landed Ring", "stopped until_reached"]
+    h = await loaded(beside("24/7"), clock=STILL, net="beside")
+    lines = await started_beside(h, reserved_by)
+    assert runs(lines) == ["idle"] and notes(lines, "idle")[0]["next_due"] == at(10)
+
+
+@pytest.mark.parametrize("moving", [False, True], ids=["stands still", "moves"])
+async def test_the_librarys_run_beside_a_reservation_does_what_is_due_later_then_ends_waiting_for_the_launch(moving):
+    """The run the runner follows: it reserves ``Hold``, and on a clock that stands still
+    ends at once; on one that moves it sleeps, fires ``Ring`` at its instant, and ends."""
+    source = ManualTime(NINE)
+    net = beside()()
+    NetOperations.set_clock(net, Clock.simulated(NINE, rate=1 if moving else 0, source=source))
+    run = asyncio.ensure_future(Runner.run(RunContext(net)))
+    for _ in range(100):
+        await asyncio.sleep(0)
+    if moving:
+        assert not run.done(), "the run sleeps for Ring"
+        source.move_on(timedelta(seconds=10))
+    summary = await asyncio.wait_for(run, 5)
+    assert not summary.quiesced and summary.waiting == "firing 1 of transition 'Hold' waits for a launch"
+    hold = summary.transition_counts["Hold"]
+    assert (hold.reserved, hold.launched) == (1, 0) and summary.counts.launched == (1 if moving else 0)
+    assert list(net.place("Rung").tokens) == ([1] if moving else [])
 
 
 async def test_a_24_7_net_that_waits_for_the_clock_that_stands_still_idles_with_next_due_and_an_advance_wakes_it():
