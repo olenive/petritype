@@ -6,8 +6,8 @@ A failed firing, or an attempt that fires nothing, leaves it as it was. It store
 the transition *name*, which is only a sound identifier because names are
 required to be unique — so we also pin that the model rejects duplicates.
 
-Sync bodies + ``asyncio.run`` (no pytest-asyncio auto-mode; matches the other
-core tests).
+Sync transition functions + ``asyncio.run`` (no pytest-asyncio auto-mode; matches
+the other core tests).
 """
 
 import asyncio

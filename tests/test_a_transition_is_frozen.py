@@ -5,9 +5,10 @@ saying what to do instead: build a new transition with the change, and a new net
 with it. Unfrozen, an assignment skipped the transition's own checks and the
 checks its net made when it was built, and let a constant change mid-run.
 
-Its constants are read-only to the program, and a body is handed its own copy of
-each at each firing, of the type declared, as it is handed copies of its tokens.
-``model_copy(update=...)`` builds a new transition through every check.
+Its constants are read-only to the program, and a transition function is handed
+its own copy of each at each firing, of the type declared, as it is handed copies
+of its tokens. ``model_copy(update=...)`` builds a new transition through every
+check.
 """
 
 import asyncio
@@ -47,7 +48,7 @@ def urgency(order: int) -> float:
 
 def built() -> Transition:
     """A transition that gives every field a value of its own, but ``per_thread``,
-    which an inline body, using no thread, leaves at 1."""
+    which an inline transition function, using no thread, leaves at 1."""
     return Transition(
         "Bill", bill, {"rate": 2}, Guards.function(small), Priorities.function(urgency), "Till",
         placement_function=to_invoices,
@@ -136,7 +137,7 @@ class TestWhatTheFreezeKeeps:
             transition.auto_concurrency = 0
         assert transition.auto_concurrency == 2
 
-    def test_a_per_thread_on_an_inline_body_which_the_constructor_refuses(self):
+    def test_a_per_thread_on_an_inline_transition_function_which_the_constructor_refuses(self):
         transition = built()
         with pytest.raises(AttributeError):
             transition.per_thread = 4
@@ -243,17 +244,17 @@ class TestItsConstantsAreReadOnly:
 
 
 def collecting(seen: list):
-    """A body that keeps what it was handed and changes it, at every depth."""
-    def body(order: int, limits: list, table: dict, rate: int) -> int:
+    """A transition function that keeps what it was handed and changes it, at every depth."""
+    def function(order: int, limits: list, table: dict, rate: int) -> int:
         seen.append((limits, table))
         limits.append(order)
         table["seen"] = order
         table["inner"]["low"].append(order)
         return order * rate
-    return body
+    return function
 
 
-class TestABodyIsHandedItsOwnCopy:
+class TestATransitionFunctionIsHandedItsOwnCopy:
 
     def run_twice(self, given: dict) -> tuple[list, Transition]:
         seen: list = []

@@ -150,14 +150,14 @@ class TestPriority:
         assert sum(count.launched for count in FiringCounts.by_transition(net).values()) == 1
 
 
-class TestAGuardAndAPriorityAreHandedWhatTheBodyIs:
+class TestAGuardAndAPriorityAreHandedWhatTheTransitionFunctionIs:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("make", [Arcs.take, Arcs.read], ids=["take", "read"])
     @pytest.mark.parametrize("list_of, handed", [(None, 1), (1, [1]), (2, [1, 2])],
                              ids=["one token", "a list of one", "a list of two"])
     async def test_one_token_or_a_list_as_the_arc_declares(self, make, list_of, handed):
-        seen: dict[str, list] = {"guard": [], "priority": [], "body": []}
+        seen: dict[str, list] = {"guard": [], "priority": [], "function": []}
 
         def guard(x) -> bool:
             seen["guard"].append(x)
@@ -168,11 +168,11 @@ class TestAGuardAndAPriorityAreHandedWhatTheBodyIs:
             return 1.0
 
         def one(x: int) -> int:
-            seen["body"].append(x)
+            seen["function"].append(x)
             return 0
 
         def listed(x: list[int]) -> int:
-            seen["body"].append(x)
+            seen["function"].append(x)
             return 0
 
         net = NetOperations.build([
@@ -185,7 +185,7 @@ class TestAGuardAndAPriorityAreHandedWhatTheBodyIs:
             ),
         ])
         assert await fire_and_land(net, times=1) == 1
-        assert seen["body"] == [handed]
+        assert seen["function"] == [handed]
         assert seen["guard"] and all(each == handed for each in seen["guard"]), seen["guard"]
         assert seen["priority"] and all(each == handed for each in seen["priority"]), seen["priority"]
 

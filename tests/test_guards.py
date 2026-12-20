@@ -233,7 +233,7 @@ class TestWhatIsRefusedWhenTheNetIsBuilt:
             depot([], [], Guards.function(heavy))
         assert depot([], [], Guards.function(heavy), scale=3) is not None
 
-    def test_a_fixed_keyword_of_the_body_is_not_offered(self):
+    def test_a_fixed_keyword_of_the_transition_function_is_not_offered(self):
         def heavy(parcel: Parcel, scale: int) -> bool:
             return True
 
@@ -365,13 +365,13 @@ def into_many(parcel: Parcel, van: list[Van]) -> str:
     return "x"
 
 
-def pair_net(guard: Guard, *inputs, parcel_keys=("zone",), van_type=Van, body=lambda **arcs: "x") -> Net:
+def pair_net(guard: Guard, *inputs, parcel_keys=("zone",), van_type=Van, function=lambda **arcs: "x") -> Net:
     return NetOperations.build([
         Place("Parcels", Parcel, keys=parcel_keys),
         Place("Vans", van_type, keys=("zone",)),
         Place("Drivers", Van, keys=("zone",)),
         Place("Loaded", str),
-        Transition("Load", body, guard=guard, inputs=list(inputs), outputs=[Arcs.output("loaded", "Loaded")]),
+        Transition("Load", function, guard=guard, inputs=list(inputs), outputs=[Arcs.output("loaded", "Loaded")]),
     ])
 
 
@@ -406,7 +406,7 @@ class TestSameKeyRefusals:
     ])
     def test_both_arcs_give_one_token(self, van, why):
         with pytest.raises(ValueError, match=re.escape(why)):
-            pair_net(SAME_ZONE, Arcs.take("parcel", "Parcels"), van, body=into_many)
+            pair_net(SAME_ZONE, Arcs.take("parcel", "Parcels"), van, function=into_many)
 
     def test_a_key_the_place_does_not_declare(self):
         with pytest.raises(ValueError, match="pairs arc 'parcel' by key 'zone', which 'Parcels' does not declare"):

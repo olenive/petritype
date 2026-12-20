@@ -128,7 +128,7 @@ class TestWithinOneNet:
 
     def test_a_parameter_set_asks_only_the_transitions_that_name_it(self):
         """21c. A guard, a priority and a filter that name ``limit``; a guard that does
-        not; and a body that takes it, which reaches no answer."""
+        not; and a transition function that takes it, which reaches no answer."""
         asked: Counter = Counter()
 
         def under(x: int, limit: int) -> bool:
@@ -158,7 +158,7 @@ class TestWithinOneNet:
             Transition("Plain", keep, guard=Guards.function(plain), inputs=[Arcs.take("x", "C")]),
             Transition("Filtered", keep, guard=Guards.function(filtered),
                        inputs=[Arcs.take("x", "D", filter=Filters.at_most("value", Parameter("limit")))]),
-            Transition("Body", takes_it, guard=Guards.function(plain), inputs=[Arcs.take("x", "E")]),
+            Transition("Function", takes_it, guard=Guards.function(plain), inputs=[Arcs.take("x", "E")]),
         ], params={"limit": 5})
         Firable.of_net(net)
         asked.clear()
@@ -485,7 +485,8 @@ class TestWhatStartsWithNothingKept:
     def test_an_abandoned_functions_return_frees_its_tokens_when_the_net_notices_it(self):
         """21j. Its tokens stay in use until a call on the net tells its return; then
         the transitions on their places are asked again. Real time is moved past the
-        limit by hand once the body has begun: a body that has not begun never runs."""
+        limit by hand once the transition function has begun: a transition function
+        that has not begun never runs."""
         gate, begun = threading.Event(), threading.Event()
         source = ManualTime(NINE)
 
@@ -504,7 +505,7 @@ class TestWhatStartsWithNothingKept:
 
         async def go():
             firing = await NetOperations.fire(net, "Read")
-            assert await asyncio.to_thread(begun.wait, 5), "the body began"
+            assert await asyncio.to_thread(begun.wait, 5), "the transition function began"
             source.move_on(timedelta(seconds=1))
             while firing.outcome is None:  # until it is out of time: failed, its function abandoned
                 await asyncio.sleep(0.01)
@@ -604,8 +605,9 @@ class TestTheRunnerDrawingAndTopology:
             queue = list(out.launches)
             while queue and not any(line.get("method") == "landed" for line in lines):
                 wake = asyncio.ensure_future(queue.pop(0).coroutine)
-                # With Clock in flight the wake is at its body's return, which comes once the
-                # body's thread has had a turn, however many turns the event loop has had.
+                # With Clock in flight the wake is at its transition function's return, which
+                # comes once the transition function's thread has had a turn, however many
+                # turns the event loop has had.
                 if not any(line.get("method") == "launched" for line in lines):
                     for _turn in range(20):
                         await asyncio.sleep(0)

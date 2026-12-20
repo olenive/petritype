@@ -228,7 +228,7 @@ class TestFirable:
         gate = Gate()
         net = construct([
             Place("In", int, [1]), Place("Spare", int), Place("Other", int), Place("Out", int),
-            Transition("Work", gate.body, real_time_limit=LIMIT, inputs=[Arcs.take("x", "In")],
+            Transition("Work", gate.function, real_time_limit=LIMIT, inputs=[Arcs.take("x", "In")],
                        outputs=[Arcs.output("y", "Out")]),
             Transition("High", keep, priority=1, inputs=[Arcs.take("x", "Spare")], outputs=[Arcs.output("y", "Out")]),
             Transition("Low", keep, inputs=[Arcs.take("x", "Other")], outputs=[Arcs.output("y", "Out")]),
@@ -411,8 +411,8 @@ class TestAStep:
     @pytest.mark.asyncio
     @pytest.mark.parametrize("run", [Runner.run, Runner.run_indefinitely], ids=["run", "run_indefinitely"])
     async def test_the_next_step_starts_at_once_not_after_a_landing(self, run):
-        """``Take``'s body waits for ``Watch``'s, which its own launch enables: in one
-        run and in a run that never stops alike."""
+        """``Take``'s function waits for ``Watch``'s, which its own launch enables: in
+        one run and in a run that never stops alike."""
         release = asyncio.Event()
 
         async def take(call: str, unit: str) -> str:
@@ -711,7 +711,7 @@ class TestHoldingANetStill:
         clerks = [TestHoldingANetStill.nets("token", gate, filing)[2] for _ in range(posts)]
         carried = [construct([Place("Clerks", Net, [clerk], nested=True, stepping="passive")], exposed=True)
                    for clerk in clerks]
-        arc, body = {
+        arc, function = {
             "take": (Arcs.take("post", "Posts"), one_post),
             "reset": (Arcs.take("post", "Posts", list_of="all"), every_post),
             "read": (Arcs.read("post", "Posts"), one_post),
@@ -720,7 +720,7 @@ class TestHoldingANetStill:
         outer = construct([
             Place("Posts", Net, carried, nested=True, stepping="passive"), Place("Calls", int, [1]),
             Place("Seen", int),
-            Transition("Grab", body, inputs=[Arcs.take("call", "Calls"), arc], outputs=[Arcs.output("seen", "Seen")]),
+            Transition("Grab", function, inputs=[Arcs.take("call", "Calls"), arc], outputs=[Arcs.output("seen", "Seen")]),
         ], exposed=True)
         return outer, clerks
 
@@ -764,8 +764,8 @@ class TestHoldingANetStill:
 
     @pytest.mark.asyncio
     async def test_a_hold_lasts_while_its_transition_waits_for_a_thread(self):
-        """One thread, which ``Busy``'s body keeps: ``Grab`` waits for the post whose clerk the
-        program steps, and once the clerk's firing lands it waits for a thread, its
+        """One thread, which ``Busy``'s function keeps: ``Grab`` waits for the post whose clerk
+        the program steps, and once the clerk's firing lands it waits for a thread, its
         token free. The clerk stays held still until ``Grab`` has been offered, so it
         cannot take its token back first. ``Note``, inline, launches in the sweep that
         finds ``Grab`` waiting for a thread, and is where an observer looks."""

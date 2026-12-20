@@ -1,4 +1,4 @@
-"""``Shared``: a value a token holds that a body is handed as
+"""``Shared``: a value a token holds that a transition function is handed as
 itself, never copied, for data too large to copy at every firing and for a value
 that cannot be copied. A ``Shared`` counts as frozen, as an object and as a field's
 annotation; a copy of it is itself; it cannot be changed, is equal to another by

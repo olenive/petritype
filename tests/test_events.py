@@ -95,7 +95,8 @@ class TestRecording:
         ]
         assert net.drain_events() == []
 
-    # Dumping a net warns about its callables (bodies, selectors); not what this checks.
+    # Dumping a net warns about its callables (transition functions, selectors); not what
+    # this checks.
     @pytest.mark.filterwarnings("ignore::UserWarning")
     def test_events_are_not_dumped_with_the_model(self):
         net = _chain()
@@ -205,7 +206,7 @@ class TestCommandEvents:
 
     def test_param_changed_names_the_net_parameter_and_a_constant_stays_as_built(self):
         """A transition's constants are fixed when the net is built: no command sets
-        one, and a body reads the built value beside a
+        one, and a transition function reads the built value beside a
         net parameter the program set."""
         net = NetOperations.build([
             Place("In", int, [2], port=True),
@@ -292,7 +293,7 @@ class TestConcurrent:
         asyncio.run(drive())
         _check_firing_events_match_the_marking(net, net.drain_events())
 
-    def test_duration_measures_the_body(self):
+    def test_duration_measures_the_transition_function(self):
         async def slow(x: int) -> int:
             await asyncio.sleep(0.02)
             return x
