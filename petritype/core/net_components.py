@@ -10982,6 +10982,26 @@ class NetEvents:
         error.add_note(f"petritype: an observer raised too: {type(raised).__name__}: {raised}")
 
     @staticmethod
+    @contextmanager
+    def after_launch(launch_error: Optional[Exception]) -> Iterator[None]:
+        """Around what a call does after a launch, or a try's, as whose telling an
+        observer raised ``launch_error``, which the call raises once the launch is whole:
+        an error an observer raises meanwhile, at the landing of an inline firing, is
+        noted on ``launch_error``, its own notes after it, and ``launch_error`` goes on
+        out of the call, the first raised, as within one change (``one_change``). What
+        no firing catches goes on as it is, the launch's error noted on it already
+        (``Flights._end_and_raise``)."""
+        try:
+            yield
+        except Exception as error:
+            if launch_error is None or error is launch_error:
+                raise
+            NetEvents.note_observer(launch_error, error)
+            for note in getattr(error, "__notes__", ()):
+                launch_error.add_note(note)
+            raise launch_error from None
+
+    @staticmethod
     def _raise_first(raised: list[Exception]) -> NoReturn:
         first = raised[0]
         for other in raised[1:]:

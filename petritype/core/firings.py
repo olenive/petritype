@@ -1255,7 +1255,8 @@ class Flights:
                     if ended is not None:
                         ended.append(flight.handle)
                 elif Flights._at_once(flight):
-                    handle = Flights.land(flight)
+                    with NetEvents.after_launch(observer_error):
+                        handle = Flights.land(flight)
                     if ended is not None and handle.ended:
                         ended.append(handle)
                     again = again or flight.firing_ids.next_try_ms is not None
@@ -2515,8 +2516,9 @@ class Launching:
             flight = found
         observer_error = flight.observer_error
         if Flights._at_once(flight) and not flight.reserved:
-            Flights.land(flight)
-            Flights.launch_due(net, capacity)  # a try due at once after the failure it found
+            with NetEvents.after_launch(observer_error):
+                Flights.land(flight)
+                Flights.launch_due(net, capacity)  # a try due at once after the failure it found
         if observer_error is not None:
             raise observer_error
         if wait:
@@ -2551,8 +2553,9 @@ class Launching:
         flight = Launching.reservation(net, transition, firing, capacity, act, value, tree=within)
         observer_error = flight.observer_error
         if Flights._at_once(flight):
-            Flights.land(flight)
-            Flights.launch_due(net, capacity)  # a try due at once after the failure it found
+            with NetEvents.after_launch(observer_error):
+                Flights.land(flight)
+                Flights.launch_due(net, capacity)  # a try due at once after the failure it found
         if observer_error is not None:
             raise observer_error
         if wait:
