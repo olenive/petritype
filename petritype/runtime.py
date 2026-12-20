@@ -176,14 +176,18 @@ class RunSummary(BaseModel):
       holds told (``_why_waiting``): a firing reserved waits for its launch, in words
       ``"firing 3 of transition 'Approve' waits for a launch"``; the net waits for
       the clock, for a timed transition, an answer to ask again, a firing's next try
-      or its deadline, ``"waits for the clock"``, ``NetOperations.next_due`` saying
-      when, and, where that is the deadline of a firing between tries whose transition
-      is switched off, ``"waits for the clock: firing 1 of transition 'Charge' waits
-      between tries for its transition to be switched on, and reaches its
-      net_time_deadline at 2026-12-14T09:00:10.000Z"`` (``waiting_for_clock``); a
+      or its deadline, ``"waits for the clock: "`` and the one first due, and when,
+      ``"transition 'Ping' is due to fire at 2026-12-12T09:00:10.000Z"``, ``"...
+      is due to be asked again at ..."``, ``"the next try of firing 1 of transition
+      'Charge' is due at ..."`` or ``"firing 1 of transition 'Charge' reaches its
+      net_time_deadline at ..."``, a firing whose transition is switched off
+      ``"firing 1 of transition 'Charge' waits between tries for its transition to
+      be switched on, and reaches its net_time_deadline at ..."``
+      (``waiting_for_clock``), so a program tests the head with ``startswith``; a
       firing between tries waits for its transition to be switched on, the same
-      words without the clock (``waiting_switched_off``), a firing inside said where,
-      ``" (in the net of token 1 of place 'Tills')"``; or an
+      words without the clock (``waiting_switched_off``); a firing or transition
+      inside said where, innermost first, ``" (in the net of token 1 of place
+      'Tills')"``; or an
       enabled transition cannot launch (``HeldTokens.waiting``), since every token
       it fits is in use, the words naming what holds them, or, where a guard or a
       filter asked again answers otherwise, since a search for a launch finds no
@@ -1707,13 +1711,13 @@ def _why_waiting(
     not quiesced, in words, or ``None``: a firing reserved waits for its launch
     (``waiting_for_launch``), the net waits for the clock (``waiting_for_clock``, or
     ``stuck``, something due on a clock that stands still that the run cannot bring
-    about, as ``KeptAnswers.due`` tells it), a firing between tries waits for its
+    about, as ``KeptAnswers.due`` tells it, which it names), a firing between tries waits for its
     transition to be switched on (``waiting_switched_off``), or a transition waits for
     a free token (``HeldTokens.waiting``). Where several hold, the first is told."""
     reserved = waiting_for_launch(net)
     if reserved is not None:
         return reserved
-    clock = waiting_for_clock(net, passive=True) if stuck is None else _WAITS_FOR_CLOCK
+    clock = waiting_for_clock(net, passive=True) if stuck is None else _clock_words(net, stuck)
     if clock is not None:
         return clock
     switched = waiting_switched_off(net)
@@ -1722,7 +1726,8 @@ def _why_waiting(
     return HeldTokens.waiting(net, maps)
 
 
-# What ``RunSummary.waiting`` says, or begins with, wherever a run on a clock that moves sleeps.
+# What ``RunSummary.waiting`` begins with, ``": "`` and what is first due following, wherever a
+# run on a clock that moves sleeps: a program tests for it with ``startswith``.
 _WAITS_FOR_CLOCK = "waits for the clock"
 
 
@@ -1779,28 +1784,54 @@ def waiting_for_launch(net: Net) -> Optional[str]:
 
 def waiting_for_clock(net: Net, passive: bool = False) -> Optional[str]:
     """Whether ``net`` waits for the clock, in words, or ``None``: something is due
-    later in the net or a net its deep step enters (``TimedTransitions.earliest``), a
-    timed transition enabled and not yet due, or the next try or the deadline of a
-    firing between tries (``Retries``), and with ``passive``, as for a run, the tries
-    and those deadlines in the nets of passive places too. It says
-    ``"waits for the clock"``; where what comes first is the deadline of a firing
-    between tries whose transition is switched off, it says that too, said where
-    (``_said_where``): ``"waits for the clock: firing 1 of transition 'Charge' waits
-    between tries for its transition to be switched on, and reaches its
-    net_time_deadline at 2026-12-14T09:00:10.000Z"``. A net waits for the clock
-    when, besides, nothing is firable and nothing is in flight: on a clock that stands
-    still it is then at rest, and on one that moves a run sleeps until the instant."""
-    found = TimedTransitions.earliest(net, after=ClockStates.reading(net._clock), passive=passive)
+    later in the net or a net its deep step enters, a timed transition enabled and not
+    yet due, or the next try or the deadline of a firing between tries (``Retries``),
+    and with ``passive``, as for a run, the tries and those deadlines in the nets of
+    passive places too. It says ``"waits for the clock: "`` and what is first due,
+    and when (``_due_words``): what a run on a clock that moves wakes for first, the
+    first of those (``TimedTransitions.earliest``) or a recheck in a net its step
+    enters that comes sooner (``KeptAnswers.recheck_first``), which makes no net
+    waiting on its own. A net waits for the clock when, besides, nothing is firable
+    and nothing is in flight: on a clock that stands still it is then at rest, and on
+    one that moves a run sleeps until that instant."""
+    reading = ClockStates.reading(net._clock)
+    found = TimedTransitions.earliest(net, after=reading, passive=passive)
     if found is None:
         return None
-    at, where, name = found
-    if name in where.switched_off:
-        for flight in Flights.between_tries(where):
-            if flight.transition.name == name and flight.firing_ids.deadline_ms == at:
-                when = ClockStates.words(ClockStates.instant(at))
-                held = f"{_held_by_its_switch(flight)}, and reaches its net_time_deadline at {when}"
-                return f"{_WAITS_FOR_CLOCK}: {_said_where(net, where, held)}"
-    return _WAITS_FOR_CLOCK
+    recheck = KeptAnswers.recheck_first(net, after=reading)
+    return _clock_words(net, recheck if recheck is not None and recheck.at < found.at else found)
+
+
+def _clock_words(net: Net, due: _Next) -> str:
+    """That ``net`` waits for the clock, for ``due`` in it or a net inside it
+    (``_due_words``)."""
+    return f"{_WAITS_FOR_CLOCK}: {_due_words(net, due)}"
+
+
+def _due_words(net: Net, due: _Next) -> str:
+    """What is due, and when, as the Rust library's ``DueFirst`` words it, said where
+    (``_said_where``): ``"transition 'Ping' is due to fire at
+    2026-12-12T09:00:10.000Z"``, ``"transition 'Look' is due to be asked again at
+    ..."``, ``"the next try of firing 1 of transition 'Charge' is due at ..."`` and
+    ``"firing 1 of transition 'Charge' reaches its net_time_deadline at ..."``, which,
+    for a firing between tries whose transition is switched off, says that first:
+    ``"firing 1 of transition 'Charge' waits between tries for its transition to be
+    switched on, and reaches its net_time_deadline at ..."``."""
+    when = ClockStates.words(ClockStates.instant(due.at))
+    name = due.transition
+    if due.kind == "due":
+        words = f"transition {name!r} is due to fire at {when}"
+    elif due.kind == "recheck":
+        words = f"transition {name!r} is due to be asked again at {when}"
+    elif due.kind == "try":
+        words = f"the next try of firing {due.firing} of transition {name!r} is due at {when}"
+    else:
+        flight = due.net._live.get(due.firing) if due.firing is not None else None
+        if flight is not None and flight.firing_ids.next_try_ms is not None and name in due.net.switched_off:
+            words = f"{_held_by_its_switch(flight)}, and reaches its net_time_deadline at {when}"
+        else:
+            words = f"firing {due.firing} of transition {name!r} reaches its net_time_deadline at {when}"
+    return _said_where(net, due.net, words)
 
 
 def _checked_until(net: Net, until: Any) -> Optional[float]:
@@ -1869,11 +1900,11 @@ async def _at_rest(
     waits = TimedTransitions.earliest(net, after=reading, passive=True)
     recheck = KeptAnswers.earliest(net, after=reading)
     if until is not None and reading < until:
-        wakes = [math.ceil(until), *(() if waits is None else (waits[0],)), *(() if recheck is None else (recheck,))]
+        wakes = [math.ceil(until), *(() if waits is None else (waits.at,)), *(() if recheck is None else (recheck,))]
         await _wait_for_a_change(ctx, held, stoppable=False, at=min(wakes))
         return None
     if until is None and waits is not None:
-        wake = waits[0] if recheck is None else min(waits[0], recheck)
+        wake = waits.at if recheck is None else min(waits.at, recheck)
         await _wait_for_a_change(ctx, held, stoppable=False, at=wake)
         return None
     return _ends(ctx, maps)
@@ -2017,7 +2048,7 @@ async def _wait_for_a_change(
         ctx._rechecked_at = recheck
         return
     timed = TimedTransitions.earliest(ctx.net, after=ctx._looked_at, passive=True)
-    wake = min((each for each in (recheck, timed[0] if timed is not None else None, at) if each is not None),
+    wake = min((each for each in (recheck, timed.at if timed is not None else None, at) if each is not None),
                default=None)
     if wake is not None and wake != recheck and reading >= wake:
         return  # due already: the next round looks

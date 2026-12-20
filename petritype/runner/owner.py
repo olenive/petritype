@@ -787,7 +787,7 @@ class Owner:
         after = loaded.timed_at
         found = TimedTransitions.earliest(net, after=-1 if after is None else after)
         wakes = [
-            *(() if found is None else (found[0],)),
+            *(() if found is None else (found.at,)),
             *(at for at in (KeptAnswers.earliest(net, after=after), loaded.until) if at is not None
               and (after is None or at > after)),
         ]

@@ -6,10 +6,11 @@ waits, due, while rule 27 says so: its transition switched off, no thread free f
 a function abandoned in the tree, or its net held still. A run sleeps to its due
 instant, and neither ends at rest nor says it does while one is due there or still to
 come due. A run that ends before it, at rest on a clock that stands still or at the
-instant it was given, says it waits for the clock, as the Rust library says it, and
-``next_due`` says when: the next try or the deadline of the firing between tries,
-whichever its transition lets come first; where that is the deadline of a firing held
-by its switch it says so, and where the firing is, as it does for one with no deadline.
+instant it was given, says it waits for the clock and what is first due, and when, as
+``next_due`` says: the next try or the deadline of the firing between tries, whichever
+its transition lets come first, said as the Rust library says it, and where the firing
+is; where that is the deadline of a firing held by its switch it says so, as it does
+for one with no deadline.
 
 ``Till`` is the net of the tries' examples: ``Charge`` takes an order from ``Orders``
 and puts it in ``Paid``, two tries a second apart. The program fires it by name on the
@@ -162,7 +163,11 @@ def test_a_run_on_a_clock_that_stands_still_says_it_waits_for_a_try_due_in_a_pas
         firing = await failed_once(inner)
         summary = await Runner.run(RunContext(outer, mode=mode))
         assert not summary.quiesced and firing.between_tries
-        assert summary.waiting == "waits for the clock" and NetOperations.next_due(outer) == NINE + SECOND
+        assert summary.waiting == (
+            "waits for the clock: the next try of firing 1 of transition 'Charge' is due at 2026-12-14T09:00:01.000Z "
+            "(in the net of token 1 of place 'Tills')"
+        )
+        assert NetOperations.next_due(outer) == NINE + SECOND
         NetOperations.advance(outer)
         summary = await Runner.run(RunContext(outer, mode=mode))
         landed_second(firing, inner, script)
@@ -417,10 +422,10 @@ def test_a_run_that_ends_says_it_waits_for_the_clock_for_the_next_try_or_the_dea
     """A firing between tries, its next try due 20 seconds on and, but for ``"try"``,
     its deadline 10 seconds on, its transition switched off for ``"deadline, switched
     off"``, in the net run or in a passive place's net. A run that ends before either
-    says it waits for the clock, as the Rust library says it, ``next_due`` the first
-    of the two its transition lets come: the try, or the deadline it would sleep to and
-    fail the firing at. Where that is the deadline of a firing held by its switch, it
-    says that too, and where the firing is."""
+    says it waits for the clock for the first of the two its transition lets come, as
+    ``next_due`` gives it: the try, or the deadline it would sleep to and fail the
+    firing at, and where the firing is. Where that is the deadline of a firing held by
+    its switch, it says that too."""
     source = ManualTime(NINE)
     clock = Clock.simulated(NINE, rate=1 if moving else 0, source=source)
     deadline = {} if what == "try" else {"net_time_deadline": Timings.after(10 * SECOND)}
@@ -432,13 +437,12 @@ def test_a_run_that_ends_says_it_waits_for_the_clock_for_the_next_try_or_the_dea
             NetOperations.switch_off(inner, "Charge")
         summary = await ended_with(outer, mode, source, moving)
         assert not summary.quiesced and firing.between_tries and firing.id == 1
-        if what == "deadline, switched off":
-            assert summary.waiting == (
-                f"waits for the clock: {SWITCH}, and reaches its net_time_deadline at 2026-12-14T09:00:10.000Z"
-                f"{WHERE[where]}"
-            )
-        else:
-            assert summary.waiting == "waits for the clock"
+        first_due = {
+            "try": "the next try of firing 1 of transition 'Charge' is due at 2026-12-14T09:00:20.000Z",
+            "deadline": "firing 1 of transition 'Charge' reaches its net_time_deadline at 2026-12-14T09:00:10.000Z",
+            "deadline, switched off": f"{SWITCH}, and reaches its net_time_deadline at 2026-12-14T09:00:10.000Z",
+        }[what]
+        assert summary.waiting == f"waits for the clock: {first_due}{WHERE[where]}"
         assert NetOperations.next_due(outer) == NINE + (20 if what == "try" else 10) * SECOND
 
     asyncio.run(go())

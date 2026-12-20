@@ -624,7 +624,9 @@ def test_a_run_on_a_clock_that_stands_still_rests_between_tries(mode: ExecutionM
 
     async def go():
         summary = await Runner.run(RunContext(net, mode=mode))
-        assert summary.waiting == "waits for the clock"
+        assert summary.waiting == (
+            "waits for the clock: the next try of firing 1 of transition 'Charge' is due at 2026-12-14T09:00:01.000Z"
+        )
         between = NetOperations.firings_between_tries(net)
         assert len(between) == 1 and between[0].next_try_at == NINE + SECOND
         assert NetOperations.next_due(net) == NINE + SECOND

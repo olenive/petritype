@@ -9497,10 +9497,17 @@ class KeptAnswers:
         since the Unix epoch, until which an answer kept in ``net`` or a net its deep
         step enters now holds (``rechecks``), later than ``after`` when given; ``None``
         when there is none."""
-        found: Optional[int] = None
-        for until, _net, _name in KeptAnswers.rechecks(net):
-            if (after is None or until > after) and (found is None or until < found):
-                found = until
+        found = KeptAnswers.recheck_first(net, after)
+        return None if found is None else found.at
+
+    @staticmethod
+    def recheck_first(net: Net, after: Optional[int] = None) -> Optional["_Next"]:
+        """The recheck of ``earliest``, ``"recheck"`` (``_Next``): the first of the
+        transitions asked again at that instant, in the order ``rechecks`` gives."""
+        found: Optional[_Next] = None
+        for until, where, name in KeptAnswers.rechecks(net):
+            if (after is None or until > after) and (found is None or until < found.at):
+                found = _Next(until, where, name, "recheck")
         return found
 
     @staticmethod
@@ -9865,17 +9872,23 @@ class TimedTransitions:
             raise refusal
 
     @staticmethod
-    def earliest(net: Net, after: int, passive: bool = False) -> Optional[tuple[int, Net, str]]:
-        """The earliest due instant later than ``after`` of a timed transition noted
-        enabled, or of the next try or the deadline of a firing between tries
-        (``Retries``), in ``net`` or a net its deep step enters now (``NestedNets.members``),
-        with its net and its transition, the first met in the order the tree is
-        walked (``KeptAnswers.depth_first``) among equal instants; ``None`` when there
-        is none. With ``after`` the clock's reading: what the net waits for. With
-        ``passive``, what a run waits for: the tries and deadlines in the nets of
-        passive places too, at any depth, which a run launches and fails though it
-        fires nothing there, but for a net a firing holds (``members``)."""
-        found: Optional[tuple[int, Net, str]] = None
+    def earliest(net: Net, after: int, passive: bool = False) -> Optional["_Next"]:
+        """What is first due later than ``after`` (``_Next``): the due instant of a
+        timed transition noted enabled, ``"due"``, or the deadline, ``"deadline"``, or
+        the next try, ``"try"``, of a firing between tries (``Retries``), in ``net`` or
+        a net its deep step enters now (``NestedNets.members``); ``None`` when there is
+        none. The earliest instant; among equal instants, the one a run acts on first:
+        what its round fails and launches before it chooses anything, net by net in
+        the order the tree is walked (``KeptAnswers.depth_first``), each net's
+        deadlines in launch order and then its tries by firing id
+        (``Flights.launch_due``), then what its choice fires, a timed transition, net by
+        net in that order, each net's in declaration order. With ``after`` the clock's
+        reading: what the net waits for. With ``passive``, what a run waits for: the
+        tries and deadlines in the nets of passive places too, at any depth, which a
+        run launches and fails though it fires nothing there, but for a net a firing
+        holds (``members``)."""
+        found: Optional[_Next] = None
+        first: Optional[tuple[int, int, int, int, int]] = None
         entered = KeptAnswers.depth_first(
             net,
             lambda current: (
@@ -9883,19 +9896,27 @@ class TimedTransitions:
             ),
             lambda inner: KeptAnswers.tree(inner).timed or KeptAnswers.tree(inner).between,
         )
-        for current in entered:
+        for walked, current in enumerate(entered):
+            candidates: list[tuple[tuple[int, int, int, int, int], _Next]] = []
             if not passive or not NestedNets.in_passive(current, net):
                 TimedTransitions.settled(current)
-                for transition in current.transitions:
+                for declared, transition in enumerate(current.transitions):
                     state = current._timed.get(transition.name)
-                    if state is None or state.due is None or state.due <= after:
-                        continue
-                    if found is None or state.due < found[0]:
-                        found = (state.due, current, transition.name)
-            for flight in Retries.between(current):
-                for at in (Retries.due_at(current, flight), flight.firing_ids.deadline_ms):
-                    if at is not None and at > after and (found is None or at < found[0]):
-                        found = (at, current, flight.transition.name)
+                    if state is not None and state.due is not None and state.due > after:
+                        candidates.append(((state.due, 1, walked, 0, declared), _Next(
+                            state.due, current, transition.name, "due",
+                        )))
+            for launched, flight in enumerate(Retries.between(current)):
+                firing, name = flight.handle.id, flight.transition.name
+                at = flight.firing_ids.deadline_ms
+                if at is not None and at > after:
+                    candidates.append(((at, 0, walked, 0, launched), _Next(at, current, name, "deadline", firing)))
+                at = Retries.due_at(current, flight)
+                if at is not None and at > after:
+                    candidates.append(((at, 0, walked, 1, firing), _Next(at, current, name, "try", firing)))
+            for key, due in candidates:
+                if first is None or key < first:
+                    first, found = key, due
         return found
 
     # --- the check, for tests ---

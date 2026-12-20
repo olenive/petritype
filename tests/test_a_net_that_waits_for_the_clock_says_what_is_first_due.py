@@ -1,0 +1,263 @@
+"""A net that waits for the clock says what is first due, and when, after the head
+``"waits for the clock: "`` a program tests with ``startswith``, in the words the Rust
+library's ``DueFirst`` uses for the same things, and where it is, innermost first: a
+timed transition due to fire, a transition that reads external state due to be asked
+again, the next try of a firing between tries, and the net-time deadline such a
+firing reaches, which says first that the firing waits for its transition to be
+switched on where it is switched off. Exactly one thing is named, the one a run wakes
+for first: where several are due at the same instant, the one the run acts on first,
+what its round fails and launches before what its choice fires. A run that ends says
+it, at rest on a clock that stands still or at its ``until`` on one that moves. No test
+sleeps: clocks stand still or read a source moved by hand."""
+
+import asyncio
+import datetime
+from typing import Any, Optional
+
+import pytest
+
+from petritype import (
+    Arcs, Clock, ExecutionMode, ExternalState, Guards, ManualTime, Net, NetOperations, Place, RunContext, Runner,
+    SubnetPlace, Timings, Transition,
+)
+from petritype import runtime
+from petritype.runtime import waiting_for_clock
+
+UTC = datetime.timezone.utc
+NINE = datetime.datetime(2026, 12, 12, 9, 0, tzinfo=UTC)
+SECOND = datetime.timedelta(seconds=1)
+MODES = [ExecutionMode.SEQUENTIAL, ExecutionMode.CONCURRENT]
+HEAD = "waits for the clock: "
+# Where each shape's net is, as the words name it, innermost first.
+WHERE = {
+    "its own net": "",
+    "a subnet": " (in the net of the subnet place 'Desk')",
+    "a place of nets": " (in the net of token 1 of place 'Tills')",
+}
+
+
+class Declined(Exception):
+    """The card was declined."""
+
+
+def same(x: int) -> int:
+    return x
+
+
+def declined_once():
+    """``Charge``'s function: declines the first order it is handed, then charges."""
+    calls: list[int] = []
+
+    def charge(order: int) -> int:
+        calls.append(order)
+        if len(calls) == 1:
+            raise Declined("declined")
+        return order
+
+    return charge
+
+
+def at(seconds: int) -> str:
+    return f"2026-12-12T09:00:{seconds:02d}.000Z"
+
+
+def till(wait: int, deadline: Optional[int] = None) -> Net:
+    """``Charge`` takes the order and puts it in ``Paid``, inline, two tries ``wait``
+    seconds apart, its deadline ``deadline`` seconds after its launch where given."""
+    extra: dict[str, Any] = {} if deadline is None else {"net_time_deadline": Timings.after(deadline * SECOND)}
+    return NetOperations.build([
+        Place("Orders", int, [7]), Place("Paid", int),
+        Transition("Charge", declined_once(), inputs=[Arcs.take("order", "Orders")],
+                   outputs=[Arcs.output("paid", "Paid")], inline=True, tries=2,
+                   wait_between_tries=Timings.after(wait * SECOND), **extra),
+    ], exposed=True)
+
+
+def pings(*names: str, every: int = 10) -> list[Any]:
+    """For each of ``names`` in order, a transition every ``every`` seconds that takes
+    its own place's token and puts it back, inline, and that place."""
+    nodes: list[Any] = []
+    for name in names:
+        nodes += [
+            Place(f"{name}s", int, [1]),
+            Transition(name, same, inputs=[Arcs.take("x", f"{name}s")], outputs=[Arcs.output("y", f"{name}s")],
+                       inline=True, timing=Timings.every(every * SECOND)),
+        ]
+    return nodes
+
+
+def pinging(*names: str, every: int = 10) -> Net:
+    return NetOperations.build(pings(*names, every=every), exposed=True)
+
+
+def looking(recheck: int, slow: int) -> Net:
+    """``Look`` takes ``Sky``'s token once the sky is clear, which it never is, asked
+    again every ``recheck`` seconds; ``Slow``, timed after ``slow`` seconds, makes the
+    net wait for the clock."""
+    return NetOperations.build([
+        Place("Sky", int, [1]), Place("Seen", int), Place("Q", int, [1]), Place("R", int),
+        Transition("Look", same, guard=Guards.function(lambda x: False, name="clear"), inputs=[Arcs.take("x", "Sky")],
+                   outputs=[Arcs.output("y", "Seen")], inline=True,
+                   reads_external_state=ExternalState(what="the sky", recheck_every=recheck * SECOND)),
+        Transition("Slow", same, inputs=[Arcs.take("x", "Q")], outputs=[Arcs.output("y", "R")], inline=True,
+                   timing=Timings.after(slow * SECOND)),
+    ], exposed=True)
+
+
+def placed(inner: Net, where: str, clock: Clock, *more: Any) -> Net:
+    """The net a run goes through, on ``clock``: ``inner`` itself, or a net holding it in
+    a subnet place or a place of nets its step enters, with ``more`` of its own."""
+    if where == "its own net":
+        NetOperations.set_clock(inner, clock)
+        return inner
+    held: Any = SubnetPlace("Desk", inner) if where == "a subnet" else Place("Tills", Net, [inner], nested=True)
+    return NetOperations.build([held, *more], clock=clock, exposed=True)
+
+
+async def ended(outer: Net, mode: ExecutionMode, moving: bool, source: ManualTime) -> Any:
+    """The summary of a run that ends before anything is due: at rest on a clock that
+    stands still, or at an instant one second on, on one that moves."""
+    if not moving:
+        return await Runner.run(RunContext(outer, mode=mode))
+    run = asyncio.ensure_future(Runner.run(RunContext(outer, mode=mode), until=NINE + SECOND))
+    for _ in range(100):
+        await asyncio.sleep(0)
+    assert not run.done(), "the run sleeps to its instant"
+    source.move_on(SECOND)
+    return await asyncio.wait_for(run, 5)
+
+
+# What each kind of due thing is, the net it is in, and the words, with when ``next_due`` gives.
+# ``Look`` is asked again at each choice, so its recheck is 5 seconds after the run's last round:
+# at nine, or at its ``until`` one second on, on a clock that moves (``RECHECKED``).
+KINDS = {
+    "a timed transition": (lambda: pinging("Ping"), "transition 'Ping' is due to fire at " + at(10), 10),
+    "a recheck": (lambda: looking(5, 20), "transition 'Look' is due to be asked again at " + at(5), 5),
+    "a next try": (lambda: till(20), "the next try of firing 1 of transition 'Charge' is due at " + at(20), 20),
+    "a deadline": (
+        lambda: till(20, deadline=10), "firing 1 of transition 'Charge' reaches its net_time_deadline at " + at(10), 10,
+    ),
+    "a deadline, switched off": (
+        lambda: till(20, deadline=10),
+        "firing 1 of transition 'Charge' waits between tries for its transition to be switched on, and reaches its "
+        "net_time_deadline at " + at(10),
+        10,
+    ),
+}
+
+
+RECHECKED = ("transition 'Look' is due to be asked again at " + at(6), 6)
+
+
+@pytest.mark.parametrize("kind", list(KINDS))
+@pytest.mark.parametrize("where", list(WHERE))
+@pytest.mark.parametrize("moving", [False, True], ids=["stands still", "moves"])
+@pytest.mark.parametrize("mode", MODES)
+def test_a_run_that_ends_names_what_is_first_due_and_when_and_where(
+    mode: ExecutionMode, moving: bool, where: str, kind: str,
+):
+    make, words, seconds = KINDS[kind]
+    if kind == "a recheck" and moving:
+        words, seconds = RECHECKED
+    source = ManualTime(NINE)
+    inner = make()
+    outer = placed(inner, where, Clock.simulated(NINE, rate=1 if moving else 0, source=source))
+
+    async def go() -> None:
+        if "Charge" in [transition.name for transition in inner.transitions]:
+            firing = await NetOperations.fire(inner, "Charge")
+            assert firing is not None and firing.between_tries
+            if kind == "a deadline, switched off":
+                NetOperations.switch_off(inner, "Charge")
+        summary = await ended(outer, mode, moving, source)
+        assert not summary.quiesced
+        assert summary.waiting == f"{HEAD}{words}{WHERE[where]}"
+        assert summary.waiting.startswith(runtime._WAITS_FOR_CLOCK)
+        assert NetOperations.next_due(outer) == NINE + seconds * SECOND, "the instant named"
+
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize("where", list(WHERE))
+def test_waiting_for_the_clock_names_the_first_due_and_where_as_a_run_does(where: str):
+    inner = pinging("Ping")
+    outer = placed(inner, where, Clock.simulated(NINE))
+    assert waiting_for_clock(outer) == f"{HEAD}transition 'Ping' is due to fire at {at(10)}{WHERE[where]}"
+
+
+# --- one thing named: the first due, and among equals the one the run acts on first ----------------------
+
+
+@pytest.mark.parametrize("moving", [False, True], ids=["stands still", "moves"])
+@pytest.mark.parametrize("mode", MODES)
+def test_a_try_due_with_a_timed_transition_is_named_since_the_round_launches_it_before_its_choice(
+    mode: ExecutionMode, moving: bool,
+):
+    """``Ping`` and ``Charge``'s next try are both due 10 seconds on, in one net."""
+    source = ManualTime(NINE)
+    net = NetOperations.build([
+        Place("Orders", int, [7]), Place("Paid", int), Place("Pings", int, [1]),
+        Transition("Ping", same, inputs=[Arcs.take("x", "Pings")], outputs=[Arcs.output("y", "Pings")], inline=True,
+                   timing=Timings.every(10 * SECOND)),
+        Transition("Charge", declined_once(), inputs=[Arcs.take("order", "Orders")],
+                   outputs=[Arcs.output("paid", "Paid")], inline=True, tries=2,
+                   wait_between_tries=Timings.after(10 * SECOND)),
+    ], exposed=True, clock=Clock.simulated(NINE, rate=1 if moving else 0, source=source))
+
+    async def go() -> None:
+        assert (await NetOperations.fire(net, "Charge")).between_tries  # type: ignore[union-attr]
+        summary = await ended(net, mode, moving, source)
+        assert summary.waiting == f"{HEAD}the next try of firing 1 of transition 'Charge' is due at {at(10)}"
+
+    asyncio.run(go())
+
+
+def test_a_deadline_due_with_its_firings_next_try_is_named_since_the_round_fails_it_first():
+    net = till(10, deadline=10)
+    NetOperations.set_clock(net, Clock.simulated(NINE))
+
+    async def go() -> None:
+        assert (await NetOperations.fire(net, "Charge")).between_tries  # type: ignore[union-attr]
+        summary = await Runner.run(RunContext(net))
+        assert summary.waiting == f"{HEAD}firing 1 of transition 'Charge' reaches its net_time_deadline at {at(10)}"
+
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize("where", ["a subnet", "a place of nets"])
+def test_a_try_due_inside_with_a_timed_transition_of_the_net_around_is_named_and_where(where: str):
+    """The round launches the tries due anywhere in the tree before its choice fires the
+    timed transition of the net around, due at the same instant."""
+    inner = till(10)
+    outer = placed(inner, where, Clock.simulated(NINE), *pings("Ping"))
+
+    async def go() -> None:
+        assert (await NetOperations.fire(inner, "Charge")).between_tries  # type: ignore[union-attr]
+        summary = await Runner.run(RunContext(outer))
+        assert summary.waiting == (
+            f"{HEAD}the next try of firing 1 of transition 'Charge' is due at {at(10)}{WHERE[where]}"
+        )
+
+    asyncio.run(go())
+
+
+def test_of_timed_transitions_due_at_one_instant_the_first_declared_is_named():
+    net = pinging("Pong", "Ping")
+    NetOperations.set_clock(net, Clock.simulated(NINE))
+    assert waiting_for_clock(net) == f"{HEAD}transition 'Pong' is due to fire at {at(10)}"
+
+
+def test_something_due_sooner_inside_is_named_before_what_the_net_around_has_due_later():
+    inner = pinging("Ping", every=5)
+    outer = placed(inner, "a subnet", Clock.simulated(NINE), *pings("Pong"))
+    assert waiting_for_clock(outer) == f"{HEAD}transition 'Ping' is due to fire at {at(5)}{WHERE['a subnet']}"
+
+
+def test_a_recheck_due_with_the_timed_transition_is_not_named_before_it():
+    """A recheck makes no net waiting; one that comes sooner is named, as the run wakes
+    for it first, but one due at the same instant as the timed transition is not."""
+    net = looking(10, 10)
+    NetOperations.set_clock(net, Clock.simulated(NINE))
+    summary = asyncio.run(Runner.run(RunContext(net)))
+    assert summary.waiting == f"{HEAD}transition 'Slow' is due to fire at {at(10)}"
+    assert NetOperations.next_due(net) == NINE + 10 * SECOND

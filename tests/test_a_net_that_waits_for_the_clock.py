@@ -25,8 +25,14 @@ UTC = datetime.timezone.utc
 NINE = datetime.datetime(2026, 12, 12, 9, 0, tzinfo=UTC)
 SECOND = datetime.timedelta(seconds=1)
 MODES = [ExecutionMode.SEQUENTIAL, ExecutionMode.CONCURRENT]
-# What a net that waits for the clock says, as the Rust library says it; ``next_due`` says when.
+# What a net that waits for the clock begins with, as the Rust library says it; what is first
+# due, and when, follows (``due``), the instant the one ``next_due`` gives here.
 CLOCK = "waits for the clock"
+
+
+def due(what: str) -> str:
+    """What a net that waits for the clock says, ``what`` first due."""
+    return f"{CLOCK}: {what}"
 
 
 def same(x: int) -> int:
@@ -57,7 +63,7 @@ async def turns(n: int = 50) -> None:
 
 def test_a_net_with_a_timed_transition_enabled_and_not_yet_due_waits_for_the_clock():
     net = pinging(Clock.simulated(NINE))
-    assert waiting_for_clock(net) == CLOCK
+    assert waiting_for_clock(net) == due("transition 'Ping' is due to fire at 2026-12-12T09:00:10.000Z")
     assert NetOperations.next_due(net) == at(10)
     NetOperations.advance(net)
     assert waiting_for_clock(net) is None, "due: firable, not waiting"
@@ -97,7 +103,10 @@ def test_next_due_counts_a_recheck_and_may_be_before_the_reading():
 def test_a_net_waits_for_the_clock_for_what_is_due_in_a_net_its_step_enters():
     inner = pinging(Clock.real())
     outer = NetOperations.build([Place("Dock", Net, [inner], nested=True)], clock=Clock.simulated(NINE))
-    assert waiting_for_clock(outer) == CLOCK and NetOperations.next_due(outer) == at(10)
+    assert waiting_for_clock(outer) == due(
+        "transition 'Ping' is due to fire at 2026-12-12T09:00:10.000Z (in the net of token 1 of place 'Dock')"
+    )
+    assert NetOperations.next_due(outer) == at(10)
 
 
 # --- E3: on a clock that stands still, at rest ---------------------------------------------------
@@ -107,7 +116,7 @@ def test_a_net_waits_for_the_clock_for_what_is_due_in_a_net_its_step_enters():
 def test_a_run_that_ends_returns_saying_the_net_waits_for_the_clock_and_the_next_due_instant_can_be_read(mode):
     net = pinging(Clock.simulated(NINE))
     summary = asyncio.run(Runner.run(RunContext(net, mode=mode)))
-    assert (summary.quiesced, summary.waiting) == (False, CLOCK)
+    assert (summary.quiesced, summary.waiting) == (False, due("transition 'Ping' is due to fire at 2026-12-12T09:00:10.000Z"))
     assert NetOperations.next_due(net) == at(10) and NetOperations.now(net) == NINE
 
 
@@ -130,7 +139,7 @@ def keep_net(x: Net) -> Net:
 @pytest.mark.parametrize("mode", MODES)
 @pytest.mark.parametrize("off, told", [
     ((), "firing 1 of transition 'Hold' waits for a launch"),
-    (("Hold",), "waits for the clock"),
+    (("Hold",), "waits for the clock: transition 'Ping' is due to fire at 2026-12-12T09:00:10.000Z"),
     (("Hold", "Ping", "Take"), None),
 ], ids=["a launch", "the clock", "nothing left"])
 def test_of_the_reasons_a_run_ends_without_quiescing_the_first_that_holds_is_told(mode, off, told):
@@ -195,7 +204,7 @@ def test_of_the_reasons_a_run_ends_without_quiescing_the_first_that_holds_is_tol
 
     quiesced, waiting = asyncio.run(go())
     assert (quiesced, waiting) == (told is None, told)
-    if waiting == CLOCK:
+    if waiting is not None and waiting.startswith(CLOCK):
         assert NetOperations.next_due(post) == at(10), "Ping's due instant"
 
 
@@ -438,7 +447,8 @@ def test_until_on_a_clock_that_stands_still_advances_to_each_due_instant_then_to
         at(10), at(20), at(30),
     ]
     assert NetOperations.now(net) == at(35)
-    assert summary.waiting == CLOCK and NetOperations.next_due(net) == at(40)
+    assert summary.waiting == due("transition 'Ping' is due to fire at 2026-12-12T09:00:40.000Z")
+    assert NetOperations.next_due(net) == at(40)
 
 
 def test_until_on_a_quiet_net_advances_the_clock_to_until():
@@ -560,7 +570,9 @@ def test_until_on_a_clock_that_stands_still_ends_waiting_for_the_clock_at_what_i
                                 clock=Clock.simulated(NINE))
     assert NetOperations.next_due(outer) == at(4) and waiting_for_clock(outer) is None
     summary = asyncio.run(Runner.run(RunContext(outer), until=at(10)))
-    assert (summary.quiesced, summary.waiting) == (False, CLOCK)
+    assert (summary.quiesced, summary.waiting) == (False, due(
+        "transition 'Ping' is due to fire at 2026-12-12T09:00:04.000Z (in the net of token 1 of place 'Dock')"
+    ))
     assert NetOperations.now(outer) == at(4) and NetOperations.next_due(outer) == at(4), "due there, and held up"
 
 
@@ -578,7 +590,9 @@ def test_until_on_a_clock_that_stands_still_ends_waiting_for_the_clock_at_a_rech
                                 clock=Clock.simulated(NINE))
     NetOperations.priority_failed(inner, "Look")  # asked: kept until 09:00:03
     summary = asyncio.run(Runner.run(RunContext(outer), until=at(10)))
-    assert (summary.quiesced, summary.waiting) == (False, CLOCK)
+    assert (summary.quiesced, summary.waiting) == (False, due(
+        "transition 'Look' is due to be asked again at 2026-12-12T09:00:03.000Z (in the net of token 1 of place 'Dock')"
+    ))
     assert NetOperations.now(outer) == at(3) and NetOperations.next_due(outer) == at(3), "asked again there"
 
 
