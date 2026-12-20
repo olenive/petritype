@@ -252,3 +252,67 @@ async def test_a_try_inside_waits_at_the_runner_s_wake_for_a_thread_of_the_tree(
     assert told_capacities and all(
         sum(count / per_thread for per_thread, count in each["in_use"]) <= each["threads"] for each in told_capacities
     ), told_capacities
+
+
+def two_desks(gates: Gates):
+    """The loaded net: ``Slow``, on a thread, at ``gates``, and ``Again``, on a thread,
+    of two tries, whose first call raises; and in a token at ``Desks`` a net whose
+    ``Work``, on a thread, waits at ``gates``."""
+
+    @petri_net(name="two-desks")
+    def desks() -> Net:
+        inner = construct([
+            Place("In", int, [8]), Place("Out", int),
+            Transition("Work", gates.function, inputs=[Arcs.take("x", "In")], outputs=[Arcs.output("y", "Out")]),
+        ])
+        return construct([
+            Place("Desks", Net, [inner], nested=True), Place("Jobs", int, [7]), Place("Retry", int, [2]),
+            Place("Done", int),
+            Transition("Slow", gates.function, inputs=[Arcs.take("x", "Jobs")], outputs=[Arcs.output("y", "Done")]),
+            Transition("Again", gates.function, inputs=[Arcs.take("x", "Retry")], outputs=[Arcs.output("y", "Done")],
+                       tries=2),
+        ])
+
+    return desks
+
+
+@pytest.mark.asyncio
+async def test_the_runner_s_wake_lands_in_every_net_before_it_launches_a_try_due():
+    """Loaded with two threads, held by ``Slow`` and by ``Work`` in the net at ``Desks``,
+    the next try of ``Again`` waits, due. The wake at ``Work``'s return lands it and then
+    launches the try on the thread it gave back, though ``Slow``, whose net the wake
+    looks at first, still runs."""
+    source = ManualTime(NINE)
+    gates = Gates(2, 7, 8, fails=(2,))
+    gates.open[2].set()
+    h = Harness(two_desks(gates), real_time=source)
+    told = await h.loaded("two-desks", threads=2)
+    told += await h.send("fire", {"transition": "Again"}, land=False)
+    lines = await h._follow(await h.owner.completed(await h.pending.pop(0).coroutine), False)
+    assert "try_failed" in [line.get("method") for line in lines], "its first call raised"
+    told += lines
+    timer = h.pending.pop(0)
+    told += await h.send("fire", {"transition": "Slow"}, land=False)
+    told += await h.send("fire", {}, land=False)
+    assert nested_methods(told)[0] == "launched", "Work launched inside"
+    source.move_on(datetime.timedelta(seconds=1))
+    lines = await h._follow(await h.owner.completed(await timer.coroutine), False)
+    assert "try_launched" not in [line.get("method") for line in lines], "both threads in use"
+    told += lines
+
+    gates.open[8].set()
+    lines = await h._follow(await h.owner.completed(await h.pending.pop(0).coroutine), False)
+    assert "landed" in nested_methods(lines), "Work landed"
+    assert "try_launched" in [line.get("method") for line in lines], "the try takes the thread Work gave back"
+    told += lines
+    state = await h.send("get_state", {}, land=False)
+    assert result(state)["capacity"] == {"threads": 2, "in_use": [[1, 2]]}, "Slow and the try"
+    told += state
+    gates.open[7].set()
+    while h.pending:
+        told += await h._follow(await h.owner.completed(await h.pending.pop(0).coroutine), False)
+    assert result(await h.send("get_state", {}, land=False))["capacity"]["in_use"] == []
+    told_capacities = capacities(told)
+    assert told_capacities and all(
+        sum(count / per_thread for per_thread, count in each["in_use"]) <= each["threads"] for each in told_capacities
+    ), told_capacities

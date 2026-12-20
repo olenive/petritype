@@ -683,10 +683,13 @@ class Owner:
 
     async def completed(self, landing: Landing) -> Outgoing:
         """The wake ended, a call on the net having something to land: land what has
-        returned in each net with a firing in flight, in the order their firings were
-        told launched (``NetOperations.catch_up``), and tell each, answer what waited,
-        and keep a running net going. A ``Landing`` with no wake is a run's next turn;
-        one of a wake no longer out changes nothing."""
+        returned in each net with a firing in flight or between tries, in the order
+        their firings were told launched, launching the tries due there
+        (``NetOperations.catch_up``), then catch up once more each with a firing between
+        tries, so that a try a net looked at later gave a share back for launches in
+        this wake; tell each, answer what waited, and keep a running net going. A
+        ``Landing`` with no wake is a run's next turn; one of a wake no longer out
+        changes nothing."""
         out = Outgoing()
         loaded = self._loaded
         if loaded is None or landing.generation != self.generation:
@@ -701,12 +704,16 @@ class Owner:
             for flying in (*loaded.flying.values(), *loaded.between.values()):
                 if flying.net is not None and all(flying.net is not net for net in nets):
                     nets.append(flying.net)
-            for net in nets:
-                try:
-                    await NetOperations.catch_up(net)
-                except Exception:  # an observer of the program's; the landing is whole
-                    _log.exception("landing a firing raised")
-                self._flush(out)
+            for again in (False, True):
+                for net in nets:
+                    # Once more where a try waits: a share a net looked at later gave back is free for it.
+                    if again and not Flights.between_tries(net):
+                        continue
+                    try:
+                        await NetOperations.catch_up(net)
+                    except Exception:  # an observer of the program's; the landing is whole
+                        _log.exception("landing a firing raised")
+                    self._flush(out)
             if not nets:
                 self._flush(out)
         await self._after(out)
