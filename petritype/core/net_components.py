@@ -1,5 +1,5 @@
 from bisect import bisect_left
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import contextvars
 from copy import deepcopy
 import dataclasses
@@ -6314,16 +6314,20 @@ class AbandonedFunctions:
         function that has not been called never will be (``_Running.begin``): one on
         a thread is abandoned all the same, recorded returned once its thread lets
         go of it; for an async one nothing is abandoned, and whoever waits for its
-        return is woken. Returns the record, or None when no function runs."""
-        firing_ids.ended = True
+        return is woken. Returns the record, or None when no function runs. The firing
+        is marked ended under the lock a refusal its function meets is kept under
+        (``EncapsulatedNets.kept``): one kept before is read as the firing ends, and one
+        met after is kept nowhere."""
         running = firing_ids.running
         if running is None or net is None or firing_ids.firing is None:
+            firing_ids.ended = True
             return None
         try:
             loop: Optional[asyncio.AbstractEventLoop] = asyncio.get_running_loop()
         except RuntimeError:
             loop = None
         with running.lock:
+            firing_ids.ended = True
             if running.abandoned is not None:
                 return running.abandoned
             if running.returned and (running.begun or not running.on_thread):
@@ -11599,8 +11603,8 @@ class Questions:
     def ensure_none_asked(net: "Net", act: str) -> None:
         """Refuse ``act`` on the net with ``ReadOnlyError`` while a question is being
         asked in this context. The refusal is kept on the question and on every
-        question around it, on the holds of a transition function that is running,
-        and on the firing of a placement function (``kept_on_firing``), so that each
+        question around it, and on the holds of a transition function that is running
+        and the firing of a placement function (``EncapsulatedNets.kept``), so that each
         fails even if the error is caught on the way."""
         asked = _ASKED.get()
         if asked is None:
@@ -11615,25 +11619,10 @@ class Questions:
             asked = asked.around
         active = _ACTIVE_FIRING_IDS.get()
         if active is not None:
-            _Refusals.met(refusal)
-        if active is not None and (active.held or placing):
-            Questions.kept_on_firing(active, refusal, placing)
-            for hold in active.held:
-                if hold.refusal is None:
-                    hold.refusal = refusal
+            # A placement function's as its own, so that a failure of its after it is told after the refusal.
+            kind = "placement_function" if placing else "transition_function"
+            EncapsulatedNets.kept(active, refusal, active.held, kind if active.held or placing else None)
         raise refusal
-
-    @staticmethod
-    def kept_on_firing(active: "FiringTokenIds", refusal: Exception, placing: bool) -> None:
-        """Keep ``refusal``, met by a question asked in the running transition
-        function's context, on its firing, unless it keeps one already: a placement
-        function's (``placing``) as its own, so that a failure of its after it is
-        told after the refusal (``Flights``), else as its transition function's. It
-        is marked met (``_Refusals.met``)."""
-        _Refusals.met(refusal)
-        if active.refusal is None:
-            active.refusal = refusal
-            active.refusal_kind = "placement_function" if placing else "transition_function"
 
 
 @dataclass(eq=False)
@@ -11853,9 +11842,7 @@ class EncapsulatedNets:
         refusal = _Refusals.read_only(
             f"the transition function of transition {active.transition!r}", net, act, why=_TREE_WHY,
         )
-        if active.refusal is None:
-            active.refusal = refusal
-        EncapsulatedNets.note(net, refusal)
+        EncapsulatedNets.kept(active, refusal, EncapsulatedNets._scoped(active, net))
         raise refusal
 
     @staticmethod
@@ -11901,7 +11888,7 @@ class EncapsulatedNets:
                         around.refusal = refusal
                     around = around.around
                 if active is not None:
-                    Questions.kept_on_firing(active, refusal, placing=True)
+                    EncapsulatedNets.kept(active, refusal, (), "placement_function")
                 raise refusal
             return
         assert active is not None
@@ -11913,10 +11900,7 @@ class EncapsulatedNets:
                 else f"the transition function of transition {active.transition!r}"
             )
             refusal = _Refusals.not_carried(asked, net, act)
-            if not active.ended:
-                if active.refusal is None:
-                    active.refusal = refusal
-                EncapsulatedNets.note(net, refusal)
+            EncapsulatedNets.kept(active, refusal, EncapsulatedNets._scoped(active, net))
             raise refusal
 
     @staticmethod
@@ -12179,17 +12163,52 @@ class EncapsulatedNets:
         transition function, is the program's alone and is kept on no hold: a firing
         that holds the net is not failed for it. The firing keeps the
         first it met (``FiringTokenIds.refusal``), whichever hold it is kept on, and
-        each is marked met (``_Refusals.met``)."""
+        each is marked met (``_Refusals.met``); one met once its firing has ended is
+        kept nowhere (``kept``)."""
         active = _ACTIVE_FIRING_IDS.get()
         if active is None:
             return
+        scoped = EncapsulatedNets._scoped(active, net)
+        EncapsulatedNets.kept(active, refusal, scoped, "transition_function" if scoped else None)
+
+    @staticmethod
+    def _scoped(active: "FiringTokenIds", net: Net) -> list[_Hold]:
+        """The holds of the firing ``active`` a refusal its function met on ``net`` is
+        kept on: those on ``net``, else, the net being inside one it holds, all."""
+        return [hold for hold in active.held if hold.net is net] or list(active.held)
+
+    @staticmethod
+    def kept(
+        active: "FiringTokenIds",
+        refusal: Exception,
+        holds: Sequence[_Hold] = (),
+        kind: Optional[Literal["transition_function", "placement_function"]] = "transition_function",
+    ) -> None:
+        """Keep ``refusal``, which the running function of the firing ``active`` met and
+        is raised, for the firing to fail with as it ends: as the firing's own
+        (``FiringTokenIds.refusal``) unless it keeps one, of ``kind``, the function that
+        met it, and on each of ``holds`` that keeps none; with ``kind`` ``None``, on the
+        holds alone. It is marked met (``_Refusals.met``).
+
+        The one place a refusal is kept on a firing, under the lock its end takes
+        (``_Running.lock``, ``AbandonedFunctions._let_go``), so that the end settles it:
+        kept before the firing ended, it is read as the firing ends (``release``) and
+        told after the cancel or the limit; met once the firing has ended, it is a
+        function's whose firing has ended, kept nowhere, so that nothing on the firing,
+        a later try's included, is taken for it, and the firing does not tell it. The
+        function is raised the same refusal either way, and no code of the program's
+        runs under the lock."""
         _Refusals.met(refusal)
-        scoped = [hold for hold in active.held if hold.net is net] or active.held
-        if scoped and active.refusal is None:
-            active.refusal = refusal
-        for hold in scoped:
-            if hold.refusal is None:
-                hold.refusal = refusal
+        running = active.running
+        with running.lock if running is not None else nullcontext():
+            if active.ended:
+                return
+            if kind is not None and active.refusal is None:
+                active.refusal = refusal
+                active.refusal_kind = kind
+            for hold in holds:
+                if hold.refusal is None:
+                    hold.refusal = refusal
 
     @staticmethod
     def ensure_tokens(net: Net, place: PlaceKey, act: str) -> None:
