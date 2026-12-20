@@ -18597,9 +18597,17 @@ class NetOperations:
         AbandonedFunctions._let_go(net, transition_name, firing_ids)
         EncapsulatedNets.release(firing_ids)
         NetOperations._put_back_taken(firing_ids, place_names_to_nodes, net)
+        NetEvents._record_failed(net, transition_name, firing_ids, NetOperations._cancel(error), kind, later)
+
+    @staticmethod
+    def _cancel(error: Optional[BaseException] = None) -> BaseException:
+        """``error``, what a firing that will not land fails with, or, for none or a
+        cancellation with no words, the library's own cancel of it, in the one sentence
+        every telling of it gives: ``"the firing was cancelled before it landed"``, true of
+        a firing reserved, in flight or between tries."""
         if error is None or (isinstance(error, asyncio.CancelledError) and not error.args):
-            error = asyncio.CancelledError("the firing was cancelled before it landed")
-        NetEvents._record_failed(net, transition_name, firing_ids, error, kind, later)
+            return asyncio.CancelledError("the firing was cancelled before it landed")
+        return error
 
     @staticmethod
     def _call_inline(

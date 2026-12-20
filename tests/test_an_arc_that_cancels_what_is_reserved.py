@@ -42,7 +42,7 @@ from tests.test_runner_owner import Harness
 
 WAITING = Enabling(enabled=True, waiting_for_free_token=True)
 FREE = Enabling(enabled=True, enabling_degree=1)
-CANCELLED = "the firing was cancelled"
+CANCELLED = "the firing was cancelled before it landed"
 
 
 def worker(

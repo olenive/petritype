@@ -1474,8 +1474,9 @@ class Flights:
                     NetOperations._drop_firing(transition.name, firing_ids, flight.place_nodes, net, failure, later=later)
                     outcome = Flights._failed(transition, firing_ids, failure, "cancelled", later)
                 else:
-                    NetOperations._drop_firing(transition.name, firing_ids, flight.place_nodes, net, error, later=later)
-                    cancel = error if error is not None else asyncio.CancelledError("the firing was cancelled")
+                    # The library's own cancel, in the same words on its ``Failed`` and as its outcome's cause.
+                    cancel = NetOperations._cancel(error)
+                    NetOperations._drop_firing(transition.name, firing_ids, flight.place_nodes, net, cancel, later=later)
                     if own is not None:
                         # Its own failure is the cause, also where a refused write is told in its place.
                         cancel.__cause__ = own.error
