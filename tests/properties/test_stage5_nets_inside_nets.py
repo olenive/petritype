@@ -278,7 +278,7 @@ def test_reach_writes_are_all_or_nothing_and_roll_back_on_failure_or_retry(
         assert list(garage.place("Bays").tokens) == [*bays_init, extra_buses[0]]
         assert list(depot.place("Audit").tokens) == [extra_buses[0]]
     else:
-        # body_fail, bad_outer_output, or undeclared_reach (even when caught!) ->
+        # function_fail, bad_outer_output, or undeclared_reach (even when caught!) ->
         # firing fails and leaves carried net AND outer places unchanged!
         assert firing.outcome is not None and not firing.outcome.landed
         assert _marking_and_ids(garage) == orig_garage_state

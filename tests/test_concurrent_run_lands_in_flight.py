@@ -69,7 +69,7 @@ def selector_that_raises_the_second_time(names: list[str]) -> str:
     return "Slow"
 
 
-def two_lanes(what: str, slow_body=slow, **settings) -> Net:
+def two_lanes(what: str, slow_function=slow, **settings) -> Net:
     """``Slow`` takes from ``A`` and ``Other`` from ``B``, each into ``Done``; ``Slow``
     is declared first, so it launches first, and then ``what`` raises, asked again in
     the same sweep. For a guard and a priority, ``Other`` also has an inhibitor arc on
@@ -90,7 +90,7 @@ def two_lanes(what: str, slow_body=slow, **settings) -> Net:
     return NetOperations.build([
         Place("A", int, [1]), Place("B", int, [2]), Place("Done", str),
         Transition(
-            "Slow", slow_body,
+            "Slow", slow_function,
             inputs=[Arcs.take("a", "A")],
             outputs=[Arcs.output("done", "Done")],
         ),
