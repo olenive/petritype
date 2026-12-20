@@ -50,6 +50,7 @@ from petritype import (
     InputArc,
     Key,
     KeptAnswerError,
+    LaterFailure,
     ManualTime,
     LaunchedToken,
     LongestFiring,
@@ -564,6 +565,16 @@ def why_a_body_was_refused(failed: TransitionFailedError) -> str:
         arc: str = cause.arc
         return f"{transition} {arc} {cause.net} {cause.place} {cause.act}"
     return str(failed)
+
+
+def what_failed_after(failed: TransitionFailedError) -> Optional[str]:
+    """Names the failure that followed the first in the same firing, if one did."""
+    later: Optional[LaterFailure] = failed.later
+    if later is None:
+        return None
+    assert_type(later.kind, Literal["transition_function", "placement_function", "result"])
+    error: BaseException = later.error
+    return f"{later.kind}: {type(error).__name__}: {error}"
 
 
 # --- The runtime: Runner, RunContext and the inbox ------------------------------------------

@@ -21,11 +21,14 @@ A refused write alone, and a later failure alone, are told as before; and so is 
 function that passes the refusal on, raising it, raising its own error from it or while
 handling it: it failed once, decided by the exceptions themselves, never by their words.
 A second refusal the function raises as its own error is a later failure. The firing's
-outcome keeps the refusal as the cause of its ``TransitionFailedError``. The net and
-names are those of the Rust library's tests, with more ways a result cannot be placed."""
+outcome keeps the refusal as the cause of its ``TransitionFailedError``, and the later
+failure as its ``later``, a ``LaterFailure``; ``None`` where there was one failure. The
+net and names are those of the Rust library's tests, with more ways a result cannot be
+placed."""
 
 import asyncio
 import copy
+import dataclasses
 import datetime
 import logging
 import threading
@@ -33,9 +36,10 @@ from typing import Any, Callable, Optional
 
 import pytest
 
+import petritype
 from petritype import (
-    Arcs, Clock, ExecutionMode, Failed, Firing, ManualTime, Net, NestedNets, NetOperations, PassOn, Place, Placement,
-    RunContext, Runner, Timings, Transition, TryFailed, petri_net,
+    Arcs, Clock, ExecutionMode, Failed, Firing, LaterFailure, ManualTime, Net, NestedNets, NetOperations, PassOn,
+    Place, Placement, RunContext, Runner, Timings, Transition, TryFailed, petri_net,
 )
 from petritype.core.firings import Flights
 from petritype.core.net_components import EncapsulatedNetError, NetEvents, ReadOnlyError, _Refusals
@@ -209,8 +213,21 @@ def test_a_failure_after_a_refused_write_is_told_after_the_refusal(then: str, ru
         assert kept is not None and (kept.first, kept.kind) == (words(refusal), ALONE[then])
         copied = copy.copy(failed)
         assert copied == failed and _Refusals.later_on(copied) is None, "a copy keeps no private attribute"
+        assert firing.outcome.error is not None
+        later = firing.outcome.error.later
+        assert isinstance(later, LaterFailure) and later.kind == ALONE[then], "the later failure on the outcome"
+        assert LATER[then].endswith(words(later.error)), "its original error"
+        assert isinstance(later.error, ValueError if then == "strays" else Broke)
 
     asyncio.run(go())
+
+
+def test_the_later_failure_is_a_frozen_value_the_library_exports():
+    later = LaterFailure("result", ValueError("no arc 'stray'"))
+    assert petritype.LaterFailure is LaterFailure and "LaterFailure" in petritype.__all__
+    assert later == LaterFailure("result", later.error) and (later.kind, str(later.error)) == ("result", "no arc 'stray'")
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        later.kind = "transition_function"  # type: ignore[misc]
 
 
 @pytest.mark.parametrize("then", ["errs", "placement_raises"])
@@ -271,12 +288,13 @@ def test_a_refused_write_alone_and_a_failure_alone_are_told_alone(then: str):
         refusal = refusal_of(firing)
         assert (failed.kind, failed.error) == ("transition_function", words(refusal)), "the refusal alone"
         assert _Refusals.later_on(failed) is None and firing.outcome is not None
-        assert firing.outcome.error is not None and firing.outcome.error._later is None
+        assert firing.outcome.error is not None and firing.outcome.error.later is None, "one failure: no later"
 
         firing, [failed] = await file_once(filing(False, then))
         assert firing.outcome is not None and firing.outcome.kind == ALONE[then] == failed.kind
         assert failed.error == LATER[then].split(": ", 1)[1], "the later failure alone, as before"
         assert _Refusals.later_on(failed) is None
+        assert firing.outcome.error is not None and firing.outcome.error.later is None
 
         net = filing(False, "files")
         landed = await NetOperations.fire(net, "File", wait=True)
@@ -538,7 +556,7 @@ def refusal_after(firing: Firing, first: str, function: str = "transition") -> s
     """What a firing ended by ``first``, the clock or a cancel, tells: ``first``, then
     the refused write, of its ``function``'s kind, kept after the outcome's cause."""
     assert firing.outcome is not None and firing.outcome.error is not None
-    later = firing.outcome.error._later
+    later = firing.outcome.error.later
     assert later is not None and later.kind == f"{function}_function"
     assert isinstance(later.error, (EncapsulatedNetError, ReadOnlyError)), later.error
     return f"{first}; then its {function} function failed: {words(later.error)}"

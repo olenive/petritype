@@ -73,7 +73,7 @@ For pipeline-shaped nets you can prove termination before running anything: `bui
 
 ### Failure semantics
 
-If a transition body raises, the firing fails, its outcome a `TransitionFailedError` (a run raises it), and every token it took is back in its place with its id, where it was among the others. A firing that fails as it launches, or as it lands, fails the same way: landing is all or nothing, every output checked (its type, its nets, its keys) before any token lands, and the error it met is the cause. The body is handed copies of what it takes or reads unless their type is frozen (numbers, text, tuples and frozen sets of frozen things, frozen dataclasses and frozen pydantic models of frozen fields), a copy sharing the nets its token carries, so a change it made before failing is not in the place. The tokens taken ride along on the error:
+If a transition body raises, the firing fails, its outcome a `TransitionFailedError` (a run raises it), and every token it took is back in its place with its id, where it was among the others. A firing that fails as it launches, or as it lands, fails the same way: landing is all or nothing, every output checked (its type, its nets, its keys) before any token lands, and the error it met is the cause. The body is handed copies of what it takes or reads unless their type is frozen (numbers, text, tuples and frozen sets of frozen things, frozen dataclasses and frozen pydantic models of frozen fields), a copy sharing the nets its token carries, so a change it made before failing is not in the place. The tokens taken ride along on the error, and so does a second failure of the same firing, told after the first:
 
 ```python
 firing = await NetOperations.fire(net, 'Charge Card', wait=True)
@@ -81,6 +81,7 @@ e = firing.outcome.error   # a TransitionFailedError, or None when it landed
 e.transition_name          # 'Charge Card'
 e.consumed                 # {'order': <the token taken, now back in its place>}
 e.__cause__                # the original exception
+e.later                    # None, or a LaterFailure: its kind and its original error
 ```
 
 Putting tokens back undoes nothing else, but what a body that took a token writes into the net it carries lands only with the firing, so that net is left as it was; it changes no other net of its tree, and what it does outside the tree stays done. *Expected* failures are the body's job: catch them and return an error token, and type-based routing (e.g. `-> Receipt | FailedOrder`) delivers it to an error-handling place.

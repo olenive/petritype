@@ -2050,7 +2050,7 @@ class Owner:
         self._loaded.running = False
         cause = _cause(error) if error is not None else None
         message = self._said(cause) if cause is not None else None
-        later = error._later if isinstance(error, TransitionFailedError) else None
+        later = error.later if isinstance(error, TransitionFailedError) else None
         if message is not None and later is not None:
             message = NetEvents.then_words(message, later.kind, self._words(later.error))
         out.lines.append(wire.ExecutionStopped(

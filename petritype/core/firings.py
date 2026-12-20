@@ -106,7 +106,7 @@ from petritype.core.net_components import (
     WaitingForThreadError,
     _BodyThread,
     _FunctionFailed,
-    _Later,
+    LaterFailure,
     _Refusals,
     _RunWatch,
     _Running,
@@ -308,7 +308,7 @@ class _Flight:
     reserved: bool = False
     cancelling: bool = False
     last: bool = False
-    later: Optional[_Later] = None
+    later: Optional[LaterFailure] = None
 
 
 class _Waiter:
@@ -908,7 +908,7 @@ class Flights:
 
     @staticmethod
     def _try_failed(
-        flight: _Flight, failure: Exception, kind: FailureKind, later: Optional[_Later] = None,
+        flight: _Flight, failure: Exception, kind: FailureKind, later: Optional[LaterFailure] = None,
     ) -> Optional[Exception]:
         """A try of ``flight`` failed as ``kind`` with ``failure``, ``later`` told after
         it, and another follows
@@ -1167,22 +1167,22 @@ class Flights:
         return failure
 
     @staticmethod
-    def _function_failed(value: BaseException) -> Optional[_Later]:
+    def _function_failed(value: BaseException) -> Optional[LaterFailure]:
         """``value``, what a firing came to that failed, as its transition function's
-        or its placement function's own failure (``_Later``); ``None`` for a
+        or its placement function's own failure (``LaterFailure``); ``None`` for a
         cancellation, what no firing catches, and a failure of a function the net is
         given or of a copy of a token."""
         error, function = Flights._failure_of(value)
         if not isinstance(error, Exception) or isinstance(error, asyncio.CancelledError):
             return None
         if function == "transition_function" or function == "placement_function":
-            return _Later(function, error)
+            return LaterFailure(function, error)
         return None
 
     @staticmethod
     def _after_refusal(
-        flight: _Flight, found: Exception, then: Optional[_Later], result: Any,
-    ) -> tuple[Exception, Literal["transition_function", "placement_function"], Optional[_Later]]:
+        flight: _Flight, found: Exception, then: Optional[LaterFailure], result: Any,
+    ) -> tuple[Exception, Literal["transition_function", "placement_function"], Optional[LaterFailure]]:
         """A firing whose function met a refusal it keeps, ``found``, and went on
         (``EncapsulatedNets``): it fails with the refusal, the first failure in time, of
         the kind of the function that met it (``FiringTokenIds.refusal_kind``). What
@@ -1194,7 +1194,7 @@ class Flights:
         kind = Flights._refusal_kind(firing_ids, found)
         if then is None:
             unplaced = NetOperations._unplaced(flight.net, flight.transition, result, flight.place_nodes, firing_ids)
-            return found, kind, None if unplaced is None else _Later("result", unplaced)
+            return found, kind, None if unplaced is None else LaterFailure("result", unplaced)
         return found, kind, None if Flights._passes_on(then.error, found) else then
 
     @staticmethod
@@ -1207,12 +1207,12 @@ class Flights:
         return firing_ids.refusal_kind if found is firing_ids.refusal else "transition_function"
 
     @staticmethod
-    def _refused(flight: _Flight, found: Exception) -> _Later:
+    def _refused(flight: _Flight, found: Exception) -> LaterFailure:
         """A refusal the function of ``flight`` met and went on from, ``found``, as a
         failure told after another, of the kind of the function that met it
         (``_refusal_kind``): after the limit or the cancel that ended the firing, in
         place of a failure of the function's own, which came after it."""
-        return _Later(Flights._refusal_kind(flight.firing_ids, found), found)
+        return LaterFailure(Flights._refusal_kind(flight.firing_ids, found), found)
 
     @staticmethod
     def _cancelled(failure: Optional[BaseException]) -> bool:
@@ -1245,11 +1245,10 @@ class Flights:
     @staticmethod
     def _failed(
         transition: Transition, firing_ids: FiringTokenIds, cause: BaseException, kind: FailureKind,
-        later: Optional[_Later] = None,
+        later: Optional[LaterFailure] = None,
     ) -> FiringOutcome:
-        error = TransitionFailedError(transition.name, NetOperations.taken_by_arc(transition, firing_ids))
+        error = TransitionFailedError(transition.name, NetOperations.taken_by_arc(transition, firing_ids), later=later)
         error.__cause__ = cause
-        error._later = later
         return FiringOutcome.model_construct(landed=False, produced=(), kind=kind, error=error)
 
     @staticmethod

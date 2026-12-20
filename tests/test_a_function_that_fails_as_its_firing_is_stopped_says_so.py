@@ -380,15 +380,21 @@ def test_a_function_that_ends_past_its_limit_is_told_by_the_limit_then_its_own_f
     runs: str, limit: str, ends: str,
 ):
     cooling = Cooling(runs, limit, ends)
-    kind, failed_kind, error, abandoned, cause, its_cause = cooling.told(asyncio.run(cooling.ended()))
+    firing = asyncio.run(cooling.ended())
+    kind, failed_kind, error, abandoned, cause, its_cause = cooling.told(firing)
     assert (kind, failed_kind, abandoned) == (limit, limit, False), "the limit sets the kind"
     assert isinstance(cause, LIMITS[limit]) and str(cause).endswith(f": {ENDED[ends]}"), "what is true of it"
     later = LATE[ends]
+    assert firing.outcome is not None and firing.outcome.error is not None
     if later is None:
         assert error == words(cause) and its_cause is None, "a return past its limit is told by the limit alone"
+        assert firing.outcome.error.later is None
     else:
         assert error == f"{words(cause)}; then {later}", "its own failure after the limit"
         assert isinstance(its_cause, Cracked) and later.endswith(words(its_cause)), "and the limit error's cause"
+        kept = firing.outcome.error.later
+        assert kept is not None and kept.error is its_cause, "and the outcome's later failure"
+        assert kept.kind == ("placement_function" if ends == "places" else "transition_function")
     assert AbandonedFunctions.of(cooling.net) == ()
 
 

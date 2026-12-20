@@ -1179,7 +1179,7 @@ class _Refusals:
         return getattr(event, "_refusal", None)
 
     @staticmethod
-    def keep_later_on(event: Failed, first: BaseException, later: Optional["_Later"]) -> Failed:
+    def keep_later_on(event: Failed, first: BaseException, later: Optional["LaterFailure"]) -> Failed:
         """``event``, a ``Failed`` that tells ``later`` after ``first``, keeping the two
         in words, and the later's ``twin`` (``_LaterWords``): a private attribute, no
         field, as ``keep_on`` keeps the first's twin."""
@@ -1339,6 +1339,20 @@ class _Refusals:
         return _Refusals.read_only_words(error.asked, first, act, error._why)
 
 
+@dataclass(frozen=True)
+class LaterFailure:
+    """A failure that followed the one a firing failed with, in the same firing and
+    before it ended (``TransitionFailedError.later``): the first in time sets the
+    firing's kind and leads its error, and this one is told after it
+    (``NetEvents.error_words``). ``kind`` is the kind it would have failed the firing
+    with alone: ``"transition_function"`` or ``"placement_function"``, that function
+    failed, a write refused to it included, or ``"result"``, the result could not be
+    placed. ``error`` is the original exception. A frozen value."""
+
+    kind: Literal["transition_function", "placement_function", "result"]
+    error: BaseException
+
+
 class TransitionFailedError(PetritypeError, RuntimeError):
     """A firing failed: as it launched, in its body, or as it landed, its result
     given by output arc name included (``ResultsByArc``).
@@ -1348,6 +1362,9 @@ class TransitionFailedError(PetritypeError, RuntimeError):
         consumed: The tokens the firing took, keyed by argument name: the tokens
             themselves, which are back in their places, each where it was among the
             others by order of arrival.
+        later: ``None`` where the firing failed once; else the failure that followed
+            the cause in the same firing before it ended, told after it
+            (``LaterFailure``): its kind and its original exception.
 
     The original exception is chained as __cause__. A firing that fails as it lands
     (an output that does not fit its place by its type, the nets a place of nets
@@ -1362,12 +1379,13 @@ class TransitionFailedError(PetritypeError, RuntimeError):
     else the body did outside the net, a file it wrote say.
     """
 
-    # A failure that followed the cause in the same firing, told after it (``_Later``); private.
-    _later: Optional["_Later"] = None
-
-    def __init__(self, transition_name: str, consumed: dict, *, landing: Optional[BaseException] = None):
+    def __init__(
+        self, transition_name: str, consumed: dict, *, landing: Optional[BaseException] = None,
+        later: Optional[LaterFailure] = None,
+    ):
         self.transition_name = transition_name
         self.consumed = consumed
+        self.later = later
         how = "" if landing is None else (
             f" as it landed ({type(landing).__name__}: {landing}); nothing it produced was deposited, and"
         )
@@ -5400,7 +5418,7 @@ class Retries:
     launches it (``TryLaunched``), the next try handed its tokens as the first was.
     A firing cancelled, past its deadline on the net's clock, or whose result cannot
     be placed is never tried again, also where that failure is told after another
-    (``_Later``), and the last try's failure is the firing's.
+    (``LaterFailure``), and the last try's failure is the firing's.
 
     A wait that fails, or answers an instant that cannot be kept, fails the firing
     as a deadline function that fails at a launch does: ``"net_function"``, its
@@ -5485,7 +5503,7 @@ class Retries:
     @staticmethod
     def tried_again(kind: str, firing_ids: FiringTokenIds, tries: int, later: Optional[str] = None) -> bool:
         """Whether a try that failed as ``kind``, and then as ``later`` where another
-        failure followed (``_Later``), is tried again: each of the two, alone, would be,
+        failure followed (``LaterFailure``), is tried again: each of the two, alone, would be,
         its transition function or its placement function failed, or it ran past its
         real-time limit, a deadline that failed at the launch excepted, and a try
         remains. So a result that cannot be placed after a refused write ends the
@@ -11166,7 +11184,7 @@ class NetEvents:
             "transition_function", "placement_function", "net_function", "token_copy", "result", "timed_out",
             "deadline_passed", "cancelled",
         ],
-        later: Optional["_Later"] = None,
+        later: Optional[LaterFailure] = None,
     ) -> None:
         """A firing failed: counted, what it read free (``HeldTokens._let_go``), and,
         where the net is observed, the inner events its body caused, then its
@@ -11194,7 +11212,7 @@ class NetEvents:
         ), _Refusals.twin(exception)), exception, later))
 
     @staticmethod
-    def error_words(exception: BaseException, later: Optional["_Later"] = None) -> str:
+    def error_words(exception: BaseException, later: Optional[LaterFailure] = None) -> str:
         """An error as an event tells it (``Failed``, ``TryFailed``,
         ``FunctionReturned``): ``"TypeName: message"``; with ``later``, a failure
         that followed it in the same firing, the two in order (``then_words``)."""
@@ -11207,7 +11225,7 @@ class NetEvents:
         in words, ``later``, named by what failed: ``"<first>; then its transition
         function failed: <later>"``, or its placement function failed, or its result
         could not be placed, ``first`` less one full stop that ends it. The first sets
-        the firing's kind (``_Later``)."""
+        the firing's kind (``LaterFailure``)."""
         return f"{first.removesuffix('.')}; then {_THEN_WORDS[kind]}: {later}"
 
 
@@ -16947,21 +16965,8 @@ class _FunctionFailed(Exception):
 
 
 @dataclass(frozen=True)
-class _Later:
-    """A failure that followed another in one firing before the firing ended
-    (``Flights``): the first in time sets the firing's kind and leads its error, and
-    this one is told after it (``NetEvents.error_words``). ``kind`` names what failed
-    by the kind it would have failed with alone, its transition function, its
-    placement function or its result, which could not be placed, and ``error`` is
-    what it would have said alone."""
-
-    kind: Literal["transition_function", "placement_function", "result"]
-    error: BaseException
-
-
-@dataclass(frozen=True)
 class _LaterWords:
-    """What a ``Failed`` that tells a later failure (``_Later``) keeps of the two,
+    """What a ``Failed`` that tells a later failure (``LaterFailure``) keeps of the two,
     privately (``_Refusals.keep_later_on``), for a reader that names a net in a
     refusal its own way, the protocol runner: the first failure's words, the later
     one's kind and words, and its twin where it is a refusal the library raised."""
@@ -18272,7 +18277,7 @@ class NetOperations:
             "transition_function", "placement_function", "net_function", "token_copy", "timed_out", "deadline_passed",
         ],
         net: Optional[Net] = None,
-        later: Optional[_Later] = None,
+        later: Optional[LaterFailure] = None,
     ) -> NoReturn:
         """A firing failed after its launch took its tokens: put them back where they
         were (``put_back_taken``), record the firing's ``Failed`` of ``kind`` on ``net``
@@ -18282,8 +18287,7 @@ class NetOperations:
         NetOperations._put_back_taken(firing_ids, place_names_to_nodes, net)
         if net is not None:
             NetEvents._record_failed(net, transition.name, firing_ids, exception, kind, later)
-        error = TransitionFailedError(transition.name, NetOperations.taken_by_arc(transition, firing_ids))
-        error._later = later
+        error = TransitionFailedError(transition.name, NetOperations.taken_by_arc(transition, firing_ids), later=later)
         raise error from exception
 
     @staticmethod
@@ -18297,7 +18301,7 @@ class NetOperations:
             "cancelled", "transition_function", "placement_function", "net_function", "token_copy", "timed_out",
             "deadline_passed",
         ] = "cancelled",
-        later: Optional[_Later] = None,
+        later: Optional[LaterFailure] = None,
     ) -> None:
         """End a firing that will not land: its body was cancelled,
         or the run that launched it let go of it first. It is a failed firing: its
