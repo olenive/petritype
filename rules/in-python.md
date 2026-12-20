@@ -32,7 +32,10 @@ library reads each, and when it checks; `in-rust.md` is its twin.
    member; a `Shared`; a tuple or frozenset of frozen values; and a frozen
    dataclass, or a frozen pydantic model with no extra fields or private
    attributes, whose fields are annotated frozen. Carried nets are not
-   copied.
+   copied. A copy that raises as a firing takes its tokens is an error
+   before the firing, nothing taken; one that raises as a later try
+   launches fails the firing there, whatever tries remain, of kind
+   `token_copy`, its tokens back.
 
 ## What a transition function returns
 

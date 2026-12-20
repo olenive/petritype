@@ -146,8 +146,10 @@ Drawn: `10 per thread` in the transition's box, where not 1.
 20. A firing fails when its transition function fails or runs past its
     real-time limit on its last try (rule 25), when its result cannot be
     placed, when it is cancelled, when it passes its deadline on the net's
-    clock, or when its wait between tries fails (`time.md` 23). Where a
-    firing or a try fails twice, as when a change its transition function made is refused and
+    clock, when its wait between tries fails (`time.md` 23), or when what
+    a later try is handed cannot be copied as that try launches
+    (`in-python.md` 5, `in-rust.md` 1). Where a firing or a try fails
+    twice, as when a change its transition function made is refused and
     the function then fails, the first is its failure and the second is
     told after it. Its real-time limit, its deadline and a cancel go
     first, whenever a call looks, and the earlier of the function's

@@ -15,7 +15,9 @@ what; `in-python.md` is its twin.
    `list_of(1)` hands a list of one. A parameter of another type does not
    compile, and a closure's parameter types are written out. A `Param<T>`
    hands `T`, a clone; one of another type than the net's parameter is
-   refused when the net is built.
+   refused when the net is built. A clone that panics as a later try
+   launches fails the firing there, whatever tries remain, of kind
+   `FailureKind::ParameterCopy`, its tokens back.
 2. A `Lent<T>` reads its token through `&T` and compares with `==` and
    `<` as the token does, though it is not `Ord`; neither gives `&mut T`,
    and a `Lent` lasts the function's call.
