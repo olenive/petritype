@@ -6,7 +6,10 @@ again, the next try of a firing between tries, and the net-time deadline such a
 firing reaches, which says first that the firing waits for its transition to be
 switched on where it is switched off. Exactly one thing is named, the one a run wakes
 for first: where several are due at the same instant, the one the run acts on first,
-what its round fails and launches before what its choice fires. A run that ends says
+what its round fails and launches before what its choice fires, and of timed
+transitions the one in the net a deep step comes to first, there the one the net's
+choice takes by priority and tie-break; each such test checks that the run's first
+launch then is the one named. A run that ends says
 it, at rest on a clock that stands still or at its ``until`` on one that moves. No test
 sleeps: clocks stand still or read a source moved by hand."""
 
@@ -17,8 +20,8 @@ from typing import Any, Optional
 import pytest
 
 from petritype import (
-    Arcs, Clock, ExecutionMode, ExternalState, Guards, ManualTime, Net, NetOperations, Place, RunContext, Runner,
-    SubnetPlace, Timings, Transition,
+    Arcs, Clock, ExecutionMode, ExternalState, Guards, Launched, ManualTime, Net, NetOperations, Place, RunContext,
+    Runner, SubnetPlace, Timings, Transition,
 )
 from petritype import runtime
 from petritype.runtime import waiting_for_clock
@@ -90,18 +93,22 @@ def pinging(*names: str, every: int = 10) -> Net:
     return NetOperations.build(pings(*names, every=every), exposed=True)
 
 
-def looking(recheck: int, slow: int) -> Net:
+def looks(recheck: int, slow: int) -> list[Any]:
     """``Look`` takes ``Sky``'s token once the sky is clear, which it never is, asked
     again every ``recheck`` seconds; ``Slow``, timed after ``slow`` seconds, makes the
     net wait for the clock."""
-    return NetOperations.build([
+    return [
         Place("Sky", int, [1]), Place("Seen", int), Place("Q", int, [1]), Place("R", int),
         Transition("Look", same, guard=Guards.function(lambda x: False, name="clear"), inputs=[Arcs.take("x", "Sky")],
                    outputs=[Arcs.output("y", "Seen")], inline=True,
                    reads_external_state=ExternalState(what="the sky", recheck_every=recheck * SECOND)),
         Transition("Slow", same, inputs=[Arcs.take("x", "Q")], outputs=[Arcs.output("y", "R")], inline=True,
                    timing=Timings.after(slow * SECOND)),
-    ], exposed=True)
+    ]
+
+
+def looking(recheck: int, slow: int) -> Net:
+    return NetOperations.build(looks(recheck, slow), exposed=True)
 
 
 def placed(inner: Net, where: str, clock: Clock, *more: Any) -> Net:
@@ -241,10 +248,132 @@ def test_a_try_due_inside_with_a_timed_transition_of_the_net_around_is_named_and
     asyncio.run(go())
 
 
-def test_of_timed_transitions_due_at_one_instant_the_first_declared_is_named():
-    net = pinging("Pong", "Ping")
-    NetOperations.set_clock(net, Clock.simulated(NINE))
-    assert waiting_for_clock(net) == f"{HEAD}transition 'Pong' is due to fire at {at(10)}"
+def go_once() -> list[Any]:
+    """``Go``, untimed, which fires once: a net's choice of it moves the net's cursors."""
+    return [
+        Place("Gos", int, [1]), Place("Gone", int),
+        Transition("Go", same, inputs=[Arcs.take("x", "Gos")], outputs=[Arcs.output("y", "Gone")], inline=True),
+    ]
+
+
+def launches_at_ten(net: Net, mode: ExecutionMode, moving: bool, source: ManualTime) -> list[tuple[tuple[str, ...], str]]:
+    """What a run given ten seconds on launches, in order, each by the places on the way
+    down to its net and its transition: on a clock that stands still the run moves it
+    there; on one that moves the run sleeps and the source jumps there, and its one
+    round at ``until`` launches what it does first."""
+    launched: list[tuple[tuple[str, ...], str]] = []
+
+    def observer(event: Any, path: Any, _net: Any) -> None:
+        if isinstance(event, Launched):
+            launched.append((tuple(step.place for step in path), event.transition))
+
+    NetOperations.observe(net, observer)
+    until = NINE + 10 * SECOND
+
+    async def go() -> None:
+        if not moving:
+            await Runner.run(RunContext(net, mode=mode), until=until)
+            return
+        run = asyncio.ensure_future(Runner.run(RunContext(net, mode=mode), until=until))
+        for _ in range(100):
+            await asyncio.sleep(0)
+        assert not run.done(), "the run sleeps for what is due"
+        source.move_on(10 * SECOND)
+        await asyncio.wait_for(run, 5)
+
+    asyncio.run(go())
+    return launched
+
+
+# Two timed transitions of one net due at one instant, ``Pong`` declared first: the one the net's
+# choice takes is named, by priority and then the tie-break. Each case: what the net declares
+# besides, what it is built with, whether an unnamed fire first moves its cursor, and who is first.
+IN_ONE_NET: dict[str, tuple[dict[str, Any], dict[str, Any], bool, str]] = {
+    "the first declared, by default": ({}, {}, False, "Pong"),
+    "the last declared, as its tie-break says": ({}, {"tie_break": "last_declared"}, False, "Ping"),
+    "one of higher priority": ({"priority": 2}, {}, False, "Ping"),
+    "round robin, the first declared after its cursor": ({}, {"tie_break": "round_robin"}, True, "Ping"),
+}
+
+
+@pytest.mark.parametrize("case", list(IN_ONE_NET))
+@pytest.mark.parametrize("moving", [False, True], ids=["stands still", "moves"])
+@pytest.mark.parametrize("mode", MODES)
+def test_of_timed_transitions_due_together_in_one_net_the_one_its_choice_takes_is_named(
+    mode: ExecutionMode, moving: bool, case: str,
+):
+    """For round robin, ``Go``, declared between them, fires first, so its cursor is past
+    ``Pong``. A run's first launch at that instant is the one named."""
+    ping, built, moved, first = IN_ONE_NET[case]
+    source = ManualTime(NINE)
+    nodes = pings("Pong")
+    if moved:
+        nodes += go_once()
+    nodes += [
+        Place("Pings", int, [1]),
+        Transition("Ping", same, inputs=[Arcs.take("x", "Pings")], outputs=[Arcs.output("y", "Pings")], inline=True,
+                   timing=Timings.every(10 * SECOND), **ping),
+    ]
+    net = NetOperations.build(nodes, exposed=True, clock=Clock.simulated(NINE, rate=1 if moving else 0, source=source),
+                              **built)
+    if moved:
+        assert asyncio.run(NetOperations.fire(net)).transition == "Go"  # type: ignore[union-attr]
+    assert waiting_for_clock(net) == f"{HEAD}transition {first!r} is due to fire at {at(10)}"
+    assert launches_at_ten(net, mode, moving, source)[0] == ((), first)
+
+
+# A timed transition of a net inside, ``Ping``, and one of the net around, ``Pong``, due at one
+# instant: the one in the net a deep step comes to first is named. Each case: where the net inside
+# is and its place's stepping rule, whether the net around's own turn comes first (an unnamed fire
+# of its ``Go``, which moves its ring's cursor to itself), and who is first.
+IN_TWO_NETS: dict[str, tuple[str, Optional[str], bool, tuple[tuple[str, ...], str]]] = {
+    "a subnet, stepped inner first by default": ("a subnet", None, False, (("Desk",), "Ping")),
+    "a subnet stepped inner first": ("a subnet", "inner_first", False, (("Desk",), "Ping")),
+    "a place of nets, stepped inner first by default": ("a place of nets", None, False, (("Tills",), "Ping")),
+    "a subnet taking turns, its ring not yet turned": ("a subnet", "take_turns", False, ((), "Pong")),
+    "a subnet taking turns, after the net around's own turn": ("a subnet", "take_turns", True, (("Desk",), "Ping")),
+    "a subnet stepped outer first": ("a subnet", "outer_first", False, ((), "Pong")),
+}
+
+
+@pytest.mark.parametrize("case", list(IN_TWO_NETS))
+@pytest.mark.parametrize("moving", [False, True], ids=["stands still", "moves"])
+@pytest.mark.parametrize("mode", MODES)
+def test_of_timed_transitions_due_together_in_two_nets_the_one_a_step_comes_to_first_is_named(
+    mode: ExecutionMode, moving: bool, case: str,
+):
+    """A run's first launch at that instant is the one named."""
+    where, stepping, turned, first = IN_TWO_NETS[case]
+    source = ManualTime(NINE)
+    inner = pinging("Ping")
+    rule: dict[str, Any] = {} if stepping is None else {"stepping": stepping}
+    held: Any = SubnetPlace("Desk", inner, **rule) if where == "a subnet" else Place(
+        "Tills", Net, [inner], nested=True, **rule,
+    )
+    net = NetOperations.build(
+        [held, *pings("Pong"), *(go_once() if turned else [])], exposed=True,
+        clock=Clock.simulated(NINE, rate=1 if moving else 0, source=source),
+    )
+    if turned:
+        assert asyncio.run(NetOperations.fire(net)).transition == "Go"  # type: ignore[union-attr]
+    path, name = first
+    said = f" (in the net of {'the subnet place' if where == 'a subnet' else 'token 1 of place'} {path[0]!r})" if path \
+        else ""
+    assert waiting_for_clock(net) == f"{HEAD}transition {name!r} is due to fire at {at(10)}{said}"
+    assert launches_at_ten(net, mode, moving, source)[0] == first
+
+
+@pytest.mark.parametrize("stepping", ["inner_first", "outer_first"])
+def test_of_rechecks_due_together_in_two_nets_the_one_in_the_net_a_step_comes_to_first_is_named(stepping: str):
+    """``Look`` in a subnet and ``Look`` in the net around are asked again at one instant,
+    sooner than what is due: the one in the net a deep step comes to first is named, as
+    the run asks the nets in that order."""
+    inner = looking(5, 20)
+    net = NetOperations.build([SubnetPlace("Desk", inner, stepping=stepping), *looks(5, 20)], exposed=True,
+                              clock=Clock.simulated(NINE))
+    summary = asyncio.run(Runner.run(RunContext(net)))
+    said = WHERE["a subnet"] if stepping == "inner_first" else ""
+    assert summary.waiting == f"{HEAD}transition 'Look' is due to be asked again at {at(5)}{said}"
 
 
 def test_something_due_sooner_inside_is_named_before_what_the_net_around_has_due_later():

@@ -1821,9 +1821,15 @@ def waiting_for_clock(net: Net, passive: bool = False) -> Optional[str]:
     and when (``_due_words``): what a run on a clock that moves wakes for first, the
     first of those (``TimedTransitions.earliest``) or a recheck in a net its step
     enters that comes sooner (``KeptAnswers.recheck_first``), which makes no net
-    waiting on its own. A net waits for the clock when, besides, nothing is firable
-    and nothing is in flight: on a clock that stands still it is then at rest, and on
-    one that moves a run sleeps until that instant."""
+    waiting on its own. Of things due at one instant it names the one a run does
+    first: what its round fails and launches before it chooses, then the timed
+    transition its choice fires, in the net a deep step comes to first (its
+    inner-first places before the net's own turn, a take-turns ring from its cursor,
+    its outer-first places last) and there by priority and then the net's tie-break.
+    A selector is not asked: where one chooses, the words name the one the order
+    gives. A net waits for the clock when, besides, nothing is firable and nothing is
+    in flight: on a clock that stands still it is then at rest, and on one that moves
+    a run sleeps until that instant."""
     reading = ClockStates.reading(net._clock)
     found = TimedTransitions.earliest(net, after=reading, passive=passive)
     if found is None:

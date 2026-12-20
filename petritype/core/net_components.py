@@ -9502,13 +9502,22 @@ class KeptAnswers:
 
     @staticmethod
     def recheck_first(net: Net, after: Optional[int] = None) -> Optional["_Next"]:
-        """The recheck of ``earliest``, ``"recheck"`` (``_Next``): the first of the
-        transitions asked again at that instant, in the order ``rechecks`` gives."""
-        found: Optional[_Next] = None
-        for until, where, name in KeptAnswers.rechecks(net):
-            if (after is None or until > after) and (found is None or until < found.at):
-                found = _Next(until, where, name, "recheck")
-        return found
+        """The recheck of ``earliest``, ``"recheck"`` (``_Next``): of the transitions
+        asked again at that instant, one in the net a deep step comes to first
+        (``NestedNets.in_step_order``), the first declared there."""
+        found = [(until, where, name) for until, where, name in KeptAnswers.rechecks(net) if after is None or until > after]
+        if not found:
+            return None
+        at = min(until for until, _where, _name in found)
+        tied = [(where, name) for until, where, name in found if until == at]
+        where, name = tied[0]
+        if any(other is not where for other, _name in tied):
+            order = {
+                id(each): place
+                for place, each in enumerate(NestedNets.in_step_order(net, lambda inner: KeptAnswers.tree(inner).external))
+            }
+            where, name = min(tied, key=lambda pair: order.get(id(pair[0]), len(order)))
+        return _Next(at, where, name, "recheck")
 
     @staticmethod
     def rechecks(net: Net) -> list[tuple[int, Net, str]]:
@@ -9877,47 +9886,84 @@ class TimedTransitions:
         timed transition noted enabled, ``"due"``, or the deadline, ``"deadline"``, or
         the next try, ``"try"``, of a firing between tries (``Retries``), in ``net`` or
         a net its deep step enters now (``NestedNets.members``); ``None`` when there is
-        none. The earliest instant; among equal instants, the one a run acts on first:
-        what its round fails and launches before it chooses anything, net by net in
-        the order the tree is walked (``KeptAnswers.depth_first``), each net's
+        none. The earliest instant; among equal instants, the one a run acts on first.
+        First what its round fails and launches before it chooses anything, net by net
+        in the order the tree is walked (``KeptAnswers.depth_first``), each net's
         deadlines in launch order and then its tries by firing id
-        (``Flights.launch_due``), then what its choice fires, a timed transition, net by
-        net in that order, each net's in declaration order. With ``after`` the clock's
-        reading: what the net waits for. With ``passive``, what a run waits for: the
-        tries and deadlines in the nets of passive places too, at any depth, which a
-        run launches and fails though it fires nothing there, but for a net a firing
-        holds (``members``)."""
-        found: Optional[_Next] = None
-        first: Optional[tuple[int, int, int, int, int]] = None
+        (``Flights.launch_due``). Then what its choice fires, a timed transition: of
+        the nets, the first in the order a deep step comes to them
+        (``NestedNets.in_step_order``), its inner-first places before the net's own
+        turn, a take-turns ring from its cursor and its outer-first places last; of
+        that net's own, the one its choice takes (``_chosen_first``), by priority and
+        then the net's tie-break. A selector is not asked: where one chooses, this is
+        the one the order gives. With ``after`` the clock's reading: what the net
+        waits for. With ``passive``, what a run waits for: the tries and deadlines in
+        the nets of passive places too, at any depth, which a run launches and fails
+        though it fires nothing there, but for a net a firing holds (``members``)."""
+
+        def enters(inner: Net) -> bool:
+            return KeptAnswers.tree(inner).timed or KeptAnswers.tree(inner).between
+
         entered = KeptAnswers.depth_first(
             net,
             lambda current: (
                 (member.net for member in NestedNets.members(current, passive)) if NestedNets.any_nested(current) else ()
             ),
-            lambda inner: KeptAnswers.tree(inner).timed or KeptAnswers.tree(inner).between,
+            enters,
         )
+        # What a round fails and launches, with its order: the net's place in the walk, a
+        # deadline before a try, and each by launch or by firing id.
+        swept: list[tuple[tuple[int, int, int, int], _Next]] = []
+        fired: list[_Next] = []
         for walked, current in enumerate(entered):
-            candidates: list[tuple[tuple[int, int, int, int, int], _Next]] = []
             if not passive or not NestedNets.in_passive(current, net):
                 TimedTransitions.settled(current)
-                for declared, transition in enumerate(current.transitions):
+                for transition in current.transitions:
                     state = current._timed.get(transition.name)
                     if state is not None and state.due is not None and state.due > after:
-                        candidates.append(((state.due, 1, walked, 0, declared), _Next(
-                            state.due, current, transition.name, "due",
-                        )))
+                        fired.append(_Next(state.due, current, transition.name, "due"))
             for launched, flight in enumerate(Retries.between(current)):
                 firing, name = flight.handle.id, flight.transition.name
                 at = flight.firing_ids.deadline_ms
                 if at is not None and at > after:
-                    candidates.append(((at, 0, walked, 0, launched), _Next(at, current, name, "deadline", firing)))
+                    swept.append(((at, walked, 0, launched), _Next(at, current, name, "deadline", firing)))
                 at = Retries.due_at(current, flight)
                 if at is not None and at > after:
-                    candidates.append(((at, 0, walked, 1, firing), _Next(at, current, name, "try", firing)))
-            for key, due in candidates:
-                if first is None or key < first:
-                    first, found = key, due
-        return found
+                    swept.append(((at, walked, 1, firing), _Next(at, current, name, "try", firing)))
+        first = min((*(key[0] for key, _due in swept), *(due.at for due in fired)), default=None)
+        if first is None:
+            return None
+        sweep = [(key, due) for key, due in swept if due.at == first]
+        if sweep:
+            return min(sweep, key=lambda pair: pair[0])[1]
+        tied = [due for due in fired if due.at == first]
+        where = tied[0].net
+        if any(due.net is not where for due in tied):
+            order = {id(each): place for place, each in enumerate(NestedNets.in_step_order(net, enters))}
+            where = min((due.net for due in tied), key=lambda each: order.get(id(each), len(order)))
+        names = [due.transition for due in tied if due.net is where]
+        if len(names) > 1:
+            names = [TimedTransitions._chosen_first(where, [t for t in where.transitions if t.name in names]).name]
+        return _Next(first, where, names[0], "due")
+
+    @staticmethod
+    def _chosen_first(net: Net, due: list[Transition]) -> Transition:
+        """Of ``due``, timed transitions of ``net`` due at one instant, in declared
+        order, the one its choice comes to first once the clock reads that instant: of
+        those of the highest priority (``Firable``), the one its tie-break takes
+        (``Selection.tie_broken``). A priority that fails counts as none, as a choice
+        would meet its error. A selector is not asked."""
+        maps = NetOperations.maps(net)
+        ranked: list[tuple[Transition, Optional[float]]] = []
+        for transition in due:
+            try:
+                answer = KeptAnswers.answer(net, transition, maps)
+            except Exception:  # a guard or a filter that raises: the choice meets it
+                ranked.append((transition, None))
+                continue
+            ranked.append((transition, None if answer.failure is not None else answer.priority))
+        top = max((priority for _transition, priority in ranked if priority is not None), default=None)
+        return Selection.tie_broken(net, [transition for transition, priority in ranked if priority == top])
 
     # --- the check, for tests ---
 
@@ -13021,6 +13067,39 @@ class NestedNets:
         return ring[:start] + later
 
     @staticmethod
+    def in_step_order(net: Net, enters: Callable[[Net], bool]) -> list[Net]:
+        """``net`` and the nets inside it a deep step enters (``members``), at any depth,
+        in the order a deep step comes to them: the turns ahead of its own (``turns``),
+        each with the nets inside it, the net itself, then the turns behind, and last
+        the members those turns pass over for now, an outer-first place's nets while
+        something of ``net`` is in flight, each with the nets inside it. A net
+        ``enters`` turns away is left out with the nets inside it; a net met twice is
+        taken once."""
+        order: list[Net] = []
+        seen = {id(net)}
+
+        def enter(inner: Net) -> None:
+            if id(inner) not in seen and enters(inner):
+                seen.add(id(inner))
+                visit(inner)
+
+        def visit(current: Net) -> None:
+            ahead: list[Member] = []
+            behind: list[Member] = []
+            if NestedNets.any_nested(current):
+                ahead, behind = NestedNets.turns(current, "ahead"), NestedNets.turns(current, "behind")
+                taken = {id(member.net) for member in (*ahead, *behind)}
+                behind += [member for member in NestedNets.members(current) if id(member.net) not in taken]
+            for member in ahead:
+                enter(member.net)
+            order.append(current)
+            for member in behind:
+                enter(member.net)
+
+        visit(net)
+        return order
+
+    @staticmethod
     def took_own_turn(net: Net) -> None:
         """This net took its own turn in its ring: the next round starts after it.
         Its own choice counts as the turn, whatever comes of the firing."""
@@ -15412,6 +15491,22 @@ class Selection:
             )
         return offered[names.index(answer)]
 
+    @staticmethod
+    def tie_broken(net: Net, offered: Sequence[Transition]) -> Transition:
+        """The one of ``offered``, a non-empty list in declared order, that ``net``'s
+        tie-break (``Net.tie_break``) takes, moving nothing: the first declared, the last
+        declared, or, round robin, the first declared after the cursor (``_last_pick``),
+        wrapping round."""
+        if net.tie_break == "round_robin":
+            cursor = net._last_pick
+            if cursor is not None:
+                index = {t.name: position for position, t in enumerate(net.transitions)}
+                after = next((t for t in offered if index.get(t.name, -1) > cursor), None)
+                if after is not None:
+                    return after
+            return offered[0]
+        return offered[-1] if net.tie_break == "last_declared" else offered[0]
+
 
 def default_transition_selector(net: Net, offered: list[Transition]) -> Optional[Transition]:
     """The net's tie-break (``Net.tie_break``) among ``offered``, transitions in
@@ -15433,16 +15528,7 @@ def default_transition_selector(net: Net, offered: list[Transition]) -> Optional
         )
     if not offered:
         return None
-    if net.tie_break == "round_robin":
-        index = {t.name: position for position, t in enumerate(net.transitions)}
-        cursor = net._last_pick
-        chosen = None
-        if cursor is not None:
-            chosen = next((t for t in offered if index.get(t.name, -1) > cursor), None)
-        if chosen is None:
-            chosen = offered[0]
-    else:
-        chosen = offered[-1] if net.tie_break == "last_declared" else offered[0]
+    chosen = Selection.tie_broken(net, offered)
     net._last_pick = next((position for position, t in enumerate(net.transitions) if t.name == chosen.name), None)
     return chosen
 
