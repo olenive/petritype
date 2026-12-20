@@ -1115,18 +1115,20 @@ request when it arrives.
   name, whether or not the new net has that transition. A function of a net
   inside the old tree goes on refusing launches, and is neither listed nor told.
 - **Tries** (since 2026-12-14). A firing whose function fails, or whose
-  real-time limit is reached, while its transition's `tries` (§5.1) remain is the same
-  firing trying again: `try_failed` is told, and it waits **between tries**,
-  listed under `between_tries` (§5.2), as a firing reserved waits: it holds its
-  tokens and room, takes no thread, counts against `auto_concurrency`, holds
-  nothing of lower priority back, and is refused whatever a reservation is.
+  real-time limit is reached, while its transition's `tries` (§5.1) remain is
+  the same firing trying again: `try_failed` is told, and it waits **between
+  tries**, listed under `between_tries` (§5.2), as a firing reserved waits: it
+  holds its tokens and room, takes no thread, counts against `auto_concurrency`,
+  holds nothing of lower priority back, and is refused whatever a reservation
+  is.
   Its next try is due at `next_try_at`, the wait's answer for the instant the
   try was found failed and its number, an instant due as any is (`next_due`,
   `advance`'s `due_first`, a run given `until`). The first call that lands once
   it is due (`fire`, `step`, `launch`, `cancel`, a wake, a run's turn) launches
   it, the earliest due first, then the lower id, before anything new, told
   `try_launched`; it waits, due, while its transition is switched off, while it
-  does not fit the capacity, and while an abandoned function runs in the tree.
+  does not fit the capacity, and while an abandoned function runs in the tree,
+  launching as the runner tells that function's `function_returned`.
   A `launch` naming it is `not_reserved`, and one naming its transition passes
   it by; a `cancel` by its id cancels it, and one naming its transition passes
   it by. A firing cancelled, past its `deadline_at`, a deadline found passed

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **The runner launches a try an abandoned function held as its return is told.** Told a return, the runner caught up the loaded net alone, so a try due in a net inside, held while the function ran, waited between tries with a thread free, and no timer woke the runner for a try already due. It now catches up every net its wake would, with the same function.
+
 - **A call launches on the thread a return it told gave back.** An abandoned function's share counts until its return is told, and a run's round read its capacity before it told the returns, so a run that waited for a function switched off when it failed, once that function returned, launched nothing on the thread it freed and ended at rest, and a `Fire` it took was refused for want of a thread. A `fire`, `step` or `launch` judged alike where the function returned between the call's first look and the refusal that told it. Each now reads its count again once it has told the returns.
 
 - **A change that can break a program: a firing's real-time limit has passed once the real time since its launch reaches it.** It passed only once the time had gone beyond the limit, so a function that returned at its limit exactly landed, and a call, a write or a start at that instant found the firing in time. Now every judge of the limit finds it passed at the limit itself, as a net-time deadline is at its instant and as the Rust library does: a call, the function's start, a write it asks, its return, `FiringInfo.abandoned` and `real_time_left`, which reads zero there, and every wait and run, which wake then. The instant is summed in whole nanoseconds, so a try launched when a `ManualTime` reads 0.1 s, with a limit of 0.2 s, has run out of it when the source reads 0.3 s.
