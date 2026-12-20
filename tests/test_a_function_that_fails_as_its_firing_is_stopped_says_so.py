@@ -12,8 +12,9 @@ could tell its error.
 A function that ends past its real-time limit, or as the clock reads its net-time
 deadline or later, and that raises, or whose placement function raises, is told alike
 whenever a call looks: by the limit, its own failure after it and the limit error's
-cause, as when the call looks first. One that returns well past it is told by the limit
-alone, as before.
+cause, as when the call looks first, the limit saying it failed late. One that returns
+well past it is told by the limit alone, saying its result is refused. A run that lets
+go of such a firing, landing nothing, tells it as a landing would.
 
 Each function is gated on events: an async one waits until the library stops it, and
 one on a thread is let go between the call's look and its abandonment. Time passes only
@@ -335,9 +336,10 @@ class Cooling:
     def place(pot: str) -> Placement:
         raise Cracked(f"no room on the shelf for {pot}")
 
-    async def ended(self) -> Firing:
+    async def ended(self, lands: bool = True) -> Firing:
         """Fire ``Dry`` and, once its function has ended past its limit, no call on the
-        net having looked meanwhile, land it."""
+        net having looked meanwhile, land it; or, unless ``lands``, let go of it as a
+        run that ends does, landing nothing (``Flights.drop``)."""
         firing = await NetOperations.fire(self.net, "Dry")
         assert firing is not None
         if self.runs == "thread":
@@ -350,7 +352,12 @@ class Cooling:
         elif self.runs == "async":
             await NetOperations.until_returned(self.net)
         assert (firing.outcome is None) == (self.runs != "inline"), "an inline one lands as it launches"
-        await NetOperations.catch_up(self.net)
+        if lands:
+            await NetOperations.catch_up(self.net)
+        else:
+            flight = firing._flight
+            assert flight is not None and flight.done is not None, "it ended, and nothing landed it"
+            Flights.drop(flight)
         return firing
 
     def told(self, firing: Firing) -> tuple:
@@ -383,6 +390,27 @@ def test_a_function_that_ends_past_its_limit_is_told_by_the_limit_then_its_own_f
         assert error == f"{words(cause)}; then {later}", "its own failure after the limit"
         assert isinstance(its_cause, Cracked) and later.endswith(words(its_cause)), "and the limit error's cause"
     assert AbandonedFunctions.of(cooling.net) == ()
+
+
+@pytest.mark.parametrize("runs", ["thread", "async"])
+@pytest.mark.parametrize("limit", list(LIMITS))
+@pytest.mark.parametrize("ends", list(LATE))
+def test_a_firing_let_go_of_once_its_function_ended_past_its_limit_is_told_as_a_landing_tells_it(
+    runs: str, limit: str, ends: str,
+):
+    """A run that ends lets go of a firing whose function has ended past its limit,
+    landing nothing (``Flights.drop``): it is told by the limit, then the function's own
+    failure, exactly as a landing tells it, where it was told by that failure alone, or
+    as cancelled for a function that returned."""
+    landed = Cooling(runs, limit, ends)
+    told_landed = landed.told(asyncio.run(landed.ended()))
+    let_go = Cooling(runs, limit, ends)
+    told_let_go = let_go.told(asyncio.run(let_go.ended(lands=False)))
+    assert told_let_go[:2] == (limit, limit), "the limit sets the kind"
+    assert (*told_let_go[:4], str(told_let_go[4]), repr(told_let_go[5])) == (
+        *told_landed[:4], str(told_landed[4]), repr(told_landed[5]),
+    )
+    assert AbandonedFunctions.of(let_go.net) == ()
 
 
 @pytest.mark.parametrize("limit", list(LIMITS))

@@ -696,6 +696,34 @@ def test_a_refused_write_is_told_after_the_cancel_of_a_firing_let_go_of_once_its
     asyncio.run(go())
 
 
+@pytest.mark.parametrize("then", ["files", "errs"])
+def test_a_refused_write_is_told_after_the_limit_of_a_firing_let_go_of_once_its_function_ended_past_it(then: str):
+    """A run that ends lets go of a firing whose function went on from a refused write
+    and ended past its limit, landing nothing (``Flights.drop``): the limit, then the
+    refused write, as a landing tells it; a failure of the function's own is the limit
+    error's cause."""
+    overrun = Overrun("thread", then=then)
+
+    async def go() -> Firing:
+        firing = await overrun.begun()
+        overrun.source.move_on(overrun.past)
+        overrun.open.set()
+        [thread] = overrun.threads
+        await asyncio.to_thread(thread.join, 5)
+        assert not thread.is_alive()
+        flight = firing._flight
+        assert flight is not None and flight.done is not None, "it ended, and nothing landed it"
+        Flights.drop(flight)
+        return firing
+
+    firing = asyncio.run(go())
+    [failed] = overrun.told()
+    stop = cause_of(firing)
+    assert (failed.kind, failed.abandoned) == ("timed_out", False)
+    assert failed.error == refusal_after(firing, words(stop))
+    assert isinstance(stop.__cause__, Broke) == (then == "errs")
+
+
 def test_a_placement_function_s_refused_write_is_told_after_the_limit_in_its_words():
     """A placement function that goes on from a refused write of its own, its firing
     past its limit: the limit, then its placement function failed, the refusal."""

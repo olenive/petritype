@@ -1530,8 +1530,9 @@ async def _cancel_and_cleanup(
     firing whose body had returned (``later``): an async body's task is cancelled and
     given one turn of the loop to stop (``Flights.stop``), its firing then cancelled
     whatever it came to as it stopped, as ``NetOperations.cancel_in_flight`` cancels
-    it; each other firing fails as cancelled, or of the
-    kind of the failure it had come to first, with what it took put back (``Flights.drop``),
+    it; each other firing fails as cancelled, or of the kind of the failure it had
+    come to first, the limit for a function that ended past it, with what it took put
+    back (``Flights.drop``),
     its function abandoned if it still runs (``AbandonedFunctions``), the firings
     ended one change for the timed transitions (``TimedTransitions.event``), each
     inside gathered into the outer net's log. The abandoned functions are named in a

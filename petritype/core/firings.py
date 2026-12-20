@@ -820,23 +820,16 @@ class Flights:
         net, transition, firing_ids = flight.net, flight.transition, flight.firing_ids
         done = flight.done
         assert done is not None
-        ok, value, ended, duration_ms = done
+        ok, value, _ended, duration_ms = done
         failure, function = (None, "transition_function") if ok else Flights._failure_of(value)
         own = failure
         then = None if ok else Flights._function_failed(value)
         later = flight.later
         limited = firing_ids.timed_out or firing_ids.deadline_passed
         if not limited and (ok or then is not None):
-            # Its function ended past its real-time limit, or as the clock read its deadline or later: it had
-            # not returned by then. The limit fails it, and a failure of the function's own is told after.
-            if NetOperations._ended_late(firing_ids, ended):
-                failure = NetOperations._timed_out(transition, firing_ids, net, raised=not ok)
-            elif NetTimeDeadlines.late(firing_ids, flight.returned_at):
-                failure = NetOperations._deadline_passed(transition, firing_ids, net, raised=not ok)
-            if failure is not own:
-                assert failure is not None
-                failure.__cause__ = own
-                later = then
+            late = Flights._ended_past(flight, own)
+            if late is not None:
+                failure, later = late, then
         place_nodes = flight.place_nodes
         outcome: FiringOutcome
         found = EncapsulatedNets.release(firing_ids)
@@ -1153,6 +1146,27 @@ class Flights:
         return value, "transition_function"
 
     @staticmethod
+    def _ended_past(flight: _Flight, own: Optional[BaseException]) -> Optional[Exception]:
+        """The limit the function of ``flight`` ended past, by the readings taken as it
+        ended (``done``, ``returned_at``), the real-time limit's
+        (``NetOperations._ended_late``), else the net's clock's (``NetTimeDeadlines.late``):
+        it had not returned by then. The error its firing fails with, marked so, its
+        cause ``own``, the function's own failure where it raised; ``None`` for a
+        function that ended in time."""
+        net, transition, firing_ids = flight.net, flight.transition, flight.firing_ids
+        assert flight.done is not None
+        raised = own is not None
+        failure: Exception
+        if NetOperations._ended_late(firing_ids, flight.done[2]):
+            failure = NetOperations._timed_out(transition, firing_ids, net, raised=raised)
+        elif NetTimeDeadlines.late(firing_ids, flight.returned_at):
+            failure = NetOperations._deadline_passed(transition, firing_ids, net, raised=raised)
+        else:
+            return None
+        failure.__cause__ = own
+        return failure
+
+    @staticmethod
     def _function_failed(value: BaseException) -> Optional[_Later]:
         """``value``, what a firing came to that failed, as its transition function's
         or its placement function's own failure (``_Later``); ``None`` for a
@@ -1279,8 +1293,9 @@ class Flights:
         async body's task is cancelled, a body still running is abandoned, every token
         it took goes back and ``Failed`` is recorded, of kind ``"cancelled"``, or, unless
         ``cancelled``, of the kind of a failure it had come to before it was let go of,
-        after a refusal its function met as a landing tells it (``_after_refusal``).
-        Cancelled, a failure its function came to meanwhile is told after the cancel
+        after a refusal its function met as a landing tells it (``_after_refusal``), and
+        as the limit a function that ended past it says, then a failure of its own or a
+        refusal it met, as a landing tells that too (``_ended_past``). Cancelled, a failure its function came to meanwhile is told after the cancel
         (``later``), or, where its function met a refusal and went on, that refusal, the
         earlier of the two (``_refused``), as after a limit. An
         observer that raises as it is told is raised once the firing has ended. Its
@@ -1302,6 +1317,12 @@ class Flights:
         )
         limited = firing_ids.timed_out or firing_ids.deadline_passed
         later = flight.later if failure is not None else None
+        if not cancelled and done is not None and not limited:
+            then = None if done[0] else Flights._function_failed(done[1])
+            if done[0] or then is not None:
+                late = Flights._ended_past(flight, failure)
+                if late is not None:
+                    failure, later, limited = late, then, True
         if cancelled and done is not None and not done[0] and not limited:
             later = Flights._function_failed(done[1])
         found = EncapsulatedNets.release(firing_ids)
