@@ -101,8 +101,9 @@ Drawn: a row in the transition's box, `lands by after 5min`.
     still it is at rest, and a run not meant to go on until stopped ends
     there. A run given an instant to run until moves the clock to each
     due instant on the way and ends at that instant, or at the first
-    instant due in a net the run does not fire in
-    (`nets-inside-nets.md` 22).
+    instant due of something it cannot launch there: a timed transition
+    in a net the run does not fire in (`nets-inside-nets.md` 22), or a
+    try that waits (`firing.md` 27).
 21. On a clock that moves, a waiting net is not at rest: a run sleeps
     until the next instant due in a net it fires in, or a sooner recheck
     there.
