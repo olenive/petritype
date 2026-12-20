@@ -5255,7 +5255,8 @@ class FiringTokenIds:
     which it runs out, set at its launch; ``timed_out`` is set when it ran out, and
     ``ran_out`` is the limit it was first found to have run out of, kept
     (``AbandonedFunctions.ran_out``). From its end, or from the moment it runs out of
-    a limit though no call has noticed, its function is refused every change to a net
+    a limit though no call has noticed, or from the moment a cancel of it is asked
+    (``cancelling``), its function is refused every change to a net
     (``EncapsulatedNets.ensure_not_abandoned``). ``running`` is its function while it
     runs on a thread or as a task (``_Running``). ``priority`` is the priority worked
     out at its launch, or its reservation, which holds lower transitions back while it
@@ -5319,6 +5320,7 @@ class FiringTokenIds:
     writes: list["CarriedWrite"] = field(default_factory=list)
     memo: dict[int, Any] = field(default_factory=dict)
     ended: bool = False
+    cancelling: bool = False
     limit: Optional[float] = None
     deadline: Optional[float] = None
     source: Optional[RealTime] = field(default=None, repr=False, compare=False)
@@ -5862,10 +5864,11 @@ class FiringInfo:
     @property
     def abandoned(self) -> bool:
         """Whether the engine has let go of the firing while its function runs: it
-        ended without landing, or its real-time limit has passed or its net's clock
-        reads its net-time deadline, read on time though the engine notices it only at
-        the next call on the net."""
-        return self._ids.ended or RealTimeLimits.past(self._ids) or NetTimeDeadlines.passed(self._ids)
+        ended without landing, a cancel of it was asked, or its real-time limit has
+        passed or its net's clock reads its net-time deadline, read on time though the
+        engine notices it only at the next call on the net."""
+        ids = self._ids
+        return ids.ended or ids.cancelling or RealTimeLimits.past(ids) or NetTimeDeadlines.passed(ids)
 
     @property
     def launch_value(self) -> LaunchValue:
@@ -6331,7 +6334,9 @@ class AbandonedFunctions:
     Its firing has failed: its tokens are back, and what the function returns is
     refused. Every change it asks of a net is refused, saying why it was abandoned
     (``abandoned_as``), from the moment its firing runs out of a limit, though no
-    call has noticed yet (``ReadOnlyError``, ``EncapsulatedNets.ensure_may_change``).
+    call has noticed yet, or a cancel of it is asked, though the cancel waits for an
+    async function's turn to stop (``ReadOnlyError``,
+    ``EncapsulatedNets.ensure_may_change``).
     The firing keeps every token it was handed in use until the function returns
     (``HeldTokens.keeps``), whether it ran out of time or was
     cancelled.
@@ -6465,9 +6470,12 @@ class AbandonedFunctions:
         firing fails with, or ``None`` while it is not. Once its firing has ended without
         landing, the kind its function was abandoned with (``AbandonedFunction.kind``),
         so that a cancel or a drop that came first keeps its words though a limit passes
-        later; before that, the limit the firing has run out of though no call has
-        noticed yet (``ran_out``), which the call that notices ends it by. Read under the
-        lock its end takes (``_let_go``)."""
+        later; before that, once a cancel of it is asked (``FiringTokenIds.cancelling``),
+        ``"cancelled"``, as the cancel ends it; and else the limit the firing has run
+        out of though no call has noticed yet (``ran_out``), which the call that
+        notices ends it by. Read under the lock its end takes (``_let_go``)."""
+        if not firing_ids.ended and firing_ids.cancelling:
+            return "cancelled"
         found = None if firing_ids.ended else AbandonedFunctions.ran_out(firing_ids)
         if found is None and not firing_ids.ended:
             return None
@@ -12032,8 +12040,9 @@ class EncapsulatedNets:
     def ensure_not_abandoned(net: Net, act: str) -> None:
         """Refuse with ``ReadOnlyError`` ``act``, a change to the net, by the transition
         function running in this context once its firing has ended without landing
-        (``FiringTokenIds.ended``), or has run out of its real-time limit or its net-time
-        deadline though no call has noticed yet: a function the engine abandoned
+        (``FiringTokenIds.ended``), has run out of its real-time limit or its net-time
+        deadline though no call has noticed yet, or a cancel of it has been asked
+        (``FiringTokenIds.cancelling``): a function the engine abandoned
         (``AbandonedFunctions``) runs on after its firing ran out of time, passed its
         deadline or was cancelled, and what it wrote was to land with that firing. The
         refusal says why (``AbandonedFunctions.abandoned_as``) and follows from what
@@ -17238,12 +17247,13 @@ class CarriedWrites:
         function's thread and the call that ends the try comes first: kept while the
         try is live, it is that try's, landing with it or cleared as it fails
         (``Flights._try_failed``); asked once the try has ended, or a limit of it has
-        been found passed, it is refused at once as an abandoned function's change is
+        been found passed, or a cancel of the firing has been asked, it is refused at
+        once as an abandoned function's change is
         (``EncapsulatedNets.ensure_not_abandoned``) and kept nowhere, so that no later
         try lands it."""
         running = firing.running
         with running.lock if running is not None else nullcontext():
-            if not firing.ended and firing.ran_out is None:
+            if not firing.ended and firing.ran_out is None and not firing.cancelling:
                 firing.writes.append(write)
                 return
         raise EncapsulatedNets.abandoned_refusal(firing, net, act)

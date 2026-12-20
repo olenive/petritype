@@ -63,6 +63,7 @@ import datetime
 import functools
 import logging
 import math
+from contextlib import nullcontext
 from dataclasses import dataclass
 from typing import Any, Callable, Literal, NoReturn, Optional, Sequence
 
@@ -312,10 +313,23 @@ class _Flight:
     counted: bool = False
     observer_error: Optional[Exception] = None
     reserved: bool = False
-    cancelling: bool = False
     last: bool = False
     later: Optional[LaterFailure] = None
     tried: Optional[_FailedTry] = None
+
+    @property
+    def cancelling(self) -> bool:
+        """Whether a cancel of the firing was asked for or declared
+        (``FiringTokenIds.cancelling``): from then its function is refused every change
+        to a net, as an abandoned function is (``AbandonedFunctions.abandoned_as``)."""
+        return self.firing_ids.cancelling
+
+    @cancelling.setter
+    def cancelling(self, value: bool) -> None:
+        running = self.firing_ids.running
+        # Under the lock a write of its function is recorded under (``CarriedWrites._record``).
+        with running.lock if running is not None else nullcontext():
+            self.firing_ids.cancelling = value
 
 
 class _Waiter:
