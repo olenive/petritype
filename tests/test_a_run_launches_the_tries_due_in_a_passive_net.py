@@ -6,9 +6,10 @@ waits, due, while rule 27 says so: its transition switched off, no thread free f
 a function abandoned in the tree, or its net held still. A run sleeps to its due
 instant, and neither ends at rest nor says it does while one is due there or still to
 come due. A run that ends before it, at rest on a clock that stands still or at the
-instant it was given, says it waits for the clock, naming the next try or the deadline
-of the firing between tries, whichever its transition lets come first, there or in its
-own net; one whose try is held by its switch and has no deadline says that.
+instant it was given, says it waits for the clock, as the Rust library says it, and
+``next_due`` says when: the next try or the deadline of the firing between tries,
+whichever its transition lets come first; where that is the deadline of a firing held
+by its switch it says so, and where the firing is, as it does for one with no deadline.
 
 ``Till`` is the net of the tries' examples: ``Charge`` takes an order from ``Orders``
 and puts it in ``Paid``, two tries a second apart. The program fires it by name on the
@@ -161,10 +162,7 @@ def test_a_run_on_a_clock_that_stands_still_says_it_waits_for_a_try_due_in_a_pas
         firing = await failed_once(inner)
         summary = await Runner.run(RunContext(outer, mode=mode))
         assert not summary.quiesced and firing.between_tries
-        assert summary.waiting == (
-            f"transition 'Charge' in a net inside waits for the clock, its firing {firing.id} due to try again at "
-            f"2026-12-14T09:00:01.000Z"
-        )
+        assert summary.waiting == "waits for the clock" and NetOperations.next_due(outer) == NINE + SECOND
         NetOperations.advance(outer)
         summary = await Runner.run(RunContext(outer, mode=mode))
         landed_second(firing, inner, script)
@@ -254,7 +252,8 @@ def test_a_try_in_a_passive_net_waits_while_its_transition_is_switched_off(mode:
         summary = await Runner.run(RunContext(outer, mode=mode))
         assert firing.between_tries and script.handed == [7]
         assert not summary.quiesced and summary.waiting == (
-            "a firing of transition 'Charge' in a net inside waits between tries for its transition to be switched on"
+            f"firing {firing.id} of transition 'Charge' waits between tries for its transition to be switched on "
+            f"(in the net of the subnet place 'Till')"
         )
         NetOperations.switch_on(inner, "Charge")
         summary = await Runner.run(RunContext(outer, mode=mode))
@@ -386,71 +385,81 @@ async def ended_with(outer: Net, mode: ExecutionMode, source: ManualTime, moving
     return await asyncio.wait_for(run, 5)
 
 
+# Where each shape's till is, as what a run says of a firing in it names it, innermost first.
+WHERE = {
+    "its own net": "",
+    "passive subnet": " (in the net of the subnet place 'Till')",
+    "passive place of nets": " (in the net of token 1 of place 'Tills')",
+    "inside a net in a passive place": " (in the net of token 1 of place 'Tills') (in the net of token 1 of place 'Shops')",
+    "in a passive place inside": " (in the net of token 1 of place 'Tills') (in the net of token 1 of place 'Shops')",
+}
+SWITCH = "firing 1 of transition 'Charge' waits between tries for its transition to be switched on"
+
+
+def till_in(where: str, clock: Clock, **charge: Any) -> tuple[Net, Net]:
+    """``Till`` with a first try that fails and a next try 20 seconds after it,
+    declaring ``charge`` besides, and the net a run goes through: the till itself, on
+    ``clock``, or the net around it in the shape ``where`` names."""
+    inner = till(Script("fail"), wait=20 * SECOND, **charge)
+    if where == "its own net":
+        NetOperations.set_clock(inner, clock)
+        return inner, inner
+    return inner, placed(inner, where, clock)
+
+
 @pytest.mark.parametrize("what", ["try", "deadline", "deadline, switched off"])
-@pytest.mark.parametrize("where", ["its own net", "a passive net"])
+@pytest.mark.parametrize("where", list(WHERE))
 @pytest.mark.parametrize("moving", [False, True], ids=["stands still", "moves"])
 @pytest.mark.parametrize("mode", MODES)
-def test_a_run_that_ends_says_it_waits_for_the_next_try_or_the_deadline_of_a_firing_between_tries(
+def test_a_run_that_ends_says_it_waits_for_the_clock_for_the_next_try_or_the_deadline_of_a_firing_between_tries(
     mode: ExecutionMode, moving: bool, where: str, what: str,
 ):
     """A firing between tries, its next try due 20 seconds on and, but for ``"try"``,
     its deadline 10 seconds on, its transition switched off for ``"deadline, switched
     off"``, in the net run or in a passive place's net. A run that ends before either
-    says it waits for the clock, for the first of the two its transition lets come: the
-    try, or the deadline it would sleep to and fail the firing at. ``next_due`` is that
-    instant."""
+    says it waits for the clock, as the Rust library says it, ``next_due`` the first
+    of the two its transition lets come: the try, or the deadline it would sleep to and
+    fail the firing at. Where that is the deadline of a firing held by its switch, it
+    says that too, and where the firing is."""
     source = ManualTime(NINE)
     clock = Clock.simulated(NINE, rate=1 if moving else 0, source=source)
     deadline = {} if what == "try" else {"net_time_deadline": Timings.after(10 * SECOND)}
-    inner = till(Script("fail"), wait=20 * SECOND, **deadline)
-    if where == "its own net":
-        outer = inner
-        NetOperations.set_clock(inner, clock)
-    else:
-        outer = placed(inner, "passive place of nets", clock)
+    inner, outer = till_in(where, clock, **deadline)
 
     async def go() -> None:
         firing = await failed_once(inner)
         if what == "deadline, switched off":
             NetOperations.switch_off(inner, "Charge")
         summary = await ended_with(outer, mode, source, moving)
-        assert not summary.quiesced and firing.between_tries
-        inside = "" if where == "its own net" else " in a net inside"
-        if what == "try":
-            due, words = NINE + 20 * SECOND, "due to try again at 2026-12-14T09:00:20.000Z"
+        assert not summary.quiesced and firing.between_tries and firing.id == 1
+        if what == "deadline, switched off":
+            assert summary.waiting == (
+                f"waits for the clock: {SWITCH}, and reaches its net_time_deadline at 2026-12-14T09:00:10.000Z"
+                f"{WHERE[where]}"
+            )
         else:
-            due, words = NINE + 10 * SECOND, "due to land by 2026-12-14T09:00:10.000Z"
-        assert summary.waiting == f"transition 'Charge'{inside} waits for the clock, its firing {firing.id} {words}"
-        assert NetOperations.next_due(outer) == due
+            assert summary.waiting == "waits for the clock"
+        assert NetOperations.next_due(outer) == NINE + (20 if what == "try" else 10) * SECOND
 
     asyncio.run(go())
 
 
-@pytest.mark.parametrize("where", ["its own net", "a passive net"])
+@pytest.mark.parametrize("where", list(WHERE))
 @pytest.mark.parametrize("mode", MODES)
-def test_a_run_that_ends_with_a_try_held_by_its_switch_and_no_deadline_says_so(mode: ExecutionMode, where: str):
+def test_a_run_that_ends_with_a_try_held_by_its_switch_and_no_deadline_says_so_and_where(
+    mode: ExecutionMode, where: str,
+):
     """A firing between tries whose transition is switched off and that has no
     deadline is due nowhere: a run on a clock that moves ends at once, saying it waits
-    for its transition to be switched on, and nothing is next due."""
-    source = ManualTime(NINE)
-    clock = Clock.simulated(NINE, rate=1, source=source)
-    inner = till(Script("fail"), wait=20 * SECOND)
-    if where == "its own net":
-        outer = inner
-        NetOperations.set_clock(inner, clock)
-    else:
-        outer = placed(inner, "passive place of nets", clock)
+    for its transition to be switched on, and where it is, and nothing is next due."""
+    inner, outer = till_in(where, Clock.simulated(NINE, rate=1, source=ManualTime(NINE)))
 
     async def go() -> None:
         firing = await failed_once(inner)
         NetOperations.switch_off(inner, "Charge")
         summary = await Runner.run(RunContext(outer, mode=mode))
-        assert not summary.quiesced and firing.between_tries
-        assert summary.waiting == (
-            f"firing {firing.id} of transition 'Charge' waits between tries for its transition to be switched on"
-            if where == "its own net" else
-            "a firing of transition 'Charge' in a net inside waits between tries for its transition to be switched on"
-        )
+        assert not summary.quiesced and firing.between_tries and firing.id == 1
+        assert summary.waiting == f"{SWITCH}{WHERE[where]}"
         assert NetOperations.next_due(outer) is None
 
     asyncio.run(go())
