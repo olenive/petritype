@@ -505,10 +505,10 @@ class TestEveryTokenItWasHandedStaysInUse:
                 with pytest.raises(HeldByFiringError) as refused:
                     NestedNets.take(net, place)
                 assert (
-                    "the function of firing 1 of transition 'Work', abandoned when it was cancelled, was handed a "
+                    "the function of firing 1 of transition 'Work', abandoned when its firing was cancelled, was handed a "
                     "token there, until it returns"
                 ) in str(refused.value)
-                assert "a firing that ran out of time or was cancelled keeps every token" in str(refused.value)
+                assert "a firing that ran out of time, passed its deadline or was cancelled keeps every token" in str(refused.value)
             with pytest.raises(FunctionStillRunningError):
                 await fire_and_land(net)
             gate.open.set()
@@ -538,7 +538,7 @@ class TestEveryTokenItWasHandedStaysInUse:
                 with pytest.raises(HeldByFiringError) as refused:
                     NestedNets.take(net, place)
                 assert (
-                    "the function of firing 1 of transition 'Work', abandoned when it ran out of time, was handed a "
+                    "the function of firing 1 of transition 'Work', abandoned when its firing ran out of time, was handed a "
                     "token there, until it returns"
                 ) in str(refused.value)
             ctx = RunContext(net=net, inbox=asyncio.Queue(), strict=True)
@@ -588,7 +588,7 @@ class TestEveryTokenItWasHandedStaysInUse:
             found = HeldTokens.in_use(net, sweeping, binding)
             assert found is not None and (found.holder, found.firing, found.carrier) == ("Work", 1, False)
             assert found.who == (
-                "the function of firing 1 of transition 'Work', abandoned when it ran out of time, was handed a "
+                "the function of firing 1 of transition 'Work', abandoned when its firing ran out of time, was handed a "
                 "token its filter would be handed, until it returns"
             )
             assert found.why == (

@@ -130,8 +130,8 @@ _READ_TOKEN_WHY = (
 # Why no one changes a token that the abandoned function of a firing that ran out of time, or was
 # cancelled, was handed.
 _ABANDONED_REASON = (
-    "a firing that ran out of time or was cancelled keeps every token it was handed in use, those put back "
-    "included, while its function runs on, abandoned"
+    "a firing that ran out of time, passed its deadline or was cancelled keeps every token it was handed in use, "
+    "those put back included, while its function, abandoned, has not returned"
 )
 _ABANDONED_TOKEN_WHY = f"{_ABANDONED_REASON}. Make the change once the function has returned."
 
@@ -157,8 +157,8 @@ _THEN_WORDS = {
 }
 _TRIED_WORDS = "its try had failed"
 
-# Why the engine abandoned a function, by its record's ``kind`` (``AbandonedFunction``), as a launch refused
-# beside it says (``FunctionStillRunningError``).
+# How a firing ended, by the ``kind`` it failed with, in the words of why the engine abandoned its function or
+# stopped it (``AbandonedFunctions.why``).
 _ABANDONED_WHEN = {
     "timed_out": "ran out of time",
     "deadline_passed": "passed its deadline",
@@ -1607,16 +1607,16 @@ class FunctionStillRunningError(PetritypeError, RuntimeError):
         firing 2 ..., abandoned when its firing was cancelled``."""
         named = [
             (f"the function of firing {firing} of transition {transition!r}",
-             _ABANDONED_WHEN[kinds[index] if index < len(kinds) else "cancelled"])
+             AbandonedFunctions.why(kinds[index] if index < len(kinds) else "cancelled"))
             for index, (transition, firing) in enumerate(firings)
         ]
         if len(named) == 1:
             [(function, why)] = named
             return (
                 f"{function} has not returned, and neither its net, the nets around it nor the nets inside them launch "
-                f"anything until it returns: it was abandoned when its firing {why}"
+                f"anything until it returns: it was abandoned when {why}"
             )
-        each = "; ".join(f"{function}, abandoned when its firing {why}" for function, why in named)
+        each = "; ".join(f"{function}, abandoned when {why}" for function, why in named)
         return (
             f"these functions have not returned, and neither their nets, the nets around them nor the nets inside them "
             f"launch anything until they return: {each}"
@@ -5493,16 +5493,14 @@ class NetTimeDeadlines:
 
     @staticmethod
     def how(firing_ids: FiringTokenIds) -> str:
-        """Why the engine let go of a firing whose function it abandoned, in words."""
+        """Why the engine let go of a firing whose function it abandoned, in words
+        (``AbandonedFunctions.why``): its record's kind, else how the firing ended."""
         abandoned = None if firing_ids.running is None else firing_ids.running.abandoned
         if abandoned is not None:
-            kind = abandoned.kind
-            if kind == "timed_out":
-                return "it ran out of time"
-            return "its net-time deadline passed" if kind == "deadline_passed" else "it was cancelled"
-        if firing_ids.timed_out:
-            return "it ran out of time"
-        return "its net-time deadline passed" if firing_ids.deadline_passed else "it was cancelled"
+            return AbandonedFunctions.why(abandoned.kind)
+        return AbandonedFunctions.why(
+            "timed_out" if firing_ids.timed_out else "deadline_passed" if firing_ids.deadline_passed else "cancelled"
+        )
 
 
 class Retries:
@@ -6373,13 +6371,21 @@ class AbandonedFunctions:
         """Log at warning level what the function ``record`` names raised after it was
         abandoned (``_raised``), with its traceback, as it ends: so that the error is
         not lost where no call on its net comes to tell it."""
-        why = {"timed_out": "it ran out of time", "deadline_passed": "its net-time deadline passed"}
         _log.warning(
-            "the function of firing %d of transition %r of %s, abandoned as %s, raised after its firing had "
+            "the function of firing %d of transition %r of %s, abandoned when %s, raised after its firing had "
             "failed, and nothing it did lands: %s",
             record.firing, record.transition, _Refusals.library_words(EncapsulatedNets.label(record.net))[0],
-            why.get(record.kind, "it was cancelled"), NetEvents.error_words(error), exc_info=error,
+            AbandonedFunctions.why(record.kind), NetEvents.error_words(error), exc_info=error,
         )
+
+    @staticmethod
+    def why(kind: str) -> str:
+        """Why the engine abandoned a function, or stopped it, by the kind its firing
+        failed with (``AbandonedFunction.kind``), in the one wording every message
+        gives: ``"its firing ran out of time"``, ``"its firing passed its deadline"`` or
+        ``"its firing was cancelled"``, the last for any other kind, as a record's
+        default."""
+        return f"its firing {_ABANDONED_WHEN.get(kind, _ABANDONED_WHEN['cancelled'])}"
 
     @staticmethod
     def notice(net: "Net") -> None:
@@ -6700,9 +6706,10 @@ class HeldTokens:
     ``Net._reading``, in memory only, set by every driver as it launches a firing
     (``hold``) and cleared as the firing lands or fails (``let_go``).
 
-    A firing that ran out of time or was cancelled while its function runs on,
-    abandoned (``AbandonedFunctions``), holds every token it was handed, read or taken
-    and put back, the same way until the function returns (``keeps``).
+    A firing that ran out of time, passed its deadline or was cancelled while its
+    function, abandoned (``AbandonedFunctions``), has not returned holds every token it
+    was handed, read or taken and put back, the same way until the function returns
+    (``keeps``).
 
     - **Takers pass over it.** An arc that takes is offered the oldest free token
       its filter accepts, and one that takes all waits while a token its filter
@@ -6745,8 +6752,8 @@ class HeldTokens:
     @staticmethod
     def keeps(firing_ids: FiringTokenIds) -> bool:
         """Whether a firing that has ended holds every token it was handed: its
-        function, abandoned when it ran out of time or was cancelled, has not been
-        told returned."""
+        function, abandoned when its firing ran out of time, passed its deadline or was
+        cancelled, has not been told returned."""
         running = firing_ids.running
         record = None if running is None else running.abandoned
         return record is not None and not record.told
@@ -6985,8 +6992,8 @@ class HeldTokens:
     def holder_words(transition: str, firing_ids: FiringTokenIds, what: str, of: str = "") -> str:
         """Who holds ``what``, a token, in words: the firing of ``transition``, ``of`` a
         net when named, that reads it, until it lands; or the abandoned function of one
-        that ran out of time or was cancelled and was handed it (``keeps``), until it
-        returns."""
+        that was handed it (``keeps``), until it returns, saying why it was abandoned
+        (``NetTimeDeadlines.how``)."""
         return HeldTokens.holder_said(
             firing_ids.firing, transition, "keeps" if HeldTokens.keeps(firing_ids) else "reads",
             NetTimeDeadlines.how(firing_ids), what, of,

@@ -30,6 +30,7 @@ from petritype import (
     Place,
     Placement,
     ReadOnlyError,
+    Timings,
     Transition,
 )
 from petritype.core.net_components import AbandonedFunctions, _Refusals
@@ -38,6 +39,7 @@ from firing_helpers import HeldStarts
 NINE = datetime.datetime(2026, 12, 12, 9, tzinfo=datetime.timezone.utc)
 LIMIT = 0.03
 PAST_THE_LIMIT = datetime.timedelta(seconds=1)
+DEADLINE = datetime.timedelta(minutes=5)
 LOGGER = "petritype.core.net_components"
 
 
@@ -54,19 +56,24 @@ class Kiln:
     ``open``, and raises, or, for ``"stops"``, lets the library's stop go on out of it.
     Real time is ``source``, moved by hand."""
 
-    def __init__(self, ends: str, run_async: bool = False) -> None:
+    def __init__(self, ends: str, run_async: bool = False, deadline: bool = False) -> None:
         self.ends = ends
         self.entered = threading.Event()
         self.open = threading.Event()
         self.source = ManualTime(NINE)
         function = self.dry_async if run_async else self.dry
+        limits: dict = {"real_time_limit": LIMIT} if not deadline else {
+            "real_time_limit": 600, "net_time_deadline": Timings.after(DEADLINE),
+        }
         self.net: Net = NetOperations.build([
             Place("Rack", str, ["Teapot"]), Place("Shelf", str),
             Transition(
                 "Dry", function, placement_function=self.place if ends == "places" else None,
-                inputs=[Arcs.take("pot", "Rack")], outputs=[Arcs.output("pot", "Shelf")], real_time_limit=LIMIT,
+                inputs=[Arcs.take("pot", "Rack")], outputs=[Arcs.output("pot", "Shelf")], **limits,
             ),
-        ], record_events=True, exposed=True, clock=Clock.real(self.source))
+        ], record_events=True, exposed=True, clock=(
+            Clock.simulated(NINE, rate=1, source=self.source) if deadline else Clock.real(self.source)
+        ))
 
     def dry(self, pot: str) -> str:
         self.entered.set()
@@ -96,12 +103,16 @@ class Kiln:
 
     async def abandon(self, how: str = "timed_out") -> Failed:
         """Fire ``Dry`` and, once its function has begun, end its firing as ``how``
-        says, out of time or cancelled: its function is abandoned. Its ``Failed``."""
+        says, out of time, past its deadline or cancelled: its function is abandoned.
+        Its ``Failed``."""
         firing = await NetOperations.fire(self.net, "Dry")
         assert firing is not None
         assert await asyncio.to_thread(self.entered.wait, 5), "the function never began"
         if how == "timed_out":
             self.source.move_on(PAST_THE_LIMIT)
+            await NetOperations.wait(self.net, [firing])
+        elif how == "deadline_passed":
+            self.source.move_on(2 * DEADLINE)
             await NetOperations.wait(self.net, [firing])
         else:
             await NetOperations.cancel_in_flight(self.net)
@@ -143,11 +154,15 @@ def test_a_function_on_a_thread_that_raises_once_abandoned_is_told_with_its_erro
     asyncio.run(go())
 
 
-@pytest.mark.parametrize("how, why", [("timed_out", "it ran out of time"), ("cancelled", "it was cancelled")])
+@pytest.mark.parametrize("how, why", [
+    ("timed_out", "its firing ran out of time"), ("deadline_passed", "its firing passed its deadline"),
+    ("cancelled", "its firing was cancelled"),
+])
 def test_its_error_is_logged_at_warning_level_as_it_ends_before_any_call_tells_it(
     caplog: pytest.LogCaptureFixture, how: str, why: str,
 ):
-    kiln = Kiln("raises")
+    """Why it was abandoned in the words a launch refused beside it gives."""
+    kiln = Kiln("raises", deadline=how == "deadline_passed")
 
     async def go():
         await kiln.abandon(how)
@@ -157,7 +172,7 @@ def test_its_error_is_logged_at_warning_level_as_it_ends_before_any_call_tells_i
         [logged] = warnings_of(caplog)
         assert logged.levelno == logging.WARNING
         assert logged.getMessage() == (
-            f"the function of firing 1 of transition 'Dry' of net '#{kiln.net.net_id}', abandoned as {why}, raised "
+            f"the function of firing 1 of transition 'Dry' of net '#{kiln.net.net_id}', abandoned when {why}, raised "
             f"after its firing had failed, and nothing it did lands: Cracked: Teapot cracked as it cooled"
         )
         assert logged.exc_info is not None and isinstance(logged.exc_info[1], Cracked), "with its traceback"

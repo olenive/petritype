@@ -1403,13 +1403,13 @@ def test_cancelling_between_tries_while_abandoned_try_runs_keeps_timed_out_reaso
         assert firing.between_tries
 
         # Cancel from between_tries while try 1 is still running: token 7 returns, stays held, and
-        # the refusal explains it was abandoned when it ran out of time (not when cancelled).
+        # the refusal explains it was abandoned when its firing ran out of time (not when cancelled).
         cancelled = await NetOperations.cancel_in_flight(net)
         assert cancelled == [firing]
         assert tokens(net, "Orders") == [7, 8]
         tid = net.place("Orders")._token_ids[0]
         assert len(NetOperations.token_held_by(net, "Orders", tid)) == 1
-        with pytest.raises(HeldByFiringError, match="abandoned when it ran out of time"):
+        with pytest.raises(HeldByFiringError, match="abandoned when its firing ran out of time"):
             NestedNets.remove(net, "Orders", tid)
 
         # Once try 1 returns, token 7 is free again and cached answers stay consistent.

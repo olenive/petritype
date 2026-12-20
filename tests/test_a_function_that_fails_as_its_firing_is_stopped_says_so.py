@@ -74,23 +74,29 @@ class Kiln:
     begun, then, as a task, waits until the library stops it and ends as ``ends`` says:
     ``"raises"``; ``"halts"``, raising what no firing catches; ``"places"``, returning to
     a placement function that raises; ``"stops"``, letting the stop go on out of it; or
-    ``"returns"``. On a thread it waits for ``open`` and raises. Real time is
-    ``source``, moved by hand."""
+    ``"returns"``. On a thread it waits for ``open`` and raises. Its firing has a
+    real-time limit, or, with ``deadline``, a net-time deadline five minutes on a
+    simulated clock. Real time is ``source``, moved by hand."""
 
-    def __init__(self, ends: str, run_async: bool = True) -> None:
+    def __init__(self, ends: str, run_async: bool = True, deadline: bool = False) -> None:
         self.ends = ends
         self.entered = threading.Event()
         self.open = threading.Event()
         self.threads: list[threading.Thread] = []
         self.source = ManualTime(NINE)
+        limits: dict = {"real_time_limit": LIMIT} if not deadline else {
+            "real_time_limit": 600, "net_time_deadline": Timings.after(5 * MINUTE),
+        }
         self.net: Net = NetOperations.build([
             Place("Rack", str, ["Teapot"]), Place("Shelf", str),
             Transition(
                 "Dry", self.dry_async if run_async else self.dry,
                 placement_function=self.place if ends == "places" else None,
-                inputs=[Arcs.take("pot", "Rack")], outputs=[Arcs.output("pot", "Shelf")], real_time_limit=LIMIT,
+                inputs=[Arcs.take("pot", "Rack")], outputs=[Arcs.output("pot", "Shelf")], **limits,
             ),
-        ], record_events=True, exposed=True, clock=Clock.real(self.source))
+        ], record_events=True, exposed=True, clock=(
+            Clock.simulated(NINE, rate=1, source=self.source) if deadline else Clock.real(self.source)
+        ))
 
     def dry(self, pot: str) -> str:
         self.threads.append(threading.current_thread())
@@ -117,14 +123,17 @@ class Kiln:
 
     async def stopped(self, how: str) -> Failed:
         """Fire ``Dry`` and, once its function has begun, end its firing as ``how``
-        says, out of time or cancelled; its ``Failed``, with nothing abandoned. The
-        firing is kept (``firing``)."""
+        says, out of time, past its deadline or cancelled; its ``Failed``, with nothing
+        abandoned. The firing is kept (``firing``)."""
         firing = await NetOperations.fire(self.net, "Dry")
         assert firing is not None
         self.firing = firing
         assert await asyncio.to_thread(self.entered.wait, 5), "the function never began"
         if how == "timed_out":
             self.source.move_on(PAST_THE_LIMIT)
+            await NetOperations.wait(self.net, [firing])
+        elif how == "deadline_passed":
+            self.source.move_on(6 * MINUTE)
             await NetOperations.wait(self.net, [firing])
         else:
             await NetOperations.cancel_in_flight(self.net)
@@ -156,7 +165,10 @@ def warnings_of(caplog: pytest.LogCaptureFixture) -> list[logging.LogRecord]:
     return [record for record in caplog.records if record.name in LOGGERS and record.levelno >= logging.WARNING]
 
 
-@pytest.mark.parametrize("how, why", [("timed_out", "it ran out of time"), ("cancelled", "it was cancelled")])
+@pytest.mark.parametrize("how, why", [
+    ("timed_out", "its firing ran out of time"), ("deadline_passed", "its firing passed its deadline"),
+    ("cancelled", "its firing was cancelled"),
+])
 @pytest.mark.parametrize("ends, then", [
     ("raises", "its transition function failed: Cracked: Teapot cracked as it was stopped"),
     ("halts", "its transition function failed: Halt: Teapot halted as it was stopped"),
@@ -166,8 +178,9 @@ def test_an_async_function_that_raises_as_it_is_stopped_is_told_after_the_stop(
     caplog: pytest.LogCaptureFixture, how: str, why: str, ends: str, then: str,
 ):
     """What no firing catches, raised as the library stops the function, is told
-    after the stop as any error of the function's is."""
-    kiln = Kiln(ends)
+    after the stop as any error of the function's is. Why it was stopped is logged in
+    the words a launch refused beside an abandoned function gives."""
+    kiln = Kiln(ends, deadline=how == "deadline_passed")
 
     async def go() -> None:
         failed = await kiln.stopped(how)
@@ -180,7 +193,7 @@ def test_an_async_function_that_raises_as_it_is_stopped_is_told_after_the_stop(
         )
         [logged] = warnings_of(caplog)
         assert logged.getMessage() == (
-            f"the function of firing 1 of transition 'Dry' of net '#{kiln.net.net_id}', stopped as {why}, raised as "
+            f"the function of firing 1 of transition 'Dry' of net '#{kiln.net.net_id}', stopped when {why}, raised as "
             f"it stopped, and nothing it did lands: {error}"
         )
         assert logged.exc_info is not None and logged.exc_info[1] is stop.__cause__, "with its traceback"
@@ -307,7 +320,7 @@ def test_a_function_on_a_thread_that_raises_as_its_cancel_goes_on_is_told_on_its
     [returned] = [event for event in told if isinstance(event, FunctionReturned)]
     assert returned.error == "Cracked: Teapot cracked as it cooled", "its error, on its return"
     [logged] = warnings_of(caplog)
-    assert "abandoned as it was cancelled, raised after its firing had failed" in logged.getMessage()
+    assert "abandoned when its firing was cancelled, raised after its firing had failed" in logged.getMessage()
     assert AbandonedFunctions.of(kiln.net) == () and kiln.net.place("Rack").tokens == ["Teapot"]
 
 
@@ -393,8 +406,8 @@ def test_a_run_cancelled_cancels_its_async_function_and_tells_what_it_raised_as_
     else:
         [record] = logged
         assert record.getMessage() == (
-            f"the function of firing 1 of transition 'Dry' of net '#{kiln.net.net_id}', stopped as it was cancelled, "
-            f"raised as it stopped, and nothing it did lands: {then.split(': ', 1)[1]}"
+            f"the function of firing 1 of transition 'Dry' of net '#{kiln.net.net_id}', stopped when its firing was "
+            f"cancelled, raised as it stopped, and nothing it did lands: {then.split(': ', 1)[1]}"
         )
     assert kiln.net.place("Rack").tokens == ["Teapot"] and AbandonedFunctions.of(kiln.net) == ()
 

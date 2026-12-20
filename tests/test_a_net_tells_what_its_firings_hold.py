@@ -349,7 +349,7 @@ def test_a_net_whose_token_an_abandoned_function_keeps_is_held_by_it_until_its_r
         assert NetOperations.firings_in_flight(net) == ()
         [inspect] = NetOperations.net_held_by(read)
         assert (inspect.firing, inspect.transition) == (1, "Inspect") and inspect.net is net
-        with pytest.raises(HeldByFiringError, match="abandoned when it was cancelled"):
+        with pytest.raises(HeldByFiringError, match="abandoned when its firing was cancelled"):
             NestedNets.put(read, "Hold", [8])
         gate.open.set()
         await told_returned(net)

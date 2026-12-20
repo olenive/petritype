@@ -470,7 +470,7 @@ def test_a_firing_held_open_past_its_deadline_fails_once_the_holder_has_advanced
         with pytest.raises(FunctionStillRunningError):
             await NetOperations.fire(net, "Work")
         with pytest.raises(HeldByFiringError, match=(
-            "the function of firing 1 of transition 'Work', abandoned when its net-time deadline passed, was handed "
+            "the function of firing 1 of transition 'Work', abandoned when its firing passed its deadline, was handed "
             "a token there, until it returns"
         )):
             NestedNets.take(net, "In")

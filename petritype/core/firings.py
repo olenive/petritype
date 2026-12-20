@@ -693,13 +693,14 @@ class Flights:
         raised other than its cancellation as the library stopped it, its firing out of
         time (``kind``) or cancelled: it is told after the firing's failure
         (``later``), and logged as an abandoned function's late error is
-        (``AbandonedFunctions._log_raised``)."""
-        why = {"timed_out": "it ran out of time", "deadline_passed": "its net-time deadline passed"}
+        (``AbandonedFunctions._log_raised``), why in the same words
+        (``AbandonedFunctions.why``). It was stopped, not abandoned: nothing of it runs
+        on."""
         _log.warning(
-            "the function of firing %d of transition %r of %s, stopped as %s, raised as it stopped, and nothing it "
+            "the function of firing %d of transition %r of %s, stopped when %s, raised as it stopped, and nothing it "
             "did lands: %s",
             flight.handle.id, flight.transition.name, _Refusals.library_words(EncapsulatedNets.label(flight.net))[0],
-            why.get(kind, "it was cancelled"), NetEvents.error_words(error), exc_info=error,
+            AbandonedFunctions.why(kind), NetEvents.error_words(error), exc_info=error,
         )
 
     # --- what has ended ---

@@ -339,7 +339,7 @@ async def test_an_inject_into_a_net_an_abandoned_function_holds_waits_for_its_re
     assert refused["error"]["code"] == "held_by_firing"
     message = refused["error"]["message"]
     assert (
-        "the function of firing 1 of transition 'Inspect' of net 'open_depot', abandoned when it ran out of time, "
+        "the function of firing 1 of transition 'Inspect' of net 'open_depot', abandoned when its firing ran out of time, "
         "was handed the token that carries the net, until it returns"
     ) in message
     assert message.endswith("Make the change once the function has returned.")
