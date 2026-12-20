@@ -1083,9 +1083,10 @@ request when it arrives.
   or a cancel that ends a firing between tries, and a copy of a token that
   fails as its next try launches, the try it last failed after it as its
   `try_failed` told it. Every transition has a `real_time_limit` (§5.1). A
-  firing that runs past it fails: `failed` of kind `timed_out`, its tokens back,
-  and a running net stops. A firing whose function has not returned when the
-  clock reads its `deadline_at` fails alike, of kind `deadline_passed`, at the
+  firing whose function has not returned when the real time since its launch,
+  or its try's, reaches it fails: `failed` of kind `timed_out`, its tokens back,
+  and a running net stops. One whose function has not returned when the clock
+  reads its `deadline_at` fails alike, of kind `deadline_passed`, at the
   net's next look; where both have passed, the one found first is told,
   `timed_out` where one look finds both, and a deadline at the launch fails the
   firing there, its transition function never started. A transition function on
@@ -1113,8 +1114,8 @@ request when it arrives.
   a function of the old net is listed and told so under its old transition's
   name, whether or not the new net has that transition. A function of a net
   inside the old tree goes on refusing launches, and is neither listed nor told.
-- **Tries** (since 2026-12-14). A firing whose function fails, or runs past
-  its real-time limit, while its transition's `tries` (§5.1) remain is the same
+- **Tries** (since 2026-12-14). A firing whose function fails, or whose
+  real-time limit is reached, while its transition's `tries` (§5.1) remain is the same
   firing trying again: `try_failed` is told, and it waits **between tries**,
   listed under `between_tries` (§5.2), as a firing reserved waits: it holds its
   tokens and room, takes no thread, counts against `auto_concurrency`, holds
@@ -1356,7 +1357,7 @@ its token, or of a net parameter its function reads, failed as a later try
 launched (§6.3), `"result"` when its result
 could not be placed (given along an arc the transition does not have, of
 the wrong type, with a key that could not be worked out, and the like),
-`"timed_out"` when it ran past its transition's `real_time_limit` (§6.3),
+`"timed_out"` when its transition's `real_time_limit` was reached (§6.3),
 `"deadline_passed"` when the clock read its `deadline_at` before it landed, and
 `"cancelled"` when it, or its async transition function, was cancelled, or
 let go of, before it landed. Its

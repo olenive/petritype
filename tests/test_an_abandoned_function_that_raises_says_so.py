@@ -112,7 +112,7 @@ class Kiln:
             self.source.move_on(PAST_THE_LIMIT)
             await NetOperations.wait(self.net, [firing])
         elif how == "deadline_passed":
-            self.source.move_on(2 * DEADLINE)
+            self.source.move_on(DEADLINE)  # to its deadline, short of its real-time limit of ten minutes
             await NetOperations.wait(self.net, [firing])
         else:
             await NetOperations.cancel_in_flight(self.net)

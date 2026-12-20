@@ -1491,7 +1491,7 @@ class SubnetHeldError(HeldByFiringError, RuntimeError):
 
 
 class TimedOutError(PetritypeError, TimeoutError):
-    """A firing ran past its transition's real-time limit (``RealTimeLimits``): the
+    """A firing's real-time limit passed before it landed (``RealTimeLimits``): the
     cause of the ``TransitionFailedError`` its failure raises, and the error its
     ``Failed``, of kind ``"timed_out"``, names.
 
@@ -1582,8 +1582,8 @@ class DeadlinePassedError(PetritypeError, TimeoutError):
 
 class FunctionStillRunningError(PetritypeError, RuntimeError):
     """A launch refused while a function the engine abandoned has not returned
-    (``AbandonedFunctions``): the function of a firing that ran past its real-time
-    limit or its net-time deadline, or of a cancelled firing, on a thread that cannot be stopped. Every way of
+    (``AbandonedFunctions``): the function of a firing whose real-time limit or
+    net-time deadline passed, or of a cancelled firing, on a thread that cannot be stopped. Every way of
     launching is refused, in the net the program holds and every net inside it,
     wherever the abandoned firing's transition sits: a firing, a step, a run, the
     runtime's ``Fire``, and the protocol runner's ``step``, ``start`` and a press that
@@ -3335,8 +3335,8 @@ class Transition(PositionalArgsBaseModel):
             beside the real-time limit, and the first reached ends the firing. Drawn.
         tries: Given by keyword alone. How many times a firing's function may be
             started: a whole number, 1 or more, or ``None`` (the default) for the
-            net's (``Net.tries``). A firing whose function fails, or runs past its
-            real-time limit, while tries remain keeps its tokens and its room and is
+            net's (``Net.tries``). A firing whose function fails, or whose real-time
+            limit is reached, while tries remain keeps its tokens and its room and is
             tried again once its wait is over (``Retries``). Drawn, and sent in the
             topology.
         wait_between_tries: Given by keyword alone. A ``Timing`` made by ``Timings``
@@ -5370,12 +5370,16 @@ class RealTimeLimits:
     are refused when the transition or the net is built, so every firing ends in a
     known time.
 
-    A firing that runs out fails, ``Failed`` of kind ``"timed_out"``, its tokens back,
-    and a run stops as after any failure, raising ``TransitionFailedError`` whose
-    cause is ``TimedOutError``. An async transition function is cancelled. One on a
-    thread cannot be stopped: it is abandoned and runs on (``AbandonedFunctions``). An
-    inline one's limit is checked when it returns: a firing that ends past its limit
-    fails, its result refused; one that never returns holds its caller for ever."""
+    The limit has passed once the real time since the launch reaches it, as a
+    net-time deadline has once the clock reads it (``NetTimeDeadlines``); the instant
+    it does is worked out to the nanosecond, so a source moved by hand
+    (``ManualTime``) reaches it exactly. A firing that runs out fails, ``Failed`` of
+    kind ``"timed_out"``, its tokens back, and a run stops as after any failure,
+    raising ``TransitionFailedError`` whose cause is ``TimedOutError``. An async
+    transition function is cancelled. One on a thread cannot be stopped: it is
+    abandoned and runs on (``AbandonedFunctions``). An inline one's limit is checked
+    when it returns: a firing whose function ends at its limit or after fails, its
+    result refused; one that never returns holds its caller for ever."""
 
     @staticmethod
     def checked(value: Any, what: str) -> float:
@@ -5399,10 +5403,15 @@ class RealTimeLimits:
 
     @staticmethod
     def start(net: "Net", transition: "Transition", firing_ids: FiringTokenIds) -> None:
-        """A firing of ``transition`` launches: its limit and its deadline."""
+        """A firing of ``transition`` launches, or its next try does: its limit, and
+        the reading of its source at which the limit is reached, its launch's and the
+        limit summed in whole nanoseconds, so that a reading that much later is that
+        reading, not a float's rounding away from it."""
         firing_ids.limit = RealTimeLimits.of(net, transition)
         firing_ids.source = net._clock.source
-        firing_ids.deadline = firing_ids.source.elapsed() + firing_ids.limit
+        firing_ids.deadline = (
+            round(firing_ids.source.elapsed() * 1e9) + round(firing_ids.limit * 1e9)
+        ) / 1_000_000_000
 
     @staticmethod
     def elapsed(firing_ids: FiringTokenIds) -> float:
@@ -5411,16 +5420,17 @@ class RealTimeLimits:
 
     @staticmethod
     def left(firing_ids: FiringTokenIds) -> float:
-        """The real time left to the firing, in seconds, never below zero; its limit
-        for a firing with no deadline."""
+        """The real time left to the firing before its limit is reached, in seconds:
+        zero once it is; its limit for a firing with no deadline."""
         if firing_ids.deadline is None:
             return firing_ids.limit if firing_ids.limit is not None else DEFAULT_REAL_TIME_LIMIT
         return max(0.0, firing_ids.deadline - RealTimeLimits.elapsed(firing_ids))
 
     @staticmethod
     def past(firing_ids: FiringTokenIds) -> bool:
-        """Whether the firing has run past its limit."""
-        return firing_ids.deadline is not None and RealTimeLimits.elapsed(firing_ids) > firing_ids.deadline
+        """Whether the firing's limit has passed: the real time since its launch has
+        reached it."""
+        return firing_ids.deadline is not None and RealTimeLimits.elapsed(firing_ids) >= firing_ids.deadline
 
 
 class NetTimeDeadlines:
@@ -5857,7 +5867,7 @@ class FiringInfo:
 
     @property
     def real_time_left(self) -> float:
-        """Seconds of real time left before the firing runs past its limit."""
+        """Seconds of real time left before the firing's limit is reached: zero once it is."""
         return RealTimeLimits.left(self._ids)
 
     @property
@@ -6002,8 +6012,8 @@ class _Running:
     def begin(self, firing_ids: "FiringTokenIds") -> bool:
         """The transition function of the firing ``firing_ids`` is about to be called,
         on its thread or as its task's first step: whether it may be. Not once its
-        firing has ended, nor once it has run past its real-time limit or its net-time
-        deadline, which the engine finds at its next look: it could only be late. The
+        firing has ended, nor once its real-time limit or its net-time deadline has
+        passed, which the engine finds at its next look: it could only be late. The
         limit found is kept, for the firing to fail by (``AbandonedFunctions.ran_out``).
         Then it is never called: a thread lets go of it as a return (``finish``), and for
         a task whoever waits for its return is woken."""
@@ -6355,8 +6365,8 @@ class ThreadCapacities:
 
 class AbandonedFunctions:
     """Functions of the functions the engine let go of while they still ran:
-    the function of a firing that ran past its real-time limit
-    (``RealTimeLimits``) or its net-time deadline (``NetTimeDeadlines``), or of a
+    the function of a firing whose real-time limit (``RealTimeLimits``) or
+    net-time deadline (``NetTimeDeadlines``) passed, or of a
     cancelled firing, on a thread that cannot be stopped, or as a task whose
     cancellation has not landed yet. A function on a thread has begun once handed to
     it: one not yet called is abandoned too, never called, until its thread lets go.
@@ -19031,8 +19041,9 @@ class NetOperations:
     @staticmethod
     def _ended_late(firing_ids: Optional[FiringTokenIds], ended: float) -> bool:
         """Whether a function that ended at ``ended`` (``RealTimeLimits.elapsed``) ended
-        past the firing's deadline."""
-        return firing_ids is not None and firing_ids.deadline is not None and ended > firing_ids.deadline
+        once its firing's real-time limit had passed, at the limit or after
+        (``RealTimeLimits.past``)."""
+        return firing_ids is not None and firing_ids.deadline is not None and ended >= firing_ids.deadline
 
     @staticmethod
     def _parameters_of(function: Callable) -> "Mapping[str, inspect.Parameter]":

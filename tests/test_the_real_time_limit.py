@@ -48,6 +48,7 @@ from firing_helpers import fire_and_land
 
 LIMIT = 0.03
 NINE = datetime.datetime(2026, 12, 12, 9, tzinfo=datetime.timezone.utc)
+MICROSECOND = datetime.timedelta(microseconds=1)
 
 
 class CountedTime(ManualTime):
@@ -269,14 +270,17 @@ class TestAFiringThatRunsOutOfTime:
         assert box.place("Port").tokens == [] and net.place("Done").tokens == []
         assert net.place("Boxes").tokens == [box]
 
-    @pytest.mark.parametrize("late", [False, True], ids=["returns on its limit", "a moment later"])
-    @pytest.mark.parametrize("waits", ["a sequential run", "a concurrent run", "the program's wait"])
-    def test_a_firing_whose_source_reads_its_limit_exactly_is_waited_for_without_spinning(self, waits, late):
-        """A firing is out of time once its limit has passed, and not before: with the
-        source of real time on its limit exactly, a run, or the program's wait, waits
-        for the transition function, reading the source no more, and the transition
-        function that then returns lands. A moment later the limit has passed and the
-        firing fails."""
+    @pytest.mark.parametrize("late", [False, True], ids=["returns before its limit", "its limit reached"])
+    @pytest.mark.parametrize("waits", [
+        "a sequential run", "a concurrent run", "the program's wait", "a wait at a return",
+    ])
+    def test_a_firing_whose_source_reads_a_moment_short_of_its_limit_is_waited_for_without_spinning(self, waits, late):
+        """A firing is out of time once the real time since its launch reaches its
+        limit, and not before: with the source of real time a microsecond short of the
+        limit, a run, the program's wait, or a wait at a transition function's return,
+        which the runner's wake is, waits for the transition function, reading the
+        source no more, and the transition function that then returns lands. Moved on
+        to the limit exactly, the wait wakes and the firing fails."""
         source = CountedTime(NINE)
         gate = asyncio.Event()
 
@@ -291,21 +295,29 @@ class TestAFiringThatRunsOutOfTime:
                 firing = await NetOperations.fire(net)
                 assert firing is not None
                 waiting = asyncio.ensure_future(NetOperations.wait(net, [firing]))
+            elif waits == "a wait at a return":
+                firing = await NetOperations.fire(net)
+                assert firing is not None
+                waiting = asyncio.ensure_future(NetOperations.until_returned(net))
             else:
                 mode = ExecutionMode.SEQUENTIAL if waits == "a sequential run" else ExecutionMode.CONCURRENT
                 waiting = asyncio.ensure_future(Runner.run(RunContext(net=net, mode=mode)))
             await turns()
-            source.move_on(datetime.timedelta(seconds=2))
+            source.move_on(datetime.timedelta(seconds=2) - MICROSECOND)
             await turns()
             reads = source.reads
             await turns()
             assert source.reads == reads, "it waits, looking at nothing, until something changes"
             assert not waiting.done()
             if late:
-                source.move_on(datetime.timedelta(milliseconds=1))
+                source.move_on(MICROSECOND)
                 if waits == "the program's wait":
                     [outcome] = await asyncio.wait_for(waiting, 5)
                     assert outcome is not None and outcome.kind == "timed_out"
+                elif waits == "a wait at a return":
+                    await asyncio.wait_for(waiting, 5)
+                    [ended] = await NetOperations.catch_up(net)
+                    assert ended.outcome is not None and ended.outcome.kind == "timed_out"
                 else:
                     with pytest.raises(TransitionFailedError) as raised:
                         await asyncio.wait_for(waiting, 5)
@@ -314,7 +326,9 @@ class TestAFiringThatRunsOutOfTime:
             else:
                 gate.set()
                 await asyncio.wait_for(waiting, 5)
-                assert net.place("Out").tokens == [8], "it returned on its limit, within it"
+                if waits == "a wait at a return":
+                    await NetOperations.catch_up(net)
+                assert net.place("Out").tokens == [8], "it returned before its limit"
 
         asyncio.run(go())
 

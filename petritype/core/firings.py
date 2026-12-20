@@ -1695,16 +1695,13 @@ class Flights:
     def _timers(
         deadlines: dict[int, tuple[RealTime, float]], dues: Optional[dict[int, tuple[ClockState, int]]] = None,
     ) -> list[asyncio.Future]:
-        """A wait for each source in ``deadlines`` until it reads past its earliest
-        deadline, more than it, as ``RealTimeLimits.past`` fails a firing
-        (``ClockStates.until_elapsed`` to the next number above it), and for each clock
-        in ``dues`` until it reads its earliest net-time deadline or later, as
-        ``NetTimeDeadlines.passed`` fails one (``ClockStates.until_reading``)."""
+        """A wait for each source in ``deadlines`` until it reads its earliest
+        deadline or more, as ``RealTimeLimits.past`` fails a firing
+        (``ClockStates.until_elapsed``), and for each clock in ``dues`` until it reads
+        its earliest net-time deadline or later, as ``NetTimeDeadlines.passed`` fails
+        one (``ClockStates.until_reading``)."""
         return [
-            *(
-                asyncio.ensure_future(ClockStates.until_elapsed(source, math.nextafter(at, math.inf)))
-                for source, at in deadlines.values()
-            ),
+            *(asyncio.ensure_future(ClockStates.until_elapsed(source, at)) for source, at in deadlines.values()),
             *(asyncio.ensure_future(ClockStates.until_reading(clock, at)) for clock, at in (dues or {}).values()),
         ]
 

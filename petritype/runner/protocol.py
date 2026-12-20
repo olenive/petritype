@@ -1260,7 +1260,7 @@ class Failed(PortChange):
     or ``"net_function"`` (that function failed, §6.3), ``"token_copy"`` (a copy of
     its token failed as a later try launched), ``"parameter_copy"`` (a copy of a net
     parameter did, which a Rust net alone tells), ``"result"`` (its result could
-    not be placed), ``"timed_out"`` (it ran past its real-time limit),
+    not be placed), ``"timed_out"`` (its real-time limit was reached),
     ``"deadline_passed"`` (past its deadline) or ``"cancelled"`` (its transition
     function was cancelled, or let go of); the tokens it took are back, in
     ``put_back``. ``abandoned``, present only as true, says its function, abandoned,

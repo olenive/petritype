@@ -107,20 +107,20 @@ Drawn: `waits for launch` in the transition's box.
     function is refused when the net is built.
 17. Every firing has a real-time limit, its transition's, else its
     net's, else five minutes, counted from its launch and afresh from
-    each later try's. One that runs past it fails as timed out: a
-    transition function on a thread still running is abandoned, its
-    result and its writes refused, and an async one is stopped (rule 18).
-    A function on a thread has begun once its firing launches: one whose
-    thread has not yet called it when its firing ends never runs, and is
-    abandoned until its thread lets go of it, which counts as its return.
-    An inline function, and an async one that blocks the thread the net
-    is called on, cannot be cut off: each fails as timed out when it
-    returns late, its result refused. A function that fails past the
-    limit fails as timed out too, a failure of its own told after it
-    (rule 20).
-18. When a firing ends with its async transition function unfinished,
-    past its real-time limit or its deadline (`time.md` 17) or cancelled,
-    the call that notices stops the function; no timer of the library's
+    each later try's. One whose transition function has not returned
+    when that real time reaches the limit fails as timed out: a function
+    on a thread is abandoned, its result and its writes refused, and an
+    async one is stopped (rule 18). A function on a thread has begun once
+    its firing launches: one whose thread has not yet called it when its
+    firing ends never runs, and is abandoned until its thread lets go of
+    it, which counts as its return. An inline function, and an async one
+    that blocks the thread the net is called on, cannot be cut off: each
+    fails as timed out when it returns late, its result refused. A
+    function that fails late fails as timed out too, a failure of its own
+    told after it (rule 20).
+18. When a firing ends with its async transition function unfinished, by
+    its real-time limit, its deadline (`time.md` 17) or a cancel, the call
+    that notices stops the function; no timer of the library's
     own does (`in-python.md` 22, `in-rust.md` 17). While a stopped
     function's code may still run it is abandoned; once it cannot,
     nothing is, and its failure says nothing runs on. The tokens it was
@@ -149,8 +149,8 @@ Drawn: `10 per thread` in the transition's box, where not 1.
 
 ## Failure
 
-20. A firing fails when its transition function fails or runs past its
-    real-time limit on its last try (rule 25), when its result cannot be
+20. A firing fails when its transition function fails, or its real-time
+    limit is reached, on its last try (rule 25), when its result cannot be
     placed, when it is cancelled, when it passes its deadline on the net's
     clock, when its wait between tries fails (`time.md` 23), or when what
     a later try is handed cannot be copied as that try launches
@@ -186,9 +186,9 @@ Drawn: `10 per thread` in the transition's box, where not 1.
     built: tries that are not a whole number of 1 or more, and a wait
     declared on a transition of 1 try or on a net none of whose
     transitions has more.
-25. A transition function that fails, or runs past its real-time limit,
-    while tries remain fails only its try: the same firing tries again,
-    with its id, tokens, binding and launch value. A failed try leaves
+25. A transition function that fails, or whose real-time limit is
+    reached, while tries remain fails only its try: the same firing tries
+    again, with its id, tokens, binding and launch value. A failed try leaves
     nothing behind: nothing it produced is placed, what it wrote into a
     carried net is not kept, and the next try is handed its tokens as the
     first was. A cancel, a passed deadline and a result that cannot be

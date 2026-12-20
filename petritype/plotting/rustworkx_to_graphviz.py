@@ -237,7 +237,7 @@ class NodeLabel:
         if tries > 1:
             rows.append((
                 f"tries {tries}, {wait.wait_words()}",
-                f"a firing whose function fails or runs past its real-time limit is tried again, up to {tries} "
+                f"a firing whose function fails, or whose real-time limit is reached, is tried again, up to {tries} "
                 f"tries, keeping its tokens, after its wait",
             ))
         if switched_off:
