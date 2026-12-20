@@ -1,18 +1,19 @@
-"""A body's reach into a net its token carries (stage 4, step 3).
+"""A transition function's reach into a net its token carries (stage 4, step 3).
 
 An input arc that takes names in its reach (``reaches``) every place of the nets its
-tokens carry that its body changes, exposed net or encapsulated, and may say there,
-in an output arc's words (``Arcs.reach``), how many tokens the body puts and whether
-it passes tokens on, and in an input arc's words what it removes; an entry that
-removes and states no put puts none. What a reach declares is checked when the net
-is built, as the body writes and as the firing lands, and a change at a place the
-reach does not name is refused with ``UndeclaredReachError``. Into a place with a
-capacity a reach declares a most, for which a firing reserves room as it takes the
-token, and a token whose net has no room is passed over; a net arriving where an arc
-reaches it with a capacity and no most is refused, by every path it may arrive. Each
-entry is drawn as an arrow into a cell on the place for what the body puts and one
-out of it for what it removes, and the wire tells each entry with what it declares.
-What a removal adds is in ``tests/test_a_reach_states_what_it_removes.py``.
+tokens carry that its transition function changes, exposed net or encapsulated, and
+may say there, in an output arc's words (``Arcs.reach``), how many tokens the
+transition function puts and whether it passes tokens on, and in an input arc's
+words what it removes; an entry that removes and states no put puts none. What a
+reach declares is checked when the net is built, as the transition function writes
+and as the firing lands, and a change at a place the reach does not name is refused
+with ``UndeclaredReachError``. Into a place with a capacity a reach declares a most,
+for which a firing reserves room as it takes the token, and a token whose net has no
+room is passed over; a net arriving where an arc reaches it with a capacity and no
+most is refused, by every path it may arrive. Each entry is drawn as an arrow into a
+cell on the place for what the transition function puts and one out of it for what
+it removes, and the wire tells each entry with what it declares. What a removal adds
+is in ``tests/test_a_reach_states_what_it_removes.py``.
 """
 
 import asyncio
@@ -68,26 +69,27 @@ def garage(
 
 
 def depot(
-    body: Any, reaches: Any = ("Bays",), *garages: Net, buses: tuple[int, ...] = (), bus: Any = None,
+    function: Any, reaches: Any = ("Bays",), *garages: Net, buses: tuple[int, ...] = (), bus: Any = None,
     waits: bool = False,
 ) -> Net:
     """``Park`` takes the oldest garage from ``Garages`` through an arc that reaches
-    ``reaches`` and, with ``bus`` (an input arc), buses from ``Buses``; ``body`` is
-    handed them and its result goes back: the garage passed on, the buses nowhere.
-    The depot is declared exposed, so the program writes the garages it holds."""
+    ``reaches`` and, with ``bus`` (an input arc), buses from ``Buses``; ``function``
+    is handed them and its result goes back: the garage passed on, the buses
+    nowhere. The depot is declared exposed, so the program writes the garages it
+    holds."""
     inputs = [Arcs.take("garage", "Garages", reaches=reaches)]
     if bus is not None:
         inputs.append(bus)
     return NetOperations.build([
         Place("Garages", Net, list(garages) or [garage()], nested=True, stepping="passive"),
         Place("Buses", int, list(buses)),
-        Transition("Park", body, inline=True, waits_for_launch=waits, inputs=inputs,
+        Transition("Park", function, inline=True, waits_for_launch=waits, inputs=inputs,
                    outputs=[Arcs.output("garage", "Garages", passes_on="garage")]),
     ], exposed=True)
 
 
 def putting(*values: int, place: str = "Bays"):
-    """A body that puts ``values`` into ``place`` of the garage and passes it on."""
+    """A transition function that puts ``values`` into ``place`` of the garage and passes it on."""
     def park(garage: Net, **_given: Any) -> PassOn:
         NestedNets.put(garage, place, list(values))
         return PassOn(garage)
@@ -178,9 +180,10 @@ class TestRefusedWhenTheNetIsBuilt:
             Arcs.output("out", "Out", at_least=2)
 
     def test_a_most_of_0_is_refused_as_on_an_output_arc_and_an_entry_that_only_removes_puts_none(self):
-        """A body that puts nothing there states what it removes and no put; a most
-        of 0, the old way to say so, is refused with what to write instead, with a
-        least, with passing on or alone, as an exact count of 0 is."""
+        """A transition function that puts nothing there states what it removes and
+        no put; a most of 0, the old way to say so, is refused with what to write
+        instead, with a least, with passing on or alone, as an exact count of 0
+        is."""
         assert Arcs.allows(Arcs.reach("Bays", removes=1)) == (0, 0)
         assert Arcs.reach("Bays", removes_at_most="any").declares_a_most()
         with pytest.raises(ValueError, match="has count 0; an exact count is 1 or more. For a transition function that "
@@ -236,11 +239,11 @@ class TestRefusedWhenTheNetIsBuilt:
             Arcs.take("garage", "Garages", reaches=reaches)
 
 
-# --- C. a body's changes are checked ------------------------------------------------------------------------
+# --- C. a transition function's changes are checked ---------------------------------------------------------
 
 
-def in_the_body(act: str):
-    """A body that changes ``Log`` of the garage by ``act``, then passes it on."""
+def in_the_function(act: str):
+    """A transition function that changes ``Log`` of the garage by ``act``, then passes it on."""
     def park(garage: Net) -> PassOn:
         if act == "put":
             NestedNets.put(garage, "Log", ["parked"])
@@ -256,7 +259,7 @@ def in_the_body(act: str):
     return park
 
 
-# What each change in ``in_the_body`` is called in a refusal.
+# What each change in ``in_the_function`` is called in a refusal.
 CHANGES = {"put": "a put", "take": "a take", "remove": "a removal", "Extend": "an Extend", "SetTokens": "a SetTokens"}
 # The entry a refusal of each change says to name: the place alone for a put, with a
 # removal for a change that removes.
@@ -265,11 +268,11 @@ SUGGESTED = {
     "remove": "Arcs.reach('Log', removes_at_most=\"any\")",
     "SetTokens": "Arcs.reach('Log', at_most=\"any\", removes_at_most=\"any\")",
 }
-# An entry that lets the body put and remove any number.
+# An entry that lets the transition function put and remove any number.
 EVERY_CHANGE = Arcs.reach("Log", at_most="any", removes_at_most="any")
 
 
-class TestABodysChanges:
+class TestTheChangesATransitionFunctionMakes:
 
     @pytest.mark.parametrize("exposed", [True, False], ids=["exposed", "encapsulated"])
     @pytest.mark.parametrize("act", ["put", "take", "remove", "Extend", "SetTokens"])
@@ -278,7 +281,7 @@ class TestABodysChanges:
         transition, the arc, the net and the place, and saying what to name."""
         the_garage = garage(exposed=exposed)
         NestedNets.put(the_garage, "Log", ["opened"])
-        outcome = fire(depot(in_the_body(act), ("Bays",), the_garage))
+        outcome = fire(depot(in_the_function(act), ("Bays",), the_garage))
         refusal = outcome.error.__cause__
         assert not outcome.landed and outcome.kind == "transition_function"
         assert isinstance(refusal, UndeclaredReachError) and not isinstance(refusal, EncapsulatedNetError)
@@ -316,7 +319,7 @@ class TestABodysChanges:
         for exposed in (True, False):
             the_garage = garage(exposed=exposed)
             NestedNets.put(the_garage, "Log", ["opened"])
-            assert fire(depot(in_the_body(act), (EVERY_CHANGE,), the_garage)).landed
+            assert fire(depot(in_the_function(act), (EVERY_CHANGE,), the_garage)).landed
             assert tokens(the_garage, "Log") == after
 
     def test_a_place_of_an_exposed_net_that_is_no_port_is_reached_by_naming_it(self):
@@ -342,7 +345,7 @@ class TestABodysChanges:
             "a put into place 'Bays' is refused: input arc 'garage' reaches place 'Bays' of net 'Garage' with 1, and "
             "the transition function would put 2 there. Put no more, or declare a higher most on the reach (Arcs.reach)"
         )
-        assert outcome.error.__cause__ is caught[0], "caught by the body, it fails the firing"
+        assert outcome.error.__cause__ is caught[0], "caught by the transition function, it fails the firing"
         assert tokens(the_garage, "Bays") == []
 
     @pytest.mark.parametrize("entry, put, words", [
@@ -419,12 +422,12 @@ class TestABodysChanges:
                 return PassOn(pair)
             return park
 
-        def a_pair_net(body) -> tuple[Net, Pair]:
+        def a_pair_net(function) -> tuple[Net, Pair]:
             pair = Pair(north=garage(template="North"), south=garage(template="South"),
                         east=NetOperations.build([Place("Log", str, port=True)], template="East"))
             net = NetOperations.build([
                 Place("Pairs", Pair, [pair], nested=True, stepping="passive"),
-                Transition("Park", body, inline=True,
+                Transition("Park", function, inline=True,
                            inputs=[Arcs.take("pair", "Pairs", reaches=[Arcs.reach("Bays", count=1)])],
                            outputs=[Arcs.output("pair", "Pairs", passes_on="pair")]),
             ])
@@ -442,9 +445,9 @@ class TestABodysChanges:
 
 class TestPassingOnIntoACarriedNet:
 
-    def net(self, entry: Any, body) -> tuple[Net, Net]:
+    def net(self, entry: Any, function) -> tuple[Net, Net]:
         the_garage = garage()
-        return depot(body, [entry], the_garage, buses=(7, 8), bus=Arcs.take("bus", "Buses")), the_garage
+        return depot(function, [entry], the_garage, buses=(7, 8), bus=Arcs.take("bus", "Buses")), the_garage
 
     def test_a_taken_token_moved_in_where_the_entry_passes_on_its_arc_lands(self):
         def park(garage: Net, bus: int) -> PassOn:
@@ -494,7 +497,7 @@ class TestPassingOnIntoACarriedNet:
 
 
 def park_buses(garage: Net, buses: list[int]) -> PassOn:
-    """A body that puts the buses its firing took into the garage's ``Bays``."""
+    """A transition function that puts the buses its firing took into the garage's ``Bays``."""
     return putting(*buses)(garage)
 
 
@@ -685,7 +688,7 @@ class TestRoomInACarriedNet:
 
 
 def take_a_bay(garage: Net, **_given: Any) -> PassOn:
-    """A body that takes the oldest token from the garage's ``Bays`` and passes it on."""
+    """A transition function that takes the oldest token from the garage's ``Bays`` and passes it on."""
     NestedNets.take(garage, "Bays")
     return PassOn(garage)
 
@@ -699,12 +702,12 @@ PUTS_NONE_WORDS = (
 
 
 class TestAnEntryThatPutsNone:
-    """A reach entry that states what the body removes and no put: the body only
-    removes from the place. A put there is refused as it is made, no room is
-    reserved, so a full place holds nothing back, and it is a most for a net
-    arriving."""
+    """A reach entry that states what the transition function removes and no
+    put: the transition function only removes from the place. A put there is
+    refused as it is made, no room is reserved, so a full place holds nothing
+    back, and it is a most for a net arriving."""
 
-    def test_the_body_removes_from_a_full_place_no_room_reserved_and_the_oldest_token_taken(self):
+    def test_the_transition_function_removes_from_a_full_place_no_room_reserved_and_the_oldest_token_taken(self):
         full, roomy = garage(1, 2, capacity=2, template="Full"), garage(capacity=2, template="Roomy")
         net = depot(take_a_bay, PUTS_NONE, full, roomy, waits=True)
         assert EnablingDegrees.of_net(net)["Park"].enabled, "a full place does not hold the transition back"
@@ -894,9 +897,9 @@ class TestANetArriving:
 class TestTheDrawingAndTheWire:
 
     def test_each_entry_draws_its_arrows_in_the_order_declared(self):
-        """An arrow into the entry's cell for what the body puts, its number as an
-        output arc writes it, and one out of it for what it removes; the arc itself
-        writes nothing of its reach."""
+        """An arrow into the entry's cell for what the transition function puts,
+        its number as an output arc writes it, and one out of it for what it
+        removes; the arc itself writes nothing of its reach."""
         from petritype.plotting.rustworkx_graph import RustworkxGraph, RustworkxReachArcData
 
         entries = [
@@ -936,8 +939,8 @@ class TestTheDrawingAndTheWire:
         def park(garage: Net, bus: list[int]) -> PassOn:
             return PassOn(garage)
 
-        body = putting() if bus.list_of is None else park
-        net = depot(body, [Arcs.reach("Bays", passes_on="bus", **declared)], bus=bus)
+        function = putting() if bus.list_of is None else park
+        net = depot(function, [Arcs.reach("Bays", passes_on="bus", **declared)], bus=bus)
         [edge] = [
             data for _source, _target, data in RustworkxGraph.from_net(net).weighted_edge_list()
             if isinstance(data, RustworkxReachArcData)
@@ -965,10 +968,10 @@ class TestTheDrawingAndTheWire:
 
 class TestAReachWithNoMostPaysNothing:
 
-    @pytest.mark.parametrize("reaches, body, after", [
+    @pytest.mark.parametrize("reaches, function, after", [
         (["Bays", "Log"], putting(5), [1, 5]), ([*PUTS_NONE, "Log"], take_a_bay, []),
     ], ids=["no most", "a removal alone"])
-    def test_a_reach_that_declares_no_most_never_asks_the_room_of_a_carried_net(self, monkeypatch, reaches, body, after):
+    def test_a_reach_that_declares_no_most_never_asks_the_room_of_a_carried_net(self, monkeypatch, reaches, function, after):
         """Its transition has no plan of limits: the search, the launch and the
         landing look at no carried net's room. Nor does an entry that removes no
         least and puts none, which needs no room and no tokens there."""
@@ -978,5 +981,5 @@ class TestAReachWithNoMostPaysNothing:
         for name in ("_short", "_carried_holds", "_follow_bounds", "_bounds", "_held_back", "_reserve", "_room"):
             monkeypatch.setattr(PlaceLimits, name, staticmethod(asked))
         the_garage = garage(1)
-        net = depot(body, reaches, the_garage)
+        net = depot(function, reaches, the_garage)
         assert fire(net).landed and tokens(the_garage, "Bays") == after

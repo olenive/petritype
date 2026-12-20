@@ -1,9 +1,10 @@
-"""An async body runs as a task of the event loop running at its launch (``rules/firing.md``
-14 to 18, ``rules/in-python.md`` 21 and 22): a coroutine function, or a callable object
-whose ``__call__`` is one, wherever the library asks whether a body is async. It takes no
-thread and none of the capacity in threads, is never inline, declares no ``per_thread`` but
-1, and its launch with no loop running is refused before anything is taken; a reservation
-needs none until its launch. Each try is a task of its own, handed its tokens afresh.
+"""An async transition function runs as a task of the event loop running at its launch
+(``rules/firing.md`` 14 to 18, ``rules/in-python.md`` 21 and 22): a coroutine function, or a
+callable object whose ``__call__`` is one, wherever the library asks whether a transition
+function is async. It takes no thread and none of the capacity in threads, is never inline,
+declares no ``per_thread`` but 1, and its launch with no loop running is refused before
+anything is taken; a reservation needs none until its launch. Each try is a task of its own,
+handed its tokens afresh.
 
 Past its real-time limit or its deadline it runs on until a call notices, which stops it:
 its task is cancelled and given one turn. One that has stopped by then leaves nothing
@@ -11,10 +12,10 @@ abandoned; one that goes on is abandoned, its tokens in use and every launch ref
 its task ends or its loop closes, a try due meanwhile included. One that never awaits
 cannot be stopped, and fails as timed out when it returns. A cancel of its task that the
 library did not make fails its firing as cancelled, whatever tries remain, and ends a run.
-An async generator function is no body, itself or through ``__call__``.
+An async generator function is no transition function, itself or through ``__call__``.
 
-Each body here waits at a gate the test opens, or on a source of real time or a clock the
-test moves, so nothing depends on how fast the machine is."""
+Each transition function here waits at a gate the test opens, or on a source of real time or
+a clock the test moves, so nothing depends on how fast the machine is."""
 
 import asyncio
 import datetime
@@ -104,16 +105,16 @@ class Stubborn:
         return x
 
 
-def coroutine_function(body: Callable[..., Any]) -> Callable[..., Any]:
-    """``body``, a callable object, as a coroutine function."""
+def coroutine_function(function: Callable[..., Any]) -> Callable[..., Any]:
+    """``function``, a callable object, as a coroutine function."""
 
     async def work(x: Any) -> Any:
-        return await body(x)
+        return await function(x)
 
     return work
 
 
-FORMS = {"a coroutine function": coroutine_function, "a callable object": lambda body: body}
+FORMS = {"a coroutine function": coroutine_function, "a callable object": lambda function: function}
 
 
 class Pages:
@@ -144,12 +145,12 @@ async def add(x: int, by: int) -> int:
     return x + by
 
 
-def lane(body, *, tokens=(1,), clock: Clock | None = None, net: dict | None = None, **transition) -> Net:
+def lane(function, *, tokens=(1,), clock: Clock | None = None, net: dict | None = None, **transition) -> Net:
     """``In -(Work)-> Out`` with ``tokens`` in ``In``; ``net`` holds the net's own settings."""
     return NetOperations.build([
         Place("In", int, list(tokens)),
         Place("Out", int),
-        Transition("Work", body, inputs=[Arcs.take("x", "In")], outputs=[Arcs.output("y", "Out")], **transition),
+        Transition("Work", function, inputs=[Arcs.take("x", "In")], outputs=[Arcs.output("y", "Out")], **transition),
     ], exposed=True, clock=clock, **(net or {}))
 
 
@@ -187,10 +188,10 @@ class TestItsForm:
         assert not AsyncFunctions.is_async(Plain()) and not AsyncFunctions.is_async(lambda x: x)
         assert not AsyncFunctions.is_async_generator(Courier())
 
-    @pytest.mark.parametrize("body", [pages, Pages()], ids=["itself", "through __call__"])
-    def test_an_async_generator_function_is_refused_when_the_net_is_built_saying_why(self, body):
+    @pytest.mark.parametrize("function", [pages, Pages()], ids=["itself", "through __call__"])
+    def test_an_async_generator_function_is_refused_when_the_net_is_built_saying_why(self, function):
         with pytest.raises(ValueError) as raised:
-            lane(body)
+            lane(function)
         message = str(raised.value)
         assert "transition 'Work' has the transition function " in message
         assert (
@@ -198,18 +199,18 @@ class TestItsForm:
             "gives its one result as it returns. Write it as a coroutine function, async def without yield, that "
             "returns it"
         ) in message
-        assert AsyncFunctions.is_async_generator(body) and not AsyncFunctions.is_async(body)
+        assert AsyncFunctions.is_async_generator(function) and not AsyncFunctions.is_async(function)
 
-    @pytest.mark.parametrize("body", list(WITHIN_PARTIALS.values()), ids=list(WITHIN_PARTIALS))
-    def test_one_within_partials_is_judged_as_what_it_wraps(self, body):
-        assert AsyncFunctions.is_async(body) and not AsyncFunctions.is_async_generator(body)
+    @pytest.mark.parametrize("function", list(WITHIN_PARTIALS.values()), ids=list(WITHIN_PARTIALS))
+    def test_one_within_partials_is_judged_as_what_it_wraps(self, function):
+        assert AsyncFunctions.is_async(function) and not AsyncFunctions.is_async_generator(function)
         assert not AsyncFunctions.is_async(functools.partial(lambda x, by: x + by, by=1))
 
-    @pytest.mark.parametrize("body", list(GENERATORS_WITHIN_PARTIALS.values()), ids=list(GENERATORS_WITHIN_PARTIALS))
-    def test_an_async_generator_within_partials_is_refused_when_the_net_is_built(self, body):
-        assert AsyncFunctions.is_async_generator(body) and not AsyncFunctions.is_async(body)
+    @pytest.mark.parametrize("function", list(GENERATORS_WITHIN_PARTIALS.values()), ids=list(GENERATORS_WITHIN_PARTIALS))
+    def test_an_async_generator_within_partials_is_refused_when_the_net_is_built(self, function):
+        assert AsyncFunctions.is_async_generator(function) and not AsyncFunctions.is_async(function)
         with pytest.raises(ValueError, match="an async generator function, which gives a value at each step"):
-            lane(body)
+            lane(function)
 
     def test_a_partial_of_a_callable_object_whose_call_is_a_coroutine_function_runs_as_a_task_and_lands(self):
         adder = Adder()
@@ -297,51 +298,51 @@ class TestItIsStopped:
     @pytest.mark.parametrize("form", FORMS)
     async def test_past_its_limit_it_runs_on_until_a_call_notices_and_cancels_it_leaving_nothing_abandoned(self, form):
         source = ManualTime(NINE)
-        body = Stubborn(stops=True)
-        net = lane(FORMS[form](body), clock=Clock.real(source), real_time_limit=LIMIT)
+        function = Stubborn(stops=True)
+        net = lane(FORMS[form](function), clock=Clock.real(source), real_time_limit=LIMIT)
         firing = await NetOperations.fire(net, "Work")
-        await until(lambda: bool(body.calls))
+        await until(lambda: bool(function.calls))
         source.move_on(PAST_THE_LIMIT)
         await turns()
-        assert body.cancels == 0 and firing is not None and firing.outcome is None, "no timer of its own stops it"
+        assert function.cancels == 0 and firing is not None and firing.outcome is None, "no timer of its own stops it"
         assert await NetOperations.catch_up(net) == [firing]
         assert firing.outcome is not None and firing.outcome.kind == "timed_out"
         cause = cause_of(firing)
         assert isinstance(cause, TimedOutError) and not cause.abandoned and cause.begun
         assert str(cause).endswith(": its transition function was cancelled")
-        assert (body.cancels, body.ended) == (1, 1), "stopped in the one turn it was given"
+        assert (function.cancels, function.ended) == (1, 1), "stopped in the one turn it was given"
         assert AbandonedFunctions.of(net) == ()
         assert net.place("In").tokens == [1] and net.place("Out").tokens == []
 
     @pytest.mark.asyncio
     async def test_past_its_deadline_advance_alone_fails_nothing_and_the_next_call_stops_it(self):
-        body = Stubborn(stops=True)
-        net = lane(body, clock=Clock.simulated(NINE), net_time_deadline=Timings.after(datetime.timedelta(minutes=5)))
+        function = Stubborn(stops=True)
+        net = lane(function, clock=Clock.simulated(NINE), net_time_deadline=Timings.after(datetime.timedelta(minutes=5)))
         firing = await NetOperations.fire(net, "Work")
-        await until(lambda: bool(body.calls))
+        await until(lambda: bool(function.calls))
         NetOperations.advance(net)
         await turns()
-        assert body.cancels == 0 and firing is not None and firing.outcome is None
+        assert function.cancels == 0 and firing is not None and firing.outcome is None
         await NetOperations.catch_up(net)
         assert firing.outcome is not None and firing.outcome.kind == "deadline_passed"
         assert "its transition function was cancelled" in str(cause_of(firing))
-        assert (body.cancels, body.ended) == (1, 1) and AbandonedFunctions.of(net) == ()
+        assert (function.cancels, function.ended) == (1, 1) and AbandonedFunctions.of(net) == ()
         assert net.place("In").tokens == [1]
 
     @pytest.mark.asyncio
     async def test_one_that_goes_on_after_its_turn_is_abandoned_its_tokens_in_use_until_its_task_ends(self):
         source = ManualTime(NINE)
-        body = Stubborn()
+        function = Stubborn()
         net = NetOperations.build([
             Place("In", int, [1]), Place("Out", int), Place("Bin", int),
-            Transition("Work", body, inputs=[Arcs.take("x", "In")], outputs=[Arcs.output("y", "Out")],
+            Transition("Work", function, inputs=[Arcs.take("x", "In")], outputs=[Arcs.output("y", "Out")],
                        real_time_limit=LIMIT),
             Transition("Wipe", lambda x: x, inputs=[Arcs.take("x", "In")], outputs=[Arcs.output("y", "Bin")]),
         ], exposed=True, record_events=True, clock=Clock.real(source))
         wipe = net.transition_named("Wipe")
         assert wipe is not None
         firing = await NetOperations.fire(net, "Work")
-        await until(lambda: bool(body.calls))
+        await until(lambda: bool(function.calls))
         source.move_on(PAST_THE_LIMIT)
         await NetOperations.catch_up(net)
         assert firing is not None and firing.outcome is not None and firing.outcome.kind == "timed_out"
@@ -352,8 +353,8 @@ class TestItIsStopped:
         assert EnablingDegrees.of(net, wipe) == WAITING, "and in use"
         with pytest.raises(FunctionStillRunningError):
             await NetOperations.fire(net, "Wipe")
-        body.release.set()
-        await until(lambda: body.ended == 1)
+        function.release.set()
+        await until(lambda: function.ended == 1)
         await NetOperations.catch_up(net)  # the next call tells its return
         assert AbandonedFunctions.of(net) == () and EnablingDegrees.of(net, wipe) == ONE
         assert [event for event in net.drain_events() if isinstance(event, FunctionReturned)] == [
@@ -380,11 +381,11 @@ class TestItIsStopped:
 class TestATaskCancelledFromOutsideTheLibrary:
     @pytest.mark.asyncio
     async def test_fails_its_firing_as_cancelled_whatever_tries_remain(self):
-        body = Stubborn(stops=True)
-        net = lane(body, tries=3, net={"record_events": True})
+        function = Stubborn(stops=True)
+        net = lane(function, tries=3, net={"record_events": True})
         firing = await NetOperations.fire(net, "Work")
-        await until(lambda: bool(body.calls))
-        [(task, _token)] = body.calls
+        await until(lambda: bool(function.calls))
+        [(task, _token)] = function.calls
         assert task is not None
         task.cancel()
         await until(task.done)
@@ -392,16 +393,16 @@ class TestATaskCancelledFromOutsideTheLibrary:
         assert firing is not None and firing.outcome is not None and firing.outcome.kind == "cancelled"
         assert FiringCounts.of_net(net) == Counts(reserved=1, launched=1, failed=1)
         assert not [event for event in net.drain_events() if isinstance(event, (TryFailed, TryLaunched))]
-        assert len(body.calls) == 1 and net.place("In").tokens == [1] and AbandonedFunctions.of(net) == ()
+        assert len(function.calls) == 1 and net.place("In").tokens == [1] and AbandonedFunctions.of(net) == ()
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("mode", list(ExecutionMode))
     async def test_ends_a_run_since_no_cancel_was_asked_for(self, mode):
-        body = Stubborn(stops=True)
-        net = lane(body)
+        function = Stubborn(stops=True)
+        net = lane(function)
         run = asyncio.ensure_future(Runner.run(RunContext(net=net, mode=mode)))
-        await until(lambda: bool(body.calls))
-        [(task, _token)] = body.calls
+        await until(lambda: bool(function.calls))
+        [(task, _token)] = function.calls
         assert task is not None
         task.cancel()
         with pytest.raises(TransitionFailedError) as raised:
@@ -411,33 +412,33 @@ class TestATaskCancelledFromOutsideTheLibrary:
 
 
 class TestAnAbandonedOneWhoseLoopCloses:
-    """An abandoned body's task still pending as its loop closes can never run again:
-    it counts as returned, told by the next call on its net as a return is, and nothing
-    waits for it for good."""
+    """An abandoned transition function's task still pending as its loop closes can
+    never run again: it counts as returned, told by the next call on its net as a
+    return is, and nothing waits for it for good."""
 
     @pytest.fixture
-    def body(self):
-        """A body that goes on after a cancel. Its task, left pending on a closed loop,
-        is let go of and collected as the test ends, so that asyncio says it was
-        destroyed pending within the test."""
-        body = Stubborn()
-        yield body
-        body.calls.clear()
+    def function(self):
+        """A transition function that goes on after a cancel. Its task, left pending on
+        a closed loop, is let go of and collected as the test ends, so that asyncio
+        says it was destroyed pending within the test."""
+        function = Stubborn()
+        yield function
+        function.calls.clear()
         gc.collect()
 
     @staticmethod
-    def net(body: Stubborn, source: ManualTime) -> Net:
+    def net(function: Stubborn, source: ManualTime) -> Net:
         """``In -(Work)-> Out``, ``Work`` limited and switched off when it fails, with
         ``Free``, a quick transition of its own, ``Spare -> Out``."""
         return NetOperations.build([
             Place("In", int, [1]), Place("Spare", int, [2]), Place("Out", int),
-            Transition("Work", body, inputs=[Arcs.take("x", "In")], outputs=[Arcs.output("y", "Out")],
+            Transition("Work", function, inputs=[Arcs.take("x", "In")], outputs=[Arcs.output("y", "Out")],
                        real_time_limit=LIMIT, switched_off_when_failed=True),
             Transition("Free", lambda x: x, inputs=[Arcs.take("x", "Spare")], outputs=[Arcs.output("y", "Out")]),
         ], exposed=True, record_events=True, clock=Clock.real(source))
 
     @staticmethod
-    def abandoned_then_closed(net: Net, body: Stubborn, source: ManualTime) -> None:
+    def abandoned_then_closed(net: Net, function: Stubborn, source: ManualTime) -> None:
         """Fire ``Work`` on an event loop of its own and run it past its limit: the call
         that notices stops it, and it goes on, abandoned. Then close that loop, its task
         pending."""
@@ -445,23 +446,23 @@ class TestAnAbandonedOneWhoseLoopCloses:
         try:
             async def abandon() -> None:
                 await NetOperations.fire(net, "Work")
-                await until(lambda: bool(body.calls))
+                await until(lambda: bool(function.calls))
                 source.move_on(PAST_THE_LIMIT)
                 await NetOperations.catch_up(net)
 
             loop.run_until_complete(abandon())
         finally:
             loop.close()
-        [(task, _token)] = body.calls
-        assert task is not None and not task.done() and body.cancels == 1, "pending on a loop that has closed"
+        [(task, _token)] = function.calls
+        assert task is not None and not task.done() and function.cancels == 1, "pending on a loop that has closed"
         assert [(found.transition, found.firing) for found in AbandonedFunctions.of(net)] == [("Work", 1)]
 
-    def test_the_next_call_tells_it_returned_and_a_fire_launches(self, body):
+    def test_the_next_call_tells_it_returned_and_a_fire_launches(self, function):
         source = ManualTime(NINE)
-        net = lane(body, tokens=(1, 2), clock=Clock.real(source), real_time_limit=LIMIT, net={"record_events": True})
-        self.abandoned_then_closed(net, body, source)
+        net = lane(function, tokens=(1, 2), clock=Clock.real(source), real_time_limit=LIMIT, net={"record_events": True})
+        self.abandoned_then_closed(net, function, source)
         assert len(AbandonedFunctions.of(net)) == 1, "nothing has looked yet"
-        body.stops = True
+        function.stops = True
 
         async def go():
             firing = await NetOperations.fire(net, "Work")
@@ -475,10 +476,10 @@ class TestAnAbandonedOneWhoseLoopCloses:
         ]
 
     @pytest.mark.parametrize("mode", list(ExecutionMode))
-    def test_a_run_that_would_wait_for_it_carries_on(self, body, mode):
+    def test_a_run_that_would_wait_for_it_carries_on(self, function, mode):
         source = ManualTime(NINE)
-        net = self.net(body, source)
-        self.abandoned_then_closed(net, body, source)
+        net = self.net(function, source)
+        self.abandoned_then_closed(net, function, source)
         assert "Work" in net.switched_off
 
         async def go():
@@ -490,25 +491,25 @@ class TestAnAbandonedOneWhoseLoopCloses:
             FunctionReturned(firing=1, transition="Work"),
         ]
 
-    def test_a_wake_at_a_bodys_return_ends_at_once_and_tells_nothing(self, body):
+    def test_a_wake_at_a_transition_function_s_return_ends_at_once_and_tells_nothing(self, function):
         source = ManualTime(NINE)
-        net = self.net(body, source)
-        self.abandoned_then_closed(net, body, source)
+        net = self.net(function, source)
+        self.abandoned_then_closed(net, function, source)
         asyncio.run(asyncio.wait_for(NetOperations.until_returned(net), 5))
         assert len(AbandonedFunctions.of(net)) == 1, "told by a call, not by the wait"
         asyncio.run(NetOperations.catch_up(net))
         assert AbandonedFunctions.of(net) == ()
 
-    def test_a_wait_for_its_return_under_the_loop_that_abandoned_it_ends_once_its_own_loop_has_closed(self, body):
+    def test_a_wait_for_its_return_under_the_loop_that_abandoned_it_ends_once_its_own_loop_has_closed(self, function):
         """Its task's loop is not the loop that abandoned it: a call under another loop
         noticed it past its limit while its own was idle, then its own closed."""
         source = ManualTime(NINE)
-        net = self.net(body, source)
+        net = self.net(function, source)
         own = asyncio.new_event_loop()
 
         async def launch() -> None:
             await NetOperations.fire(net, "Work")
-            await until(lambda: bool(body.calls))
+            await until(lambda: bool(function.calls))
 
         async def go() -> None:
             source.move_on(PAST_THE_LIMIT)
@@ -563,12 +564,12 @@ class TestItsTries:
     @pytest.mark.asyncio
     async def test_a_try_stopped_at_its_limit_that_goes_on_holds_its_next_try_until_its_task_lets_go(self):
         source = ManualTime(NINE)
-        body = Stubborn()
-        net = lane(body, clock=Clock.real(source), real_time_limit=LIMIT, tries=2, wait_between_tries=AT_ONCE,
+        function = Stubborn()
+        net = lane(function, clock=Clock.real(source), real_time_limit=LIMIT, tries=2, wait_between_tries=AT_ONCE,
                    net={"record_events": True})
         firing = await NetOperations.fire(net, "Work")
         assert firing is not None
-        await until(lambda: len(body.calls) == 1)
+        await until(lambda: len(function.calls) == 1)
         source.move_on(PAST_THE_LIMIT)
         await NetOperations.catch_up(net)
         assert [(found.transition, found.firing) for found in AbandonedFunctions.of(net)] == [("Work", 1)]
@@ -576,14 +577,14 @@ class TestItsTries:
         assert net.place("In").tokens == [], "its token held between tries"
         await NetOperations.catch_up(net)
         await turns()
-        assert len(body.calls) == 1, "its next try, though due, waits while the stopped try's task runs"
-        body.release.set()
-        await until(lambda: body.ended == 1)
-        body.stops = True
+        assert len(function.calls) == 1, "its next try, though due, waits while the stopped try's task runs"
+        function.release.set()
+        await until(lambda: function.ended == 1)
+        function.stops = True
         await NetOperations.catch_up(net)  # tells the return and launches the next try
         assert AbandonedFunctions.of(net) == ()
-        await until(lambda: len(body.calls) == 2)
-        [(first, _), (second, handed)] = body.calls
+        await until(lambda: len(function.calls) == 2)
+        [(first, _), (second, handed)] = function.calls
         assert second is not None and second is not first and handed == 1
         assert [
             type(event).__name__ for event in net.drain_events()

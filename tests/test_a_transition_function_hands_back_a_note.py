@@ -1,11 +1,11 @@
-"""A body hands back a note beside its tokens: what the firing meant, such as ``"a
-casualty at hub 2"``. It calls ``firing.note(text)`` on the ``FiringInfo`` it asked for,
-on a thread, inline or async alike; a later call replaces the text and the empty text
-clears it. The note is told only if the firing lands: on its ``Landed`` and on the
-outcome of the handle ``fire``, ``step`` and ``launch`` hand back, and on the wire on
-``landed``, on a landed firing's entry in an answer and on its log entry (PROTOCOL.md
-§6.3, §7.1, §8). It is data: nothing in a net or the engine reads it, it is no part of
-the marking, and a save, a copy and a duplicate hold none."""
+"""A transition function hands back a note beside its tokens: what the firing meant,
+such as ``"a casualty at hub 2"``. It calls ``firing.note(text)`` on the ``FiringInfo``
+it asked for, on a thread, inline or async alike; a later call replaces the text and the
+empty text clears it. The note is told only if the firing lands: on its ``Landed`` and
+on the outcome of the handle ``fire``, ``step`` and ``launch`` hand back, and on the
+wire on ``landed``, on a landed firing's entry in an answer and on its log entry
+(PROTOCOL.md §6.3, §7.1, §8). It is data: nothing in a net or the engine reads it, it is
+no part of the marking, and a save, a copy and a duplicate hold none."""
 
 import asyncio
 import copy
@@ -24,29 +24,29 @@ from tests.test_runner_owner import Harness, methods, result
 CASUALTY = "a casualty at hub 2"
 
 
-def one_step(body, tokens=(1,), **transition) -> Net:
+def one_step(function, tokens=(1,), **transition) -> Net:
     return NetOperations.build([
         Place("In", int, list(tokens)),
         Place("Out", int),
-        Transition("Work", body, inputs=[Arcs.take("x", "In")], outputs=[Arcs.output("y", "Out")], **transition),
+        Transition("Work", function, inputs=[Arcs.take("x", "In")], outputs=[Arcs.output("y", "Out")], **transition),
     ], record_events=True)
 
 
 def noting(text):
-    def body(x: int, firing: FiringInfo) -> int:
+    def function(x: int, firing: FiringInfo) -> int:
         firing.note(text)
         return x
-    return body
+    return function
 
 
 def noting_async(text):
-    async def body(x: int, firing: FiringInfo) -> int:
+    async def function(x: int, firing: FiringInfo) -> int:
         firing.note(text)
         return x
-    return body
+    return function
 
 
-BODIES = {
+FUNCTIONS = {
     "on a thread": (noting, {}),
     "inline": (noting, {"inline": True}),
     "async": (noting_async, {}),
@@ -58,25 +58,25 @@ def landings(net: Net) -> list[Landed]:
 
 
 class Gate:
-    """A body on a thread that notes, then waits until the test opens the gate."""
+    """A transition function on a thread that notes, then waits until the test opens the gate."""
 
     def __init__(self) -> None:
         self.entered = threading.Event()
         self.open = threading.Event()
 
-    def body(self, x: int, firing: FiringInfo) -> int:
+    def function(self, x: int, firing: FiringInfo) -> int:
         firing.note("set before it ended")
         self.entered.set()
         assert self.open.wait(5), "the test never opened the gate"
         return x
 
 
-# --- a body sets its note; the landing tells it -------------------------------------------------
+# --- a transition function sets its note; the landing tells it ----------------------------------
 
 
-@pytest.mark.parametrize("kind", BODIES)
-def test_a_body_of_any_kind_hands_back_a_note_told_on_its_landing_and_its_outcome(kind):
-    make, settings = BODIES[kind]
+@pytest.mark.parametrize("kind", FUNCTIONS)
+def test_a_transition_function_of_any_kind_hands_back_a_note_told_on_its_landing_and_its_outcome(kind):
+    make, settings = FUNCTIONS[kind]
     net = one_step(make(CASUALTY), **settings)
     firing = asyncio.run(NetOperations.fire(net, wait=True))
     assert firing is not None and firing.outcome is not None and firing.outcome.landed
@@ -85,7 +85,7 @@ def test_a_body_of_any_kind_hands_back_a_note_told_on_its_landing_and_its_outcom
     assert (landed.firing, landed.note) == (firing.id, CASUALTY), "tied to the firing's id"
 
 
-def test_a_firing_whose_body_sets_no_note_tells_none():
+def test_a_firing_whose_transition_function_sets_no_note_tells_none():
     net = one_step(lambda x: x)
     firing = asyncio.run(NetOperations.fire(net, wait=True))
     assert firing is not None and firing.outcome is not None and firing.outcome.note is None
@@ -107,7 +107,7 @@ def test_step_and_launch_hand_back_the_note_on_the_firing_once_it_has_landed():
         Transition("Approve", approve, inputs=[Arcs.take("x", "Out")], outputs=[Arcs.output("y", "Approved")],
                    waits_for_launch=True),
     ])
-    held = one_step(gate.body)
+    held = one_step(gate.function)
 
     async def go():
         stepped = await NetOperations.step(net, wait=True)
@@ -140,12 +140,12 @@ def test_a_later_note_replaces_the_earlier_and_the_empty_text_clears_it():
     assert [landed.note for landed in landings(net)] == ["second", None]
 
 
-@pytest.mark.parametrize("kind", BODIES)
+@pytest.mark.parametrize("kind", FUNCTIONS)
 def test_a_note_is_a_text_and_anything_else_is_refused_with_a_type_error(kind):
     refused: list = []
     others = (None, 3, 2.5, True, b"bytes", ["a", "list"], {"a": "dict"})
 
-    def body(x: int, firing: FiringInfo) -> int:
+    def function(x: int, firing: FiringInfo) -> int:
         firing.note("kept")
         for other in others:
             try:
@@ -154,11 +154,11 @@ def test_a_note_is_a_text_and_anything_else_is_refused_with_a_type_error(kind):
                 refused.append(str(error))
         return x
 
-    async def async_body(x: int, firing: FiringInfo) -> int:
-        return body(x, firing)
+    async def async_function(x: int, firing: FiringInfo) -> int:
+        return function(x, firing)
 
-    settings = BODIES[kind][1]
-    net = one_step(async_body if kind == "async" else body, **settings)
+    settings = FUNCTIONS[kind][1]
+    net = one_step(async_function if kind == "async" else function, **settings)
     firing = asyncio.run(NetOperations.fire(net, wait=True))
     assert len(refused) == len(others), "each refused"
     assert refused[0] == "a firing's note is a text, not None"
@@ -170,7 +170,7 @@ def test_a_note_is_a_text_and_anything_else_is_refused_with_a_type_error(kind):
 # --- a firing that does not land tells no note ----------------------------------------------
 
 
-def test_a_firing_that_fails_tells_no_note_and_drops_what_its_body_set():
+def test_a_firing_that_fails_tells_no_note_and_drops_what_its_transition_function_set():
     def raises(x: int, firing: FiringInfo) -> int:
         firing.note(CASUALTY)
         raise RuntimeError("no ambulance")
@@ -185,10 +185,10 @@ def test_a_firing_that_fails_tells_no_note_and_drops_what_its_body_set():
             pass
         return x
 
-    for body, settings, kind in (
+    for function, settings, kind in (
         (raises, {}, "transition_function"), (wrong, {}, "result"), (late, {"inline": True, "real_time_limit": 0.001}, "timed_out"),
     ):
-        net = one_step(body, **settings)
+        net = one_step(function, **settings)
         firing = asyncio.run(NetOperations.fire(net, wait=True))
         assert firing is not None and firing.outcome is not None
         assert (firing.outcome.landed, firing.outcome.kind, firing.outcome.note) == (False, kind, None)
@@ -202,8 +202,8 @@ def test_a_cancelled_firing_tells_no_note_and_a_note_set_once_it_has_ended_is_dr
     gate = Gate()
     afterwards: list = []
 
-    def body(x: int, firing: FiringInfo) -> int:
-        gate.body(x, firing)
+    def function(x: int, firing: FiringInfo) -> int:
+        gate.function(x, firing)
         try:
             firing.note("set after it ended")
         except Exception as error:  # what the test says no call raises
@@ -212,7 +212,7 @@ def test_a_cancelled_firing_tells_no_note_and_a_note_set_once_it_has_ended_is_dr
             afterwards.append(None)
         return x
 
-    net = one_step(body)
+    net = one_step(function)
 
     async def go():
         firing = await NetOperations.fire(net, "Work")
@@ -238,8 +238,8 @@ def test_a_cancelled_firing_tells_no_note_and_a_note_set_once_it_has_ended_is_dr
 
 
 def ward(noted: bool, handed: list) -> Net:
-    """``Triage`` notes each call when ``noted``; ``Admit``'s guard and body record what
-    they are handed."""
+    """``Triage`` notes each call when ``noted``; ``Admit``'s guard and transition
+    function record what they are handed."""
 
     def triage(call: str, firing: FiringInfo) -> str:
         if noted:
@@ -251,7 +251,7 @@ def ward(noted: bool, handed: list) -> Net:
         return True
 
     def admit(patient: str, **rest) -> str:
-        handed.append(("body", patient, sorted(rest)))
+        handed.append(("function", patient, sorted(rest)))
         return patient
 
     return NetOperations.build([
@@ -276,7 +276,7 @@ def test_a_note_is_read_by_nothing_and_a_save_a_copy_and_a_duplicate_hold_none()
 
     assert asyncio.run(to_the_end(plain)) == [None] * 4
     assert asyncio.run(to_the_end(noted)) == ["a casualty at hub 2", "a casualty at hub 3", None, None]
-    assert noted_handed == plain_handed, "no guard or body is handed a note"
+    assert noted_handed == plain_handed, "no guard or transition function is handed a note"
     saved = NetJson.save(noted)
     assert saved == NetJson.save(plain), "no part of the marking"
     assert "casualty" not in json.dumps(saved)
@@ -301,7 +301,7 @@ def admit(patient: str, firing: FiringInfo) -> str:
 
 def clinic_net(calls=("hub 2", "quiet"), **settings) -> Net:
     """``Triage`` notes a call unless it is quiet; ``Admit`` waits for its launch and notes
-    the value it was launched with. Both bodies run inline."""
+    the value it was launched with. Both transition functions run inline."""
     return NetOperations.build([
         Place("Calls", str, list(calls), port=True),
         Transition("Triage", triage, inputs=[Arcs.take("call", "Calls")], outputs=[Arcs.output("out", "Ward")],

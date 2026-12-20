@@ -1,13 +1,13 @@
-"""What ``python -m petritype.runner`` writes while a slow body runs, on the
-``slow-body`` net (``tests/protocol_nets/slow_body.py``).
+"""What ``python -m petritype.runner`` writes while a slow transition function runs,
+on the ``slow-body`` net (``tests/protocol_nets/slow_body.py``).
 
 It pins the firing told at both its moments (PROTOCOL.md §6.3, §7.1). A ``fire``
 is answered at launch: the runner writes ``launched``, so the
 token ``Work`` takes leaves ``In`` on the wire at once, then ``enabled`` without
 ``Work``, which is in flight, and with the capacity in use, then the answer; while
-the body sleeps the wire carries heartbeats naming ``Work``, and a ``get_state`` is
-answered from the marking as it stands; when the body returns the runner lands it,
-woken by the return, and writes ``landed`` and ``enabled`` with ``Work`` back.
+its function sleeps the wire carries heartbeats naming ``Work``, and a ``get_state``
+is answered from the marking as it stands; when the function returns the runner lands
+it, woken by the return, and writes ``landed`` and ``enabled`` with ``Work`` back.
 
 The process is spawned with ``Runner`` from ``test_runner_process.py`` (100 ms
 heartbeat, stdout read on a thread). The timings are printed (``pytest -s``).
@@ -27,7 +27,7 @@ def is_heartbeat(line: dict) -> bool:
     return line.get("method") == "heartbeat"
 
 
-def test_a_python_body_is_launched_at_once_and_landed_when_it_returns(monkeypatch):
+def test_a_python_transition_function_is_launched_at_once_and_landed_when_it_returns(monkeypatch):
     # ``tests.protocol_nets.slow_body`` is imported from the repo root.
     monkeypatch.setenv("PYTHONPATH", os.pathsep.join(filter(None, [str(ROOT), os.environ.get("PYTHONPATH")])))
     runner = Runner("--module", "tests.protocol_nets.slow_body", heartbeat_ms=100)
@@ -67,7 +67,7 @@ def test_a_python_body_is_launched_at_once_and_landed_when_it_returns(monkeypatc
         assert lines[-1]["result"] == {"firings": [{"firing": 1, "transition": "Work"}],
                                        "marking_version": launched["params"]["marking_version"], "running": False}
 
-        # Mid-body: answered at once, the marking as it stands.
+        # While the function runs: answered at once, the marking as it stands.
         state_id = runner.send("get_state")
         lines = runner.until(lambda line: line.get("id") == state_id)
         assert all(is_heartbeat(line) for line in lines[:-1]), lines
@@ -89,7 +89,7 @@ def test_a_python_body_is_launched_at_once_and_landed_when_it_returns(monkeypatc
         assert landed["params"]["firing"] == 1
         assert [(entry["arc"], entry["place"]) for entry in landed["params"]["produced"]] == [("job", "Out")]
         assert landed["params"]["marking_version"] == launched["params"]["marking_version"] + 1
-        assert beats, "no heartbeat while the body ran"
+        assert beats, "no heartbeat while the function ran"
         assert all(line["params"]["in_flight"] == 1 and line["params"]["longest"]["transition"] == "Work"
                    for line in beats), beats
         lines = runner.until(lambda line: not is_heartbeat(line))

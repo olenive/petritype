@@ -1,15 +1,17 @@
-"""A body reads no net of the tree its own net is in, nor of the tree of a body whose
-call launched its firing, but a net a token its firing took or read carries, or a net
-inside one (``EncapsulatedNets.ensure_may_read``). Every reading the library
-offers as a function or a method is refused with ``NotCarriedError`` naming the net,
-the transition and the reading; the firing fails with it, kind
-``transition_function``, its tokens back, also when the body caught it, and the
-refused reading keeps nothing. A body on a thread, an async body and an inline body
-alike, and a body whose firing has ended, which holds nothing.
+"""A transition function reads no net of the tree its own net is in, nor of the tree
+of a transition function whose call launched its firing, but a net a token its firing
+took or read carries, or a net inside one (``EncapsulatedNets.ensure_may_read``).
+Every reading the library offers as a function or a method is refused with
+``NotCarriedError`` naming the net, the transition and the reading; the firing fails
+with it, kind ``transition_function``, its tokens back, also when the function caught
+it, and the refused reading keeps nothing. A transition function on a thread, an
+async one and an inline one alike, and one whose firing has ended, which holds
+nothing.
 
-A net the body built, a net no place holds and a net of another tree stay the body's
-to read; so do the library's own readings as it serves the body's call, and the
-readings of a question (``Questions``), which this rule leaves as they were."""
+A net the transition function built, a net no place holds and a net of another tree
+stay the function's to read; so do the library's own readings as it serves the
+function's call, and the readings of a question (``Questions``), which this rule
+leaves as they were."""
 
 import asyncio
 import copy
@@ -65,9 +67,9 @@ def drive(coroutine: Any) -> Any:
     raise AssertionError("the coroutine waited")
 
 
-def body_of(kind: str, attempt: Callable[[], None]) -> tuple[Callable, bool]:
-    """A body of ``kind`` that makes its ``attempt`` and passes its token on, and
-    whether it is inline."""
+def function_of(kind: str, attempt: Callable[[], None]) -> tuple[Callable, bool]:
+    """A transition function of ``kind`` that makes its ``attempt`` and passes
+    its token on, and whether it is inline."""
     if kind == "async":
         async def peek_async(a: int) -> int:
             attempt()
@@ -94,7 +96,7 @@ SPARE = 1
 
 
 class Tree:
-    """The tree a body peeks into: ``world`` holds ``room``, the net the body's
+    """The tree a transition function peeks into: ``world`` holds ``room``, the net its
     transition ``Peek`` is in, and ``sibling`` in its place ``Rooms``, and ``annex`` in
     its subnet place ``Annex``. ``met`` is what each attempt met, ``None`` for nothing;
     ``told`` is every event of the tree, by kind."""
@@ -110,10 +112,10 @@ class Tree:
             else:
                 self.met.append(None)
 
-        body, inline = body_of(kind, attempting)
+        function, inline = function_of(kind, attempting)
         self.room = spares(
             "Room", Place("In", int, [1]), Place("Out", int),
-            Transition("Peek", body, inline=inline, inputs=[Arcs.take("a", "In")],
+            Transition("Peek", function, inline=inline, inputs=[Arcs.take("a", "In")],
                        outputs=[Arcs.output("a", "Out")]),
         )
         self.sibling = spares("Sibling")
@@ -262,8 +264,8 @@ def refused_alike(outcome: FiringOutcome, tree: Tree, before: dict, target: str,
     assert str(refusal).startswith(f"{act} of net {label!r} is refused: the transition function of transition 'Peek' asked for it")
     assert "its tokens through its arcs, its parameters by name and its firing by `firing`" in str(refusal)
     assert not outcome.landed and outcome.kind == "transition_function"
-    assert outcome.error is not None and outcome.error.__cause__ is refusal, "the firing fails, though the body caught it"
-    assert tree.state() == before, "nothing changed, the body's token back in its place"
+    assert outcome.error is not None and outcome.error.__cause__ is refusal, "the firing fails, though the transition function caught it"
+    assert tree.state() == before, "nothing changed, the transition function's token back in its place"
     assert tree.room.place("In").tokens == [1] and tree.room.place("Out").tokens == []
     assert tree.told == ["Launched", "Failed"], "no event but the firing's own"
 
@@ -302,20 +304,20 @@ def test_a_drawing_of_a_net_of_its_tree_is_refused(drawing: str, kind: str):
 
 
 @pytest.mark.parametrize("kind", ["thread", "async"])
-def test_a_body_that_lets_the_refusal_go_on_fails_with_it(kind: str):
-    body_met: list[BaseException] = []
+def test_a_transition_function_that_lets_the_refusal_go_on_fails_with_it(kind: str):
+    function_met: list[BaseException] = []
 
     def attempt(tree: Tree) -> None:
         try:
             tree.world.export_marking()
         except NotCarriedError as refusal:
-            body_met.append(refusal)
+            function_met.append(refusal)
             raise
 
     tree = Tree(kind, attempt)
     outcome = tree.fire()
     assert not outcome.landed and outcome.kind == "transition_function"
-    assert outcome.error is not None and outcome.error.__cause__ is body_met[0]
+    assert outcome.error is not None and outcome.error.__cause__ is function_met[0]
 
 
 def depot(kind: str, attempt: Callable[[Net, Net], None], reaches: tuple[str, ...] = ("Bays",)) -> Net:
@@ -332,16 +334,16 @@ def depot(kind: str, attempt: Callable[[Net, Net], None], reaches: tuple[str, ..
         async def park_async(garage_net: Net, plan_net: Net) -> PassOn:
             attempt(garage_net, plan_net)
             return PassOn(garage_net)
-        body: Callable = park_async
+        function: Callable = park_async
     else:
         def park(garage_net: Net, plan_net: Net) -> PassOn:
             attempt(garage_net, plan_net)
             return PassOn(garage_net)
-        body = park
+        function = park
     return NetOperations.build([
         Place("Garages", Net, [garage], nested=True),
         Place("Maps", Net, [plan], nested=True, stepping="passive"),
-        Transition("Park", body, inline=kind == "inline",
+        Transition("Park", function, inline=kind == "inline",
                    inputs=[Arcs.take("garage_net", "Garages", reaches=reaches), Arcs.read("plan_net", "Maps")],
                    outputs=[Arcs.output("garage_net", "Garages", passes_on="garage_net")]),
     ], template="Depot")
@@ -356,9 +358,10 @@ def fired(net: Net) -> FiringOutcome:
 
 
 @pytest.mark.parametrize("kind", KINDS)
-def test_a_body_reads_the_nets_its_firing_took_or_read_and_the_nets_inside_them(kind: str):
+def test_a_transition_function_reads_the_nets_its_firing_took_or_read_and_the_nets_inside_them(kind: str):
     """The nets a token its firing took or read carries, and a net inside one: the
-    library reads them for the body, also as the body's write into the garage lands."""
+    library reads them for the transition function, also as the function's write into
+    the garage lands."""
     seen: dict[str, Any] = {}
 
     def attempt(garage: Net, plan: Net) -> None:
@@ -385,7 +388,7 @@ def test_a_body_reads_the_nets_its_firing_took_or_read_and_the_nets_inside_them(
 
 
 def doubling() -> Net:
-    """A net a body builds: what comes in at ``In`` goes out doubled at ``Out``."""
+    """A net a transition function builds: what comes in at ``In`` goes out doubled at ``Out``."""
     return NetOperations.build([
         Place("In", int, port=True), Place("Out", int, port=True),
         Transition("Double", lambda x: 2 * x, inline=True, inputs=[Arcs.take("x", "In")],
@@ -394,9 +397,10 @@ def doubling() -> Net:
 
 
 @pytest.mark.parametrize("kind", KINDS)
-def test_a_body_reads_a_net_it_built_a_net_in_no_place_and_a_net_of_another_tree(kind: str):
-    """A net in a tree of its own: one the body built, which it runs, one the program
-    built, and one the program took out of the body's tree."""
+def test_a_transition_function_reads_a_net_it_built_a_net_in_no_place_and_a_net_of_another_tree(kind: str):
+    """A net in a tree of its own: one the transition function built, which it runs,
+    one the program built, and one the program took out of the transition function's
+    tree."""
     seen: dict[str, Any] = {}
     ledger = NetOperations.build([Place("Entries", int, [1])], template="Ledger")
     other = Tree("inline", lambda tree: None)
@@ -423,9 +427,10 @@ def test_a_body_reads_a_net_it_built_a_net_in_no_place_and_a_net_of_another_tree
 
 
 @pytest.mark.parametrize("kind", KINDS)
-def test_a_body_of_a_net_a_body_runs_reads_no_net_of_that_bodys_tree(kind: str):
-    """The body of a net a body built and fires is held to the tree of the body that
-    fired it too, and to its own net's: its firing fails, and the outer body's goes on."""
+def test_a_function_of_a_net_a_transition_function_runs_reads_no_net_of_that_function_s_tree(kind: str):
+    """The transition function of a net another built and fires is held to the tree of the
+    one that fired it too, and to its own net's: its firing fails, and the outer one's
+    goes on."""
     inner: list[FiringOutcome] = []
     met: list[NotCarriedError] = []
 
@@ -457,9 +462,10 @@ def test_a_body_of_a_net_a_body_runs_reads_no_net_of_that_bodys_tree(kind: str):
 
 
 @pytest.mark.parametrize("kind", KINDS)
-def test_a_question_a_body_has_asked_reads_as_before(kind: str):
-    """A guard is no body: the guard of a net the body built, asked as the body
-    fires that net, reads the body's tree as it did."""
+def test_a_question_a_transition_function_has_asked_reads_as_before(kind: str):
+    """A guard is no transition function: the guard of a net the transition
+    function built, asked as the function fires that net, reads the function's
+    tree as it did."""
     guarded: list[list[int]] = []
 
     def attempt(tree: Tree) -> None:
@@ -508,8 +514,8 @@ def test_the_first_refusal_is_the_one_the_firing_fails_with(order: str, kind: st
     assert not outcome.landed and outcome.error is not None and outcome.error.__cause__ is met[0]
 
 
-# Two refusals a body of the depot meets and catches, in order, each on a net its
-# firing holds, the garage it took or the map it read, or a reading of its own net.
+# Two refusals a transition function of the depot meets and catches, in order, each on a net
+# its firing holds, the garage it took or the map it read, or a reading of its own net.
 HOLD_STEPS: dict[str, tuple[Callable[[Net, Net, Net], Any], type]] = {
     "a reading of its own net": (lambda depot, _garage, _plan: depot.export_marking(), NotCarriedError),
     "a write at a port of the garage its arc does not reach": (
@@ -529,7 +535,7 @@ HOLD_ORDERS = [
 @pytest.mark.parametrize("order", HOLD_ORDERS, ids=[" then ".join(order) for order in HOLD_ORDERS])
 def test_the_first_refusal_is_kept_beside_one_on_a_net_it_holds(order: tuple[str, str], kind: str):
     """Whichever hold a refusal is kept on, the garage's, the first, or the map's, the
-    second, the firing fails with the first its body met."""
+    second, the firing fails with the first its transition function met."""
     met: list[BaseException] = []
     depots: list[Net] = []
 
@@ -579,7 +585,7 @@ def test_an_abandoned_function_reads_no_net_of_its_tree_and_reads_a_net_of_anoth
     """A function whose firing ended without landing holds nothing: the garage its
     firing took is back in its place, a net of its tree, and refused it; a net of
     another tree is still its to read. Begun before the program cancelled it, and
-    held open until then: a body that has not begun never runs."""
+    held open until then: a transition function that has not begun never runs."""
     begun = threading.Event()
     cancelled = threading.Event()
     finished = threading.Event()
@@ -602,12 +608,12 @@ def test_an_abandoned_function_reads_no_net_of_its_tree_and_reads_a_net_of_anoth
     async def go() -> list[Firing]:
         firing = await NetOperations.fire(net)
         assert firing is not None
-        assert await asyncio.to_thread(begun.wait, 5), "the body never began"
+        assert await asyncio.to_thread(begun.wait, 5), "the transition function never began"
         return await NetOperations.cancel_in_flight(net)
 
     [firing] = asyncio.run(go())
     assert firing.outcome is not None and firing.outcome.kind == "cancelled"
-    assert net.place("Garages").tokens == [garage], "the garage is back, in the body's tree"
+    assert net.place("Garages").tokens == [garage], "the garage is back, in the transition function's tree"
     cancelled.set()
     assert finished.wait(10)
     refusal, spare = found

@@ -1,15 +1,16 @@
-"""A body's arguments agree with its transition's input arcs and constants when the
-net is built, as in the Rust library, where the body's type is fixed by its arcs. A
-body is handed, by keyword, the tokens of each input arc that takes or reads under
-the arc's name, the transition's constants, the net's parameters it names and its
-firing as ``firing``. Refused: an argument with no default that none of these
-supplies, a positional-only one included; an arc that takes or reads, or a constant,
-under a name no argument receives, unless the body accepts any keyword; and an
-input arc named as a constant, or a constant named as a net parameter, whatever the
-signature. An argument with a default needs nothing.
-The signature is read as Python reads it, of a ``functools.partial``, a callable
-object and an async function too; a body whose signature cannot be read is not
-checked, and a mismatch fails its firing."""
+"""A transition function's arguments agree with its transition's input arcs and
+constants when the net is built, as in the Rust library, where the transition
+function's type is fixed by its arcs. A transition function is handed, by keyword,
+the tokens of each input arc that takes or reads under the arc's name, the
+transition's constants, the net's parameters it names and its firing as ``firing``.
+Refused: an argument with no default that none of these supplies, a positional-only
+one included; an arc that takes or reads, or a constant, under a name no argument
+receives, unless the transition function accepts any keyword; and an input arc named
+as a constant, or a constant named as a net parameter, whatever the signature. An
+argument with a default needs nothing. The signature is read as Python reads it, of
+a ``functools.partial``, a callable object and an async function too; a transition
+function whose signature cannot be read is not checked, and a mismatch fails its
+firing."""
 
 import asyncio
 import functools
@@ -38,12 +39,12 @@ PARCEL = Arcs.take("parcel", "Parcels")
 LABEL = Arcs.take("label", "Labels")
 
 
-def packing(body: Callable, inputs: list, params: Any = None, **transition: Any):
-    """A net whose ``Pack`` runs ``body`` with ``inputs``, from ``Parcels`` (holding
-    ``"box"``) and ``Labels`` (holding ``"fragile"``), into ``Packed``."""
+def packing(function: Callable, inputs: list, params: Any = None, **transition: Any):
+    """A net whose ``Pack`` runs ``function`` with ``inputs``, from ``Parcels``
+    (holding ``"box"``) and ``Labels`` (holding ``"fragile"``), into ``Packed``."""
     return NetOperations.build([
         Place("Parcels", str, ["box"]), Place("Labels", str, ["fragile"]), Place("Packed", str),
-        Transition("Pack", body, inputs=inputs, outputs=[Arcs.output("packed", "Packed")], **transition),
+        Transition("Pack", function, inputs=inputs, outputs=[Arcs.output("packed", "Packed")], **transition),
     ], params=params, exposed=True)
 
 
@@ -76,14 +77,14 @@ class TestWhatIsRefused:
             packing(pack_parcel, [PARCEL, Arcs.read("label", "Labels")])
 
     def test_a_keyword_only_argument_nothing_supplies(self):
-        def body(parcel: str, *, label: str) -> str:
+        def function(parcel: str, *, label: str) -> str:
             return parcel
 
         with pytest.raises(TypeError, match=re.escape(ARGUMENT_REFUSED)):
-            packing(body, [PARCEL])
+            packing(function, [PARCEL])
 
-    def test_an_arc_named_as_a_positional_only_argument_since_a_body_is_handed_its_tokens_by_keyword(self):
-        def body(parcel: str, label: str, /) -> str:
+    def test_an_arc_named_as_a_positional_only_argument_since_a_transition_function_is_handed_its_tokens_by_keyword(self):
+        def function(parcel: str, label: str, /) -> str:
             return parcel
 
         with pytest.raises(TypeError, match=re.escape(
@@ -91,10 +92,10 @@ class TestWhatIsRefused:
             "is positional-only, but the arc hands the transition function its tokens by keyword. Make the argument one "
             "given by keyword, or wrap the function in one whose argument is"
         )):
-            packing(body, [PARCEL, LABEL])
+            packing(function, [PARCEL, LABEL])
 
     def test_a_positional_only_argument_with_no_default(self):
-        def body(label: str, /, parcel: str) -> str:
+        def function(label: str, /, parcel: str) -> str:
             return parcel
 
         with pytest.raises(TypeError, match=re.escape(
@@ -102,7 +103,7 @@ class TestWhatIsRefused:
             "nothing supplies it: a transition function is handed everything by keyword. Make the argument one given by "
             "keyword, or give it a default"
         )):
-            packing(body, [PARCEL])
+            packing(function, [PARCEL])
 
     def test_an_argument_an_inhibitor_arc_is_named_as_keeps_the_inhibitor_arcs_words(self):
         with pytest.raises(TypeError, match="inhibitor arc 'label' from place 'Labels' to transition 'Pack': the "
@@ -119,7 +120,7 @@ class TestWhatIsRefused:
             packing(pack_parcel, [PARCEL], kwargs={"label": "fragile"})
 
     def test_a_constant_named_as_a_positional_only_argument(self):
-        def body(label: str = "plain", /, *, parcel: str) -> str:
+        def function(label: str = "plain", /, *, parcel: str) -> str:
             return parcel
 
         with pytest.raises(TypeError, match=re.escape(
@@ -127,7 +128,7 @@ class TestWhatIsRefused:
             "but the transition hands its transition function the constant by keyword. Make the argument one given by "
             "keyword, or wrap the function in one whose argument is"
         )):
-            packing(body, [PARCEL], kwargs={"label": "fragile"})
+            packing(function, [PARCEL], kwargs={"label": "fragile"})
 
     def test_an_arc_named_as_a_constant(self):
         """Before, the net built, and each firing raised a ``ValueError`` out of
@@ -140,30 +141,30 @@ class TestWhatIsRefused:
             packing(pack, [PARCEL, LABEL], kwargs={"label": "fragile"})
 
     def test_an_inhibitor_arc_named_as_a_constant(self):
-        def body(parcel: str, **rest: str) -> str:
+        def function(parcel: str, **rest: str) -> str:
             return parcel
 
         with pytest.raises(ValueError, match=re.escape(
             "input arc 'label' of transition 'Pack' is named as its constant 'label' is; the transition function takes "
             "one argument by that name. Name the arc or the constant otherwise"
         )):
-            packing(body, [PARCEL, Arcs.inhibit("label", "Labels")], kwargs={"label": "fragile"})
+            packing(function, [PARCEL, Arcs.inhibit("label", "Labels")], kwargs={"label": "fragile"})
 
     def test_a_constant_named_as_a_net_parameter(self):
         """Before, the net built and the constant was handed, the parameter never
-        reaching the body."""
+        reaching the transition function."""
         with pytest.raises(ValueError, match=re.escape(
             "the constant 'label' of transition 'Pack' is named as the net parameter 'label' is; the transition "
             "function takes one argument by that name. Name the constant or the parameter otherwise"
         )):
             packing(pack, [PARCEL], params={"label": "by air"}, kwargs={"label": "fragile"})
 
-    def test_a_constant_named_as_a_net_parameter_whatever_keywords_the_body_accepts(self):
-        def body(parcel: str, **rest: str) -> str:
+    def test_a_constant_named_as_a_net_parameter_whatever_keywords_the_transition_function_accepts(self):
+        def function(parcel: str, **rest: str) -> str:
             return parcel
 
         with pytest.raises(ValueError, match="is named as the net parameter 'label' is"):
-            packing(body, [PARCEL], params={"label": "by air"}, kwargs={"label": "fragile"})
+            packing(function, [PARCEL], params={"label": "by air"}, kwargs={"label": "fragile"})
 
     def test_the_net_refuses_it_where_the_transition_alone_is_built(self):
         transition = Transition("Pack", pack, inputs=[PARCEL], outputs=[Arcs.output("packed", "Packed")])
@@ -188,34 +189,34 @@ class TestWhatSuppliesAnArgument:
         assert packed(packing(pack, [PARCEL], params={"label": "by air"})) == ["box by air"]
 
     def test_the_firing(self):
-        def body(parcel: str, firing: FiringInfo) -> str:
+        def function(parcel: str, firing: FiringInfo) -> str:
             return f"{parcel} {firing.id}"
 
-        assert packed(packing(body, [PARCEL])) == ["box 1"]
+        assert packed(packing(function, [PARCEL])) == ["box 1"]
 
     def test_nothing_for_an_argument_with_a_default(self):
-        def body(parcel: str, label: str = "plain", *, weight: int = 1) -> str:
+        def function(parcel: str, label: str = "plain", *, weight: int = 1) -> str:
             return f"{parcel} {label} {weight}"
 
-        assert packed(packing(body, [PARCEL])) == ["box plain 1"]
+        assert packed(packing(function, [PARCEL])) == ["box plain 1"]
 
     def test_nothing_for_args(self):
-        def body(parcel: str, *rest: str) -> str:
+        def function(parcel: str, *rest: str) -> str:
             return f"{parcel} {len(rest)}"
 
-        assert packed(packing(body, [PARCEL])) == ["box 0"]
+        assert packed(packing(function, [PARCEL])) == ["box 0"]
 
     def test_any_keyword_receives_every_arc(self):
-        def body(parcel: str, **rest: str) -> str:
+        def function(parcel: str, **rest: str) -> str:
             return f"{parcel} {sorted(rest.items())}"
 
-        assert packed(packing(body, [PARCEL, LABEL])) == ["box [('label', 'fragile')]"]
+        assert packed(packing(function, [PARCEL, LABEL])) == ["box [('label', 'fragile')]"]
 
     def test_any_keyword_receives_every_constant(self):
-        def body(parcel: str, **rest: str) -> str:
+        def function(parcel: str, **rest: str) -> str:
             return f"{parcel} {sorted(rest.items())}"
 
-        assert packed(packing(body, [PARCEL], kwargs={"label": "by air"})) == ["box [('label', 'by air')]"]
+        assert packed(packing(function, [PARCEL], kwargs={"label": "by air"})) == ["box [('label', 'by air')]"]
 
     def test_an_inhibitor_arc_needs_no_argument(self):
         net = packing(pack_parcel, [PARCEL, Arcs.inhibit("held", "Labels", count=2)])
@@ -253,17 +254,17 @@ class TestTheFormsOfAFunction:
         assert packed(packing(Packer(), [PARCEL, LABEL])) == ["box fragile"]
 
     def test_an_async_function_is_checked(self):
-        async def body(parcel: str, label: str) -> str:
+        async def function(parcel: str, label: str) -> str:
             return f"{parcel} {label}"
 
         async def parcel_alone(parcel: str) -> str:
             return parcel
 
         with pytest.raises(TypeError, match=re.escape(ARGUMENT_REFUSED)):
-            packing(body, [PARCEL])
+            packing(function, [PARCEL])
         with pytest.raises(TypeError, match=re.escape(ARC_REFUSED)):
             packing(parcel_alone, [PARCEL, LABEL])
-        assert packed(packing(body, [PARCEL, LABEL])) == ["box fragile"]
+        assert packed(packing(function, [PARCEL, LABEL])) == ["box fragile"]
 
     def test_one_whose_signature_cannot_be_read_is_not_checked_and_fails_its_firing(self):
         with pytest.raises(ValueError):

@@ -1,17 +1,18 @@
-"""A body's writes and a place's minimum (rules/places.md, rule 19).
+"""A transition function's writes and a place's minimum (rules/places.md, rule 19).
 
-A body's write into a net its token carries is refused as it is made where it would take
-a place over its capacity, counting the body's earlier writes, and no longer for the
-place's minimum. As the firing lands, before anything lands, each place the body wrote
-to is judged on the whole of its writes there: where they would leave fewer tokens
-present than before and fewer than the minimum, the firing fails, of kind ``result`` as
-one whose body put fewer than a reach entry's least, nothing lands and its tokens go
-back. So a removal may be made good by a later put.
+A transition function's write into a net its token carries is refused as it is made
+where it would take a place over its capacity, counting the transition function's
+earlier writes, and no longer for the place's minimum. As the firing lands, before
+anything lands, each place the transition function wrote to is judged on the whole of
+its writes there: where they would leave fewer tokens present than before and fewer than
+the minimum, the firing fails, of kind ``result`` as one whose transition function put
+fewer than a reach entry's least, nothing lands and its tokens go back. So a removal may
+be made good by a later put.
 
-``Shift`` takes the truck at ``Dock`` and passes it on; its body writes into the
-truck's ``Driver``, which keeps 1 (and into ``Mate`` likewise, where two places are
-written). Each way a body removes is tried: ``NestedNets.take`` and ``remove``, and the
-``Remove`` and ``SetTokens`` commands.
+``Shift`` takes the truck at ``Dock`` and passes it on; its transition function writes
+into the truck's ``Driver``, which keeps 1 (and into ``Mate`` likewise, where two places
+are written). Each way a transition function removes is tried: ``NestedNets.take`` and
+``remove``, and the ``Remove`` and ``SetTokens`` commands.
 """
 
 import asyncio
@@ -43,7 +44,7 @@ def truck(capacity: Optional[int] = 2, drivers: tuple = ("old",), mates: Optiona
 
 
 def strictly(net: Net, command: Any) -> int:
-    """``command`` applied by the runtime under ``strict``, as a body drains its input."""
+    """``command`` applied by the runtime under ``strict``, as a transition function drains its input."""
     inbox: asyncio.Queue = asyncio.Queue()
     inbox.put_nowait(command)
     return Runner.drain_inbox(RunContext(net=net, inbox=inbox, strict=True))
@@ -53,7 +54,8 @@ def oldest(net: Net, place: str) -> int:
     return net.place(place).token_ids[0]
 
 
-# Each way a body removes the oldest token of a place, or, for SetTokens, every token.
+# Each way a transition function removes the oldest token of a place, or, for SetTokens,
+# every token.
 REMOVALS: dict[str, Callable[[Net, str], Any]] = {
     "a take": lambda net, place: NestedNets.take(net, place),
     "a removal": lambda net, place: NestedNets.remove(net, place, oldest(net, place)),
@@ -62,12 +64,12 @@ REMOVALS: dict[str, Callable[[Net, str], Any]] = {
 }
 
 
-def depot(carried: Net, body: Callable[[Net], None], places: tuple = ("Driver",), **arc: Any) -> Net:
+def depot(carried: Net, function: Callable[[Net], None], places: tuple = ("Driver",), **arc: Any) -> Net:
     """``Shift`` takes the truck at ``Dock``, its reach naming ``places`` with a most of
-    1 put and any number removed, runs ``body`` on it and passes it on."""
+    1 put and any number removed, runs ``function`` on it and passes it on."""
 
     def shift(truck: Net) -> PassOn:
-        body(truck)
+        function(truck)
         return PassOn(truck)
 
     reaches = tuple(Arcs.reach(place, at_most=1, removes_at_most="any") for place in places)
@@ -111,7 +113,7 @@ def test_a_removal_made_good_by_a_later_put_lands(how):
     now."""
     caught: list[Exception] = []
 
-    def body(carried: Net) -> None:
+    def function(carried: Net) -> None:
         try:
             REMOVALS[how](carried, "Driver")
         except BelowMinimumError as error:
@@ -119,36 +121,36 @@ def test_a_removal_made_good_by_a_later_put_lands(how):
         NestedNets.put(carried, "Driver", ["new"])
 
     carried = truck()
-    outcome = shift(depot(carried, body))
+    outcome = shift(depot(carried, function))
     assert caught == [] and outcome.landed, outcome
     assert carried.place("Driver").tokens == ["new"]
 
 
 @pytest.mark.parametrize("how", REMOVALS)
 def test_a_put_then_a_removal_lands_where_the_place_has_room(how):
-    def body(carried: Net) -> None:
+    def function(carried: Net) -> None:
         NestedNets.put(carried, "Driver", ["new"])
         REMOVALS[how](carried, "Driver")
 
     carried = truck()
-    assert shift(depot(carried, body)).landed
+    assert shift(depot(carried, function)).landed
     assert carried.place("Driver").tokens == ["new"]
 
 
 @pytest.mark.parametrize("how", REMOVALS)
 def test_a_removal_alone_below_the_minimum_fails_the_firing_as_it_lands(how):
-    """The body's removal is not refused, so a body that would have caught the refusal
-    gets none; the firing fails as it lands."""
+    """The transition function's removal is not refused, so a transition function that
+    would have caught the refusal gets none; the firing fails as it lands."""
     caught: list[Exception] = []
 
-    def body(carried: Net) -> None:
+    def function(carried: Net) -> None:
         try:
             REMOVALS[how](carried, "Driver")
         except BelowMinimumError as error:
             caught.append(error)
 
     carried = truck()
-    failed_short(depot(carried, body), carried, "Driver")
+    failed_short(depot(carried, function), carried, "Driver")
     assert caught == [], "nothing refused at the removal"
 
 
@@ -161,12 +163,12 @@ def test_a_set_tokens_that_keeps_as_many_lands_and_one_that_clears_fails_as_it_l
 
 
 def test_a_removal_of_two_made_good_by_one_put_lands_at_the_minimum():
-    def body(carried: Net) -> None:
+    def function(carried: Net) -> None:
         NestedNets.take(carried, "Driver", 2)
         NestedNets.put(carried, "Driver", ["new"])
 
     carried = truck(capacity=3, drivers=("a", "b"))
-    assert shift(depot(carried, body)).landed
+    assert shift(depot(carried, function)).landed
     assert carried.place("Driver").tokens == ["new"]
 
 
@@ -205,7 +207,8 @@ def test_each_place_is_judged_on_its_own_writes_and_the_first_short_is_named():
 
 def test_a_swap_at_a_place_of_exactly_one_waits_for_the_room_its_reach_needs():
     """A place of capacity 1 holding its one token has no room for the put the reach
-    declares, so ``Shift`` is not enabled: the body never runs (places.md 4 and 14)."""
+    declares, so ``Shift`` is not enabled: the transition function never runs
+    (places.md 4 and 14)."""
     carried = truck(capacity=1)
     net = depot(carried, lambda truck: (NestedNets.take(truck, "Driver"), NestedNets.put(truck, "Driver", ["new"])))
     transition = net.transition_named("Shift")
@@ -217,17 +220,17 @@ def test_a_swap_at_a_place_of_exactly_one_waits_for_the_room_its_reach_needs():
 
 
 @pytest.mark.parametrize("how", REMOVALS)
-def test_a_body_s_removal_in_a_net_inside_the_carried_net_is_refused_as_before(how):
-    """One level deeper: a body writes only in the net its own token carries, so the
-    removal is refused as it is made, whatever the minimum."""
+def test_a_transition_function_s_removal_in_a_net_inside_the_carried_net_is_refused_as_before(how):
+    """One level deeper: a transition function writes only in the net its own token
+    carries, so the removal is refused as it is made, whatever the minimum."""
     carried = truck()
     hall = NetOperations.build([Place("Bay", Net, [carried], nested=True, port=True)], template="Hall")
 
-    def body(hall_net: Net) -> None:
+    def function(hall_net: Net) -> None:
         [inside] = hall_net.place("Bay").tokens
         REMOVALS[how](inside, "Driver")
 
-    net = depot(hall, body, places=("Bay",))
+    net = depot(hall, function, places=("Bay",))
     outcome = shift(net)
     assert not outcome.landed and outcome.kind == "transition_function"
     assert "a transition function writes only in the net its own token carries" in str(outcome.error.__cause__)
@@ -237,15 +240,15 @@ def test_a_body_s_removal_in_a_net_inside_the_carried_net_is_refused_as_before(h
 # --- a reservation's tokens, and the arc that cancels what is reserved --------------------------------
 
 
-def reserving(body: Callable[[Net], None], **arc: Any) -> tuple[Net, Net]:
+def reserving(function: Callable[[Net], None], **arc: Any) -> tuple[Net, Net]:
     """The depot around a truck whose ``Drive`` has reserved one of its two drivers,
-    ``a``, out of the place, ``b`` present; ``Shift`` runs ``body``."""
+    ``a``, out of the place, ``b`` present; ``Shift`` runs ``function``."""
     carried = NetOperations.build([
         Place("Driver", str, ["a", "b"], port=True, capacity=3, minimum=1), Place("Road", str),
         Transition("Drive", lambda driver: driver, inputs=[Arcs.take("driver", "Driver")],
                    outputs=[Arcs.output("out", "Road")], waits_for_launch=True),
     ], template="Truck")
-    net = depot(carried, body, **arc)
+    net = depot(carried, function, **arc)
     asyncio.run(NetOperations.fire(carried, "Drive"))
     assert carried.place("Driver").tokens == ["b"] and len(NetOperations.firings_reserved(carried)) == 1
     return net, carried
@@ -262,11 +265,11 @@ def test_a_token_out_with_a_reservation_counts_for_nothing_as_the_writes_are_jud
 
 
 def test_a_removal_made_good_lands_before_the_cancel_puts_the_reserved_token_back():
-    def body(truck: Net) -> None:
+    def function(truck: Net) -> None:
         NestedNets.take(truck, "Driver")
         NestedNets.put(truck, "Driver", ["c"])
 
-    net, carried = reserving(body, cancels_reserved=True)
+    net, carried = reserving(function, cancels_reserved=True)
     assert shift(net).landed
     assert NetOperations.firings_reserved(carried) == ()
     assert carried.place("Driver").tokens == ["a", "c"]

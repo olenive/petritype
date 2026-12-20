@@ -1,17 +1,18 @@
-"""A body that has not begun when its firing ends never runs. A launched firing's
-body begins on its thread, or as its task, a moment after the launch. A function on a
-thread has begun once its launch hands it to its thread: a firing that ends before
-the thread calls it (cancelled, past its real-time limit, past its deadline on the
-net's clock, or with its net's firings) is abandoned as one whose function was
-called, with the same events, failure and refusals, while the function is never
-called: its thread lets go of it when it reaches it, and the net finds it returned at
-its next call after that. An async body whose firing ends before its task begins
-never runs, and nothing is abandoned (``rules/firing.md`` 17, 18).
+"""A transition function that has not begun when its firing ends never runs. A
+launched firing's transition function begins on its thread, or as its task, a moment
+after the launch. A function on a thread has begun once its launch hands it to its
+thread: a firing that ends before the thread calls it (cancelled, past its real-time
+limit, past its deadline on the net's clock, or with its net's firings) is abandoned
+as one whose function was called, with the same events, failure and refusals, while
+the function is never called: its thread lets go of it when it reaches it, and the
+net finds it returned at its next call after that. An async transition function whose
+firing ends before its task begins never runs, and nothing is abandoned
+(``rules/firing.md`` 17, 18).
 
-Bodies on threads are held back from beginning by a gate on their threads
-(``HeldStarts``), and an async body by a gate on its task, so no assertion depends on
-timing; a return is waited for with the library's own wait. An inline body runs
-within its launch, so there is no gap for it."""
+Transition functions on threads are held back from beginning by a gate on their
+threads (``HeldStarts``), and an async transition function by a gate on its task, so
+no assertion depends on timing; a return is waited for with the library's own wait.
+An inline transition function runs within its launch, so there is no gap for it."""
 
 import asyncio
 import datetime
@@ -34,9 +35,10 @@ MODES = [ExecutionMode.SEQUENTIAL, ExecutionMode.CONCURRENT]
 KINDS = ["cancelled", "timed_out", "deadline_passed"]
 
 
-class Body:
-    """A body that notes each firing it is called for and says it has begun, then
-    returns, or, with ``hold``, waits until the test lets it go."""
+class Function:
+    """A transition function that notes each firing it is called for and says it
+    has begun, then returns, or, with ``hold``, waits until the test lets it
+    go."""
 
     def __init__(self, hold: bool = False) -> None:
         self.called: list[int] = []
@@ -48,20 +50,20 @@ class Body:
         self.called.append(firing.id)
         self.begun.release()
         if self.hold:
-            assert self.go.wait(5), "the test never let the body go"
+            assert self.go.wait(5), "the test never let the transition function go"
         return x
 
     async def has_begun(self) -> None:
-        assert await asyncio.to_thread(self.begun.acquire, True, 5), "the body never began"
+        assert await asyncio.to_thread(self.begun.acquire, True, 5), "the transition function never began"
 
 
-def workshop(body, clock: Optional[Clock] = None, signs: bool = False, **work) -> Net:
+def workshop(function, clock: Optional[Clock] = None, signs: bool = False, **work) -> Net:
     """``Work`` takes the job in ``Jobs`` and reads the tool in ``Tools``;
     ``Store`` takes the tool. With ``signs``, ``Sign``, inline, waits for its launch
     and takes the form in ``Forms``."""
     return NetOperations.build([
         Place("Jobs", int, [1]), Place("Tools", str, ["hammer"]), Place("Done", int), Place("Stored", str),
-        Transition("Work", body, inputs=[Arcs.take("x", "Jobs"), Arcs.read("tool", "Tools")],
+        Transition("Work", function, inputs=[Arcs.take("x", "Jobs"), Arcs.read("tool", "Tools")],
                    outputs=[Arcs.output("y", "Done")], **work),
         Transition("Store", lambda tool: tool, inputs=[Arcs.take("tool", "Tools")], outputs=[Arcs.output("t", "Stored")],
                    inline=True),
@@ -74,10 +76,10 @@ def workshop(body, clock: Optional[Clock] = None, signs: bool = False, **work) -
 
 
 def hold_the_first_task(gate: asyncio.Event, held: list[asyncio.Task], *, lets_a_cancel_through: bool = False):
-    """A task factory for the running loop: the first task made, a body's, waits at
-    ``gate`` before it begins and is kept in ``held``; any other is made as usual. A
-    gate that ``lets_a_cancel_through`` goes on to the body when the task is cancelled
-    there, rather than stop."""
+    """A task factory for the running loop: the first task made, a transition
+    function's, waits at ``gate`` before it begins and is kept in ``held``; any other
+    is made as usual. A gate that ``lets_a_cancel_through`` goes on to the transition
+    function when the task is cancelled there, rather than stop."""
 
     def factory(loop, coro, **kwargs):
         if held:
@@ -114,7 +116,7 @@ async def returned(net: Net) -> None:
     await asyncio.wait_for(NetOperations.until_returned(net), 5)
 
 
-def ended_and_abandoned(net: Net, firing: Firing, kind: str, body: Body) -> None:
+def ended_and_abandoned(net: Net, firing: Firing, kind: str, function: Function) -> None:
     """``firing`` of ``Work`` failed as ``kind``, its function never called and
     abandoned: its job back in its place, and the job and the tool it read kept in use
     until the function is found returned."""
@@ -122,7 +124,7 @@ def ended_and_abandoned(net: Net, firing: Firing, kind: str, body: Body) -> None
     assert outcome is not None and not outcome.landed and outcome.kind == kind
     [failed] = [event for event in net.drain_events() if isinstance(event, Failed)]
     assert (failed.firing, failed.kind, failed.abandoned) == (firing.id, kind, True)
-    assert body.called == [], "the function was never called"
+    assert function.called == [], "the function was never called"
     assert [(record.transition, record.firing) for record in AbandonedFunctions.of(net)] == [("Work", firing.id)]
     assert net.place("Jobs").tokens == [1], "the job is back"
     degrees = EnablingDegrees.of_net(net)
@@ -130,10 +132,10 @@ def ended_and_abandoned(net: Net, firing: Firing, kind: str, body: Body) -> None
     assert degrees["Store"].enabling_degree == 0 and degrees["Store"].waiting_for_free_token, "the tool is in use"
 
 
-async def refused_until_its_thread_lets_go(net: Net, held: HeldStarts, body: Body, first: Firing) -> None:
+async def refused_until_its_thread_lets_go(net: Net, held: HeldStarts, function: Function, first: Firing) -> None:
     """A launch is refused while the thread holds the function; once the gate opens the
     thread lets go of it uncalled, the library's wait ends, and the next call tells its
-    return and launches. The new firing's body runs and lands."""
+    return and launches. The new firing's transition function runs and lands."""
     with pytest.raises(FunctionStillRunningError) as refused:
         await NetOperations.fire(net, "Work")
     assert f"the function of firing {first.id} of transition 'Work'" in str(refused.value)
@@ -145,29 +147,29 @@ async def refused_until_its_thread_lets_go(net: Net, held: HeldStarts, body: Bod
     assert (told.firing, told.transition) == (first.id, "Work")
     [landed] = await land_in_flight(net)
     assert landed is again and again.outcome is not None and again.outcome.landed
-    assert body.called == [again.id], "the first firing's function never ran"
+    assert function.called == [again.id], "the first firing's function never ran"
     assert net.place("Done").tokens == [1]
 
 
 def test_a_net_wide_cancel_before_the_function_was_called_abandons_it(monkeypatch: pytest.MonkeyPatch):
-    held, body = HeldStarts(monkeypatch), Body()
-    net = workshop(body.work)
+    held, function = HeldStarts(monkeypatch), Function()
+    net = workshop(function.work)
 
     async def go() -> None:
         firing = await NetOperations.fire(net, "Work")
         assert firing is not None
         await held.at_the_gate()
         assert await NetOperations.cancel_in_flight(net) == [firing]
-        ended_and_abandoned(net, firing, "cancelled", body)
-        await refused_until_its_thread_lets_go(net, held, body, firing)
+        ended_and_abandoned(net, firing, "cancelled", function)
+        await refused_until_its_thread_lets_go(net, held, function, firing)
 
     asyncio.run(go())
 
 
 def test_the_real_time_limit_passed_before_the_function_was_called(monkeypatch: pytest.MonkeyPatch):
-    held, body = HeldStarts(monkeypatch), Body()
+    held, function = HeldStarts(monkeypatch), Function()
     source = ManualTime(NINE)
-    net = workshop(body.work, Clock.real(source), real_time_limit=30)
+    net = workshop(function.work, Clock.real(source), real_time_limit=30)
 
     async def go() -> None:
         firing = await NetOperations.fire(net, "Work")
@@ -182,15 +184,15 @@ def test_the_real_time_limit_passed_before_the_function_was_called(monkeypatch: 
             f"firing {firing.id} of transition 'Work' ran past its real_time_limit of 30 s: its function, "
             "abandoned, has not returned, and no net launches beside it until it returns"
         )
-        ended_and_abandoned(net, firing, "timed_out", body)
-        await refused_until_its_thread_lets_go(net, held, body, firing)
+        ended_and_abandoned(net, firing, "timed_out", function)
+        await refused_until_its_thread_lets_go(net, held, function, firing)
 
     asyncio.run(go())
 
 
 def test_the_deadline_on_the_net_clock_passed_before_the_function_was_called(monkeypatch: pytest.MonkeyPatch):
-    held, body = HeldStarts(monkeypatch), Body()
-    net = workshop(body.work, Clock.simulated(NINE), net_time_deadline=Timings.after(5 * SECOND))
+    held, function = HeldStarts(monkeypatch), Function()
+    net = workshop(function.work, Clock.simulated(NINE), net_time_deadline=Timings.after(5 * SECOND))
 
     async def go() -> None:
         firing = await NetOperations.fire(net, "Work")
@@ -205,16 +207,16 @@ def test_the_deadline_on_the_net_clock_passed_before_the_function_was_called(mon
             f"firing {firing.id} of transition 'Work' had not landed by its net-time deadline, 2026-12-12T09:00:05.000Z: "
             "its function, abandoned, has not returned, and no net launches beside it until it returns"
         )
-        ended_and_abandoned(net, firing, "deadline_passed", body)
-        await refused_until_its_thread_lets_go(net, held, body, firing)
+        ended_and_abandoned(net, firing, "deadline_passed", function)
+        await refused_until_its_thread_lets_go(net, held, function, firing)
 
     asyncio.run(go())
 
 
 @pytest.mark.parametrize("mode", MODES)
 def test_a_run_cancelled_before_the_function_was_called_abandons_it(monkeypatch: pytest.MonkeyPatch, mode: ExecutionMode):
-    held, body = HeldStarts(monkeypatch), Body()
-    net = workshop(body.work)
+    held, function = HeldStarts(monkeypatch), Function()
+    net = workshop(function.work)
 
     async def go() -> None:
         run = asyncio.ensure_future(Runner.run(RunContext(net, mode=mode)))
@@ -225,7 +227,7 @@ def test_a_run_cancelled_before_the_function_was_called_abandons_it(monkeypatch:
         assert not NetOperations.firings_in_flight(net)
         [failed] = [event for event in net.drain_events() if isinstance(event, Failed)]
         assert (failed.kind, failed.abandoned) == ("cancelled", True)
-        assert body.called == [] and [record.firing for record in AbandonedFunctions.of(net)] == [failed.firing]
+        assert function.called == [] and [record.firing for record in AbandonedFunctions.of(net)] == [failed.firing]
         assert net.place("Jobs").tokens == [1]
         degrees = EnablingDegrees.of_net(net)
         assert degrees["Work"].waiting_for_free_token and degrees["Store"].waiting_for_free_token, "job, tool in use"
@@ -236,7 +238,7 @@ def test_a_run_cancelled_before_the_function_was_called_abandons_it(monkeypatch:
         again = await NetOperations.fire(net, "Work")
         assert again is not None
         await land_in_flight(net)
-        assert body.called == [again.id], "the first firing's function never ran"
+        assert function.called == [again.id], "the first firing's function never ran"
         [told] = [event for event in net.drain_events() if isinstance(event, FunctionReturned)]
         assert told.firing == failed.firing
 
@@ -251,12 +253,12 @@ def test_a_function_whose_thread_reaches_it_once_its_firing_is_out_of_time_is_ne
     has looked: the function could only be late, so the thread lets go of it uncalled.
     The net, finding the firing out of time, abandons it all the same, already
     returned: its wait ends at once, and the next call tells its return."""
-    held, body = HeldStarts(monkeypatch), Body()
+    held, function = HeldStarts(monkeypatch), Function()
     source = ManualTime(NINE)
     if kind == "timed_out":
-        net = workshop(body.work, Clock.real(source), real_time_limit=30)
+        net = workshop(function.work, Clock.real(source), real_time_limit=30)
     else:
-        net = workshop(body.work, Clock.simulated(NINE), net_time_deadline=Timings.after(5 * SECOND))
+        net = workshop(function.work, Clock.simulated(NINE), net_time_deadline=Timings.after(5 * SECOND))
 
     async def go() -> None:
         firing = await NetOperations.fire(net, "Work")
@@ -266,12 +268,12 @@ def test_a_function_whose_thread_reaches_it_once_its_firing_is_out_of_time_is_ne
         else:
             NetOperations.advance(net, by=5 * SECOND)
         await held.let_through(1)
-        assert body.called == [], "the function was never called"
+        assert function.called == [], "the function was never called"
         assert await NetOperations.catch_up(net) == [firing]
         assert firing.outcome is not None and firing.outcome.error is not None
         cause = firing.outcome.error.__cause__
         assert isinstance(cause, (TimedOutError, DeadlinePassedError)) and cause.abandoned and cause.begun
-        ended_and_abandoned(net, firing, kind, body)
+        ended_and_abandoned(net, firing, kind, function)
         [record] = AbandonedFunctions.of(net)
         await asyncio.wait_for(AbandonedFunctions.returned(record), 5)
         again = await NetOperations.fire(net, "Work")
@@ -279,7 +281,7 @@ def test_a_function_whose_thread_reaches_it_once_its_firing_is_out_of_time_is_ne
         [told] = [event for event in net.drain_events() if isinstance(event, FunctionReturned)]
         assert told.firing == firing.id
         await land_in_flight(net)
-        assert body.called == [again.id]
+        assert function.called == [again.id]
 
     asyncio.run(go())
 
@@ -302,17 +304,17 @@ def the_firings_clock(kind: str, source: ManualTime) -> tuple[Clock, dict[str, A
     return Clock.real(source), {"real_time_limit": 30}
 
 
-async def ended_called_or_not(monkeypatch: pytest.MonkeyPatch, kind: str, called: bool) -> tuple[dict, Body, int]:
+async def ended_called_or_not(monkeypatch: pytest.MonkeyPatch, kind: str, called: bool) -> tuple[dict, Function, int]:
     """``Sign`` reserved, then a firing of ``Work`` launched and its function, as
     ``called`` says, called and held, or held back at its thread's gate; the firing
     ended by ``kind``, a cancel being that of the run that launched it. What the net
     tells and refuses until the function returns, or its thread lets go of it, and
     after the library's wait has seen that, until ``Sign`` and ``Work`` have landed
-    again; the body, and the first firing's id."""
-    held, body = HeldStarts(monkeypatch), Body(hold=called)
+    again; the transition function, and the first firing's id."""
+    held, function = HeldStarts(monkeypatch), Function(hold=called)
     source = ManualTime(NINE)
     clock, work = the_firings_clock(kind, source)
-    net = workshop(body.work, clock, signs=True, **work)
+    net = workshop(function.work, clock, signs=True, **work)
     signing = await NetOperations.fire(net, "Sign")
     assert signing is not None and signing.reserved
     # A run's cancel ends its firings in flight and leaves the reservation.
@@ -322,7 +324,7 @@ async def ended_called_or_not(monkeypatch: pytest.MonkeyPatch, kind: str, called
     await held.at_the_gate()
     if called:
         held.open.set()
-        await body.has_begun()
+        await function.has_begun()
     if kind == "cancelled":
         waiting.cancel()
         with pytest.raises(asyncio.CancelledError):
@@ -355,7 +357,7 @@ async def ended_called_or_not(monkeypatch: pytest.MonkeyPatch, kind: str, called
         ],
     }
     if called:
-        body.go.set()
+        function.go.set()
     else:
         held.open.set()
     await returned(net)
@@ -367,7 +369,7 @@ async def ended_called_or_not(monkeypatch: pytest.MonkeyPatch, kind: str, called
     assert again.outcome is not None and again.outcome.landed
     told["after"] = net.drain_events()
     told["marking"] = {place.name: list(place.tokens) for place in net.places}
-    return told, body, firing
+    return told, function, firing
 
 
 @pytest.mark.parametrize("kind", KINDS)
@@ -397,27 +399,28 @@ def test_a_firing_ended_before_its_thread_called_the_function_is_told_as_one_end
     asyncio.run(go())
 
 
-def tried(body, source: ManualTime) -> Net:
+def tried(function, source: ManualTime) -> Net:
     """``workshop`` whose ``Work`` has two tries, the next at once, and a real-time limit
     of 30 seconds counted on ``source``."""
-    return workshop(body, Clock.real(source), real_time_limit=30, tries=2,
+    return workshop(function, Clock.real(source), real_time_limit=30, tries=2,
                     wait_between_tries=Timings.after(datetime.timedelta(0)))
 
 
-async def a_try_out_of_time(monkeypatch: pytest.MonkeyPatch, called: bool) -> tuple[list, list, Body, int]:
+async def a_try_out_of_time(monkeypatch: pytest.MonkeyPatch, called: bool) -> tuple[list, list, Function, int]:
     """A firing of ``tried``'s ``Work`` whose first try runs out of time, its function
     called and held, or held back at its thread's gate, as ``called`` says. What the net
     tells and refuses until the function returns, or its thread lets go of it; what it
-    tells after, until the firing has landed; the body; the firing's id."""
-    held, body = HeldStarts(monkeypatch), Body(hold=called)
+    tells after, until the firing has landed; the transition function; the firing's
+    id."""
+    held, function = HeldStarts(monkeypatch), Function(hold=called)
     source = ManualTime(NINE)
-    net = tried(body.work, source)
+    net = tried(function.work, source)
     firing = await NetOperations.fire(net, "Work")
     assert firing is not None
     await held.at_the_gate()
     if called:
         held.open.set()
-        await body.has_begun()
+        await function.has_begun()
     source.move_on(31 * SECOND)
     assert await NetOperations.catch_up(net) == []
     [between] = NetOperations.firings_between_tries(net)
@@ -428,13 +431,13 @@ async def a_try_out_of_time(monkeypatch: pytest.MonkeyPatch, called: bool) -> tu
         await refusal(lambda: NetOperations.wait(net, [firing])),
     ]
     if called:
-        body.go.set()
+        function.go.set()
     else:
         held.open.set()
     await returned(net)
     await NetOperations.wait(net, [firing])
     assert firing.outcome is not None and firing.outcome.landed
-    return until, net.drain_events(), body, firing.id
+    return until, net.drain_events(), function, firing.id
 
 
 def test_a_try_out_of_time_before_its_thread_called_the_function_waits_for_its_thread_to_let_go(
@@ -445,8 +448,8 @@ def test_a_try_out_of_time_before_its_thread_called_the_function_waits_for_its_t
     function its thread had called. The next try is the first whose function runs."""
 
     async def go() -> None:
-        until, after, body, firing = await a_try_out_of_time(monkeypatch, called=False)
-        assert body.called == [firing], "only the second try's function ran"
+        until, after, function, firing = await a_try_out_of_time(monkeypatch, called=False)
+        assert function.called == [firing], "only the second try's function ran"
         until_called, after_called, ran, _ = await a_try_out_of_time(monkeypatch, called=True)
         assert ran.called == [firing, firing]
         assert (until, after) == (until_called, after_called)
@@ -465,9 +468,9 @@ def test_a_run_waits_for_the_thread_to_let_go_of_a_function_switched_off_when_it
     """The firing runs out of time before its thread calls the function, and its
     transition is switched off when it fails: the run waits for the function's return,
     as for any abandoned function, and ends once the thread has let go of it."""
-    held, body = HeldStarts(monkeypatch), Body()
+    held, function = HeldStarts(monkeypatch), Function()
     source = ManualTime(NINE)
-    net = workshop(body.work, Clock.real(source), real_time_limit=30, switched_off_when_failed=True)
+    net = workshop(function.work, Clock.real(source), real_time_limit=30, switched_off_when_failed=True)
 
     async def go() -> None:
         failed = asyncio.Event()
@@ -482,7 +485,7 @@ def test_a_run_waits_for_the_thread_to_let_go_of_a_function_switched_off_when_it
         assert [record.transition for record in AbandonedFunctions.of(net)] == ["Work"]
         held.open.set()
         summary = await asyncio.wait_for(run, 5)
-        assert summary.counts.failed == 1 and body.called == []
+        assert summary.counts.failed == 1 and function.called == []
         told = [type(event).__name__ for event in net.drain_events()]
         assert told.index("Failed") < told.index("Switched") < told.index("FunctionReturned")
         assert "Work" in net.switched_off and AbandonedFunctions.in_tree(net) == []
@@ -490,7 +493,7 @@ def test_a_run_waits_for_the_thread_to_let_go_of_a_function_switched_off_when_it
     asyncio.run(go())
 
 
-def test_an_async_body_whose_task_goes_on_once_its_firing_is_out_of_time_never_runs():
+def test_an_async_transition_function_whose_task_goes_on_once_its_firing_is_out_of_time_never_runs():
     called: list[int] = []
 
     async def work(x: int, tool: str, firing: FiringInfo) -> int:
@@ -512,7 +515,7 @@ def test_an_async_body_whose_task_goes_on_once_its_firing_is_out_of_time_never_r
         source.move_on(31 * SECOND)
         gate.set()
         await asyncio.wait(gated, timeout=5)
-        assert called == [], "the body was never called"
+        assert called == [], "the transition function was never called"
         assert await NetOperations.catch_up(net) == [firing]
         outcome = firing.outcome
         assert outcome is not None and outcome.kind == "timed_out" and outcome.error is not None
@@ -529,10 +532,10 @@ def test_an_async_body_whose_task_goes_on_once_its_firing_is_out_of_time_never_r
     asyncio.run(go())
 
 
-def test_an_async_body_whose_task_is_cancelled_at_its_limit_before_it_began_says_it_had_not_begun():
+def test_an_async_transition_function_whose_task_is_cancelled_at_its_limit_before_it_began_says_it_had_not_begun():
     """The net finds the firing out of time while its task waits at a gate, and
-    cancels the task there: the body was never called, so the error says so rather
-    than that it was cancelled."""
+    cancels the task there: the transition function was never called, so the error
+    says so rather than that it was cancelled."""
     called: list[int] = []
 
     async def work(x: int, tool: str, firing: FiringInfo) -> int:
@@ -554,7 +557,7 @@ def test_an_async_body_whose_task_is_cancelled_at_its_limit_before_it_began_says
         await asyncio.sleep(0)  # a turn, so the task waits at the gate
         source.move_on(31 * SECOND)
         assert await NetOperations.catch_up(net) == [firing]
-        assert gated[0].cancelled() and called == [], "the body was never called"
+        assert gated[0].cancelled() and called == [], "the transition function was never called"
         outcome = firing.outcome
         assert outcome is not None and outcome.kind == "timed_out" and outcome.error is not None
         cause = outcome.error.__cause__
@@ -565,15 +568,15 @@ def test_an_async_body_whose_task_is_cancelled_at_its_limit_before_it_began_says
     asyncio.run(go())
 
 
-def test_a_body_that_had_begun_is_abandoned_as_before(monkeypatch: pytest.MonkeyPatch):
-    held, body = HeldStarts(monkeypatch), Body(hold=True)
-    net = workshop(body.work)
+def test_a_transition_function_that_had_begun_is_abandoned_as_before(monkeypatch: pytest.MonkeyPatch):
+    held, function = HeldStarts(monkeypatch), Function(hold=True)
+    net = workshop(function.work)
 
     async def go() -> None:
         firing = await NetOperations.fire(net, "Work")
         assert firing is not None
         held.open.set()
-        await body.has_begun()
+        await function.has_begun()
         assert await NetOperations.cancel_in_flight(net) == [firing]
         [failed] = [event for event in net.drain_events() if isinstance(event, Failed)]
         assert (failed.kind, failed.abandoned) == ("cancelled", True)
@@ -583,22 +586,22 @@ def test_a_body_that_had_begun_is_abandoned_as_before(monkeypatch: pytest.Monkey
         assert degrees["Store"].waiting_for_free_token and degrees["Store"].enabling_degree == 0, "the tool in use"
         with pytest.raises(FunctionStillRunningError):
             await NetOperations.fire(net, "Work")
-        body.go.set()
+        function.go.set()
         await held.let_through(1)
         assert await NetOperations.catch_up(net) == []
         [told] = [event for event in net.drain_events() if isinstance(event, FunctionReturned)]
         assert told.firing == firing.id
         assert AbandonedFunctions.of(net) == () and EnablingDegrees.of_net(net)["Store"].enabling_degree == 1
-        assert body.called == [firing.id], "it ran, abandoned"
+        assert function.called == [firing.id], "it ran, abandoned"
 
     asyncio.run(go())
 
 
-def test_an_async_body_whose_firing_ended_before_its_task_began_never_runs():
+def test_an_async_transition_function_whose_firing_ended_before_its_task_began_never_runs():
     """A step of the outer net waits for the firing it launched in the net inside; the
-    step is cancelled while the body's task is held at a gate, which lets the cancel
-    through to the body rather than stop there. The firing ended first, so the body
-    still never runs."""
+    step is cancelled while the transition function's task is held at a gate, which
+    lets the cancel through to the transition function rather than stop there. The
+    firing ended first, so the transition function still never runs."""
     called: list[int] = []
 
     async def work(x: int, tool: str, firing: FiringInfo) -> int:
@@ -624,11 +627,11 @@ def test_an_async_body_whose_firing_ended_before_its_task_began_never_runs():
         await asyncio.wait(gated, timeout=5)
         [failed] = [event for event in inner.drain_events() if isinstance(event, Failed)]
         assert (failed.kind, failed.abandoned) == ("cancelled", False)
-        assert called == [], "the body was never called"
+        assert called == [], "the transition function was never called"
         assert AbandonedFunctions.in_tree(outer) == [] and inner.place("Jobs").tokens == [1]
         again = await NetOperations.fire(outer)
         assert again is not None and again.outcome is not None and again.outcome.landed
-        assert len(called) == 1 and failed.firing not in called, "the first firing's body never ran"
+        assert len(called) == 1 and failed.firing not in called, "the first firing's transition function never ran"
         assert not [event for event in inner.drain_events() if isinstance(event, FunctionReturned)]
 
     asyncio.run(go())
@@ -643,7 +646,7 @@ def test_a_cancel_abandons_a_function_on_a_thread_whether_or_not_its_thread_had_
 
     def work(x: int, tool: str, firing: FiringInfo) -> int:
         called.append(firing.id)
-        assert go_on.wait(5), "the test never let the body go"
+        assert go_on.wait(5), "the test never let the transition function go"
         return x
 
     net = workshop(work)

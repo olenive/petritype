@@ -1,4 +1,4 @@
-"""What a body is handed along an arc that takes or reads: a copy
+"""What a transition function is handed along an arc that takes or reads: a copy
 of each token unless its type is frozen, sharing the nets the token carries, so
 that the token itself stays the engine's, to be put back if the firing fails or
 left as it was by a read (``Copies``). Frozen is judged from the token's own class
@@ -301,11 +301,11 @@ def failing_many(crates: list[Crate]) -> Crate:
     raise RuntimeError("dropped")
 
 
-class TestABodyHandedCopies:
+class TestATransitionFunctionHandedCopies:
 
     @pytest.mark.parametrize("how", HOW)
     @pytest.mark.parametrize("list_of", [None, 1, 2, "all"])
-    def test_a_body_that_changes_what_it_took_and_fails_leaves_the_token_unchanged(self, how, list_of):
+    def test_a_transition_function_that_changes_what_it_took_and_fails_leaves_the_token_unchanged(self, how, list_of):
         crates = [Crate("a", ["apple"]), Crate("b"), Crate("c")]
         net = NetOperations.build([
             Place("Crates", Crate, crates),
@@ -328,7 +328,7 @@ class TestABodyHandedCopies:
         else:
             assert isinstance(taken, list) and all(a is b for a, b in zip(taken, crates)), "a list, a 1 included"
 
-    def test_a_body_handed_a_frozen_token_is_handed_the_token_itself(self):
+    def test_a_transition_function_handed_a_frozen_token_is_handed_the_token_itself(self):
         seen = []
 
         def look(badge: Badge, ticket: FrozenTicket, point: Point) -> str:
@@ -387,7 +387,7 @@ class TestABodyHandedCopies:
         asyncio.run(fire_and_land(net))
         assert seen == [squad] and seen[0] is squad
 
-    def test_a_body_that_returns_its_copy_makes_a_new_token(self):
+    def test_a_transition_function_that_returns_its_copy_makes_a_new_token(self):
         def keep(crate: Crate) -> Crate:
             return crate
 

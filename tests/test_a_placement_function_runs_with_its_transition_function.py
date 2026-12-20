@@ -1,20 +1,21 @@
-"""A placement function runs with its transition's body, as one seat.
+"""A placement function runs with its transition's function, as one seat.
 
-It is asked where the body ran, right after the body returned without failing: on
-the body's thread, in an async body's task, or on the caller's thread for an inline
-body; also when the firing has meanwhile ended, its answer then let go of as the
-body's result is. Its time counts under the real-time limit, and a slow one is
-abandoned as a body is. What it raises fails the firing as the body raising would,
-but of kind ``placement_function``, and is tried again where the transition
-declares tries, the function asked afresh at each try. It is handed what the body
+It is asked where the transition function ran, right after it returned without
+failing: on its thread, in an async one's task, or on the caller's thread for an
+inline one; also when the firing has meanwhile ended, its answer then let go of as
+the transition function's result is. Its time counts under the real-time limit, and
+a slow one is abandoned as a transition function is. What it raises fails the
+firing as the transition function raising would, but of kind
+``placement_function``, and is tried again where the transition declares tries, the
+function asked afresh at each try. It is handed what the transition function
 returned and nothing else, reads no net and changes none, and one that asks for
-more is refused when the net is built. What it answers, a ``Placement``, is judged as the firing lands, of
-kind ``result``, and that is not tried again.
+more is refused when the net is built. What it answers, a ``Placement``, is judged
+as the firing lands, of kind ``result``, and that is not tried again.
 
 The net is ``Sorting``: ``Sort`` takes a parcel's weight from ``In``, and the
 placement function sends it to ``Light`` or ``Heavy``, each of which may get none.
-Clocks stand still or read a source of real time moved by hand, and bodies wait on
-events, so no test sleeps."""
+Clocks stand still or read a source of real time moved by hand, and transition
+functions wait on events, so no test sleeps."""
 
 import asyncio
 import datetime
@@ -57,12 +58,12 @@ def route(weight: int) -> Placement:
 
 
 def weigher(how: str, seen: Optional[list] = None, fails: bool = False) -> Callable[..., Any]:
-    """``Sort``'s body, run as ``how`` says: it notes where it ran in ``seen`` and
-    hands the weight on, or raises ``NoRoute`` when it ``fails``."""
+    """``Sort``'s function, run as ``how`` says: it notes where it ran in ``seen``
+    and hands the weight on, or raises ``NoRoute`` when it ``fails``."""
     if how == "async":
         async def weigh_async(parcel: int) -> int:
             if seen is not None:
-                seen.append(("body", where()))
+                seen.append(("function", where()))
             if fails:
                 raise NoRoute(f"no route for {parcel}")
             return parcel
@@ -70,7 +71,7 @@ def weigher(how: str, seen: Optional[list] = None, fails: bool = False) -> Calla
 
     def weigh(parcel: int) -> int:
         if seen is not None:
-            seen.append(("body", where()))
+            seen.append(("function", where()))
         if fails:
             raise NoRoute(f"no route for {parcel}")
         return parcel
@@ -78,17 +79,17 @@ def weigher(how: str, seen: Optional[list] = None, fails: bool = False) -> Calla
 
 
 def sorting(
-    body: Callable[..., Any], placement: Union[Callable[..., Any], PlacementFunction, None], *, how: str = "thread",
+    function: Callable[..., Any], placement: Union[Callable[..., Any], PlacementFunction, None], *, how: str = "thread",
     clock: Optional[Clock] = None, params: Optional[dict[str, Any]] = None, **transition: Any,
 ) -> Net:
     """``Sorting``: ``Sort`` takes one weight, 7, from ``In`` and gives it to
-    ``Light`` or ``Heavy`` as ``placement`` says; its body inline when ``how``
-    says so. On a clock that stands still at nine unless given, with ``params``. Its
-    events are kept."""
+    ``Light`` or ``Heavy`` as ``placement`` says; its transition function inline
+    when ``how`` says so. On a clock that stands still at nine unless given, with
+    ``params``. Its events are kept."""
     return NetOperations.build([
         Place("In", int, [7]), Place("Light", int), Place("Heavy", int),
         Transition(
-            "Sort", body, placement_function=placement, inline=how == "inline",
+            "Sort", function, placement_function=placement, inline=how == "inline",
             inputs=[Arcs.take("parcel", "In")],
             outputs=[
                 Arcs.output("light", "Light", at_least=0, at_most=1),
@@ -115,7 +116,7 @@ def failures(net: Net) -> list[tuple[str, str, str]]:
 
 
 @pytest.mark.parametrize("how", HOWS)
-def test_it_is_asked_where_the_body_ran_right_after_it_returned(how: str):
+def test_it_is_asked_where_the_transition_function_ran_right_after_it_returned(how: str):
     seen: list = []
 
     def placement(weight: int) -> Placement:
@@ -128,22 +129,22 @@ def test_it_is_asked_where_the_body_ran_right_after_it_returned(how: str):
         caller = where()
         firing = await NetOperations.fire(net, "Sort", wait=True)
         assert firing is not None and firing.outcome is not None and firing.outcome.landed
-        [(first, body_at), (second, placement_at)] = seen
-        assert (first, second) == ("body", "placement")
-        assert placement_at == body_at, "on the body's thread and in its task"
+        [(first, function_at), (second, placement_at)] = seen
+        assert (first, second) == ("function", "placement")
+        assert placement_at == function_at, "on the transition function's thread and in its task"
         if how == "inline":
-            assert body_at == caller
+            assert function_at == caller
         elif how == "thread":
-            assert body_at[0] != caller[0]
+            assert function_at[0] != caller[0]
         else:
-            assert body_at[1] is not None and body_at[1] is not caller[1]
+            assert function_at[1] is not None and function_at[1] is not caller[1]
         assert tokens(net, "Light") == [7]
 
     asyncio.run(go())
 
 
 @pytest.mark.parametrize("how", HOWS)
-def test_it_is_not_asked_when_the_body_fails(how: str):
+def test_it_is_not_asked_when_the_transition_function_fails(how: str):
     seen: list = []
 
     def noted(weight: int) -> Placement:
@@ -161,15 +162,15 @@ def test_it_is_not_asked_when_the_body_fails(how: str):
 
 
 @pytest.mark.parametrize("ends", ["timed_out", "cancelled"])
-def test_it_is_asked_when_the_body_returns_after_its_firing_ended_and_its_answer_is_let_go_of(ends: str):
+def test_it_is_asked_when_the_transition_function_returns_after_its_firing_ended_and_its_answer_is_let_go_of(ends: str):
     source = ManualTime(NINE)
     begun, release = threading.Event(), threading.Event()
     seen: list = []
 
     def weigh(parcel: int) -> int:
         begun.set()
-        assert release.wait(5), "the test never released the body"
-        seen.append(("body", where()))
+        assert release.wait(5), "the test never released the transition function"
+        seen.append(("function", where()))
         return parcel
 
     def placement(weight: int) -> Placement:
@@ -181,7 +182,7 @@ def test_it_is_asked_when_the_body_returns_after_its_firing_ended_and_its_answer
     async def go():
         firing = await NetOperations.fire(net, "Sort")
         assert firing is not None
-        assert await asyncio.to_thread(begun.wait, 5), "the body began"
+        assert await asyncio.to_thread(begun.wait, 5), "the transition function began"
         if ends == "timed_out":
             source.move_on(2 * SECOND)
             await NetOperations.catch_up(net)
@@ -192,8 +193,8 @@ def test_it_is_asked_when_the_body_returns_after_its_firing_ended_and_its_answer
         release.set()
         await asyncio.wait_for(AbandonedFunctions.returned(record), 5)
         await NetOperations.catch_up(net)
-        assert [who for who, _ in seen] == ["body", "placement"]
-        assert seen[0][1] == seen[1][1], "on the body's own thread"
+        assert [who for who, _ in seen] == ["function", "placement"]
+        assert seen[0][1] == seen[1][1], "on the transition function's own thread"
         assert tokens(net, "Light") == [] and tokens(net, "In") == [7], "its answer went nowhere"
 
     asyncio.run(go())
@@ -202,7 +203,7 @@ def test_it_is_asked_when_the_body_returns_after_its_firing_ended_and_its_answer
 # --- its time counts under the real-time limit -----------------------------------------------------------------
 
 
-def test_its_time_counts_under_the_real_time_limit_of_an_inline_body():
+def test_its_time_counts_under_the_real_time_limit_of_an_inline_transition_function():
     source = ManualTime(NINE)
 
     def slow(weight: int) -> Placement:
@@ -222,7 +223,7 @@ def test_its_time_counts_under_the_real_time_limit_of_an_inline_body():
     asyncio.run(go())
 
 
-def test_a_slow_one_on_a_thread_times_its_firing_out_and_is_abandoned_as_a_body_is():
+def test_a_slow_one_on_a_thread_times_its_firing_out_and_is_abandoned_as_a_transition_function_is():
     source = ManualTime(NINE)
     entered, release = threading.Event(), threading.Event()
 
@@ -254,11 +255,11 @@ def test_a_slow_one_on_a_thread_times_its_firing_out_and_is_abandoned_as_a_body_
     asyncio.run(go())
 
 
-# --- its failure is the body's -----------------------------------------------------------------------------------
+# --- its failure is the transition function's --------------------------------------------------------------------
 
 
 @pytest.mark.parametrize("how", HOWS)
-def test_what_it_raises_fails_the_firing_as_the_body_raising_would(how: str):
+def test_what_it_raises_fails_the_firing_as_the_transition_function_raising_would(how: str):
     def no_route(weight: int) -> Placement:
         raise NoRoute(f"no route for {weight}")
 
@@ -278,10 +279,10 @@ def test_what_it_raises_fails_the_firing_as_the_body_raising_would(how: str):
 
 
 def test_a_failing_one_is_tried_again_where_tries_are_declared_and_asked_afresh_at_each_try():
-    calls = {"body": 0, "placement": 0}
+    calls = {"function": 0, "placement": 0}
 
     def weigh(parcel: int) -> int:
-        calls["body"] += 1
+        calls["function"] += 1
         return parcel
 
     def placement(weight: int) -> Placement:
@@ -299,7 +300,7 @@ def test_a_failing_one_is_tried_again_where_tries_are_declared_and_asked_afresh_
             NetOperations.advance(net)
             await NetOperations.catch_up(net)
         assert firing.outcome is not None and firing.outcome.landed and firing.try_number == 3
-        assert calls == {"body": 3, "placement": 3}
+        assert calls == {"function": 3, "placement": 3}
         assert failures(net) == [
             ("TryFailed", "placement_function", "NoRoute: no route, try 1"),
             ("TryFailed", "placement_function", "NoRoute: no route, try 2"),
@@ -309,9 +310,10 @@ def test_a_failing_one_is_tried_again_where_tries_are_declared_and_asked_afresh_
     asyncio.run(go())
 
 
-def test_one_that_raises_past_the_real_time_limit_of_an_inline_body_times_its_firing_out_with_its_error():
-    """The limit is told, as for a body that raised late, and what the placement
-    function raised is the cause of the ``TimedOutError`` itself."""
+def test_one_that_raises_past_the_real_time_limit_of_an_inline_transition_function_times_its_firing_out_with_its_error():
+    """The limit is told, as for a transition function that raised late, and
+    what the placement function raised is the cause of the ``TimedOutError``
+    itself."""
     source = ManualTime(NINE)
 
     def late(weight: int) -> Placement:
@@ -330,16 +332,16 @@ def test_one_that_raises_past_the_real_time_limit_of_an_inline_body_times_its_fi
     asyncio.run(go())
 
 
-@pytest.mark.parametrize("fails, kind", [("body", "transition_function"), ("placement", "placement_function")])
+@pytest.mark.parametrize("fails, kind", [("function", "transition_function"), ("placement", "placement_function")])
 def test_a_firing_let_go_of_after_its_function_failed_fails_of_that_functions_kind(fails: str, kind: str):
     """A run that is cancelled lets go of each firing it has not landed (``Flights.drop``):
-    one whose body or placement function had already failed fails as it would have
-    landed, of that function's kind, with what it raised."""
+    one whose transition function or placement function had already failed fails as it
+    would have landed, of that function's kind, with what it raised."""
 
     def no_route(weight: int) -> Placement:
         raise NoRoute(f"no route for {weight}")
 
-    net = sorting(weigher("thread", fails=fails == "body"), no_route if fails == "placement" else route)
+    net = sorting(weigher("thread", fails=fails == "function"), no_route if fails == "placement" else route)
 
     async def go():
         firing = await NetOperations.fire(net, "Sort")
@@ -359,7 +361,7 @@ def test_a_firing_let_go_of_after_its_function_failed_fails_of_that_functions_ki
 # --- it is handed the result alone, and reads and changes no net -------------------------------------------------
 
 
-def test_it_is_handed_what_the_body_returned_and_nothing_else():
+def test_it_is_handed_what_the_transition_function_returned_and_nothing_else():
     returned = (7, "fragile")
     handed: list = []
 
@@ -497,7 +499,7 @@ def test_one_argument_given_by_position_is_what_it_takes(placement: Union[Callab
 
 
 @pytest.mark.parametrize("catches", [False, True])
-@pytest.mark.parametrize("reads", ["its own net", "a net no place holds", "a net the body returned"])
+@pytest.mark.parametrize("reads", ["its own net", "a net no place holds", "a net the transition function returned"])
 @pytest.mark.parametrize("how", HOWS)
 def test_it_reads_no_net(how: str, reads: str, catches: bool):
     crate = NetOperations.build([Place("Crate", int, [1])], exposed=True)
@@ -511,7 +513,7 @@ def test_it_reads_no_net(how: str, reads: str, catches: bool):
 
     def placement(result: tuple[int, Net]) -> Placement:
         weight, returned = result
-        target = {"its own net": nets.get("own"), "a net no place holds": crate, "a net the body returned": returned}
+        target = {"its own net": nets.get("own"), "a net no place holds": crate, "a net the transition function returned": returned}
         net = target[reads]
         assert net is not None
         try:
@@ -605,7 +607,7 @@ def test_what_it_answers_is_judged_as_the_firing_lands_and_not_tried_again(answe
         cause = firing.outcome.error.__cause__ if firing.outcome.error is not None else None
         assert isinstance(cause, error) and said in str(cause)
         [asked_at] = seen
-        assert asked_at[0] != caller[0], "asked in flight, on the body's thread; judged as the firing lands"
+        assert asked_at[0] != caller[0], "asked in flight, on the transition function's thread; judged as the firing lands"
         assert [(kind, what) for kind, what, _ in failures(net)] == [("Failed", "result")], "not tried again"
         assert tokens(net, "In") == [7] and tokens(net, "Light") == [] and tokens(net, "Heavy") == []
 
