@@ -570,8 +570,10 @@ class _Loaded:
     # wake comes once for each.
     timed_at: Optional[int] = None
     # The instant a run goes until (``start``'s ``until``), in milliseconds on the net's
-    # clock, while one is running.
+    # clock, while one is running; and, on a clock that moves, whether the run has taken
+    # its turn at ``until``, its last (``_drive``).
     until: Optional[int] = None
+    until_turn: bool = False
     # The run's own last firing, and whether its next turn has been handed out.
     run_firing: Optional[Firing] = None
     turn_due: bool = False
@@ -693,8 +695,7 @@ class Owner:
         loaded = self._loaded
         if loaded is None or landing.generation != self.generation:
             return out  # of a generation a load or a reset has replaced
-        turn = landing.wake is None
-        if turn:
+        if landing.wake is None:
             loaded.turn_due = False
         else:
             if landing.wake is not loaded.wake:
@@ -712,7 +713,7 @@ class Owner:
                 self._flush(out)
             if not nets:
                 self._flush(out)
-        await self._after(out, turn)
+        await self._after(out)
         return out
 
     async def function_returned(self, returned: Returned) -> Outgoing:
@@ -731,18 +732,13 @@ class Owner:
         await self._after(out)
         return out
 
-    async def _after(self, out: Outgoing, turn: bool = False) -> None:
+    async def _after(self, out: Outgoing) -> None:
         """What every call ends with: the answers that waited for what ended
         (``_settle``), a running net kept going (``_drive``), whose turn lands
         what has returned first, so the answers are looked at again, and the waits
-        handed out: the wake, and one for each function abandoned (``_hand_out``).
-        ``turn`` for the call that is a running net's next turn; the run's last turn
-        has ended too once its own firing has landed, failed or gone between tries."""
-        loaded = self._loaded
-        own = loaded.run_firing if loaded is not None else None
-        ended = turn or (own is not None and (own.outcome is not None or own.between_tries))
+        handed out: the wake, and one for each function abandoned (``_hand_out``)."""
         await self._settle(out)
-        await self._drive(out, ended)
+        await self._drive(out)
         await self._settle(out)
         self._hand_out(out)
 
@@ -2110,6 +2106,7 @@ class Owner:
         loaded.running = True
         loaded.idle = False
         loaded.until = int(until) if until is not None else None
+        loaded.until_turn = False
         out.lines.append(Lines.result(request_id, {
             "status": "started", "marking_version": self.marking_version, "running": True,
         }))
@@ -2117,6 +2114,7 @@ class Owner:
     def _stop(self, request_id: str, params: dict, out: Outgoing) -> None:
         self._loaded.running = False
         self._loaded.until = None
+        self._loaded.until_turn = False
         out.lines.append(Lines.result(request_id, {
             "status": "stopped", "marking_version": self.marking_version, "running": False,
         }))
@@ -2128,6 +2126,7 @@ class Owner:
         loaded = self._loaded
         loaded.running = False
         loaded.until = None
+        loaded.until_turn = False
         out.lines.append(wire.ExecutionStopped(
             reason=reason, next_due=next_due, marking_version=self.marking_version, running=False,
         ).line())
@@ -2181,7 +2180,7 @@ class Owner:
             chain.append(net.net_id)
         return tuple(chain)
 
-    async def _drive(self, out: Outgoing, turn: bool = False) -> None:
+    async def _drive(self, out: Outgoing) -> None:
         """Keep a running net going, one transition at a time: once the run's own last
         firing has ended, its next turn, an unnamed ``fire``, after what has returned
         lands: a failure told in the tree then launches nothing, and the run stops as
@@ -2194,16 +2193,15 @@ class Owner:
         firing), so that requests are served between turns. A
         turn that reserves a firing hands out the next turn likewise: no turn waits on
         a reservation. With nothing to fire it waits for a landing while anything is
-        in flight; and otherwise it is at rest (``_at_rest``). A run given ``until`` on
-        a clock that moves stops, ``execution_stopped``, ``"until_reached"``, once a
-        turn has ended with the clock reading it (``_until_reached``): ``turn`` says
-        the last one has, its own firing ended or between tries or the next turn
-        handed out; and at once where the turn fires nothing, what is in flight
-        landing after. The turn that the clock reading it finds, at the timer or a
-        request, goes as any turn, landing, launching the tries due, failing what is
-        out of time and firing what can, so that what is due by ``until`` happens on
-        either kind of clock. A choice that fails, or a refusal of the whole net,
-        stops it."""
+        in flight; and otherwise it is at rest (``_at_rest``). On a clock that moves,
+        the turn that begins once the clock reads the run's ``until``
+        (``_until_reached``) is its last (``_Loaded.until_turn``), as the library's
+        round at ``until`` is: it goes as any turn, landing, launching the tries due,
+        failing what is out of time and firing what can, so that what is due by
+        ``until`` happens on either kind of clock; the run stops,
+        ``execution_stopped``, ``"until_reached"``, once that turn has ended, or at once
+        where it fires nothing or waits for a function abandoned, what is in flight
+        landing after. A choice that fails, or a refusal of the whole net, stops it."""
         loaded = self._loaded
         if loaded is None or not loaded.running or loaded.turn_due:
             return
@@ -2212,8 +2210,8 @@ class Owner:
             if own.outcome is None and not own.between_tries:
                 return
             loaded.run_firing = None  # ended, or between tries, which holds the run no more than a reservation
-            turn = True
-        if turn and self._until_reached():  # the last turn ended with the clock at until
+        at_until = self._until_reached()
+        if at_until and loaded.until_turn:  # the turn at until, the run's last, has ended
             self._stopped("until_reached", out)
             return
         net = loaded.outer.net
@@ -2226,12 +2224,15 @@ class Owner:
                 # Each function abandoned is of a transition switched off when it fails: the run
                 # waits for its return (``function_returned``), which keeps it going.
                 self._flush(out)
+                if at_until:
+                    self._stopped("until_reached", out)
                 return
             handle = await Launching.fire(net, None, threads=loaded.threads, run_inside=False)
         except Exception as error:
             self._flush(out)
             loaded.running = False
             loaded.until = None
+            loaded.until_turn = False
             out.lines.append(wire.ExecutionStopped(
                 reason="transition_failed", error_type=type(error).__name__, message=self._said(error),
                 marking_version=self.marking_version, running=False,
@@ -2239,12 +2240,13 @@ class Owner:
             return
         self._flush(out)
         if handle is None:
-            if self._until_reached():  # nothing more fires: what is in flight lands after the stop
+            if at_until:  # nothing more fires: what is in flight lands after the stop
                 self._stopped("until_reached", out)
             elif not loaded.flying:  # a landing may let something fire
                 self._at_rest(out)
             return
         loaded.idle = False
+        loaded.until_turn = at_until
         if handle.reserved or handle.between_tries:
             loaded.turn_due = True
             out.launches.append(Launch(_turn(self.generation)))
