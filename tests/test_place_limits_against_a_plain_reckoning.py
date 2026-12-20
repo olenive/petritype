@@ -78,11 +78,11 @@ class Spec:
     over_all: set[str] = field(default_factory=set)
 
 
-def _body(spec: Spec, placed: bool = False) -> Callable[..., Any]:
-    """A body that gives each output arc the least it allows: one new token, two for
-    ``count=2``, as many new tokens as an input arc took, none for a range from 0, and
-    every token an arc took passed on. By arc name, or, ``placed``, as a dict of the
-    same for a placement function (``_placement``)."""
+def _function(spec: Spec, placed: bool = False) -> Callable[..., Any]:
+    """A transition function that gives each output arc the least it allows: one new
+    token, two for ``count=2``, as many new tokens as an input arc took, none for a
+    range from 0, and every token an arc took passed on. By arc name, or, ``placed``,
+    as a dict of the same for a placement function (``_placement``)."""
     lists = {name for name, kind, _p, count, _l, _f in spec.inputs if count != 1}
 
     def run(**given: Any) -> Any:
@@ -115,9 +115,9 @@ def _body(spec: Spec, placed: bool = False) -> Callable[..., Any]:
 
 
 def _placement(spec: Spec, seed: str) -> PlacementFunction:
-    """A placement function for ``spec``'s body given ``placed`` (``_body``): each
-    token it gives an arc as a pair, ``None`` none, in an order shuffled afresh at
-    each firing from ``seed``."""
+    """A placement function for ``spec``'s function given ``placed``
+    (``_function``): each token it gives an arc as a pair, ``None`` none, in an
+    order shuffled afresh at each firing from ``seed``."""
     order = random.Random(seed)
 
     def placed(by_arc: dict[str, Any]) -> Placement:
@@ -362,7 +362,7 @@ def _draw(rng: random.Random) -> tuple[list[Place], dict[str, Spec], list[Transi
         placing = random.Random(f"{rng.getstate()[1][:8]} {spec.name}")
         placed = placing.random() < 0.5
         transitions.append(Transition(
-            spec.name, _body(spec, placed), inline=True, inputs=inputs, outputs=spec.outputs,
+            spec.name, _function(spec, placed), inline=True, inputs=inputs, outputs=spec.outputs,
             placement_function=_placement(spec, str(placing.random())) if placed else None,
             guard=_guard(spec) if spec.guard else None, auto_concurrency=spec.auto,
             waits_for_launch=rng.random() < 0.4,
@@ -376,7 +376,7 @@ def _draw(rng: random.Random) -> tuple[list[Place], dict[str, Spec], list[Transi
         reader = Spec("Reader", inputs=[("a0", "read", place, 1, 0, None)])
         specs[reader.name] = reader
         transitions.append(Transition(
-            reader.name, _body(reader), inline=True, inputs=[Arcs.read("a0", place)], waits_for_launch=True,
+            reader.name, _function(reader), inline=True, inputs=[Arcs.read("a0", place)], waits_for_launch=True,
         ))
     return places, {name: spec for name, spec in specs.items() if spec.inputs}, transitions
 

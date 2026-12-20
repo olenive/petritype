@@ -9,8 +9,9 @@ and not an option.
 The concurrent runtime does the same, and refuses one object given by type
 that fits two places.
 
-Sync bodies + ``asyncio.run`` because ``execute_net`` is async and this
-repo doesn't turn on pytest-asyncio auto-mode (matches test_the_three_counts.py).
+Sync transition functions + ``asyncio.run`` because ``execute_net`` is async and
+this repo doesn't turn on pytest-asyncio auto-mode (matches
+test_the_three_counts.py).
 """
 
 import asyncio

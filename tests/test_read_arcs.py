@@ -1,10 +1,10 @@
 """Read arcs, the input arcs that ``does="read"``, one token, one a filter keeps or
-every token (a survey arc), hand the body tokens to look at without taking them:
-copies unless a token is frozen, a copy sharing the nets its token carries, so a
-change the body makes to what it reads never reaches the place. No token moves and
-no id changes: the firing's ``Launched`` event lists each token read, as read, and
-no other event tells of them; a net is handed over itself and keeps its
-``net_id``."""
+every token (a survey arc), hand the transition function tokens to look at without
+taking them: copies unless a token is frozen, a copy sharing the nets its token
+carries, so a change the transition function makes to what it reads never reaches
+the place. No token moves and no id changes: the firing's ``Launched`` event lists
+each token read, as read, and no other event tells of them; a net is handed over
+itself and keeps its ``net_id``."""
 
 from unittest.mock import ANY
 import asyncio
@@ -60,7 +60,7 @@ STANDING = Filters.at_least("hp", 1)
 
 
 def build(*nodes, units=(), orders=(), places=(), exposed=False):
-    """Units, orders, the nodes given, and a ``Seen`` place for what the bodies saw."""
+    """Units, orders, the nodes given, and a ``Seen`` place for what the transition functions saw."""
     return NetOperations.build([
         Place("Units", Unit, list(units), keys=UNIT_KEYS),
         Place("Orders", Order, list(orders), keys=("unit",)),
@@ -118,13 +118,13 @@ class TestTheThreeForms:
     def test_a_read_arc_hands_over_a_copy_of_the_front_token(self):
         seen = []
 
-        def body(order: Order, unit: Unit) -> str:
+        def function(order: Order, unit: Unit) -> str:
             seen.append(unit)
             return unit.name
 
         net = build(
             Transition(
-                "Look", body,
+                "Look", function,
                 inputs=[Arcs.take("order", "Orders"), Arcs.read("unit", "Units")],
                 outputs=[Arcs.output("seen", "Seen")],
             ),
@@ -162,13 +162,13 @@ class TestTheThreeForms:
     def test_a_survey_arc_hands_over_copies_of_every_token_oldest_first(self):
         seen = []
 
-        def body(order: Order, units: list[Unit]) -> str:
+        def function(order: Order, units: list[Unit]) -> str:
             seen.append(units)
             return count(order, units)
 
         net = build(
             Transition(
-                "Count", body,
+                "Count", function,
                 inputs=[Arcs.take("order", "Orders"), Arcs.read("units", "Units", list_of="all")],
                 outputs=[Arcs.output("seen", "Seen")],
             ),
@@ -179,7 +179,7 @@ class TestTheThreeForms:
         assert tokens(net, "Seen") == ["Ada, Ben"]
         place = net.place_named("Units")
         assert seen[0] == place.tokens and not any(a is b for a, b in zip(seen[0], place.tokens)), "copies"
-        assert seen[0] is not place.tokens, "in a list of the body's own"
+        assert seen[0] is not place.tokens, "in a list of the transition function's own"
         assert timeless(net.drain_events()) == [
             launched(1, "Count", [("order", "Orders", order)], [("units", "Units", unit) for unit in units]),
             Landed(1, "Count", (ArcToken("seen", "Seen", ids(net, "Seen")[0]),), 0.0),
@@ -205,13 +205,13 @@ class TestWhatHoldsATransitionBack:
     def test_a_survey_arc_on_an_empty_place_fires_with_an_empty_list(self):
         seen = []
 
-        def body(order: Order, units: list[Unit]) -> str:
+        def function(order: Order, units: list[Unit]) -> str:
             seen.append(units)
             return count(order, units)
 
         net = build(
             Transition(
-                "Count", body,
+                "Count", function,
                 inputs=[Arcs.take("order", "Orders"), Arcs.read("units", "Units", list_of="all")],
                 outputs=[Arcs.output("seen", "Seen")],
             ),
@@ -261,12 +261,12 @@ class TestAPlaceOfNets:
             handed.extend(squads)
             return f"{caller}: " + ", ".join(str(size(squad)) for squad in squads)
 
-        body, arc = {
+        function, arc = {
             "read": (one, Arcs.read("squad", "Barracks")),
             "survey": (every, Arcs.read("squads", "Barracks", list_of="all")),
         }[form]
         net = barracks(
-            Transition("Call", body, inputs=[Arcs.take("caller", "Calls"), arc], outputs=[Arcs.output("roll", "Roll")]),
+            Transition("Call", function, inputs=[Arcs.take("caller", "Calls"), arc], outputs=[Arcs.output("roll", "Roll")]),
         )
         place = net.place_named("Barracks")
         token_ids, net_ids = ids(net, "Barracks"), [token.net_id for token in place.tokens]
@@ -289,8 +289,8 @@ class TestAPlaceOfNets:
 class TestAChangeToACopy:
 
     @pytest.mark.parametrize("list_of", [None, "all"])
-    def test_a_body_that_changes_what_it_reads_leaves_the_place_as_it_was(self, list_of):
-        """The body changes its copy, and nothing is told."""
+    def test_a_transition_function_that_changes_what_it_reads_leaves_the_place_as_it_was(self, list_of):
+        """The transition function changes its copy, and nothing is told."""
 
         def wound(order: Order, unit: Unit) -> str:
             unit.hp -= 1
@@ -447,13 +447,13 @@ class TestPorts:
     @pytest.mark.parametrize("form, seen", [("read", "front Ada"), ("read_paired", "Ben saw Ben"), ("survey", "Ada, Ben")])
     def test_each_form_on_a_port(self, form, seen):
         yard = Port("Depot", "Yard")
-        body, arc, guard = {
+        function, arc, guard = {
             "read": (look_at_front, Arcs.read("unit", yard), None),
             "read_paired": (look, Arcs.read("unit", yard), BY_ORDER),
             "survey": (count, Arcs.read("units", yard, list_of="all"), None),
         }[form]
         net = build(
-            Transition("Look", body, guard=guard, inputs=[Arcs.take("order", "Orders"), arc],
+            Transition("Look", function, guard=guard, inputs=[Arcs.take("order", "Orders"), arc],
                        outputs=[Arcs.output("seen", "Seen")]),
             orders=[Order("Ben")],
             places=[depot("Yard", Unit, [Unit("Ada"), Unit("Ben")], UNIT_KEYS)],
@@ -485,7 +485,7 @@ class TestAnotherArcOnItsPlace:
         ("survey", "Ada and Ben, Cy", ["Ada", "Ben", "Cy"]),
     ])
     def test_each_has_tokens_of_its_own(self, other, seen, left):
-        def body(order: Order, unit: Unit, again: Unit) -> str:
+        def function(order: Order, unit: Unit, again: Unit) -> str:
             return f"{unit.name} and {again.name}"
 
         def every(order: Order, unit: Unit, again: list[Unit]) -> str:
@@ -497,7 +497,7 @@ class TestAnotherArcOnItsPlace:
         }[other]
         net = build(
             Transition(
-                "Look", every if other == "survey" else body,
+                "Look", every if other == "survey" else function,
                 inputs=[Arcs.take("order", "Orders"), Arcs.read("unit", "Units"), second],
                 outputs=[Arcs.output("seen", "Seen")],
             ),
@@ -512,12 +512,12 @@ class TestTheBuildRefuses:
 
     def test_two_survey_arcs_on_a_port_named_by_its_pair(self):
         yard = Port("Depot", "Yard")
-        def body(units: list[Unit], again: list[Unit]) -> None:
+        def function(units: list[Unit], again: list[Unit]) -> None:
             pass
 
         with pytest.raises(ValueError, match="has survey arc 'units' and survey arc 'again' on port 'Yard' of 'Depot'"):
             build(
-                Transition("Count", body, inputs=[
+                Transition("Count", function, inputs=[
                     Arcs.read("units", yard, list_of="all"), Arcs.read("again", yard, list_of="all"),
                 ]),
                 places=[depot("Yard", Unit, [], UNIT_KEYS)],
@@ -533,35 +533,35 @@ class TestTheBuildRefuses:
         )
 
     def test_a_survey_argument_not_annotated_as_a_list(self):
-        def body(order: Order, units: Unit) -> None:
+        def function(order: Order, units: Unit) -> None:
             pass
 
         with pytest.raises(TypeError, match="input arc 'units' .* argument 'units' must be annotated list\\[Unit\\]"):
             build(
                 Transition(
-                    "Count", body,
+                    "Count", function,
                     inputs=[Arcs.take("order", "Orders"), Arcs.read("units", "Units", list_of="all")],
                 ),
             )
 
     def test_a_read_arc_argument_annotated_as_a_list(self):
-        def body(order: Order, unit: list[Unit]) -> None:
+        def function(order: Order, unit: list[Unit]) -> None:
             pass
 
         with pytest.raises(TypeError, match="input arc 'unit' .* is annotated list\\[.*Unit\\], a list of the place's "
                                             "tokens, but the arc declares no list_of, so it hands the transition "
                                             "function one token"):
             build(
-                Transition("Look", body, inputs=[Arcs.take("order", "Orders"), Arcs.read("unit", "Units")]),
+                Transition("Look", function, inputs=[Arcs.take("order", "Orders"), Arcs.read("unit", "Units")]),
             )
 
     def test_a_place_of_lists_reads_one_list(self):
-        def body(order: Order, row: list[int]) -> str:
+        def function(order: Order, row: list[int]) -> str:
             return str(sum(row))
 
         net = build(
             Transition(
-                "Sum", body,
+                "Sum", function,
                 inputs=[Arcs.take("order", "Orders"), Arcs.read("row", "Rows")],
                 outputs=[Arcs.output("seen", "Seen")],
             ),
@@ -593,7 +593,8 @@ class TestTheConcurrentRuntime:
         )
         summary = run(Runner.run(RunContext(net=net, mode=ExecutionMode.CONCURRENT)))
         assert summary.quiesced and sorted(tokens(net, "Roll")) == ["Corporal: 2", "Sarge: 2"]
-        # A launch notes the read tokens, which the concurrent runtime holds while the body runs.
+        # A launch notes the read tokens, which the concurrent runtime holds while the transition
+        # function runs.
         firing_ids = FiringTokenIds()
         NestedNets.put(net, "Calls", ["Clerk"])
         NetOperations._stage_1_extract_argument_tokens_from_places(

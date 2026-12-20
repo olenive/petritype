@@ -384,8 +384,8 @@ class TestEmptyListByType:
 
     A refusal fails the firing as it lands, so it surfaces as
     TransitionFailedError with the routing ValueError as __cause__. The
-    bodies that must reach landing are not annotated: an annotation that
-    shows a list fitting two places is refused at build.
+    transition functions that must reach landing are not annotated: an
+    annotation that shows a list fitting two places is refused at build.
     """
 
     @pytest.mark.asyncio
@@ -491,7 +491,7 @@ class TestAWrappedPlaceOfLists:
     @pytest.mark.parametrize("place_type", WRAPPED_LISTS)
     @pytest.mark.parametrize("by", ["type", "name"])
     @pytest.mark.parametrize("value", [[1, 2], []], ids=["a list", "an empty list"])
-    async def test_a_body_s_list_lands_as_one_token_as_its_firing_lands(self, place_type, by, value):
+    async def test_a_transition_function_s_list_lands_as_one_token_as_its_firing_lands(self, place_type, by, value):
         def emit(x: int) -> list[int] | Results:
             return value if by == "type" else Results(rows=value)
 

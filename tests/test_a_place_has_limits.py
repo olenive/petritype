@@ -224,23 +224,23 @@ class TestDeclaring:
                                            "needs 3 present"),
     ])
     def test_an_arc_that_takes_more_than_a_place_could_give_is_refused(self, tokens, settings, said):
-        body = first if tokens > 1 else (lambda xs: xs)
+        function = first if tokens > 1 else (lambda xs: xs)
         with pytest.raises(ValueError) as refused:
             build(
                 Place("Stock", int, **settings), Place("Sold", int),
-                Transition("Sell", body, inputs=[Arcs.take("xs", "Stock", list_of=None if tokens == 1 else tokens)],
+                Transition("Sell", function, inputs=[Arcs.take("xs", "Stock", list_of=None if tokens == 1 else tokens)],
                            outputs=[Arcs.output("box", "Sold")]),
             )
         assert f"input arc 'xs' from place 'Stock' to transition 'Sell' {said}" in str(refused.value)
 
     def test_a_list_of_one_takes_1_token_against_the_limits(self):
-        def body(xs: list[int]) -> int:
+        def function(xs: list[int]) -> int:
             return 1
 
         with pytest.raises(ValueError) as refused:
             build(
                 Place("Stock", int, capacity=2, minimum=2), Place("Sold", int),
-                Transition("Sell", body, inputs=[Arcs.take("xs", "Stock", list_of=1)],
+                Transition("Sell", function, inputs=[Arcs.take("xs", "Stock", list_of=1)],
                            outputs=[Arcs.output("box", "Sold")]),
             )
         assert (
@@ -266,7 +266,7 @@ class TestDeclaring:
         )
         assert enabled(net, "Sell"), "2 taken and 1 kept: the capacity of 3"
 
-    @pytest.mark.parametrize("arc, body, settings, said", [
+    @pytest.mark.parametrize("arc, function, settings, said", [
         (Arcs.read("xs", "Stock", list_of=3), first, {"capacity": 2},
          "read arc 'xs' from place 'Stock' to transition 'Sell' reads 3 tokens, but its place has a capacity of 2: a "
          "firing needs 3 present, more than the place may hold, so transition 'Sell' could never be enabled. Read "
@@ -285,11 +285,11 @@ class TestDeclaring:
          "transition 'Sell' could never be enabled. Declare a smaller least, or declare a larger capacity or a "
          "smaller minimum"),
     ])
-    def test_an_arc_that_reads_or_takes_all_more_than_a_place_could_hold_is_refused(self, arc, body, settings, said):
+    def test_an_arc_that_reads_or_takes_all_more_than_a_place_could_hold_is_refused(self, arc, function, settings, said):
         with pytest.raises(ValueError) as refused:
             build(
                 Place("Stock", int, **settings), Place("Sold", int),
-                Transition("Sell", body, inputs=[arc], outputs=[Arcs.output("box", "Sold")]),
+                Transition("Sell", function, inputs=[arc], outputs=[Arcs.output("box", "Sold")]),
             )
         assert said in str(refused.value)
 
@@ -460,7 +460,7 @@ class TestDeclaring:
 
 
 def gated(gate_box: list) -> Any:
-    """An async body that waits for the event in ``gate_box`` and returns its token."""
+    """An async transition function that waits for the event in ``gate_box`` and returns its token."""
     async def slow(x: int) -> int:
         await gate_box[0].wait()
         return x
@@ -937,9 +937,9 @@ class TestTheTakeOfAll:
                 return x
 
             if limit == "room":
-                out, pack_body = Arcs.output("xs", "Boxes", count=Arcs.as_many_as("xs")), every
+                out, pack_function = Arcs.output("xs", "Boxes", count=Arcs.as_many_as("xs")), every
             else:
-                out, pack_body = Arcs.output("box", "Boxes"), pack
+                out, pack_function = Arcs.output("box", "Boxes"), pack
             net = build(
                 Place("Stock", int, [1, 2, 3, 4], minimum=2 if limit == "minimum" else 0),
                 Place("Boxes", int, capacity=2 if limit == "room" else None),
@@ -947,7 +947,7 @@ class TestTheTakeOfAll:
                 Transition("Look", look, inputs=[Arcs.read("x", "Stock", filter=Filters.function(is_read)),
                                                  Arcs.take("_go", "Go")],
                            outputs=[Arcs.output("x", "Seen")]),
-                Transition("Pack", pack_body, inline=True, inputs=[Arcs.take("xs", "Stock", list_of="all")],
+                Transition("Pack", pack_function, inline=True, inputs=[Arcs.take("xs", "Stock", list_of="all")],
                            outputs=[out]),
             )
             looking = await NetOperations.fire(net, "Look")
@@ -1124,14 +1124,14 @@ class TestWritesFromOutside:
         assert net.place("Shelf").tokens == [1]
 
 
-# --- a body's writes into a net its token carries ----------------------------------------
+# --- a transition function's writes into a net its token carries -------------------------
 
 
 def a_depot(
-    body: Any, *, capacity: Optional[int] = None, minimum: int = 0, tokens: tuple = (), most: Optional[int] = None,
+    function: Any, *, capacity: Optional[int] = None, minimum: int = 0, tokens: tuple = (), most: Optional[int] = None,
 ) -> tuple[Net, Net]:
     """A net whose ``Work`` takes the garage, a net its token carries, and runs
-    ``body`` on it, passing it on; the garage's port ``Bays`` has the limits given,
+    ``function`` on it, passing it on; the garage's port ``Bays`` has the limits given,
     and the arc's reach declares ``most`` there, a port with a capacity needing one, and
     any number removed."""
     garage = build(Place("Bays", int, list(tokens), port=True, capacity=capacity, minimum=minimum), template="Garage")
@@ -1141,7 +1141,7 @@ def a_depot(
     )
     net = build(
         Place("Garages", Net, [garage], nested=True),
-        Transition("Work", body, inline=True, inputs=[Arcs.take("garage_net", "Garages", reaches=(reach,))],
+        Transition("Work", function, inline=True, inputs=[Arcs.take("garage_net", "Garages", reaches=(reach,))],
                    outputs=[Arcs.output("garage_net", "Garages", passes_on="garage_net")]),
     )
     return net, garage
@@ -1158,9 +1158,9 @@ def fails(net: Net) -> TransitionFailedError:
     return asyncio.run(go())
 
 
-class TestABodysWrites:
+class TestWhatATransitionFunctionWrites:
 
-    def test_a_body_s_put_is_checked_counting_its_earlier_writes(self):
+    def test_a_transition_function_s_put_is_checked_counting_its_earlier_writes(self):
         """The firing reserved room for the reach's most as it took the garage, so
         the put beyond it is refused by the reach, counting the earlier put."""
         caught: list[Exception] = []
@@ -1180,10 +1180,10 @@ class TestABodysWrites:
             "a put into place 'Bays' is refused: input arc 'garage_net' reaches place 'Bays' of net 'Garage' with 0..1, "
             "and the transition function would put 2 there"
         ) in str(caught[0])
-        assert error.__cause__ is caught[0], "the refusal, caught by the body, fails its firing"
+        assert error.__cause__ is caught[0], "the refusal, caught by the transition function, fails its firing"
         assert garage.place("Bays").tokens == [0], "nothing lands"
 
-    def test_a_body_s_put_beyond_the_capacity_is_refused_where_its_reach_reserved_no_room(self):
+    def test_a_transition_function_s_put_beyond_the_capacity_is_refused_where_its_reach_reserved_no_room(self):
         """A net that changed after it arrived, its port given a capacity, takes a
         put no room was reserved for as it is made: refused, the firing failing."""
         caught: list[Exception] = []
@@ -1201,7 +1201,7 @@ class TestABodysWrites:
         assert "has a capacity of 2, and input arc 'garage_net' reaches it with no most" in str(caught[0])
         assert error.__cause__ is caught[0] and garage.place("Bays").tokens == [0]
 
-    def test_a_body_s_writes_within_the_capacity_land(self):
+    def test_a_transition_function_s_writes_within_the_capacity_land(self):
         def work(garage_net: Net) -> PassOn:
             NestedNets.take(garage_net, "Bays")
             NestedNets.put(garage_net, "Bays", [1, 2])
@@ -1211,7 +1211,7 @@ class TestABodysWrites:
         fire(net)
         assert garage.place("Bays").tokens == [1, 2]
 
-    def test_a_body_s_removal_is_checked_against_the_minimum_as_its_firing_lands(self):
+    def test_a_transition_function_s_removal_is_checked_against_the_minimum_as_its_firing_lands(self):
         """Not as it is made: the take is not refused, and the firing fails as it lands."""
         taken: list = []
 
@@ -1230,7 +1230,7 @@ class TestABodysWrites:
         )
         assert garage.place("Bays").tokens == [1, 2]
 
-    def test_a_body_s_set_tokens_is_judged_whole(self):
+    def test_a_transition_function_s_set_tokens_is_judged_whole(self):
         def work(garage_net: Net) -> PassOn:
             ctx = RunContext(net=garage_net, inbox=asyncio.Queue(), strict=True)
             ctx.inbox.put_nowait(SetTokens("Bays", [7, 8]))

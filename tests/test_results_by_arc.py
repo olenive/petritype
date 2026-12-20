@@ -1,9 +1,9 @@
-"""A body's result by output arc name, ``Results(arc=value, ...)``, and a placement
-function's answer, a ``Placement``, are the forms landing reads. A sink's ``None`` and
-a bare value given by type are turned into a ``Results`` first (``ResultsByArc``). By
-type means exactly one output place fits; one object named for two arcs is copied
-for the second unless it is frozen; a tuple is always one token; and a
-``Results`` is never a token."""
+"""A transition function's result by output arc name, ``Results(arc=value, ...)``, and
+a placement function's answer, a ``Placement``, are the forms landing reads. A sink's
+``None`` and a bare value given by type are turned into a ``Results`` first
+(``ResultsByArc``). By type means exactly one output place fits; one object named for
+two arcs is copied for the second unless it is frozen; a tuple is always one token;
+and a ``Results`` is never a token."""
 
 import asyncio
 from typing import Annotated, Any, Optional
@@ -84,7 +84,7 @@ NONE_OR_ONE = {"at_least": 0, "at_most": 1}
 
 
 def shop(
-    body, *, order: Any = None, kind: Any = Order, receipts: Any = str, priced_arc: Optional[dict] = None,
+    function, *, order: Any = None, kind: Any = Order, receipts: Any = str, priced_arc: Optional[dict] = None,
     receipts_arc: Optional[dict] = None, **settings,
 ) -> Net:
     """``Orders -Price-> Priced, Receipts``, each arc declaring what ``priced_arc``
@@ -93,7 +93,7 @@ def shop(
         Place("Orders", kind, [order if order is not None else Order(item="Kite")]),
         Place("Priced", kind),
         Place("Receipts", receipts),
-        Transition("Price", body, inputs=[Arcs.take("order", "Orders")], outputs=[
+        Transition("Price", function, inputs=[Arcs.take("order", "Orders")], outputs=[
             Arcs.output("priced", "Priced", **(priced_arc or {})),
             Arcs.output("receipts", "Receipts", **(receipts_arc or {})),
         ]),
@@ -105,13 +105,14 @@ def tokens(net: Net, place: str) -> list:
 
 
 def giving(value: Any):
-    """A body that gives ``value`` by type, its return annotated ``Any``, which
-    leaves where it lands to the landing; a place that admits ``None`` along an arc
-    of one needs an annotation (``NetCheck.ensure_none_token_is_annotated``)."""
-    def body(order) -> Any:
+    """A transition function that gives ``value`` by type, its return annotated
+    ``Any``, which leaves where it lands to the landing; a place that admits
+    ``None`` along an arc of one needs an annotation
+    (``NetCheck.ensure_none_token_is_annotated``)."""
+    def function(order) -> Any:
         return value
 
-    return body
+    return function
 
 
 def fails_as_it_lands(net: Net, said: str, how: str = "execute_net") -> TransitionFailedError:
@@ -312,17 +313,17 @@ class TestByType:
     ], ids=["one type", "optional, into any", "an arm of a union", "a list", "a list, into an alias",
             "a list, into an optional"])
     def test_a_return_annotation_that_fits_more_than_one_place_is_refused_at_build(self, annotation, places):
-        def body(order):
+        def function(order):
             return order
 
-        body.__annotations__ = {"order": Order, "return": annotation}
+        function.__annotations__ = {"order": Order, "return": annotation}
         with pytest.raises(TypeError) as refused:
             NetOperations.build([
                 Place("Orders", Order),
                 Place("Priced", places[0]),
                 Place("Receipts", places[1]),
                 Place("Others", int),
-                Transition("Price", body, inputs=[Arcs.take("order", "Orders")], outputs=[
+                Transition("Price", function, inputs=[Arcs.take("order", "Orders")], outputs=[
                     Arcs.output("priced", "Priced"), Arcs.output("receipts", "Receipts"),
                     *([Arcs.output("others", "Others")] if annotation == int | str else []),
                 ]),
@@ -340,15 +341,15 @@ class TestByType:
         (Results | str, (Order, str)),
     ], ids=["a place of lists", "a union, one arm each", "any", "by name", "by name or by type"])
     def test_a_return_annotation_that_fits_one_place_each_way_builds(self, annotation, places):
-        def body(order):
+        def function(order):
             return order
 
-        body.__annotations__ = {"order": Order, "return": annotation}
+        function.__annotations__ = {"order": Order, "return": annotation}
         NetOperations.build([
             Place("Orders", Order),
             Place("Priced", places[0]),
             Place("Receipts", places[1]),
-            Transition("Price", body, inputs=[Arcs.take("order", "Orders")],
+            Transition("Price", function, inputs=[Arcs.take("order", "Orders")],
                        outputs=[Arcs.output("priced", "Priced"), Arcs.output("receipts", "Receipts")]),
         ])
 
@@ -476,7 +477,7 @@ class TestAPlacementFunction:
             "an ordered list of output arc names and tokens: return Placement([(\"arc\", token), ...])", how,
         )
 
-    def test_is_handed_what_the_body_returned_and_may_name_one_object_twice(self):
+    def test_is_handed_what_the_transition_function_returned_and_may_name_one_object_twice(self):
         net = routed(Placements.function(lambda order: Placement([("gifts", order), ("plain", order)]), name="both"))
         asyncio.run(fire(net, "execute_net"))
         [gift], [plain] = tokens(net, "Gifts"), tokens(net, "Plain")

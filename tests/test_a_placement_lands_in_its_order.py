@@ -5,10 +5,10 @@ are minted in that order and the ``Landed`` event tells the tokens in it. A toke
 passed back to the place it was taken from keeps its old position whatever the
 list says. Without a placement function, results land arc by arc as declared.
 
-Only a placement function gives a placement: a body that returns one fails its
-firing as it lands, and one whose return annotation shows it is refused when the
-net is built. A placement function answers a placement and nothing else. Each
-pair is judged as the firing lands, the first at fault named, and every arc's
+Only a placement function gives a placement: a transition function that returns one
+fails its firing as it lands, and one whose return annotation shows it is refused
+when the net is built. A placement function answers a placement and nothing else.
+Each pair is judged as the firing lands, the first at fault named, and every arc's
 numbers after: a fault fails the firing, its tokens back in their places.
 
 The function has a name, its own or given by ``Placements.function``, which names
@@ -50,13 +50,13 @@ def soup_salad_soup(result: tuple[list[PassOn[str]], PassOn[str]]) -> Placement:
     return Placement([("soup_out", soups[0]), ("salad_out", salad), ("soup_out", soups[1])])
 
 
-def counter(placement: Optional[Callable[..., Any]] = soup_salad_soup, body: Callable[..., Any] = handed_on) -> Net:
+def counter(placement: Optional[Callable[..., Any]] = soup_salad_soup, function: Callable[..., Any] = handed_on) -> Net:
     """``Alternate`` takes two soups and a salad and passes each on into ``Counter``,
     along two arcs, as ``placement`` places them. Its events are kept."""
     return NetOperations.build([
         Place("Soups", str, ["leek", "pea"]), Place("Salads", str, ["green"]), Place("Counter", str),
         Transition(
-            "Alternate", body, placement_function=placement,
+            "Alternate", function, placement_function=placement,
             inputs=[Arcs.take("soups", "Soups", list_of=2), Arcs.take("salad", "Salads")],
             outputs=[
                 Arcs.output("soup_out", "Counter", passes_on="soups"),
@@ -95,20 +95,20 @@ def test_a_placement_interleaves_two_arcs_into_one_place_in_its_order():
 
 
 def test_the_same_arcs_without_a_placement_land_arc_by_arc_as_declared():
-    net = counter(placement=None, body=by_name)
+    net = counter(placement=None, function=by_name)
     soup_ids, (salad_id,) = net.place_named("Soups").token_ids, net.place_named("Salads").token_ids
     assert fire(net, "Alternate").landed
     assert net.place_named("Counter").tokens == ["leek", "pea", "green"]
     assert landed(net) == [("soup_out", soup_ids[0]), ("soup_out", soup_ids[1]), ("salad_out", salad_id)]
 
 
-def stock(placement: Optional[Callable[..., Any]], body: Callable[..., Any]) -> Net:
+def stock(placement: Optional[Callable[..., Any]], function: Callable[..., Any]) -> Net:
     """``Restock`` takes two crates and passes them on into ``Shelf``, beside two new
     loaves of its own; ``Shelf`` holds a jar already."""
     return NetOperations.build([
         Place("Crates", str, ["crate 1", "crate 2"]), Place("Shelf", str, ["jar"]),
         Transition(
-            "Restock", body, placement_function=placement,
+            "Restock", function, placement_function=placement,
             inputs=[Arcs.take("crates", "Crates", list_of=2)],
             outputs=[Arcs.output("loaves", "Shelf", count=2), Arcs.output("crates_on", "Shelf", passes_on="crates")],
         ),
@@ -208,11 +208,11 @@ def test_one_object_in_two_pairs_lands_as_itself_and_then_as_a_copy():
 # --- only a placement function gives a placement -----------------------------------------------------------------
 
 
-def placed_by_the_body(soups: list[str], salad: str):
+def placed_by_the_function(soups: list[str], salad: str):
     return soup_salad_soup(handed_on(soups, salad))
 
 
-def placed_by_the_annotated_body(soups: list[str], salad: str) -> Placement:
+def placed_by_the_annotated_function(soups: list[str], salad: str) -> Placement:
     return soup_salad_soup(handed_on(soups, salad))
 
 
@@ -221,8 +221,8 @@ def pass_through(result: Any) -> Any:
 
 
 @pytest.mark.parametrize("placement", [None, pass_through], ids=["no placement function", "one passing it on"])
-def test_a_body_that_returns_a_placement_fails_its_firing_as_it_lands(placement):
-    net = counter(placement=placement, body=placed_by_the_body)
+def test_a_transition_function_that_returns_a_placement_fails_its_firing_as_it_lands(placement):
+    net = counter(placement=placement, function=placed_by_the_function)
     outcome = fire(net, "Alternate")
     assert outcome.kind == "result"
     cause = outcome.error.__cause__
@@ -236,18 +236,18 @@ def test_a_body_that_returns_a_placement_fails_its_firing_as_it_lands(placement)
 
 @pytest.mark.parametrize("placement", [None, pass_through], ids=["no placement function", "one passing it on"])
 @pytest.mark.parametrize("annotation", ["Placement", "Optional[Placement]", "an alias"])
-def test_a_body_whose_return_annotation_shows_a_placement_is_refused_when_the_net_is_built(placement, annotation):
+def test_a_transition_function_whose_return_annotation_shows_a_placement_is_refused_when_the_net_is_built(placement, annotation):
     type Placed = Placement
-    body = placed_by_the_annotated_body
+    function = placed_by_the_annotated_function
     if annotation != "Placement":
-        body = functools.wraps(placed_by_the_annotated_body)(lambda soups, salad: None)
-        body.__annotations__ = {
+        function = functools.wraps(placed_by_the_annotated_function)(lambda soups, salad: None)
+        function.__annotations__ = {
             "soups": list[str], "salad": str, "return": Optional[Placement] if annotation != "an alias" else Placed,
         }
     with pytest.raises(TypeError, match=re.escape(
         "transition 'Alternate': its transition function's return annotation, ",
     )) as refused:
-        counter(placement=placement, body=body)
+        counter(placement=placement, function=function)
     assert "shows a Placement, which only a placement function gives" in str(refused.value)
 
 
@@ -255,7 +255,7 @@ def test_a_placement_is_never_a_token():
     def given_as_a_value(soups: list[str], salad: str) -> Results:
         return Results(salad_out=Placement([("salad_out", salad)]), soup_out=[PassOn(soup) for soup in soups])
 
-    net = counter(placement=None, body=given_as_a_value)
+    net = counter(placement=None, function=given_as_a_value)
     outcome = fire(net, "Alternate")
     assert outcome.kind == "result"
     assert "a Placement is what a placement function answers, and is never a token" in str(outcome.error.__cause__)

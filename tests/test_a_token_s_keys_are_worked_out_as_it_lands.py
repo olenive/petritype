@@ -186,14 +186,14 @@ def broken(crate: int) -> int:
     raise RuntimeError("the crane broke")
 
 
-def yard(asked: Asked, waits: bool = False, body=ship) -> Net:
+def yard(asked: Asked, waits: bool = False, function=ship) -> Net:
     """``Crates`` and ``Shipped``, both keyed by size; ``Ship`` takes the oldest crate
     of size 2 or more into ``Shipped``."""
     size = Key(asked.size, kind=int)
     return NetOperations.build([
         Place("Crates", int, [1, 2, 3], keys={"size": size}),
         Place("Shipped", int, keys={"size": size}),
-        Transition("Ship", body, inputs=[Arcs.take("crate", "Crates", filter=Filters.at_least("size", 2))],
+        Transition("Ship", function, inputs=[Arcs.take("crate", "Crates", filter=Filters.at_least("size", 2))],
                    outputs=[Arcs.output("out", "Shipped")], waits_for_launch=waits),
     ], exposed=True)
 
@@ -316,7 +316,7 @@ class TestEachKeyFunctionIsAskedOncePerTokenLanded:
 
     def test_a_failed_firing_puts_back_what_it_took_with_its_keys(self):
         asked = Asked()
-        net = yard(asked, body=broken)
+        net = yard(asked, function=broken)
         del asked.of[:]
         firing = run(NetOperations.fire(net, "Ship", wait=True))
         assert firing is not None and firing.outcome is not None and firing.outcome.kind == "transition_function"

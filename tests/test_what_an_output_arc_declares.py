@@ -52,7 +52,7 @@ def fails_as_it_lands(net: Net, *said: str) -> str:
 
 
 def a_net(
-    body, outputs: list[OutputArc], *, taken: Optional[list] = None, count: Any = "all", placement: Any = None,
+    function, outputs: list[OutputArc], *, taken: Optional[list] = None, count: Any = "all", placement: Any = None,
     **places,
 ) -> Net:
     """``Dock -Ship-> ...``: ``parcels`` takes from ``Dock`` (every parcel unless
@@ -63,7 +63,7 @@ def a_net(
         Place("Dock", Parcel, taken if taken is not None else parcels(1, 2, 3)),
         Place("Spare", Parcel, parcels(9)),
         *(Place(name, kind) for name, kind in kinds.items()),
-        Transition("Ship", body, outputs=outputs, placement_function=placement, inputs=[
+        Transition("Ship", function, outputs=outputs, placement_function=placement, inputs=[
             Arcs.take("parcels", "Dock", list_of=count, at_least=1) if count == "all" else
             Arcs.take("parcels", "Dock", list_of=None if count == 1 else count),
             Arcs.take("parcel", "Spare"),
@@ -266,26 +266,26 @@ class TestRefusedWhenBuilt:
                     Arcs.output("rest", "Rest", at_most=Arcs.as_many_as("parcels"))])
 
 
-def a_body(annotation: Any, count: Any = "all"):
-    """A body whose return annotation is ``annotation``, taking ``parcels`` (as
-    ``count`` hands them) and ``parcel``, that returns nothing a test reads: only
-    its annotation is."""
-    def body(parcels, parcel):
+def a_function(annotation: Any, count: Any = "all"):
+    """A transition function whose return annotation is ``annotation``, taking
+    ``parcels`` (as ``count`` hands them) and ``parcel``, that returns nothing a
+    test reads: only its annotation is."""
+    def function(parcels, parcel):
         return None
 
-    body.__annotations__ = {"parcels": Parcel if count == 1 else list[Parcel], "parcel": Parcel}
+    function.__annotations__ = {"parcels": Parcel if count == 1 else list[Parcel], "parcel": Parcel}
     if annotation is not None:
-        body.__annotations__["return"] = annotation
-    return body
+        function.__annotations__["return"] = annotation
+    return function
 
 
 def refused(annotation: Any, outputs: list[OutputArc], **places) -> str:
     with pytest.raises(TypeError) as refusal:
-        a_net(a_body(annotation), outputs, **places)
+        a_net(a_function(annotation), outputs, **places)
     return str(refusal.value)
 
 
-class TestABodysTypeThatDoesNotFitItsArc:
+class TestATransitionFunctionTypeThatDoesNotFitItsArc:
 
     @pytest.mark.parametrize("annotation, declared", [
         (Parcel, {"count": 2}),
@@ -308,10 +308,10 @@ class TestABodysTypeThatDoesNotFitItsArc:
         (PassOn[Parcel], {"passes_on": "parcels", "count": 1}),
     ])
     def test_one_token_along_an_arc_of_exactly_one_builds(self, annotation, declared):
-        a_net(a_body(annotation), [Arcs.output("out", "Out", **declared)])
+        a_net(a_function(annotation), [Arcs.output("out", "Out", **declared)])
 
     def test_exactly_one_follows_an_input_arc_that_takes_one(self):
-        net = a_net(a_body(PassOn[Parcel], count=1), [Arcs.output("out", "Out", passes_on="parcels")], count=1)
+        net = a_net(a_function(PassOn[Parcel], count=1), [Arcs.output("out", "Out", passes_on="parcels")], count=1)
         assert net.transitions[0].outputs[0].passes_on == "parcels"
 
     @pytest.mark.parametrize("declared", [{}, {"count": 1}, {"at_most": "any"}, {"at_least": 1, "at_most": 1}])
@@ -326,7 +326,7 @@ class TestABodysTypeThatDoesNotFitItsArc:
         (Optional[PassOn[Parcel]], {"passes_on": "parcel", "at_least": 0}),
     ])
     def test_none_or_one_along_a_range_of_none_to_one_builds(self, annotation, declared):
-        a_net(a_body(annotation), [Arcs.output("out", "Out", **declared)])
+        a_net(a_function(annotation), [Arcs.output("out", "Out", **declared)])
 
     @pytest.mark.parametrize("place_type", [Optional[Parcel], Parcel | None, Any], ids=["Optional", "a union", "Any"])
     @pytest.mark.parametrize("declared", [{}, {"count": 1}, {"at_least": 1, "at_most": 1}],
@@ -336,8 +336,8 @@ class TestABodysTypeThatDoesNotFitItsArc:
         one token, so ``Optional[T]`` says one token there and builds; a range of 0
         to 1 builds too, ``None`` landing nothing along it; any other number is
         refused as at any place."""
-        a_net(a_body(Optional[Parcel]), [Arcs.output("out", "Out", **declared)], Out=place_type)
-        a_net(a_body(Optional[Parcel]), [Arcs.output("out", "Out", at_least=0, at_most=1)], Out=place_type)
+        a_net(a_function(Optional[Parcel]), [Arcs.output("out", "Out", **declared)], Out=place_type)
+        a_net(a_function(Optional[Parcel]), [Arcs.output("out", "Out", at_least=0, at_most=1)], Out=place_type)
         message = refused(Optional[Parcel], [Arcs.output("out", "Out", at_least=0, at_most="any")], Out=place_type)
         assert message.endswith("none or one token, which declares 0..any. Declare at_least=0, at_most=1 on the arc")
 
@@ -351,7 +351,7 @@ class TestABodysTypeThatDoesNotFitItsArc:
             "is a token only where its place admits None, and Parcel does not. Declare at_least=0, at_most=1 on "
             "the arc"
         )
-        a_net(a_body(Optional[Parcel]), [Arcs.output("out", "Out", at_least=0, at_most=1)])
+        a_net(a_function(Optional[Parcel]), [Arcs.output("out", "Out", at_least=0, at_most=1)])
 
     @pytest.mark.parametrize("place_type", [int | str, Optional[int]], ids=["a union", "Optional"])
     def test_a_result_fits_a_place_whose_type_admits_it(self, place_type):
@@ -491,7 +491,7 @@ class TestABodysTypeThatDoesNotFitItsArc:
         (list[PassOn[Parcel]], {"passes_on": "parcel"}),
     ])
     def test_several_along_an_arc_that_declares_how_many_builds(self, annotation, declared):
-        a_net(a_body(annotation), [Arcs.output("out", "Out", **declared)])
+        a_net(a_function(annotation), [Arcs.output("out", "Out", **declared)])
 
     @pytest.mark.parametrize("place_type", [list[int], Row, Optional[list[int]], list[int] | None],
                              ids=["list", "a type alias", "optional", "a union with none"])
@@ -499,13 +499,13 @@ class TestABodysTypeThatDoesNotFitItsArc:
         """One list is one token along an arc of exactly 1, so not along one of 0 to
         1; along any other number the value is a list of lists, so one list there is
         refused as one token, not a list of them."""
-        a_net(a_body(list[int]), [Arcs.output("out", "Out")], Out=place_type)
+        a_net(a_function(list[int]), [Arcs.output("out", "Out")], Out=place_type)
         message = refused(list[int], [Arcs.output("out", "Out", at_least=0, at_most=1)], Out=place_type)
         assert "along output arc 'out' to 'Out': one token, which declares 0..1" in message
         message = refused(list[int], [Arcs.output("out", "Out", at_least=0, at_most=2)], Out=place_type)
         assert "along output arc 'out' to 'Out', which declares 0..2 into a place of lists" in message
         assert "and list[int] is one token, not a list of them" in message
-        a_net(a_body(list[list[int]]), [Arcs.output("out", "Out", at_least=0, at_most=2)], Out=place_type)
+        a_net(a_function(list[list[int]]), [Arcs.output("out", "Out", at_least=0, at_most=2)], Out=place_type)
 
     def test_a_list_at_a_place_of_any_is_several_tokens(self):
         message = refused(list[int], [Arcs.output("out", "Out")], Out=Any)
@@ -523,14 +523,14 @@ class TestABodysTypeThatDoesNotFitItsArc:
         assert "Declare passes_on with the input arc that took them, one of 'parcels', 'parcel'" in message
 
     def test_passed_on_names_the_one_input_arc_that_takes(self):
-        def body(parcel):
+        def function(parcel):
             return PassOn(parcel)
 
-        body.__annotations__ = {"parcel": Parcel, "return": PassOn[Parcel]}
+        function.__annotations__ = {"parcel": Parcel, "return": PassOn[Parcel]}
         with pytest.raises(TypeError, match="Declare passes_on='parcel'"):
             NetOperations.build([
                 Place("In", Parcel), Place("Out", Parcel),
-                Transition("Move", body, inputs=[Arcs.take("parcel", "In")], outputs=[Arcs.output("out", "Out")]),
+                Transition("Move", function, inputs=[Arcs.take("parcel", "In")], outputs=[Arcs.output("out", "Out")]),
             ])
 
     @pytest.mark.parametrize("annotation, declared", [
@@ -560,11 +560,11 @@ class TestABodysTypeThatDoesNotFitItsArc:
         "routed between two arcs", "routed between two arcs, passed on",
     ])
     def test_where_the_type_does_not_tell_nothing_is_refused(self, annotation, outputs):
-        a_net(a_body(annotation), outputs, Ids=int)
+        a_net(a_function(annotation), outputs, Ids=int)
 
-    def test_an_unannotated_body_and_a_placement_function_are_left_to_the_landing(self):
-        a_net(a_body(None), [Arcs.output("out", "Out", count=2)])
-        a_net(a_body(Parcel), [Arcs.output("out", "Out", count=2)],
+    def test_an_unannotated_transition_function_and_a_placement_function_are_left_to_the_landing(self):
+        a_net(a_function(None), [Arcs.output("out", "Out", count=2)])
+        a_net(a_function(Parcel), [Arcs.output("out", "Out", count=2)],
               placement=Placements.function(lambda value: Placement([("out", value)]), name="to_out"))
 
     def test_a_result_routed_by_type_tells_the_one_arc_it_always_goes_along(self):
@@ -579,16 +579,17 @@ class TestABodysTypeThatDoesNotFitItsArc:
         assert "along output arc 'out' to 'Out': tokens passed on, but the arc does not declare passing on" in message
         message = refused(PassOn[Any | Parcel], outputs(passes_on="parcel", at_least=0), Out=Any | Parcel, Names=str)
         assert "along output arc 'out' to 'Out': one token, which declares 0..as many as parcel" in message
-        a_net(a_body(PassOn[Any | Parcel]), outputs(passes_on="parcel"), Out=Any | Parcel, Names=str)
+        a_net(a_function(PassOn[Any | Parcel]), outputs(passes_on="parcel"), Out=Any | Parcel, Names=str)
 
 
 class TestAnArcToAPlaceOfLists:
     """The number an output arc declares says how a list along it is read at a
     place of lists: along an arc of exactly 1 or 0 to 1 it is one token, and along
     any other a list of tokens, each of them a list. So an arc to a place of lists
-    may declare any number, and where the body's annotation tells, it agrees: one
-    list, ``list[int]``, along an arc that carries several is refused when the net
-    is built (``tests/test_several_lists_along_one_arc.py`` has the landing)."""
+    may declare any number, and where the transition function's annotation tells,
+    it agrees: one list, ``list[int]``, along an arc that carries several is
+    refused when the net is built (``tests/test_several_lists_along_one_arc.py``
+    has the landing)."""
 
     MORE_THAN_ONE = [
         ({"count": 2}, "all", "2"),
@@ -603,12 +604,12 @@ class TestAnArcToAPlaceOfLists:
     @pytest.mark.parametrize("annotation", [None, Any, Results], ids=["none", "any", "results"])
     @pytest.mark.parametrize("declared, count, said", MORE_THAN_ONE)
     def test_more_than_one_token_builds(self, annotation, declared, count, said):
-        a_net(a_body(annotation, count), [Arcs.output("out", "Out", **declared)], count=count, Out=list[int])
+        a_net(a_function(annotation, count), [Arcs.output("out", "Out", **declared)], count=count, Out=list[int])
 
     @pytest.mark.parametrize("declared, count, said", MORE_THAN_ONE)
     def test_one_list_along_more_than_one_token_is_refused(self, declared, count, said):
         with pytest.raises(TypeError) as refusal:
-            a_net(a_body(list[int], count), [Arcs.output("out", "Out", **declared)], count=count, Out=list[int])
+            a_net(a_function(list[int], count), [Arcs.output("out", "Out", **declared)], count=count, Out=list[int])
         remedy = (
             "Annotate the return list[PassOn[list[int]]] to pass on several lists" if "passes_on" in declared
             else "Annotate the return list[list[int]] for several lists, or declare no number on the arc for one "
@@ -623,7 +624,7 @@ class TestAnArcToAPlaceOfLists:
     def test_a_place_of_any_list_holds_lists_too(self):
         """At a place of bare ``list`` too, a list of lists along an arc of 2 is two
         tokens, and a bare ``list`` names no element type, so it is one token."""
-        a_net(a_body(list[list]), [Arcs.output("out", "Out", count=2)], Out=list)
+        a_net(a_function(list[list]), [Arcs.output("out", "Out", count=2)], Out=list)
         message = refused(list, [Arcs.output("out", "Out", count=2)], Out=list)
         assert "into a place of lists, list: along an arc that declares how many" in message
         assert "and list is one token, not a list of them. Annotate the return list[list]" in message
@@ -646,10 +647,10 @@ class TestAnArcToAPlaceOfLists:
         """Two lists land as two tokens; one list, its elements no list, fails as it
         lands, in words that spell the place's type as written."""
         def net(given: Any) -> Net:
-            def body(parcels: list[Parcel], parcel: Parcel) -> Results:
+            def function(parcels: list[Parcel], parcel: Parcel) -> Results:
                 return Results(out=given)
 
-            return a_net(body, [Arcs.output("out", "Out", **declared)], Out=place_type)
+            return a_net(function, [Arcs.output("out", "Out", **declared)], Out=place_type)
 
         two = net([[1], [2, 3]])
         fire(two)
@@ -673,16 +674,16 @@ class TestAnArcToAPlaceOfLists:
         ({"passes_on": "parcels", "at_least": 1}, 3),
     ])
     def test_one_token_none_or_several_builds(self, declared, count):
-        a_net(a_body(None, count), [Arcs.output("out", "Out", **declared)], count=count, Out=list[int])
+        a_net(a_function(None, count), [Arcs.output("out", "Out", **declared)], count=count, Out=list[int])
 
     @pytest.mark.parametrize("declared", [{"count": Arcs.as_many_as("parcels")}, {"passes_on": "parcels"}])
     def test_a_number_that_follows_a_take_of_all_is_left_to_the_landing(self, declared):
-        a_net(a_body(None), [Arcs.output("out", "Out", **declared)], Out=list[int])
+        a_net(a_function(None), [Arcs.output("out", "Out", **declared)], Out=list[int])
 
     @pytest.mark.parametrize("place_type", [Parcel, Any, list[int] | str, Optional[list[int] | str], Sequence[int],
                                             tuple[int, ...]])
     def test_a_place_that_does_not_hold_lists_takes_any_number(self, place_type):
-        a_net(a_body(Any), [Arcs.output("out", "Out", count=2)], Out=place_type)
+        a_net(a_function(Any), [Arcs.output("out", "Out", count=2)], Out=place_type)
 
 
 # --- C: checked as a firing lands ---------------------------------------------------------------
@@ -692,15 +693,15 @@ def take_one(parcel: Parcel):
     return parcel
 
 
-def moved(body, outputs: list[OutputArc], *, held: Optional[list] = None, count: Any = 1) -> Net:
+def moved(function, outputs: list[OutputArc], *, held: Optional[list] = None, count: Any = 1) -> Net:
     """``In -Move-> Out, Rest``, ``parcels`` taking ``count`` from ``In``, 1 for one
-    token, handed as itself, annotated on ``body`` to agree, the rest declared by
-    ``outputs``."""
-    body.__annotations__ = {"parcels": Parcel if count == 1 else list[Parcel]}
+    token, handed as itself, annotated on ``function`` to agree, the rest declared
+    by ``outputs``."""
+    function.__annotations__ = {"parcels": Parcel if count == 1 else list[Parcel]}
     return NetOperations.build([
         Place("In", Parcel, held if held is not None else parcels(1, 2, 3)),
         Place("Out", Parcel), Place("Rest", Parcel),
-        Transition("Move", body, inputs=[Arcs.take("parcels", "In", list_of=None if count == 1 else count)],
+        Transition("Move", function, inputs=[Arcs.take("parcels", "In", list_of=None if count == 1 else count)],
                    outputs=outputs),
     ])
 
@@ -1035,14 +1036,14 @@ type MaybePassParcel = Optional[PassOn[Parcel]]
 class TestTypeAliasReturnAnnotations:
 
     def test_optional_alias_return_fits_zero_or_one_arc(self):
-        def body(x: int) -> MaybeInt:
+        def function(x: int) -> MaybeInt:
             return None
 
         net = NetOperations.build([
             Place("In", int, [1]),
             Place("Out", MaybeInt),
             Transition(
-                "T", body,
+                "T", function,
                 inputs=[Arcs.take("x", "In")],
                 outputs=[Arcs.output("out", "Out", at_least=0, at_most=1)],
                 inline=True,
@@ -1052,7 +1053,7 @@ class TestTypeAliasReturnAnnotations:
         assert list(net.place("Out").tokens) == []
 
     def test_union_alias_return_routes_across_two_output_places(self):
-        def body(x: int) -> IntOrStr:
+        def function(x: int) -> IntOrStr:
             return "ok" if x > 0 else x
 
         net = NetOperations.build([
@@ -1060,7 +1061,7 @@ class TestTypeAliasReturnAnnotations:
             Place("Nums", int),
             Place("Words", str),
             Transition(
-                "T", body,
+                "T", function,
                 inputs=[Arcs.take("x", "In")],
                 outputs=[
                     Arcs.output("n", "Nums", at_least=0, at_most=1),
@@ -1073,7 +1074,7 @@ class TestTypeAliasReturnAnnotations:
         assert list(net.place("Words").tokens) == ["ok"]
 
     def test_none_alias_return_refused_for_required_non_none_arc(self):
-        def body(x: int) -> Nothing:
+        def function(x: int) -> Nothing:
             return None
 
         with pytest.raises(TypeError, match="return annotation is None"):
@@ -1081,7 +1082,7 @@ class TestTypeAliasReturnAnnotations:
                 Place("In", int, [1]),
                 Place("Out", int),
                 Transition(
-                    "T", body,
+                    "T", function,
                     inputs=[Arcs.take("x", "In")],
                     outputs=[Arcs.output("out", "Out")],
                     inline=True,
@@ -1089,14 +1090,14 @@ class TestTypeAliasReturnAnnotations:
             ])
 
     def test_optional_pass_on_alias_fits_zero_or_one_pass_on_arc(self):
-        def body(parcel: Parcel) -> MaybePassParcel:
+        def function(parcel: Parcel) -> MaybePassParcel:
             return PassOn(parcel)
 
         net = NetOperations.build([
             Place("In", Parcel, parcels(1)),
             Place("Out", Parcel),
             Transition(
-                "T", body,
+                "T", function,
                 inputs=[Arcs.take("parcel", "In")],
                 outputs=[Arcs.output("out", "Out", passes_on="parcel", at_least=0, at_most=1)],
                 inline=True,

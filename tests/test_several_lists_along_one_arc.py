@@ -1,8 +1,8 @@
 """Several lists along one output arc into a place of lists: the number the arc
 declares says how a list along it is read. Along an arc of exactly 1 or 0 to 1 the
 value is the token, or absent; along any other, a list of tokens, each of them a
-list, and ``[]`` none. Checked when the net is built where the body's annotation
-tells, and as each firing lands."""
+list, and ``[]`` none. Checked when the net is built where the transition
+function's annotation tells, and as each firing lands."""
 
 import asyncio
 from typing import Any, Optional
@@ -18,20 +18,20 @@ type Row = list[int]
 type Rows = list[list[int]]
 
 
-def a_body(value: Any, by: str, annotation: Any = None):
-    """A body handed ``parcels``, a list of ids, that gives ``value`` along
-    ``batches``, by arc name (``Results``) or by type, its return annotated
-    ``annotation`` where given."""
-    def body(parcels):
+def a_function(value: Any, by: str, annotation: Any = None):
+    """A transition function handed ``parcels``, a list of ids, that gives
+    ``value`` along ``batches``, by arc name (``Results``) or by type, its
+    return annotated ``annotation`` where given."""
+    def function(parcels):
         return Results(batches=value) if by == "name" else value
 
-    body.__annotations__ = {"parcels": list[int]}
+    function.__annotations__ = {"parcels": list[int]}
     if annotation is not None:
-        body.__annotations__["return"] = annotation
-    return body
+        function.__annotations__["return"] = annotation
+    return function
 
 
-def packed(body, *others: tuple[str, Any, dict], batches: Any = list[int], **declared) -> Net:
+def packed(function, *others: tuple[str, Any, dict], batches: Any = list[int], **declared) -> Net:
     """``Parcels -Pack-> Batches``: ``parcels`` takes the three ids of ``Parcels``
     and ``batches``, declaring ``declared``, goes to ``Batches``, a place of lists of
     ids unless ``batches`` types it; each of ``others``, a name, a type and what its
@@ -40,7 +40,7 @@ def packed(body, *others: tuple[str, Any, dict], batches: Any = list[int], **dec
         Place("Parcels", int, [1, 2, 3]),
         Place("Batches", batches),
         *(Place(name, kind) for name, kind, _ in others),
-        Transition("Pack", body, inputs=[Arcs.take("parcels", "Parcels", list_of=3)], outputs=[
+        Transition("Pack", function, inputs=[Arcs.take("parcels", "Parcels", list_of=3)], outputs=[
             Arcs.output("batches", "Batches", **declared),
             *(Arcs.output(name.lower(), name, **declares) for name, _, declares in others),
         ]),
@@ -67,7 +67,7 @@ def fails_as_it_lands(net: Net) -> str:
 
 def refused(annotation: Any, *others: tuple[str, Any, dict], batches: Any = list[int], **declared) -> str:
     with pytest.raises(TypeError) as refusal:
-        packed(a_body(None, "type", annotation), *others, batches=batches, **declared)
+        packed(a_function(None, "type", annotation), *others, batches=batches, **declared)
     return str(refusal.value)
 
 
@@ -154,16 +154,17 @@ TABLE = [
 
 
 class TestTheTable:
-    """Each row of the table: what the arc declares, what the body gives along it,
-    and the tokens put into ``Batches``, a place of ``list[int]``; the same by arc
-    name and by type, with the body's return annotated and not."""
+    """Each row of the table: what the arc declares, what the transition function
+    gives along it, and the tokens put into ``Batches``, a place of ``list[int]``;
+    the same by arc name and by type, with the transition function's return
+    annotated and not."""
 
     @pytest.mark.parametrize("annotated", [True, False], ids=["annotated", "unannotated"])
     @pytest.mark.parametrize("by", ["name", "type"])
     @pytest.mark.parametrize("declared, given, tokens, annotation", TABLE)
     def test_a_row(self, declared, given, tokens, annotation, by, annotated):
         said = (Results if by == "name" else annotation) if annotated else None
-        net = packed(a_body(given, by, said), **declared)
+        net = packed(a_function(given, by, said), **declared)
         fire(net)
         assert net.place("Batches").tokens == tokens
         assert net.place("Parcels").tokens == []
@@ -173,20 +174,20 @@ class TestTheTable:
 
 
 class TestByType:
-    """A value given by type is routed as it would land along each arc: for a body
-    whose one output arc into a place of ``list[int]`` declares 0 to 3, ``[]`` is no
-    token, ``[[]]`` one empty list and ``[[1], [2]]`` two lists. An ambiguous value
-    is refused as before (``in-python.md`` 8)."""
+    """A value given by type is routed as it would land along each arc: for a
+    transition function whose one output arc into a place of ``list[int]`` declares
+    0 to 3, ``[]`` is no token, ``[[]]`` one empty list and ``[[1], [2]]`` two
+    lists. An ambiguous value is refused as before (``in-python.md`` 8)."""
 
     @pytest.mark.parametrize("given, tokens", [([], []), ([[]], [[]]), ([[1], [2]], [[1], [2]])],
                              ids=["[]", "[[]]", "[[1], [2]]"])
     def test_the_three_cases(self, given, tokens):
-        net = packed(a_body(given, "type"), at_least=0, at_most=3)
+        net = packed(a_function(given, "type"), at_least=0, at_most=3)
         fire(net)
         assert net.place("Batches").tokens == tokens
 
     def test_an_empty_list_along_an_arc_that_must_carry_a_token_fails_its_count(self):
-        message = fails_as_it_lands(packed(a_body([], "type"), count=2))
+        message = fails_as_it_lands(packed(a_function([], "type"), count=2))
         assert message == (
             "transition 'Pack': output arc 'batches' to 'Batches' declares 2 for each firing, and this firing produced "
             "0 along it: to let it carry another number, declare a range: at_least and at_most (Arcs.output)"
@@ -195,24 +196,24 @@ class TestByType:
     def test_a_list_of_ints_goes_to_a_place_of_ints_not_along_an_arc_of_several_lists(self):
         """``[100]`` is no list of lists, so it lands only as an int; were the arc
         to the place of lists one of exactly 1, it would fit both and fail."""
-        net = packed(a_body([100], "type"), ("Ids", int, {"at_least": 0, "at_most": "any"}), at_least=0, at_most=3)
+        net = packed(a_function([100], "type"), ("Ids", int, {"at_least": 0, "at_most": "any"}), at_least=0, at_most=3)
         fire(net)
         assert net.place("Ids").tokens == [100] and net.place("Batches").tokens == []
-        ambiguous = packed(a_body([100], "type"), ("Ids", int, {"at_least": 0, "at_most": "any"}))
+        ambiguous = packed(a_function([100], "type"), ("Ids", int, {"at_least": 0, "at_most": "any"}))
         assert "fits more than one of its output arcs" in fails_as_it_lands(ambiguous)
 
     def test_an_empty_list_lands_where_a_list_is_one_token(self):
-        net = packed(a_body([], "type"), ("Singles", list[int], {}), at_least=0, at_most=3)
+        net = packed(a_function([], "type"), ("Singles", list[int], {}), at_least=0, at_most=3)
         fire(net)
         assert net.place("Singles").tokens == [[]] and net.place("Batches").tokens == []
 
     def test_an_empty_list_where_no_list_is_one_token_lands_nowhere(self):
-        net = packed(a_body([], "type"), ("Ids", int, {"at_least": 0, "at_most": "any"}), at_least=0, at_most=3)
+        net = packed(a_function([], "type"), ("Ids", int, {"at_least": 0, "at_most": "any"}), at_least=0, at_most=3)
         fire(net)
         assert net.place("Ids").tokens == [] and net.place("Batches").tokens == []
 
     def test_a_list_of_lists_that_fits_two_arcs_fails(self):
-        net = packed(a_body([[1], [2]], "type"), ("Nested", list[list[int]], {}), at_least=0, at_most=3)
+        net = packed(a_function([[1], [2]], "type"), ("Nested", list[list[int]], {}), at_least=0, at_most=3)
         message = fails_as_it_lands(net)
         assert message.startswith(
             "the result of transition 'Pack', of type list, fits more than one of its output arcs, output arc "
@@ -251,9 +252,9 @@ class TestALandingThatIsNoListOfLists:
     @pytest.mark.parametrize("given, gave", NOT_LISTS_OF_LISTS)
     @pytest.mark.parametrize("declared, said", SEVERAL)
     def test_it_fails_saying_how_the_arc_reads_a_list(self, declared, said, given, gave, by, annotated):
-        """An annotation the body does not keep to is no help: the value is checked."""
+        """An annotation the transition function does not keep to is no help: the value is checked."""
         annotation = (Results if by == "name" else list[list[int]]) if annotated else None
-        message = fails_as_it_lands(packed(a_body(given, by, annotation), **declared))
+        message = fails_as_it_lands(packed(a_function(given, by, annotation), **declared))
         assert message == (
             f"transition 'Pack': output arc 'batches' to 'Batches' {said} into a place of lists, list[int], and along "
             f"an arc that declares how many the value is a list of tokens, each of them a list[int], [] for none; the "
@@ -262,14 +263,14 @@ class TestALandingThatIsNoListOfLists:
         )
 
     def test_a_list_of_lists_is_still_counted(self):
-        message = fails_as_it_lands(packed(a_body([[1]], "name"), count=3))
+        message = fails_as_it_lands(packed(a_function([[1]], "name"), count=3))
         assert message == (
             "transition 'Pack': output arc 'batches' to 'Batches' declares 3 for each firing, and this firing produced "
             "1 along it: to let it carry another number, declare a range: at_least and at_most (Arcs.output)"
         )
 
     def test_a_results_among_the_lists_is_never_a_token(self):
-        message = fails_as_it_lands(packed(a_body([[1], Results()], "name"), count=2))
+        message = fails_as_it_lands(packed(a_function([[1], Results()], "name"), count=2))
         assert message == (
             "Results() offered to place 'Batches' as a token: a Results gives a transition function's result by output "
             "arc name, and is never a token"
@@ -278,24 +279,24 @@ class TestALandingThatIsNoListOfLists:
     def test_one_list_along_an_arc_of_exactly_1_is_the_token_as_before(self):
         """``[[1, 2]]`` along an arc of 1 is one token, a list of lists, which a
         place of ``list[int]`` does not take."""
-        message = fails_as_it_lands(packed(a_body([[1, 2]], "name")))
+        message = fails_as_it_lands(packed(a_function([[1, 2]], "name")))
         assert message.startswith("Expected token to be of type list[int] in Batches")
 
 
 class TestAPlaceOfListsThatAdmitsNone:
 
     def test_a_none_among_the_lists_is_a_none_token(self):
-        net = packed(a_body([None, [1]], "name", Results), batches=Optional[list[int]], count=2)
+        net = packed(a_function([None, [1]], "name", Results), batches=Optional[list[int]], count=2)
         fire(net)
         assert net.place("Batches").tokens == [None, [1]]
 
     def test_a_bare_none_along_an_arc_that_must_carry_a_token_is_one_none_token(self):
-        net = packed(a_body(None, "name", Results), batches=Optional[list[int]], at_least=1, at_most="any")
+        net = packed(a_function(None, "name", Results), batches=Optional[list[int]], at_least=1, at_most="any")
         fire(net)
         assert net.place("Batches").tokens == [None]
 
     def test_a_bare_none_along_an_arc_that_may_carry_none_is_no_token(self):
-        net = packed(a_body(None, "name", Results), batches=Optional[list[int]], at_least=0, at_most=3)
+        net = packed(a_function(None, "name", Results), batches=Optional[list[int]], at_least=0, at_most=3)
         fire(net)
         assert net.place("Batches").tokens == []
 
@@ -303,13 +304,13 @@ class TestAPlaceOfListsThatAdmitsNone:
 # --- Passing on several lists ------------------------------------------------------------------------
 
 
-def passing(body) -> Net:
+def passing(function) -> Net:
     """``Rows -Move-> Batches``: ``rows`` takes both lists of ``Rows`` and ``batches``
     to ``Batches`` passes them on."""
     return NetOperations.build([
         Place("Rows", list[int], [[1], [2, 3]]),
         Place("Batches", list[int]),
-        Transition("Move", body, inputs=[Arcs.take("rows", "Rows", list_of=2)],
+        Transition("Move", function, inputs=[Arcs.take("rows", "Rows", list_of=2)],
                    outputs=[Arcs.output("batches", "Batches", passes_on="rows")]),
     ])
 
@@ -362,7 +363,8 @@ class TestPassingOnSeveralLists:
 
 class TestTheBuild:
     """The refusal of more than one token along an arc into a place of lists is
-    gone; where the body's return annotation tells, it agrees with the arc."""
+    gone; where the transition function's return annotation tells, it agrees
+    with the arc."""
 
     @pytest.mark.parametrize("annotation", [None, Any, Results, list[list[int]], Rows, list[Row],
                                             Optional[list[list[int]]], list[list[int]] | Results])
@@ -371,7 +373,7 @@ class TestTheBuild:
         {"count": Arcs.as_many_as("parcels")}, {"at_most": Arcs.as_many_as("parcels")},
     ], ids=["count", "a range", "1 to any", "as many as", "0 to as many as"])
     def test_several_lists_build(self, declared, annotation):
-        packed(a_body(None, "type", annotation), **declared)
+        packed(a_function(None, "type", annotation), **declared)
 
     @pytest.mark.parametrize("annotation, written", [(list[int], "list[int]"), (Row, "Row")])
     @pytest.mark.parametrize("declared, said", [
@@ -396,7 +398,7 @@ class TestTheBuild:
     def test_a_place_of_lists_whose_elements_admit_a_list_takes_a_list_of_them(self):
         """``list[T]`` along such an arc is refused unless ``T`` admits a list:
         ``Any`` does."""
-        packed(a_body(None, "type", list[Any]), batches=list[Any], count=2)
+        packed(a_function(None, "type", list[Any]), batches=list[Any], count=2)
 
     def test_a_list_of_lists_of_another_type_is_refused(self):
         assert refused(list[list[str]], count=2) == (
@@ -420,7 +422,7 @@ class TestTheBuild:
             NetOperations.build([
                 Place("Parcels", int, [1, 2, 3]),
                 Place("Batches", list[int], capacity=2),
-                Transition("Pack", a_body(None, "type"), inputs=[Arcs.take("parcels", "Parcels", list_of=3)],
+                Transition("Pack", a_function(None, "type"), inputs=[Arcs.take("parcels", "Parcels", list_of=3)],
                            outputs=[Arcs.output("batches", "Batches", **declared)]),
             ])
 

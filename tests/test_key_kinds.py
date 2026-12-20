@@ -136,13 +136,13 @@ class TestAFraction:
 class TestEqualityIsRefusedOnAFraction:
 
     def build(self, filter=None, params=None, guard=None):
-        def body(order: Order, tab: Order) -> None:
+        def function(order: Order, tab: Order) -> None:
             return None
 
         return NetOperations.build([
             Place("Orders", Order, [order()], keys=("item", "price")),
             Place("Tabs", Order, [order()], keys=("item", "price")),
-            Transition("Bill", body, guard=guard,
+            Transition("Bill", function, guard=guard,
                        inputs=[Arcs.take("order", "Orders"), Arcs.take("tab", "Tabs", filter=filter)]),
         ], params=params or {})
 
@@ -246,17 +246,17 @@ class TestAKeyThatMayBeAbsent:
 
 
 def priced(price):
-    """A body that turns an order into a bill of ``price``, of the key's kind or not."""
+    """A transition function that turns an order into a bill of ``price``, of the key's kind or not."""
     def bill(order: Order) -> Order:
         return Order.model_construct(item=order.item, table=order.table, price=price, paid=order.paid)
     return bill
 
 
-def billing(body) -> object:
+def billing(function) -> object:
     return NetOperations.build([
         Place("Orders", Order, [order()]),
         Place("Bills", Order, keys=("price",)),
-        Transition("Bill", body, inputs=[Arcs.take("order", "Orders")], outputs=[Arcs.output("bill", "Bills")]),
+        Transition("Bill", function, inputs=[Arcs.take("order", "Orders")], outputs=[Arcs.output("bill", "Bills")]),
     ], record_events=True)
 
 

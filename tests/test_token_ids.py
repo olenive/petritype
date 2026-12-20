@@ -254,9 +254,9 @@ def _non_consuming_arc_net():
 class TestNonConsumingArcs:
 
     def test_an_arc_that_leaves_its_tokens_changes_nothing(self):
-        """The body changed a copy: the tokens keep their values and their ids, and
-        the firing takes only the token of its taking arc: its launch lists the boxes
-        as read and its landing puts back nothing of theirs."""
+        """The transition function changed a copy: the tokens keep their values and
+        their ids, and the firing takes only the token of its taking arc: its launch
+        lists the boxes as read and its landing puts back nothing of theirs."""
         net = _non_consuming_arc_net()
         _fire(net)
         assert net.place_named("Shared").tokens == [Box([0]), Box([1])]

@@ -1,9 +1,9 @@
-"""A ``None`` a body gives along an output arc. Along an arc that may carry none it
-is no token; along one that must carry a token it is a value like any other, one
-token where its place admits ``None`` (``NetCheck.admits_none``,
-``NetCheck.none_is_a_token_along``), and there the body's return annotation says
-whether it means one. A list always means these tokens. Seeding, writes from
-outside and what a body is handed are as before."""
+"""A ``None`` a transition function gives along an output arc. Along an arc that
+may carry none it is no token; along one that must carry a token it is a value like
+any other, one token where its place admits ``None`` (``NetCheck.admits_none``,
+``NetCheck.none_is_a_token_along``), and there the transition function's return
+annotation says whether it means one. A list always means these tokens. Seeding,
+writes from outside and what a transition function is handed are as before."""
 
 import asyncio
 import functools
@@ -72,25 +72,25 @@ def tokens(net: Net, place: str) -> list:
     return list(net.place(place).tokens)
 
 
-def annotated(body, returns: Any):
-    """``body`` with its return annotated ``returns``."""
-    body.__annotations__ = {**body.__annotations__, "return": returns}
-    return body
+def annotated(function, returns: Any):
+    """``function`` with its return annotated ``returns``."""
+    function.__annotations__ = {**function.__annotations__, "return": returns}
+    return function
 
 
 def poll(value: Any, place_type: Any, returns: Any = None, **declared) -> Net:
     """``In -Poll-> Readings``: ``Poll`` gives ``value`` along ``reading``, by name
     where it is a ``Results`` and by type otherwise, its return annotated
     ``returns`` unless that is ``None``; ``reading`` declares ``declared``."""
-    def body(x: int):
+    def function(x: int):
         return value
 
     if returns is not None:
-        annotated(body, returns)
+        annotated(function, returns)
     return NetOperations.build([
         Place("In", int, [1]),
         Place("Readings", place_type),
-        Transition("Poll", body, inputs=[Arcs.take("x", "In")], outputs=[Arcs.output("reading", "Readings", **declared)]),
+        Transition("Poll", function, inputs=[Arcs.take("x", "In")], outputs=[Arcs.output("reading", "Readings", **declared)]),
     ])
 
 
@@ -138,8 +138,8 @@ class TestWhetherATypeAdmitsNone:
     @pytest.mark.parametrize("place_type", [*ADMIT_NONE, *EXCLUDE_NONE])
     def test_landing_and_the_build_check_ask_it(self, place_type):
         """A ``None`` given by name along an arc of one lands as a token exactly
-        where the place admits ``None``; a body with no return annotation is
-        refused exactly there."""
+        where the place admits ``None``; a transition function with no return
+        annotation is refused exactly there."""
         net = poll(Results(reading=None), place_type, returns=Results)
         if NetCheck.admits_none(place_type):
             asyncio.run(fire(net))
@@ -198,12 +198,12 @@ class TestABareNone:
         fails_as_it_lands(poll(value, float, returns=returns, **declared), "this firing produced 0 along it")
 
     def test_by_name_along_two_arcs(self):
-        def body(x: int) -> Results:
+        def function(x: int) -> Results:
             return Results(one=None, maybe=None, count=x)
 
         net = NetOperations.build([
             Place("In", int, [1]), Place("One", Optional[int]), Place("Maybe", Optional[int]), Place("Count", int),
-            Transition("Poll", body, inputs=[Arcs.take("x", "In")], outputs=[
+            Transition("Poll", function, inputs=[Arcs.take("x", "In")], outputs=[
                 Arcs.output("one", "One"), Arcs.output("maybe", "Maybe", at_least=0, at_most=1),
                 Arcs.output("count", "Count"),
             ]),
@@ -212,12 +212,12 @@ class TestABareNone:
         assert (tokens(net, "One"), tokens(net, "Maybe"), tokens(net, "Count")) == ([None], [], [1])
 
     def test_by_type_with_two_arcs_lands_where_it_is_one_token(self):
-        def body(x: int) -> Optional[int] | str:
+        def function(x: int) -> Optional[int] | str:
             return None
 
         net = NetOperations.build([
             Place("In", int, [1]), Place("Readings", Optional[int]), Place("Notes", Optional[str]),
-            Transition("Poll", body, inputs=[Arcs.take("x", "In")], outputs=[
+            Transition("Poll", function, inputs=[Arcs.take("x", "In")], outputs=[
                 Arcs.output("reading", "Readings"), Arcs.output("note", "Notes", at_least=0, at_most=1),
             ]),
         ])
@@ -226,12 +226,12 @@ class TestABareNone:
 
     @pytest.mark.parametrize("how", HOW)
     def test_by_type_where_it_is_one_token_along_two_arcs_fails_the_firing(self, how):
-        def body(x: int) -> Any:
+        def function(x: int) -> Any:
             return None
 
         net = NetOperations.build([
             Place("In", int, [1]), Place("A", Optional[int]), Place("B", Any),
-            Transition("Poll", body, inputs=[Arcs.take("x", "In")], outputs=[
+            Transition("Poll", function, inputs=[Arcs.take("x", "In")], outputs=[
                 Arcs.output("a", "A"), Arcs.output("b", "B"),
             ]),
         ])
@@ -263,9 +263,9 @@ class TestAList:
 
     @pytest.mark.parametrize("place_type", [Optional[list[int]], Optional[Row]], ids=["Optional", "an alias"])
     def test_at_a_place_of_optional_lists_a_list_of_none_is_a_list_and_a_bare_none_the_none_token(self, place_type):
-        """There ``[None]`` is one list token, which does not fit, so a body gives a
-        ``None`` token by a bare ``None`` along an arc that must carry a token, and
-        along one that may carry none cannot give one."""
+        """There ``[None]`` is one list token, which does not fit, so a transition
+        function gives a ``None`` token by a bare ``None`` along an arc that must
+        carry a token, and along one that may carry none cannot give one."""
         net = poll(Results(reading=None), place_type, returns=Results)
         asyncio.run(fire(net))
         assert tokens(net, "Readings") == [None]
@@ -279,15 +279,15 @@ class TestAList:
         )
 
 
-# --- 4: the body says that it means it --------------------------------------------------------
+# --- 4: the transition function says that it means it -----------------------------------------
 
 
-class TestTheBodySaysItMeansIt:
+class TestTheTransitionFunctionSaysItMeansIt:
 
     @pytest.mark.parametrize("place_type", [Optional[float], Any, object, MaybeInt],
                              ids=["Optional", "Any", "object", "an alias of an Optional"])
     @pytest.mark.parametrize("declared", MUST_CARRY)
-    def test_a_body_with_no_return_annotation_is_refused_when_built(self, place_type, declared):
+    def test_a_transition_function_with_no_return_annotation_is_refused_when_built(self, place_type, declared):
         message = refused(lambda: poll(None, place_type, **declared))
         assert message.startswith("transition 'Poll': output arc 'reading' to 'Readings' must carry a token, ")
 
@@ -301,18 +301,18 @@ class TestTheBodySaysItMeansIt:
         )
 
     def test_with_two_output_arcs_the_refusal_names_the_one(self):
-        def body(x: int):
+        def function(x: int):
             return Results(count=x, reading=None)
 
         message = refused(lambda: NetOperations.build([
             Place("In", int, [1]), Place("Counts", int), Place("Readings", Any),
-            Transition("Poll", body, inputs=[Arcs.take("x", "In")], outputs=[
+            Transition("Poll", function, inputs=[Arcs.take("x", "In")], outputs=[
                 Arcs.output("count", "Counts"), Arcs.output("reading", "Readings", count=1),
             ]),
         ]))
         assert message.startswith("transition 'Poll': output arc 'reading' to 'Readings' must carry a token, 1 for")
 
-    def test_a_body_whose_annotations_cannot_be_read_is_refused_too(self):
+    def test_a_transition_function_whose_annotations_cannot_be_read_is_refused_too(self):
         def read(scale: int, x: int) -> Optional[float]:
             return None
 
@@ -328,12 +328,13 @@ class TestTheBodySaysItMeansIt:
         (Any, {"at_least": 0, "at_most": "any"}),
         (float, {}),
     ], ids=["an arc that may carry none", "an arc of any number from 0", "a place that does not admit None"])
-    def test_a_body_with_no_return_annotation_builds_where_none_is_no_token(self, place_type, declared):
+    def test_a_transition_function_with_no_return_annotation_builds_where_none_is_no_token(self, place_type, declared):
         poll(None, place_type, **declared)
 
     def test_a_transition_with_a_placement_function_is_left_out(self):
         """Each pair of the ``Placement`` the function answers is one token, ``None``
-        included, so the body needs no annotation; ``None`` lands as the token."""
+        included, so the transition function needs no annotation; ``None`` lands as
+        the token."""
         net = NetOperations.build([
             Place("In", int, [1]), Place("Readings", Optional[float]),
             Transition("Poll", lambda x: None, inputs=[Arcs.take("x", "In")],
@@ -348,13 +349,13 @@ class TestTheBodySaysItMeansIt:
                              ids=["Optional", "a union with None", "None", "Any"])
     @pytest.mark.parametrize("place_type", [Optional[float], Any], ids=["Optional", "Any"])
     def test_an_annotation_that_admits_none_lands_it_as_the_token(self, returns, place_type):
-        def body(x: int):
+        def function(x: int):
             return None
 
-        body.__annotations__ = {"x": int, "return": returns}
+        function.__annotations__ = {"x": int, "return": returns}
         net = NetOperations.build([
             Place("In", int, [1]), Place("Readings", place_type),
-            Transition("Poll", body, inputs=[Arcs.take("x", "In")], outputs=[Arcs.output("reading", "Readings")]),
+            Transition("Poll", function, inputs=[Arcs.take("x", "In")], outputs=[Arcs.output("reading", "Readings")]),
         ])
         asyncio.run(fire(net))
         assert tokens(net, "Readings") == [None]
@@ -373,7 +374,7 @@ class TestTheBodySaysItMeansIt:
         assert tokens(net, "Readings") == [2.5]
 
     @pytest.mark.parametrize("place_type", [Optional[float], Any], ids=["Optional", "Any"])
-    def test_a_body_that_gives_results_names_none_and_fails_on_a_bare_none(self, place_type):
+    def test_a_transition_function_that_gives_results_names_none_and_fails_on_a_bare_none(self, place_type):
         message = fails_as_it_lands(poll(None, place_type, returns=Results), "")
         assert message.startswith("the transition function of transition 'Poll' returned None against its own return "
                                   "annotation, Results, which does not admit None;")
@@ -384,12 +385,12 @@ class TestTheBodySaysItMeansIt:
         assert tokens(net, "Readings") == [None]
 
     def test_by_name_along_two_arcs_each_none_lands_by_its_own_arc(self):
-        def body(x: int) -> Results:
+        def function(x: int) -> Results:
             return Results(a=None, b=None)
 
         net = NetOperations.build([
             Place("In", int, [1]), Place("A", Optional[int]), Place("B", Any),
-            Transition("Poll", body, inputs=[Arcs.take("x", "In")], outputs=[
+            Transition("Poll", function, inputs=[Arcs.take("x", "In")], outputs=[
                 Arcs.output("a", "A"), Arcs.output("b", "B", at_least=0, at_most=1),
             ]),
         ])
@@ -424,12 +425,13 @@ class TestTheBuildChecks:
         (int, "int"), (list[int], "list[int]"), (Row, "Row"), (Literal[1], "typing.Literal[1]"),
     ], ids=["a plain type", "a list", "an alias of a list", "a Literal without None"])
     @pytest.mark.parametrize("declared", MUST_CARRY)
-    def test_a_body_annotated_none_along_an_arc_that_must_carry_a_token_it_cannot_take_is_refused_when_built(
+    def test_a_transition_function_annotated_none_along_an_arc_that_must_carry_a_token_it_cannot_take_is_refused_when_built(
         self, place_type, spelt, declared,
     ):
-        """A body annotated ``-> None`` gives ``None`` alone, which is no token at a
-        place that does not admit ``None``, so an arc there that must carry a token
-        would fail every firing: refused when the net is built, saying what to do."""
+        """A transition function annotated ``-> None`` gives ``None`` alone, which is
+        no token at a place that does not admit ``None``, so an arc there that must
+        carry a token would fail every firing: refused when the net is built, saying
+        what to do."""
         message = refused(lambda: poll(None, place_type, returns=type(None), **declared))
         assert message == (
             "transition 'Poll': its transition function's return annotation is None, but output arc 'reading' to "
@@ -446,12 +448,12 @@ class TestTheBuildChecks:
         ({"passes_on": "x"}, "as many as x", "at_least=0"),
     ], ids=["a count", "a range", "as many as an arc took", "passing on"])
     def test_the_refusal_keeps_the_arcs_most(self, declared, said, remedy):
-        def body(x: int) -> None:
+        def function(x: int) -> None:
             return None
 
         message = refused(lambda: NetOperations.build([
             Place("In", int, [1]), Place("Readings", int),
-            Transition("Poll", body, inputs=[Arcs.take("x", "In")],
+            Transition("Poll", function, inputs=[Arcs.take("x", "In")],
                        outputs=[Arcs.output("reading", "Readings", **declared)]),
         ]))
         assert f"must carry a token, {said} for each firing" in message
@@ -459,25 +461,25 @@ class TestTheBuildChecks:
 
     @pytest.mark.parametrize("place_type", [Optional[int], Any, MaybeInt], ids=["Optional", "Any", "an alias"])
     @pytest.mark.parametrize("declared", MUST_CARRY)
-    def test_a_body_annotated_none_builds_where_none_is_the_token(self, place_type, declared):
+    def test_a_transition_function_annotated_none_builds_where_none_is_the_token(self, place_type, declared):
         net = poll(None, place_type, returns=type(None), **declared)
         asyncio.run(fire(net))
         assert tokens(net, "Readings") == [None]
 
     @pytest.mark.parametrize("place_type", [int, Optional[int]], ids=["a plain type", "Optional"])
     @pytest.mark.parametrize("declared", MAY_CARRY_NONE)
-    def test_a_body_annotated_none_builds_along_arcs_that_may_carry_none(self, place_type, declared):
+    def test_a_transition_function_annotated_none_builds_along_arcs_that_may_carry_none(self, place_type, declared):
         net = poll(None, place_type, returns=type(None), **declared)
         asyncio.run(fire(net))
         assert tokens(net, "Readings") == [] and tokens(net, "In") == []
 
-    def test_a_body_annotated_none_with_a_placement_function_is_left_to_it(self):
-        def body(x: int) -> None:
+    def test_a_transition_function_annotated_none_with_a_placement_function_is_left_to_it(self):
+        def function(x: int) -> None:
             return None
 
         net = NetOperations.build([
             Place("In", int, [1]), Place("Readings", int),
-            Transition("Poll", body, inputs=[Arcs.take("x", "In")], outputs=[Arcs.output("reading", "Readings")],
+            Transition("Poll", function, inputs=[Arcs.take("x", "In")], outputs=[Arcs.output("reading", "Readings")],
                        placement_function=Placements.function(
                            lambda result: Placement([("reading", 7)]), name="seven")),
         ])
@@ -485,13 +487,13 @@ class TestTheBuildChecks:
         assert tokens(net, "Readings") == [7]
 
     def test_a_none_that_would_be_a_token_along_two_arcs_is_refused_when_built(self):
-        def body(x: int) -> int | str | None:
+        def function(x: int) -> int | str | None:
             return None
 
         with pytest.raises(TypeError) as refusal:
             NetOperations.build([
                 Place("In", int, [1]), Place("A", Optional[int]), Place("B", Optional[str]),
-                Transition("Poll", body, inputs=[Arcs.take("x", "In")], outputs=[
+                Transition("Poll", function, inputs=[Arcs.take("x", "In")], outputs=[
                     Arcs.output("a", "A"), Arcs.output("b", "B"),
                 ]),
             ])
@@ -502,12 +504,12 @@ class TestTheBuildChecks:
         )
 
     def test_a_none_that_is_a_token_along_one_arc_builds(self):
-        def body(x: int) -> int | str | None:
+        def function(x: int) -> int | str | None:
             return None
 
         NetOperations.build([
             Place("In", int, [1]), Place("A", Optional[int]), Place("B", Optional[str]),
-            Transition("Poll", body, inputs=[Arcs.take("x", "In")], outputs=[
+            Transition("Poll", function, inputs=[Arcs.take("x", "In")], outputs=[
                 Arcs.output("a", "A"), Arcs.output("b", "B", at_least=0, at_most=1),
             ]),
         ])
@@ -525,7 +527,7 @@ class TestUnchanged:
         Runner.drain_inbox(ctx)
         assert tokens(net, "Readings") == [None, None]
 
-    def test_a_none_token_is_handed_to_a_body_as_none(self):
+    def test_a_none_token_is_handed_to_a_transition_function_as_none(self):
         def check(reading: Optional[float]) -> bool:
             return reading is None
 
@@ -538,13 +540,13 @@ class TestUnchanged:
         assert tokens(net, "Missing") == [True]
 
     @pytest.mark.parametrize("place_type", [Optional[float], Any], ids=["Optional", "Any"])
-    def test_a_whole_none_from_a_body_none_of_whose_arcs_must_carry_a_token_gives_none(self, place_type):
-        def body(x: int):
+    def test_a_whole_none_from_a_transition_function_none_of_whose_arcs_must_carry_a_token_gives_none(self, place_type):
+        def function(x: int):
             return None
 
         net = NetOperations.build([
             Place("In", int, [1]), Place("A", place_type), Place("B", place_type),
-            Transition("Poll", body, inputs=[Arcs.take("x", "In")], outputs=[
+            Transition("Poll", function, inputs=[Arcs.take("x", "In")], outputs=[
                 Arcs.output("a", "A", at_least=0, at_most=1), Arcs.output("b", "B", at_least=0, at_most="any"),
             ]),
         ])

@@ -562,8 +562,8 @@ def refused(*nodes, match, **rest):
         build(*nodes, **rest)
 
 
-def sending(*inputs, guard=BY_ORDER, body=lambda **arcs: None):
-    return Transition("Send", body, guard=guard, inputs=list(inputs))
+def sending(*inputs, guard=BY_ORDER, function=lambda **arcs: None):
+    return Transition("Send", function, guard=guard, inputs=list(inputs))
 
 
 class TestTheBuildRefuses:
@@ -596,7 +596,7 @@ class TestTheBuildRefuses:
             pass
 
         refused(
-            sending(Arcs.take("unit", "Units"), arc, body=one if arc.list_of is None else every),
+            sending(Arcs.take("unit", "Units"), arc, function=one if arc.list_of is None else every),
             match=f"the guard of transition 'Send' pairs arc 'order' by key 'unit', {said}",
         )
 
@@ -655,12 +655,12 @@ class TestTheBuildRefuses:
     ])
     def test_another_arc_may_share_the_place_of_either_arc_of_the_pair(self, second, shared):
         """The other arc is given the oldest token the pair left there."""
-        def body(order: Order, unit: Unit, again: Any) -> str:
+        def function(order: Order, unit: Unit, again: Any) -> str:
             return f"{order.unit} {unit.name} {getattr(again, 'unit', None) or again.name}"
 
         net = build(
             Transition(
-                "Send", body, guard=BY_ORDER, inputs=[Arcs.take("order", "Orders"), Arcs.take("unit", "Units"), second],
+                "Send", function, guard=BY_ORDER, inputs=[Arcs.take("order", "Orders"), Arcs.take("unit", "Units"), second],
                 outputs=[Arcs.output("seen", "Seen")],
             ),
             units=[Unit("Ada"), Unit("Ben")], orders=[Order("Ben"), Order("Ada")], places=[Place("Seen", str)],

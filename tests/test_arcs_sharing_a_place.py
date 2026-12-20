@@ -110,17 +110,17 @@ def as_and_bs(a: list[int], b: list[int]) -> int:
     return 0
 
 
-BODIES = {(False, False): a_and_b, (False, True): a_and_bs, (True, False): as_and_b, (True, True): as_and_bs}
+FUNCTIONS = {(False, False): a_and_b, (False, True): a_and_bs, (True, False): as_and_b, (True, True): as_and_bs}
 
 
 def on_p(a: InputArc, b: InputArc) -> Net:
-    """``T`` with arcs ``a`` and ``b``, a body that agrees with what they hand it, and
-    ``P`` holding two tokens."""
-    body = BODIES[(a.list_of is not None, b.list_of is not None)]
+    """``T`` with arcs ``a`` and ``b``, a transition function that agrees with what
+    they hand it, and ``P`` holding two tokens."""
+    function = FUNCTIONS[(a.list_of is not None, b.list_of is not None)]
     return NetOperations.build([
         Place("P", int, tokens=[1, 2]),
         Place("Out", int),
-        Transition("T", body, inputs=[a, b], outputs=[Arcs.output("out", "Out")]),
+        Transition("T", function, inputs=[a, b], outputs=[Arcs.output("out", "Out")]),
     ])
 
 
@@ -152,13 +152,13 @@ def test_the_refusal_says_what_to_write_instead():
 
 
 def test_the_refusal_names_the_first_arc_of_all_declared_with_another_of_its_kind():
-    def body(a: list[int], b: list[int], c: int, d: list[int], e: list[int], f: list[int]) -> int:
+    def function(a: list[int], b: list[int], c: int, d: list[int], e: list[int], f: list[int]) -> int:
         return 0
 
     with pytest.raises(ValueError, match=re.escape("transition 'T' has survey arc 'b' and survey arc 'd' on 'Q'; ")):
         NetOperations.build([
             Place("P", int), Place("Q", int), Place("R", int),
-            Transition("T", body, inputs=[
+            Transition("T", function, inputs=[
                 Arcs.take("a", "P", list_of="all"), Arcs.read("b", "Q", list_of="all"), Arcs.take("c", "Q"),
                 Arcs.read("d", "Q", list_of="all"), Arcs.take("e", "R", list_of="all"),
                 Arcs.take("f", "R", list_of="all"),
@@ -194,7 +194,7 @@ def test_any_other_two_input_arcs_share_a_place(case):
 def test_an_inhibitor_arc_shares_a_place_with_any_arc(case):
     arc = INHIBITED[case]
 
-    def body(a) -> int:
+    def one(a) -> int:
         return 0
 
     def every(a: list[int]) -> int:
@@ -203,7 +203,7 @@ def test_an_inhibitor_arc_shares_a_place_with_any_arc(case):
     def nothing() -> int:
         return 0
 
-    function = nothing if arc.does == "inhibit" else every if arc.list_of is not None else body
+    function = nothing if arc.does == "inhibit" else every if arc.list_of is not None else one
     NetOperations.build([
         Place("P", int, tokens=[1, 2]),
         Transition("T", function, inputs=[arc, Arcs.inhibit("held", "P", count=3)]),
@@ -262,14 +262,14 @@ def same(a: int) -> int:
     return a
 
 
-@pytest.mark.parametrize("body", [same, pair_of], ids=["by type", "by arc name"])
-def test_two_output_arcs_of_new_tokens_into_one_place_are_refused_at_construction(body):
+@pytest.mark.parametrize("function", [same, pair_of], ids=["by type", "by arc name"])
+def test_two_output_arcs_of_new_tokens_into_one_place_are_refused_at_construction(function):
     """Refused before what the places take is checked: one arc with a count or a
     range says the same."""
     with pytest.raises(ValueError, match="transition 'T' has two output arcs to 'Out'") as refused:
         NetOperations.build([
             Place("In", int, [1]), Place("Out", int),
-            Transition("T", body, inputs=[Arcs.take("a", "In")],
+            Transition("T", function, inputs=[Arcs.take("a", "In")],
                        outputs=[Arcs.output("first", "Out"), Arcs.output("second", "Out")]),
         ])
     assert "declare one arc with a count, count=2, or a range, at_least=0, at_most=2" in str(refused.value)
@@ -344,7 +344,7 @@ def test_a_survey_declared_first_reads_what_the_take_left(refuse_a, seen):
     assert net.place_named("Seen").tokens == [seen]
 
 
-def test_a_take_and_a_reset_on_one_place_put_back_as_they_were_when_the_body_fails():
+def test_a_take_and_a_reset_on_one_place_put_back_as_they_were_when_the_transition_function_fails():
     def fail(one: int, rest: list[int]) -> None:
         raise RuntimeError("no")
 
@@ -375,12 +375,12 @@ def test_a_reset_arc_chooses_before_a_survey_arc_whatever_the_order_declared(res
 
 
 def test_a_reset_arc_beside_a_take_leaves_the_minimum():
-    def body(one: int, rest: list[int]) -> str:
+    def function(one: int, rest: list[int]) -> str:
         return f"{one} {rest}"
 
     net = NetOperations.build([
         Place("P", int, [1, 2, 3, 4, 5], minimum=2), Place("Seen", str),
-        Transition("T", body, inputs=[Arcs.take("one", "P"), Arcs.take("rest", "P", list_of="all")],
+        Transition("T", function, inputs=[Arcs.take("one", "P"), Arcs.take("rest", "P", list_of="all")],
                    outputs=[Arcs.output("seen", "Seen")]),
     ])
     fire(net, "T")
@@ -388,12 +388,12 @@ def test_a_reset_arc_beside_a_take_leaves_the_minimum():
 
 
 def test_a_reset_arc_held_back_by_the_minimum_is_told_with_what_the_take_beside_it_takes():
-    def body(one: int, rest: list[int]) -> None:
+    def function(one: int, rest: list[int]) -> None:
         return None
 
     net = NetOperations.build([
         Place("P", int, [1, 2, 3, 4, 5], minimum=2),
-        Transition("T", body, inputs=[Arcs.take("one", "P"), Arcs.take("rest", "P", list_of="all", at_least=3)]),
+        Transition("T", function, inputs=[Arcs.take("one", "P"), Arcs.take("rest", "P", list_of="all", at_least=3)]),
     ])
     assert PlaceLimits.held_back(net, "T") == HeldBack(limit="minimum", arc="rest", place="P")
     with pytest.raises(NotEnabledError, match=re.escape(
@@ -413,22 +413,22 @@ def test_a_reset_arc_held_back_by_the_minimum_is_told_with_what_the_take_beside_
      "read arc 'one' reads 1 token and survey arc 'rest' reads all with at_least=2 from place 'P'"),
 ])
 def test_arcs_on_one_place_that_no_firing_could_ever_fit_are_refused_when_built(arcs, said):
-    def body(**given) -> None:
+    def function(**given) -> None:
         return None
 
     lists = {arc.name for arc in arcs if arc.list_of is not None}
-    body.__annotations__ = {arc.name: list[int] if arc.name in lists else int for arc in arcs} | {"return": None}
+    function.__annotations__ = {arc.name: list[int] if arc.name in lists else int for arc in arcs} | {"return": None}
     with pytest.raises(ValueError, match=re.escape(said) + ".* could never be enabled"):
-        NetOperations.build([Place("P", int, capacity=2), Transition("T", body, inputs=list(arcs))])
+        NetOperations.build([Place("P", int, capacity=2), Transition("T", function, inputs=list(arcs))])
 
 
 def test_a_take_beside_a_read_fits_where_what_it_reads_is_within_the_minimum():
-    def body(one: int, two: list[int]) -> None:
+    def function(one: int, two: list[int]) -> None:
         return None
 
     NetOperations.build([
         Place("P", int, capacity=3, minimum=2),
-        Transition("T", body, inputs=[Arcs.take("one", "P"), Arcs.read("two", "P", list_of=2)]),
+        Transition("T", function, inputs=[Arcs.take("one", "P"), Arcs.read("two", "P", list_of=2)]),
     ])
 
 
@@ -436,14 +436,14 @@ def test_a_read_arc_declared_first_reads_the_token_another_firing_reads():
     def look(one: int) -> None:
         return None
 
-    def body(seen: int, kept: int) -> str:
+    def function(seen: int, kept: int) -> str:
         return f"read {seen}, took {kept}"
 
     net = NetOperations.build([
         Place("P", int, [2, 1]), Place("Seen", str),
         Transition("Hold", look, inputs=[Arcs.read("one", "P", filter=Filters.function(lambda n: n == 1, name="one"))],
                    waits_for_launch=True),
-        Transition("T", body, inputs=[Arcs.read("seen", "P"), Arcs.take("kept", "P")],
+        Transition("T", function, inputs=[Arcs.read("seen", "P"), Arcs.take("kept", "P")],
                    outputs=[Arcs.output("out", "Seen")]),
     ])
     held = asyncio.run(NetOperations.fire(net, "Hold"))
@@ -469,13 +469,13 @@ def test_a_batch_survey_reads_what_is_left_after_every_time_and_its_least_bounds
 
 @pytest.mark.parametrize("take_first", [True, False])
 def test_a_batch_never_takes_the_token_its_read_arc_read(take_first):
-    def body(item: list[int], seen: int) -> list[str]:
+    def function(item: list[int], seen: int) -> list[str]:
         return [f"{item} {seen}"] * len(item)
 
     item, seen = Arcs.take("item", "P", list_of=1), Arcs.read("seen", "P")
     net = NetOperations.build([
         Place("P", int, [1, 2, 3]), Place("Seen", str),
-        Transition("T", body, batch=True, inputs=[item, seen] if take_first else [seen, item],
+        Transition("T", function, batch=True, inputs=[item, seen] if take_first else [seen, item],
                    outputs=[Arcs.output("seen", "Seen")]),
     ])
     fire(net, "T")
@@ -509,12 +509,12 @@ def test_same_key_pairs_two_arcs_on_one_place_and_a_token_is_never_its_own_partn
 def test_the_enabling_degree_counts_no_firing_whose_only_token_another_counted_firing_reads():
     """The first firing counted takes 1 and reads 2, the second takes 3 and reads
     2, and a third would have only 2, which they read, to take."""
-    def body(kept: int, seen: int) -> None:
+    def function(kept: int, seen: int) -> None:
         return None
 
     net = NetOperations.build([
         Place("P", int, [1, 2, 3]),
-        Transition("T", body, inputs=[Arcs.take("kept", "P"), Arcs.read("seen", "P")], auto_concurrency=3,
+        Transition("T", function, inputs=[Arcs.take("kept", "P"), Arcs.read("seen", "P")], auto_concurrency=3,
                    waits_for_launch=True),
     ])
     transition = net.transition_named("T")
@@ -536,14 +536,14 @@ def test_two_arcs_on_one_place_of_nets_find_the_binding_that_fits_whatever_the_o
     def taxi(driver: list[str]) -> Net:
         return NetOperations.build([Place("Driver", str, driver, capacity=1)], exposed=True)
 
-    def body(a: Net, b: Net) -> None:
+    def function(a: Net, b: Net) -> None:
         return None
 
     room, full = taxi([]), taxi(["Ann"])
     a, b = Arcs.take("a", "Rank"), Arcs.take("b", "Rank", reaches=[Arcs.reach("Driver", at_most=1)])
     net = NetOperations.build([
         Place("Rank", Net, [room, full], nested=True, stepping="passive"),
-        Transition("T", body, inputs=[b, a] if reaching_first else [a, b], inline=True),
+        Transition("T", function, inputs=[b, a] if reaching_first else [a, b], inline=True),
     ], exposed=True)
     transition = net.transition_named("T")
     assert transition is not None
@@ -556,12 +556,12 @@ def test_the_search_goes_back_where_a_limit_refuses_what_the_arcs_chose():
     """An output arc of three tokens into the place the arcs take from: the take of
     1 leaves the reset only 3, too few to make room, so the take goes on to 2 and
     the reset takes 1 and 3."""
-    def body(one: int, odd: list[int]) -> list[int]:
+    def function(one: int, odd: list[int]) -> list[int]:
         return [one, *odd]
 
     net = NetOperations.build([
         Place("P", int, [1, 2, 3], capacity=3),
-        Transition("T", body, inputs=[
+        Transition("T", function, inputs=[
             Arcs.take("one", "P"), Arcs.take("odd", "P", list_of="all", filter=Filters.function(
                 lambda n: n % 2 == 1, name="odd")),
         ], outputs=[Arcs.output("back", "P", count=3)]),
@@ -571,12 +571,12 @@ def test_the_search_goes_back_where_a_limit_refuses_what_the_arcs_chose():
 
 
 def test_the_search_goes_back_to_an_arc_that_took_the_one_token_a_later_arc_accepts():
-    def body(any_one: int, the_one: int) -> str:
+    def function(any_one: int, the_one: int) -> str:
         return f"{any_one} {the_one}"
 
     net = NetOperations.build([
         Place("P", int, [1, 2]), Place("Seen", str),
-        Transition("T", body, inputs=[
+        Transition("T", function, inputs=[
             Arcs.take("any_one", "P"), Arcs.take("the_one", "P", filter=Filters.function(lambda n: n == 1, name="one")),
         ], outputs=[Arcs.output("seen", "Seen")]),
     ])
@@ -590,14 +590,14 @@ def test_the_search_goes_back_to_a_read_arc_that_could_read_the_token_in_use_a_r
     def look(two: int) -> None:
         return None
 
-    def body(seen: int, rest: list[int]) -> str:
+    def function(seen: int, rest: list[int]) -> str:
         return f"{seen} {rest}"
 
     net = NetOperations.build([
         Place("P", int, [1, 2, 3]), Place("Seen", str),
         Transition("Hold", look, inputs=[Arcs.read("two", "P", filter=Filters.function(lambda n: n == 2, name="two"))],
                    waits_for_launch=True),
-        Transition("T", body, inputs=[Arcs.read("seen", "P"), Arcs.take("rest", "P", list_of="all")],
+        Transition("T", function, inputs=[Arcs.read("seen", "P"), Arcs.take("rest", "P", list_of="all")],
                    outputs=[Arcs.output("out", "Seen")]),
     ])
     held = asyncio.run(NetOperations.fire(net, "Hold"))
@@ -607,7 +607,7 @@ def test_the_search_goes_back_to_a_read_arc_that_could_read_the_token_in_use_a_r
 
 
 def test_the_search_goes_back_where_the_guard_refuses_what_a_survey_arc_is_left():
-    def body(one: int, rest: list[int]) -> str:
+    def function(one: int, rest: list[int]) -> str:
         return f"{one} {rest}"
 
     def small(rest: list[int]) -> bool:
@@ -615,7 +615,7 @@ def test_the_search_goes_back_where_the_guard_refuses_what_a_survey_arc_is_left(
 
     net = NetOperations.build([
         Place("P", int, [1, 2, 3]), Place("Seen", str),
-        Transition("T", body, guard=Guards.function(small),
+        Transition("T", function, guard=Guards.function(small),
                    inputs=[Arcs.take("one", "P"), Arcs.read("rest", "P", list_of="all")],
                    outputs=[Arcs.output("seen", "Seen")]),
     ])
@@ -630,14 +630,14 @@ def test_the_search_goes_back_to_an_arc_whose_token_would_spare_a_reset_arc_the_
     def look(two: int) -> None:
         return None
 
-    def body(b: int, a: int, r: list[int]) -> str:
+    def function(b: int, a: int, r: list[int]) -> str:
         return f"{b} {a} {r}"
 
     even = Filters.function(lambda n: n % 2 == 0, name="even")
     net = NetOperations.build([
         Place("P", int, [0, 2, 1, 4], minimum=1), Place("Seen", str),
         Transition("Hold", look, inputs=[Arcs.read("two", "P", filter=TWO)], waits_for_launch=True),
-        Transition("T", body, inputs=[
+        Transition("T", function, inputs=[
             Arcs.take("b", "P", filter=even), Arcs.take("a", "P"), Arcs.take("r", "P", list_of="all", filter=even),
         ], outputs=[Arcs.output("seen", "Seen")]),
     ])
@@ -648,12 +648,12 @@ def test_the_search_goes_back_to_an_arc_whose_token_would_spare_a_reset_arc_the_
 
 
 def test_the_search_goes_back_to_an_arc_that_took_the_one_token_a_reset_arc_left_a_survey_arc():
-    def body(one: int, odd: list[int], rest: list[int]) -> str:
+    def function(one: int, odd: list[int], rest: list[int]) -> str:
         return f"{one} {odd} {rest}"
 
     net = NetOperations.build([
         Place("P", int, [2, 1, 3]), Place("Seen", str),
-        Transition("T", body, inputs=[
+        Transition("T", function, inputs=[
             Arcs.take("one", "P"), Arcs.take("odd", "P", list_of="all", filter=Filters.function(
                 lambda n: n % 2 == 1, name="odd")), Arcs.read("rest", "P", list_of="all", at_least=1),
         ], outputs=[Arcs.output("seen", "Seen")]),
@@ -675,13 +675,13 @@ def dance(lady: Dancer, gentleman: Dancer) -> Results:
     return Results(lady_back=PassOn(lady), gentleman_back=PassOn(gentleman))
 
 
-def ballroom(body=dance, **transition: object) -> Net:
+def ballroom(function=dance, **transition: object) -> Net:
     """``Ballroom`` of [Ann, Bob, Cy, Dee]; ``Dance`` takes a lady and a gentleman and
     passes both back."""
     return NetOperations.build([
         Place("Ballroom", Dancer, [Dancer("Ann", True), Dancer("Bob", False), Dancer("Cy", True), Dancer("Dee", False)]),
         Transition(
-            "Dance", body,
+            "Dance", function,
             inputs=[
                 Arcs.take("lady", "Ballroom", filter=Filters.function(lambda d: d.lady, name="lady")),
                 Arcs.take("gentleman", "Ballroom", filter=Filters.function(lambda d: not d.lady, name="gentleman")),
@@ -746,23 +746,23 @@ def test_hire_passes_a_worker_back_and_puts_a_new_trainee_into_the_pool():
      "one place at most one output arc passes on each input arc. Declare one arc with passes_on='x'"),
 ], ids=["two of new tokens", "two passing on one input arc"])
 def test_two_output_arcs_into_one_place_that_carry_the_same_thing_are_refused_when_built(outputs, said):
-    def body(x: list[int]) -> Results:
+    def function(x: list[int]) -> Results:
         return Results()
 
     with pytest.raises(ValueError, match=re.escape(said)):
         NetOperations.build([
             Place("In", int, [1, 2]), Place("Out", int),
-            Transition("T", body, inputs=[Arcs.take("x", "In", list_of=2)], outputs=outputs),
+            Transition("T", function, inputs=[Arcs.take("x", "In", list_of=2)], outputs=outputs),
         ])
 
 
 def test_output_arcs_passing_on_two_input_arcs_and_new_tokens_share_a_place():
-    def body(x: int, y: int) -> Results:
+    def function(x: int, y: int) -> Results:
         return Results(a=PassOn(x), b=PassOn(y), c=[7, 8])
 
     net = NetOperations.build([
         Place("In", int, [1]), Place("Also", int, [2]), Place("Out", int, [0]),
-        Transition("T", body, inputs=[Arcs.take("x", "In"), Arcs.take("y", "Also")], outputs=[
+        Transition("T", function, inputs=[Arcs.take("x", "In"), Arcs.take("y", "Also")], outputs=[
             Arcs.output("a", "Out", passes_on="x"), Arcs.output("b", "Out", passes_on="y"),
             Arcs.output("c", "Out", count=2),
         ]),
@@ -774,12 +774,12 @@ def test_output_arcs_passing_on_two_input_arcs_and_new_tokens_share_a_place():
 def room_for(capacity: int) -> Net:
     """``P`` of [1, 2] with ``capacity``; ``T`` takes one, passes it back and puts
     a new token beside it."""
-    def body(x: int) -> Results:
+    def function(x: int) -> Results:
         return Results(back=PassOn(x), new=9)
 
     return NetOperations.build([
         Place("P", int, [1, 2], capacity=capacity),
-        Transition("T", body, inputs=[Arcs.take("x", "P")],
+        Transition("T", function, inputs=[Arcs.take("x", "P")],
                    outputs=[Arcs.output("back", "P", passes_on="x"), Arcs.output("new", "P")]),
     ])
 
@@ -800,12 +800,12 @@ def test_output_arcs_into_one_place_need_room_for_the_sum_of_their_mosts_less_wh
 
 
 def test_the_room_a_firing_reserves_is_the_sum_over_its_output_arcs_into_a_place():
-    def body(x: int) -> Results:
+    def function(x: int) -> Results:
         return Results(a=[x, x], b=[x])
 
     net = NetOperations.build([
         Place("In", int, [1, 2]), Place("Out", int, capacity=5),
-        Transition("T", body, inputs=[Arcs.take("x", "In")], outputs=[
+        Transition("T", function, inputs=[Arcs.take("x", "In")], outputs=[
             Arcs.output("a", "Out", passes_on="x", at_least=0, at_most=1), Arcs.output("b", "Out", count=2),
         ], waits_for_launch=True),
     ])
@@ -822,13 +822,13 @@ def test_the_room_a_firing_reserves_is_the_sum_over_its_output_arcs_into_a_place
      "the output arcs of transition 'T' to 'Out' may carry 4 tokens in all, 2 along 'a' and 2 along 'b'"),
 ], ids=["fixed numbers", "as many as an arc that takes all at its least"])
 def test_output_arcs_into_one_place_whose_mosts_no_room_could_hold_together_are_refused_when_built(outputs, said):
-    def body(x: int, r: list[int]) -> Results:
+    def function(x: int, r: list[int]) -> Results:
         return Results()
 
     with pytest.raises(ValueError, match=re.escape(said)):
         NetOperations.build([
             Place("In", int), Place("All", int), Place("Out", int, capacity=2),
-            Transition("T", body, inputs=[Arcs.take("x", "In"), Arcs.take("r", "All", list_of="all", at_least=2)],
+            Transition("T", function, inputs=[Arcs.take("x", "In"), Arcs.take("r", "All", list_of="all", at_least=2)],
                        outputs=outputs),
         ])
 
@@ -836,12 +836,12 @@ def test_output_arcs_into_one_place_whose_mosts_no_room_could_hold_together_are_
 def test_a_reset_arc_feeding_a_place_along_two_output_arcs_takes_what_fits_beside_the_others():
     """Room for 5 beside 1 token passed on: the reset takes 2, each passed on and
     copied."""
-    def body(r: list[int], x: int) -> Results:
+    def function(r: list[int], x: int) -> Results:
         return Results(a=[PassOn(each) for each in r], b=PassOn(x), c=list(r))
 
     net = NetOperations.build([
         Place("All", int, [1, 2, 3, 4]), Place("In", int, [0]), Place("Out", int, capacity=5),
-        Transition("T", body, inputs=[Arcs.take("r", "All", list_of="all"), Arcs.take("x", "In")], outputs=[
+        Transition("T", function, inputs=[Arcs.take("r", "All", list_of="all"), Arcs.take("x", "In")], outputs=[
             Arcs.output("a", "Out", passes_on="r"), Arcs.output("b", "Out", passes_on="x"),
             Arcs.output("c", "Out", count=Arcs.as_many_as("r")),
         ]),
@@ -854,12 +854,12 @@ def test_a_reset_arc_feeding_a_place_along_two_output_arcs_takes_what_fits_besid
 def test_a_reset_arc_held_back_by_its_share_of_a_place_is_told_with_the_whole_place():
     """Room for 5 in ``Out``: the reset arc's least of 3, passed on and copied
     beside 1 token passed on, needs 7 there."""
-    def body(r: list[int], x: int) -> Results:
+    def function(r: list[int], x: int) -> Results:
         return Results(a=[PassOn(each) for each in r], b=PassOn(x), c=list(r))
 
     net = NetOperations.build([
         Place("All", int, [1, 2, 3, 4]), Place("In", int, [0]), Place("Out", int, [9, 9], capacity=7),
-        Transition("T", body, inputs=[Arcs.take("r", "All", list_of="all", at_least=3), Arcs.take("x", "In")], outputs=[
+        Transition("T", function, inputs=[Arcs.take("r", "All", list_of="all", at_least=3), Arcs.take("x", "In")], outputs=[
             Arcs.output("a", "Out", passes_on="r"), Arcs.output("b", "Out", passes_on="x"),
             Arcs.output("c", "Out", count=Arcs.as_many_as("r")),
         ]),
@@ -869,10 +869,10 @@ def test_a_reset_arc_held_back_by_its_share_of_a_place_is_told_with_the_whole_pl
         asyncio.run(NetOperations.fire(net, "T"))
 
 
-def two_into_one(body) -> list:
+def two_into_one(function) -> list:
     return [
         Place("In", int, [1]), Place("Out", int),
-        Transition("T", body, inputs=[Arcs.take("x", "In")],
+        Transition("T", function, inputs=[Arcs.take("x", "In")],
                    outputs=[Arcs.output("a", "Out"), Arcs.output("b", "Out", passes_on="x")]),
     ]
 
@@ -905,13 +905,13 @@ def test_a_result_by_type_that_fits_two_output_arcs_into_one_place_is_refused_na
 
 @pytest.mark.parametrize("passes_first, landed", [(True, [1, 2]), (False, [2, 1])])
 def test_tokens_into_one_place_arrive_in_the_order_the_arcs_are_declared(passes_first, landed):
-    def body(x: int) -> Results:
+    def function(x: int) -> Results:
         return Results(on=PassOn(x), new=2)
 
     on, new = Arcs.output("on", "P", passes_on="x"), Arcs.output("new", "P")
     net = NetOperations.build([
         Place("Q", int, [1]), Place("P", int),
-        Transition("T", body, inputs=[Arcs.take("x", "Q")], outputs=[on, new] if passes_first else [new, on]),
+        Transition("T", function, inputs=[Arcs.take("x", "Q")], outputs=[on, new] if passes_first else [new, on]),
     ])
     fire(net, "T")
     assert net.place_named("P").tokens == landed
@@ -924,7 +924,7 @@ ODD = Filters.over_all(lambda tokens: [n for n in tokens if n % 2], name="odd")
 TWO = Filters.function(lambda n: n == 2, name="two")
 
 
-def held_while_read(inputs: list[InputArc], body) -> Net:
+def held_while_read(inputs: list[InputArc], function) -> Net:
     """``P`` of [1, 2, 3, 5], token 2 read by a reserved firing of ``Hold``, and ``T``
     with ``inputs`` on ``P``."""
     def look(two: int) -> None:
@@ -933,7 +933,7 @@ def held_while_read(inputs: list[InputArc], body) -> Net:
     net = NetOperations.build([
         Place("P", int, [1, 2, 3, 5]), Place("Seen", str),
         Transition("Hold", look, inputs=[Arcs.read("two", "P", filter=TWO)], waits_for_launch=True),
-        Transition("T", body, inputs=inputs, outputs=[Arcs.output("out", "Seen")]),
+        Transition("T", function, inputs=inputs, outputs=[Arcs.output("out", "Seen")]),
     ])
     held = asyncio.run(NetOperations.fire(net, "Hold"))
     assert held is not None and held.reserved
@@ -973,11 +973,11 @@ def test_a_reset_arc_whose_filter_is_over_all_waits_while_a_token_it_is_not_hand
 
 
 def test_a_reset_arc_whose_filter_is_over_all_fires_where_another_arc_reads_the_token_in_use():
-    def body(seen: int, rest: list[int]) -> str:
+    def function(seen: int, rest: list[int]) -> str:
         return f"{seen} {rest}"
 
     net = held_while_read(
-        [Arcs.read("seen", "P", filter=TWO), Arcs.take("rest", "P", list_of="all", filter=ODD)], body,
+        [Arcs.read("seen", "P", filter=TWO), Arcs.take("rest", "P", list_of="all", filter=ODD)], function,
     )
     fire(net, "T")
     assert net.place_named("Seen").tokens == ["2 [1, 3, 5]"]
@@ -1061,12 +1061,12 @@ def test_the_drawing_of_dance_writes_the_name_of_each_arc_that_shares_its_place(
 
 
 def test_an_arc_is_named_only_beside_another_of_its_transition_in_the_same_direction():
-    def body(x: int, y: int) -> Results:
+    def function(x: int, y: int) -> Results:
         return Results(a=x, b=PassOn(y))
 
     net = NetOperations.build([
         Place("P", int, [1, 2]), Place("Q", int),
-        Transition("T", body, inputs=[Arcs.take("x", "P"), Arcs.take("y", "Q")],
+        Transition("T", function, inputs=[Arcs.take("x", "P"), Arcs.take("y", "Q")],
                    outputs=[Arcs.output("a", "Q"), Arcs.output("b", "P", passes_on="y")]),
         Transition("U", same, inputs=[Arcs.take("a", "P")], outputs=[Arcs.output("out", "Q")]),
     ])
@@ -1076,13 +1076,13 @@ def test_an_arc_is_named_only_beside_another_of_its_transition_in_the_same_direc
 def test_an_inhibitor_arc_is_neither_named_nor_counted_in_the_drawing():
     """A take and a read on one place are named; the two inhibitor arcs there are
     not, and do not make the take on ``Q`` beside them named either."""
-    def body(x: int, y: int, z: int) -> int:
+    def function(x: int, y: int, z: int) -> int:
         return x
 
     net = NetOperations.build([
         Place("P", int, [1, 2]), Place("Q", int, [3]), Place("Out", int),
         Transition(
-            "T", body,
+            "T", function,
             inputs=[
                 Arcs.take("x", "P"), Arcs.read("y", "P"), Arcs.inhibit("stop", "P", count=3),
                 Arcs.take("z", "Q"), Arcs.inhibit("full", "Q", count=2), Arcs.inhibit("fuller", "Q", count=3),
