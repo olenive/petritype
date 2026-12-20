@@ -90,13 +90,17 @@ Drawn: `waits for launch` in the transition's box.
     saying why: a named fire is refused, and an unnamed fire, a step and
     a run end with that error. A reservation needs none until its launch.
 15. Every call of a transition function on a thread counts against a
-    capacity in threads: the caller's number, else 16 on every machine,
-    counting every such call in the net and the nets inside it. A firing
-    launches only when its function can start at once within it;
-    otherwise a fire that names its transition is refused, and in a step
-    or a run the transition waits, firable, its tokens in their places.
-    An async firing takes no thread of the library's and counts against
-    nothing but its transition's auto-concurrency.
+    capacity in threads, the caller's number, else 16 on every machine,
+    over the net and the nets inside it: from the launch of its try until
+    the net records how the try ended, its firing landed or failed or the
+    try failed, and an abandoned function's until its return is told
+    (rule 19). So the count changes only at a moment the net tells, and
+    every reading of it, a runner's included, says the same. A firing
+    launches only when its function fits within the capacity; otherwise a
+    fire that names its transition is refused, and in a step or a run the
+    transition waits, firable, its tokens in their places. An async
+    firing takes no thread of the library's and counts against nothing
+    but its transition's auto-concurrency.
 16. A transition may count each call of its transition function as a
     share of a thread, so that several run for each thread counted; each
     still runs on a thread of its own. A share declared for an async
@@ -205,8 +209,8 @@ Drawn: `10 per thread` in the transition's box, where not 1.
     due, before anything new is chosen: the earliest due first, then the
     lower firing id. It launches as a reservation does (rule 8), the
     parameters its function names read then, and waits, due, while its
-    transition is switched off, while no thread is free for it (rule 15),
-    and while nothing may launch in its net (rule 19,
+    transition is switched off, while its function does not fit (rule
+    15), and while nothing may launch in its net (rule 19,
     `nets-inside-nets.md` 5 and 21). A wait for the firing's end, and a
     fire that waits for it, wait through its tries on a clock that moves;
     on one that stands still they answer with it between tries, but for a

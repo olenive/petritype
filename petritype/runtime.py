@@ -374,18 +374,20 @@ class RunContext:
                       0, a negative, a number that is not whole, a boolean and text
                       are refused. One number for the net and every net inside it.
                       Each call of a transition function on a thread uses ``1 /
-                      per_thread`` of it (``Transition.per_thread``); an inline or async
-                      one uses none. A firing launches only when its transition function
-                      can start now, else its transition waits for a thread, its tokens
-                      in their places (``ThreadCapacities``). Each synchronous transition
-                      function that is not inline runs on a daemon thread of its own, had
-                      before the firing takes any token; one the system refuses is a wait
-                      while a transition function of the run is on a thread, and with
+                      per_thread`` of it (``Transition.per_thread``) from the launch of
+                      its try until its firing lands or fails or its try fails; an
+                      inline or async one uses none. A firing launches only when its
+                      transition function can start now, else its transition waits for
+                      a thread, its tokens in their places (``ThreadCapacities``). Each
+                      synchronous transition function that is not inline runs on a
+                      daemon thread of its own, had before the firing takes any token;
+                      one the system refuses is a wait while a call counts, and with
                       none ``ThreadUnavailableError``. A sequential run has one firing in
                       flight at a time, which every cap allows. In
                       standard Python one thread runs Python code at a time, whatever the
                       cap.
-    - ``capacity``  — while a concurrent run goes, its capacity in use (``ThreadCapacity``),
+    - ``capacity``  — while a run goes, its capacity in use (``ThreadCapacity``), read
+                      from the net each round and again after the round's landings,
                       for reading; ``None`` otherwise.
     - ``error_after_n_firings`` — run-wide fuse: if set, the Runner raises
                       ``TooManyFiringsError`` the moment the run *attempts* to launch
@@ -1411,7 +1413,8 @@ def _launch_due(ctx: RunContext, net: Optional[Net] = None) -> int:
     """Launch the tries that are due in ``net``, or in every net of the run's tree
     (``Flights.launch_due``), the nets of passive places included, where the run fires
     nothing new: a try is its firing carrying on, as its landing is. Judged against
-    the run's capacity in threads: what a round does once it has landed and before it
+    the run's capacity in threads, its count read from the net again
+    (``Flights.launch_due``): what a round does once it has landed and before it
     chooses anything new. An inline try lands as it launches, and a failure told then
     ends the run. Returns how many tries launched or ended."""
     capacity = ctx.capacity

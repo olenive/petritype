@@ -1,12 +1,13 @@
 """A concurrent run has a capacity in threads, its cap: ``threads``,
 16 on every machine unless the program states another, one number for the net and
-every net inside it. Each call in flight on a thread uses ``1 / per_thread`` of it,
-counted exactly; an inline transition function and an async one use none. A run
+every net inside it. Each call on a thread uses ``1 / per_thread`` of it, counted
+exactly, from the launch of its try until its firing lands or fails or its try fails;
+an inline transition function and an async one use none. A run
 launches a firing only when its transition function can start now: one that would not
 fit waits for a thread, firable, with its tokens in their places, holding lower
 transitions back and not offered to the selector. A thread the system refuses while a
-transition function of the run is in flight is a wait too, until a transition function
-returns; with none in flight the run stops
+call counts is a wait too, until a firing lands or fails; with none counting the run
+stops
 (``test_a_launch_with_no_thread_is_refused.py``). A firing the program asks for itself
 is outside the cap. Until then a run started a thread for every call it launched.
 """
@@ -261,8 +262,6 @@ class TestTheArithmetic:
         ThreadCapacities.took(capacity, sixth)
         assert capacity.in_flight == {3: 2, 6: 2} and ThreadCapacities.in_use(capacity) == 1
         assert not ThreadCapacities.fits(capacity, sixth)
-        ThreadCapacities.returned(capacity, sixth)
-        assert capacity.in_flight == {3: 2, 6: 1}
 
     def test_a_transition_function_on_no_thread_always_fits_and_counts_nothing(self):
         full = ThreadCapacity(cap=1, in_flight={1: 1}, refused=True)
@@ -332,8 +331,7 @@ class TestARunLaunchesOnlyWhatCanStartNow:
     async def test_one_waiting_for_a_thread_holds_lower_ones_back_and_is_not_offered(self):
         """``High`` takes the one thread, and its second firing waits for it: firable,
         holding ``Low`` back, and not offered, so the selector is handed ``Same``
-        alone. Nothing more launches until the first call of ``High``'s function
-        returns."""
+        alone. Nothing more launches until the first firing of ``High`` lands."""
         held = Held()
         handed: list[list[str]] = []
 
@@ -365,13 +363,12 @@ class TestARunLaunchesOnlyWhatCanStartNow:
         assert net.place("L").tokens == [] and handed[2:] == [["High"], ["Low"]]
 
     @pytest.mark.asyncio
-    async def test_a_transition_function_that_returns_frees_its_share_for_the_next_step(self):
+    async def test_a_firing_that_lands_frees_its_share_for_the_next_round(self):
         """One thread, three firings in turn, never two calls at once: a call's share
-        is free once it returns, so the next round launches the next call, landing the
-        one that returned in its land phase if it has not landed already. A transition
-        function on a thread hands its result to the net, so whether it lands in the
-        round it launched in depends on when it returns; the order of the launches, and
-        of the landings, does not."""
+        is free once its firing lands, so a round lands the call that returned and a
+        later round launches the next. A transition function on a thread hands its
+        result to the net, so which round lands it depends on when it returns; the
+        order of the launches, and of the landings, does not."""
         running = [0]
         most: list = []
 
@@ -415,7 +412,7 @@ def refusing_the_second_start(monkeypatch, log: list) -> None:
 async def test_a_thread_refused_while_a_transition_function_is_in_flight_is_a_wait(indefinitely, pace, monkeypatch):
     """The first call has its thread; the system refuses the second's, while the first
     is in flight, so the second waits for a thread with its token in place, and is
-    tried again once the first has returned. The run does not stop. The wait is
+    tried again once the first has landed. The run does not stop. The wait is
     looked at as the next round takes its input, the first call held until then
     (rewritten from the observers' call once a round)."""
     log: list = []
@@ -515,8 +512,7 @@ async def test_a_firing_the_program_asks_for_counts_in_the_cap():
     """While ``Slow`` takes the run's one thread, the program's firing by name of
     ``Other`` is refused, waiting for a thread, whether by ``fire`` or by a ``Fire``
     command: the cap holds for every way of launching, and what is in use is the net's,
-    whoever launched it. Once ``Slow``'s function has returned, the run launches
-    ``Other``."""
+    whoever launched it. Once ``Slow`` has landed, the run launches ``Other``."""
     held = Held()
     net = construct([
         Place("Jobs", int, [1]), Place("Others", int, [2]), Place("Done", int),

@@ -422,32 +422,6 @@ class TestTheCapacity:
         assert own is not None and outer.place("Done").tokens == [10]
 
     @pytest.mark.asyncio
-    async def test_a_call_holds_its_share_until_its_transition_function_returns_not_until_its_firing_lands(self):
-        """Rule 15: a call of a transition function on a thread counts against the
-        capacity; once the function has returned there is no call, though its firing
-        waits to land. The cap of one thread is free for a named fire then, and what is
-        in use says so."""
-        gate = Gate()
-        inner = lane(gate.function)
-        outer = construct([
-            SubnetPlace("Room", inner), Place("Jobs", int, [5]), Place("Done", int),
-            Transition("Own", double, inputs=[Arcs.take("x", "Jobs")], outputs=[Arcs.output("y", "Done")]),
-        ])
-        inside = await NetOperations.fire(inner, "Work", threads=1)
-        assert inside is not None
-        assert ThreadCapacities.of_net(outer, 1).in_flight == {1: 1}
-        with pytest.raises(WaitingForThreadError):
-            await NetOperations.fire(outer, "Own", threads=1)
-        gate.open.set()
-        await NetOperations.until_returned(outer)
-        assert inside.outcome is None, "returned, and not yet landed"
-        assert ThreadCapacities.of_net(outer, 1).in_flight == {}, "no call is on a thread"
-        own = await NetOperations.fire(outer, "Own", threads=1, wait=True)
-        assert own is not None and outer.place("Done").tokens == [10]
-        [outcome] = await NetOperations.wait(inner, [inside])
-        assert outcome is not None and outcome.landed and inner.place("Out").tokens == [10]
-
-    @pytest.mark.asyncio
     async def test_a_thread_refused_with_a_transition_function_in_flight_is_a_wait_and_a_step_keeps_what_it_launched(
         self, monkeypatch,
     ):
@@ -474,7 +448,7 @@ class TestTheCapacity:
         monkeypatch.undo()
         gate.open.set()
         await NetOperations.wait(net, firings)
-        assert not ThreadCapacities.of_net(net).refused, "asked again once a transition function returned"
+        assert not ThreadCapacities.of_net(net).refused, "asked again once a firing landed"
 
     @pytest.mark.asyncio
     async def test_a_step_that_launched_something_keeps_it_when_no_thread_can_be_had(self, monkeypatch):

@@ -39,9 +39,10 @@ call that lands launches the tries due once it has landed (``launch_due``), and 
 waits through them on a clock that moves.
 
 **The capacity in threads** applies to every way of launching (``ThreadCapacities``): a net
-never has more than the cap's worth of transition functions on threads, whoever launched
-their firings. What is in use is a fact about the net, its transition functions on
-threads and those of every net inside it, each ``1 / per_thread``; each launching call is
+never has more than the cap's worth of calls of transition functions on threads, whoever
+launched their firings. What is in use is a fact about the net, its calls on threads and
+those of every net inside it, each ``1 / per_thread`` from the launch of its try until
+its firing lands or fails or its try fails; each launching call is
 judged against the cap it states, ``threads``, or 16. A ``step`` launches what fits, an
 unnamed ``fire`` passes over what does not fit, as a run does, and a named ``fire`` that
 does not fit is refused (``WaitingForThreadError``).
@@ -1185,7 +1186,9 @@ class Flights:
         transition is switched off, while a function abandoned in its tree runs, while
         the net is held still (at a port, by a carrier's firing, or for a waiting
         transition), and while its transition function does not fit ``capacity``, the cap in
-        force unless given. A firing whose deadline the clock reads fails as past it, and one
+        force unless given, its count read from its net again first, so that what the
+        caller landed before has given its share back (``ThreadCapacities._recount``). A
+        firing whose deadline the clock reads fails as past it, and one
         whose wait failed when a parameter changed fails with its error, and so does one a
         copy of whose tokens raises as its try launches (``_launch_try``). An inline try lands
         here, and one that fails with its next due at once is tried again in the same call.
@@ -1238,6 +1241,8 @@ class Flights:
                 return launched
             if capacity is None:
                 capacity = ThreadCapacities.of_net(net)
+            else:
+                ThreadCapacities._recount(capacity)  # what the call landed before, or the loop's last round, gave back
             again = False
             for _at, _firing, flight in pending:
                 if not ThreadCapacities.fits_function(capacity, flight.transition):

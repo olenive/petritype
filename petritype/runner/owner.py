@@ -418,10 +418,8 @@ class _Flying:
     the outer), its id, transition and the time of its launch (``Launched.launched_at``),
     or of its reservation, and the real time passed then on the source of its net's
     clock (``RealTime.elapsed``), for how long a firing that fails took, and what it
-    took, for its log entry, with its ``due_at``, ``deadline_at`` and ``times``; the
-    net it is in, for its landing (``None`` when the owner does not know the net); and
-    whether its transition function is on a thread and that transition's
-    ``per_thread``, for the capacity in use as the lines told it."""
+    took, for its log entry, with its ``due_at``, ``deadline_at`` and ``times``; and the
+    net it is in, for its landing (``None`` when the owner does not know the net)."""
 
     net_id: Optional[int]
     firing: int
@@ -430,8 +428,6 @@ class _Flying:
     elapsed: float
     consumed: list[core_events.ArcToken] = field(default_factory=list)
     net: Optional[Net] = None
-    on_thread: bool = False
-    per_thread: int = 1
     # When a firing of a timed transition was due, its net-time deadline, and how many
     # times a batch firing does its transition, as its ``reserved`` and ``launched``
     # told them, for its log entry.
@@ -1821,16 +1817,12 @@ class Owner:
     # --- the capacity in threads ---
 
     def _capacity_now(self) -> ThreadCapacity:
-        """The loaded net's capacity in threads as the wire tells it: the cap, and the
-        transition functions on threads of the firings told launched and not yet told
-        landed or failed, in it and in every net inside it, so that what a line says
-        follows from the lines before it; and whether the system refused a thread."""
+        """The loaded net's capacity in threads as the wire tells it: the cap ``load``
+        set, and the library's count over it and every net inside it
+        (``ThreadCapacities.of_net``), which changes only at moments the lines tell, a
+        launch, a landing, a failure and a try's failure."""
         loaded = self._loaded
-        in_flight: dict[int, int] = {}
-        for flying in loaded.flying.values():
-            if flying.on_thread:
-                in_flight[flying.per_thread] = in_flight.get(flying.per_thread, 0) + 1
-        return ThreadCapacity(cap=loaded.threads, in_flight=in_flight, refused=loaded.outer.net._thread_refused)
+        return ThreadCapacities.of_net(loaded.outer.net, loaded.threads)
 
     def _in_use(self) -> list[tuple[int, int]]:
         """What is in use, ``(per_thread, count)`` pairs in ascending ``per_thread``,
@@ -3019,11 +3011,10 @@ class Owner:
         notification: wire.Notification,
     ) -> None:
         """Keep a firing as its lines tell it: from its ``launched``, what it took and
-        read, its transition function's share of the capacity, the time and its net
-        (``_Flying``); at its ``landed`` or ``failed``, its log entry, progress and
-        its end for the answers that wait for it (``_Loaded.ends``), and, for a firing
-        whose function runs on, what it took and read until that function's
-        ``function_returned`` (``_Loaded.keeping``)."""
+        read, the time and its net (``_Flying``); at its ``landed`` or ``failed``, its
+        log entry, progress and its end for the answers that wait for it
+        (``_Loaded.ends``), and, for a firing whose function runs on, what it took and
+        read until that function's ``function_returned`` (``_Loaded.keeping``)."""
         loaded = self._loaded
         clock = (record.net if record is not None else loaded.outer.net)._clock
         if isinstance(event, core_events.Reserved):
@@ -3038,7 +3029,6 @@ class Owner:
             )
             return
         if isinstance(event, core_events.Launched):
-            transition = record.net.transition_named(event.transition) if record is not None else None
             reserved = loaded.reserved.pop((net_id, event.firing), None)
             flying = _Flying(
                 net_id, event.firing, event.transition, event.launched_at, clock.source.elapsed(),
@@ -3055,9 +3045,6 @@ class Owner:
                 ),
                 read=_read(event.tokens) if event.tokens is not None else reserved.read if reserved is not None else (),
             )
-            if transition is not None:
-                flying.on_thread = ThreadCapacities.needs_one(transition)
-                flying.per_thread = transition.per_thread
             loaded.flying[(net_id, event.firing)] = flying
             return
         if isinstance(event, core_events.FunctionReturned):

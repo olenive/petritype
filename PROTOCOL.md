@@ -280,9 +280,10 @@ it directly carries `held_by` (§12.3). `capacity` is the loaded net's capacity 
 `threads`, the cap `load` set, and `in_use`, `[per_thread, count]` pairs in
 ascending `per_thread`, `count` the calls on threads of transition functions
 whose transitions declare that `per_thread`, above 0, counted over the loaded
-net and every net inside it; `[]` when no call is on a thread. A call counts
-from its firing's `launched` to its `landed` or `failed`. Every net's state
-shows it.
+net and every net inside it; `[]` when none counts. A call counts from its
+firing's `launched`, or its try's `try_launched`, to its `landed`, `failed`
+or `try_failed`, however early its function returned, so `in_use` changes
+only with those lines. Every net's state shows it.
 
 ### 5.1 Topology
 
@@ -646,8 +647,8 @@ once per generation and lays it out.
   as the state is written: on a clock that moves a transition comes due with no
   event and no notification, so a reader that holds `due` knows from when.
 - `waiting_for_thread`: firable, its tokens free, and its transition
-  function does not fit the capacity in threads (§6.3), so nothing launches
-  it until a call on a thread ends. In a net inside it is a reading (§4): `enabled` tells it when the
+  function does not fit the capacity in threads (§5, §6.3), so nothing
+  launches it until a call stops counting. In a net inside it is a reading (§4): `enabled` tells it when the
   net's entries change for another cause, not when only the capacity in use
   does.
 - `reserved`: its firings reserved and not launched (§6.3), in the order
@@ -967,8 +968,8 @@ request when it arrives.
 - **The capacity in threads.** `load` states the loaded net's `threads`
   (§6.2), kept by `reset`. The calls of transition functions on threads in
   the net and in every net inside it, whoever launched them, never use more:
-  each uses `1 / per_thread` of a thread (§5.1) from its firing's launch
-  until it lands or fails, and an inline or async one none. A transition
+  each uses `1 / per_thread` of a thread (§5.1) while it counts (§5), and an
+  inline or async one none. A transition
   whose function does not fit waits for a thread (§5.2): `step` and the
   net's choice pass over it, a named `fire` is refused. Every launch is
   judged against it: `fire`, `step`, a press and a run, and the launch of an
