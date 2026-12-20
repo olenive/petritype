@@ -6590,8 +6590,8 @@ class InFlightSummary:
     """What is in flight in a net and every net inside it
     (``NetOperations.in_flight_summary``): ``reserved``, its firings reserved and not
     launched; ``between_tries``, its firings between tries (``Retries``);
-    ``in_flight``, its firings in flight, a body
-    that has returned and is not landed among them; ``abandoned``, the abandoned
+    ``in_flight``, its firings in flight, one whose transition function
+    has returned and is not landed among them; ``abandoned``, the abandoned
     functions that make the tree refuse launches, those carried over a reset or a load
     included, listed or not; and ``longest``, the firing in flight launched earliest,
     ``None`` when none flies. An abandoned function and a reservation are never the
@@ -6652,11 +6652,12 @@ class HeldTokens:
       only read tokens is enabled and cannot launch until one is free; it is
       firable meanwhile unless outranked, and holds lower ones back (``Firable``), so
       a taker that must not be overtaken by readers is given a higher priority.
-    - **Nothing else changes it.** The program, its drivers and every other body
-      are refused, with ``HeldByFiringError`` naming the firing, a removal or a
-      replacement of a token being read, and any write into or run of a net such a
-      token carries, or a net inside one (``held_still``); deep stepping passes over
-      such a net. So what a firing read is still true when it lands."""
+    - **Nothing else changes it.** The program, its drivers and every other
+      transition function are refused, with ``HeldByFiringError`` naming the
+      firing, a removal or a replacement of a token being read, and any write into
+      or run of a net such a token carries, or a net inside one (``held_still``);
+      deep stepping passes over such a net. So what a firing read is still true
+      when it lands."""
 
     @staticmethod
     def _hold(net: "Net", transition: str, firing_ids: FiringTokenIds) -> None:
@@ -7097,13 +7098,13 @@ class HeldTokens:
     @staticmethod
     def held_still(net: "Net") -> Optional[tuple[Callable[[Callable[["Net"], str]], str], str]]:
         """Who holds the net still, with why that holds it, or ``None``: every firing
-        ``net_held_by`` lists (``net_holds``) but the running body's own, which the
-        rules on what a body may do judge. Who is a function of how a net is named,
-        ``name(net)``, that names each firing by its id, its transition and its net,
-        in the order holders are listed: a firing in flight that took or reads the
-        token carrying the net, or a net it is inside, until it lands, or the abandoned
-        function of one that was handed it, until it returns. Why says when the change
-        can be made."""
+        ``net_held_by`` lists (``net_holds``) but the running transition function's own,
+        which the rules on what a transition function may do judge. Who is a function
+        of how a net is named, ``name(net)``, that names each firing by its id, its
+        transition and its net, in the order holders are listed: a firing in flight
+        that took or reads the token carrying the net, or a net it is inside, until it
+        lands, or the abandoned function of one that was handed it, until it returns.
+        Why says when the change can be made."""
         active = _ACTIVE_FIRING_IDS.get()
         holds = [
             (
@@ -7338,11 +7339,11 @@ class PlaceLimits:
     take a place over its capacity is refused with ``PlaceFullError``, and one that
     would leave fewer tokens than before and fewer than the minimum with
     ``BelowMinimumError``, whole, nothing changed; a load restores a marking below a
-    minimum, never over a capacity. A body's write into a net its token carries is
-    checked against the capacity as it is made, counting its earlier writes, and
-    again as its firing lands; against the minimum only as its firing lands, on the
-    whole of its writes into each place, so a removal may be made good by a later
-    put.
+    minimum, never over a capacity. A transition function's write into a net its
+    token carries is checked against the capacity as it is made, counting its
+    earlier writes, and again as its firing lands; against the minimum only as its
+    firing lands, on the whole of its writes into each place, so a removal may be
+    made good by a later put.
 
     **A net without limits pays nothing.** The engine looks at a transition's
     output side only for places that declare a capacity, and at the minimum only
@@ -7528,7 +7529,8 @@ class PlaceLimits:
     @staticmethod
     def _own_place(net: Net, name: str) -> Optional[Place]:
         """The place of ``net`` named ``name`` that holds tokens, read by the engine
-        without the checks a body's reading meets; ``None`` where it has none."""
+        without the checks a transition function's reading meets; ``None`` where it
+        has none."""
         net._ensure_caches()
         node = net._places_by_name.get(name)
         return node if isinstance(node, Place) else None
@@ -8004,12 +8006,12 @@ class PlaceLimits:
         """Refuse ``act``, a write from outside a firing that adds ``adding`` tokens
         to ``place`` and removes ``removing``, where it would take the place over its
         capacity (``PlaceFullError``), or, unless ``keeps`` is false (a load, or a
-        body's write as it is made, judged on the whole as its firing lands), leave
-        fewer tokens than before and fewer than its minimum (``BelowMinimumError``);
-        ``key`` names the place as the write did. ``before`` is what earlier writes not
-        yet made add, a body's that land with its firing, and ``own`` the room the
-        writer's own firing reserved there for them, which its writes may fill. A
-        place with no limit is not looked at."""
+        transition function's write as it is made, judged on the whole as its firing
+        lands), leave fewer tokens than before and fewer than its minimum
+        (``BelowMinimumError``); ``key`` names the place as the write did. ``before`` is
+        what earlier writes not yet made add, a transition function's that land with its
+        firing, and ``own`` the room the writer's own firing reserved there for them,
+        which its writes may fill. A place with no limit is not looked at."""
         if place.capacity is None and not place.minimum:
             return
         present = len(place._tokens) + before
@@ -8240,21 +8242,22 @@ class Batches:
     reckoned at the firing's first moment, its reservation or else its launch, and
     fixed from then: a try that fails tries the same tokens and ``times`` again.
 
-    **One firing.** A batch firing is one firing: one id, one call of its body, one
-    result, one landing or failure, one real-time limit, one thread or share of
-    one, and one count against auto-concurrency and in the totals; its enabling
-    degree counts batch firings (``EnablingDegrees``). Along an arc that takes its
-    body is handed a list of ``times`` times the arc's weight, the first time's
-    tokens first; along a read arc what one firing reads. A guard and a filter are
-    asked of each time alone, and a priority function of the first time
-    (``first_time``). Its body gives a list along every output arc, whose numbers
-    are for one time: an exact count c carries ``times`` times c, a range ``times``
-    times its least to ``times`` times its most, and as many as an input arc, or
-    passing it on, what that arc took in the whole firing (``Arcs.allows``). Its
-    places' limits are judged for the whole firing, and, when the net is built,
-    with every number multiplied by its least. It is told with its ``times``:
-    ``Reserved``, ``Launched``, ``FiringInFlight``, ``FiringReserved`` and
-    ``FiringInfo`` carry it, ``None`` for any other firing."""
+    **One firing.** A batch firing is one firing: one id, one call of its
+    transition function, one result, one landing or failure, one real-time limit,
+    one thread or share of one, and one count against auto-concurrency and in the
+    totals; its enabling degree counts batch firings (``EnablingDegrees``). Along
+    an arc that takes, its transition function is handed a list of ``times`` times
+    the arc's weight, the first time's tokens first; along a read arc what one
+    firing reads. A guard and a filter are asked of each time alone, and a
+    priority function of the first time (``first_time``). Its transition function
+    gives a list along every output arc, whose numbers are for one time: an exact
+    count c carries ``times`` times c, a range ``times`` times its least to
+    ``times`` times its most, and as many as an input arc, or passing it on, what
+    that arc took in the whole firing (``Arcs.allows``). Its places' limits are
+    judged for the whole firing, and, when the net is built, with every number
+    multiplied by its least. It is told with its ``times``: ``Reserved``,
+    ``Launched``, ``FiringInFlight``, ``FiringReserved`` and ``FiringInfo`` carry
+    it, ``None`` for any other firing."""
 
     @staticmethod
     def first_time(binding: "Stage1Binding") -> "Stage1Binding":
@@ -8585,7 +8588,8 @@ class Firable:
         first (``TimedTransitions``). A guard, a filter, a priority function or a
         timing that fails raises here: an error before launch. A net held still
         (``holder``) offers nothing. In a run (``capacity``), a transition whose
-        body would not fit the run's capacity (``ThreadCapacities.fits``) waits for a
+        transition function would not fit the run's capacity
+        (``ThreadCapacities.fits``) waits for a
         thread: firable, holding lower ones back, and not offered. Read from what the
         net keeps (``KeptAnswers``)."""
         EncapsulatedNets.ensure_may_read(net, "reading what it could launch")
@@ -8825,8 +8829,9 @@ class KeptAnswers:
     never saved, copied or pickled: a net just built, restored or copied starts with
     nothing kept. What is worked out while the net changes is not kept (the count
     ``Net._gen``): a net may be read and changed from two threads at once, by a
-    program on each, by a body on a thread reading a net of another tree, or by a
-    thread a body starts itself, which is not judged (``NotCarriedError``).
+    program on each, by a transition function on a thread reading a net of another
+    tree, or by a thread a transition function starts itself, which is not judged
+    (``NotCarriedError``).
 
     **What a change reaches.** A token arriving in a place, leaving it, replaced there,
     taken or read by a firing, or free again marks the transitions with an input arc
@@ -9424,7 +9429,8 @@ class KeptAnswers:
         order the tree is walked (``depth_first``), each net's in declaration order.
         A net its step passes over, held by a firing or in a passive
         place, is left out: no choice of ``net`` asks it again, so its time wakes no
-        one, and a wait at a body's return does not end over and over for it."""
+        one, and a wait at a transition function's return does not end over and over
+        for it."""
         found: list[tuple[int, Net, str]] = []
         entered = KeptAnswers.depth_first(
             net,
@@ -9856,8 +9862,8 @@ class NetClocks:
     and source. A net that left is given its copy before the tree's clock next moves
     (``_settle``), or when it is itself asked to move its clock (``_own``); until
     then the tree's clock and its copy read alike. Only the outermost net's clock is
-    moved or given: a net inside is refused, and a body of the tree is refused as
-    any change is (``ensure_outermost``)."""
+    moved or given: a net inside is refused, and a transition function of the tree
+    is refused as any change is (``ensure_outermost``)."""
 
     @staticmethod
     def choose(net: Net, setting: Clock) -> None:
@@ -9952,11 +9958,11 @@ class NetClocks:
 
     @staticmethod
     def ensure_outermost(net: Net, act: str) -> None:
-        """Refuse ``act`` on the clock of ``net`` to a question and to a body of its
-        tree with ``ReadOnlyError``, as any change is
+        """Refuse ``act`` on the clock of ``net`` to a question and to a transition
+        function of its tree with ``ReadOnlyError``, as any change is
         (``EncapsulatedNets.ensure_controls``), and to a net inside another with
-        ``ValueError``, since a tree's clock is moved and given through its outermost
-        net."""
+        ``ValueError``, since a tree's clock is moved and given through its
+        outermost net."""
         EncapsulatedNets.ensure_controls(net, act)
         if Containment.around(net) is not None:
             raise ValueError(
@@ -10014,8 +10020,9 @@ class NetClocks:
         flight, in it or in a net inside it. A firing lands in the tree it began in, so
         its carrier leaves between firings. The first such token is named, oldest
         first, with the first such firing below it (``_first_firing``). Nothing has
-        changed when it is refused; the wire answers ``carrier_busy``, and a body's take
-        or removal so refused fails its firing (``EncapsulatedNets.note``)."""
+        changed when it is refused; the wire answers ``carrier_busy``, and a transition
+        function's take or removal so refused fails its firing
+        (``EncapsulatedNets.note``)."""
         if not place.nested:
             return
         leaving = set(token_ids)
@@ -10148,9 +10155,10 @@ class Containment:
     def around(net: Net) -> Optional[Net]:
         """The net this net is inside now, or ``None``: the net its note names, if
         that net lives and its place still holds this net, as its subnet or in one
-        of its tokens. A net a body holds counts as inside the net it was taken
-        from until the firing lands, the token being in flight and in no place, and
-        so does a net whose firings reserved that landing cancels (``_taken_from``)."""
+        of its tokens. A net a firing holds counts as inside the net it was taken
+        from until the firing lands, the token being in flight and in no place,
+        and so does a net whose firings reserved that landing cancels
+        (``_taken_from``)."""
         inside = net._inside
         if inside is None:
             return None
@@ -10345,8 +10353,8 @@ class Containment:
     ) -> Optional[Net]:
         """The nearest encapsulated net this net is inside, at any depth, or ``None`` when
         it is inside none, or inside nets declared exposed only. The nets of ``up_to``
-        are where the looking stops: the nets a running body holds, which is on
-        their side of whatever is around them."""
+        are where the looking stops: the nets a running transition function holds,
+        which is on their side of whatever is around them."""
         seen = {id(net)}
         outer = Containment.around(net)
         while outer is not None and id(outer) not in seen:
@@ -11217,10 +11225,10 @@ class NetEvents:
     ) -> None:
         """A firing landed: counted and named in ``net.last_landed``, what it read
         free (``HeldTokens._let_go``), and, where the net is observed, what it wrote
-        into the nets it took (``CarriedWrites``), the inner events its body caused
-        (``NestedNets``), then its ``Landed``. Every event goes into its record
-        before any observer is called, so an observer that raises leaves no record
-        short."""
+        into the nets it took (``CarriedWrites``), the inner events its transition
+        function caused (``NestedNets``), then its ``Landed``. Every event goes
+        into its record before any observer is called, so an observer that raises
+        leaves no record short."""
         if firing_ids.firing is None:
             return
         FiringCounts._count(net, transition_name, "landed")
@@ -11261,10 +11269,11 @@ class NetEvents:
         later: Optional[Union[LaterFailure, "_FailedTry"]] = None,
     ) -> None:
         """A firing failed: counted, what it read free (``HeldTokens._let_go``), and,
-        where the net is observed, the inner events its body caused, then its
-        ``Failed``, saying whether its function still runs, abandoned, and telling
-        ``later`` after ``exception``: a failure that followed it, or the try a failing
-        wait followed. A failed firing deposits nothing and writes nothing."""
+        where the net is observed, the inner events its transition function caused,
+        then its ``Failed``, saying whether its function, abandoned, has not returned,
+        and telling ``later`` after ``exception``: a failure that followed it, or the
+        try a failing wait followed. A failed firing deposits nothing and writes
+        nothing."""
         if firing_ids.firing is None:
             return
         FiringCounts._count(net, transition_name, "failed")
@@ -11317,9 +11326,10 @@ class NetParams:
     def set(net: Net, name: str, value: Any) -> None:
         """Set a declared parameter and record ``ParamChanged(name)``. A name
         the net did not declare at construction is a ``KeyError``: parameters are
-        part of what a net is, not a free store. A body of the net around a net,
-        holding it, is refused with ``HeldByFiringError`` (``EncapsulatedNets``), and a
-        value of another kind than the parameter's with ``TypeError`` (``_kept_kind``)."""
+        part of what a net is, not a free store. A transition function of the net
+        around a net, holding it, is refused with ``HeldByFiringError``
+        (``EncapsulatedNets``), and a value of another kind than the parameter's
+        with ``TypeError`` (``_kept_kind``)."""
         if name not in net.params:
             raise KeyError(f"the net declares no parameter {name!r}")
         EncapsulatedNets.ensure_controls(net, f"setting parameter {name!r}")
@@ -11439,15 +11449,15 @@ class Questions:
     ``transition_selector``. A deadline that fails fails its firing. Each answers a
     question. So does a control's function as a press asks it (``control``), which
     reads the net and gives a command. A transition's
-    ``placement_function`` is no question: it runs with the body, in
+    ``placement_function`` is no question: it runs with the transition function, in
     flight, and reads no net either (``ResultsByArc.placed``), but it is asked
-    through ``ask`` as ``"placement"``, so that it is refused the same. While one runs, the
-    library's own functions refuse every change to every net with
+    through ``ask`` as ``"placement"``, so that it is refused the same. While one
+    runs, the library's own functions refuse every change to every net with
     ``ReadOnlyError``: a put or a take (``NestedNets.put``, ``NestedNets.take``),
     setting a parameter (``NetParams.set``, ``NestedNets.set_param``) and loading a
     marking or a saved form (``NetJson.import_marking``, ``NetJson.load_into``). On
-    the function's own net or any other, exposed or encapsulated, at a port or anywhere
-    else, a net the function built itself included.
+    the function's own net or any other, exposed or encapsulated, at a port or
+    anywhere else, a net the function built itself included.
 
     Two reasons. A drawing shows a guard as a condition and a key as a label, so a
     write from one is a change the drawing does not show. And the library asks
@@ -11457,18 +11467,19 @@ class Questions:
     The refusal is raised to the function and, when the function catches it, raised
     again when the function returns (``ask``), so whatever asked fails: a
     sequential step, a concurrent sweep, a query, a runner's request, or, for a
-    placement function, the firing, of kind ``"placement_function"``. A body that
-    asked (a query's key function, say) fails its firing as for any refusal it meets.
+    placement function, the firing, of kind ``"placement_function"``. A transition
+    function that asked (a query's key function, say) fails its firing as for any
+    refusal it meets.
 
     Reading is not restricted: a guard and a priority read the tokens they are
     handed and the nets they carry (``NestedNets.can_fire``, ``Query``). A place's
     tokens, ``params`` and ``switched_off`` are read-only to them as to everyone; a
     change made inside a token object is not caught.
 
-    A question is handed the tokens themselves, never copies as a body is
-    (``Copies``): questions are asked far more often than a body runs. Changing a
-    token in one is bad practice and at the designer's own risk; a frozen token
-    type rules it out."""
+    A question is handed the tokens themselves, never copies as a transition function
+    is (``Copies``): questions are asked far more often than a transition function
+    runs. Changing a token in one is bad practice and at the designer's
+    own risk; a frozen token type rules it out."""
 
     @staticmethod
     def ask(kind: str, owner: Optional[str], function: Callable, /, *arguments: Any, **keywords: Any) -> Any:
@@ -11518,9 +11529,9 @@ class Questions:
     def ensure_none_asked(net: "Net", act: str) -> None:
         """Refuse ``act`` on the net with ``ReadOnlyError`` while a question is being
         asked in this context. The refusal is kept on the question and on every
-        question around it, on the holds of a body that is running, and on the
-        firing of a placement function (``kept_on_firing``), so that each fails even
-        if the error is caught on the way."""
+        question around it, on the holds of a transition function that is running,
+        and on the firing of a placement function (``kept_on_firing``), so that each
+        fails even if the error is caught on the way."""
         asked = _ASKED.get()
         if asked is None:
             return
@@ -11544,11 +11555,11 @@ class Questions:
 
     @staticmethod
     def kept_on_firing(active: "FiringTokenIds", refusal: Exception, placing: bool) -> None:
-        """Keep ``refusal``, met by a question asked in the running body's context, on
-        its firing, unless it keeps one already: a placement function's (``placing``)
-        as its own, so that a failure of its after it is told after the refusal
-        (``Flights``), else as its transition function's. It is marked met
-        (``_Refusals.met``)."""
+        """Keep ``refusal``, met by a question asked in the running transition
+        function's context, on its firing, unless it keeps one already: a placement
+        function's (``placing``) as its own, so that a failure of its after it is
+        told after the refusal (``Flights``), else as its transition function's. It
+        is marked met (``_Refusals.met``)."""
         _Refusals.met(refusal)
         if active.refusal is None:
             active.refusal = refusal
@@ -11557,22 +11568,22 @@ class Questions:
 
 @dataclass(eq=False)
 class _Hold:
-    """One body's hold on a net it was handed (``EncapsulatedNets``).
-    A launch sets one on every net carried by a token it hands a body, by an arc that
-    takes or reads; the firing releases it
-    when the body returns, or when the firing ends otherwise. ``NestedNets.subnet_scope``
-    on a held net sets one on the subnet for the block's time. Passive state.
+    """One firing's hold on a net its transition function was handed
+    (``EncapsulatedNets``). A launch sets one on every net carried by a token it hands
+    the function, by an arc that takes or reads; the firing releases it as it lands, or
+    when it ends otherwise. ``NestedNets.subnet_scope`` on a held net sets one on the
+    subnet for the block's time. Passive state.
 
-    ``controls`` is the before-record of what a body could still change in the net
-    behind the library's back (``EncapsulatedNets.record``). ``refusal`` is the
-    first refusal or difference found while the hold
-    stood, which fails the firing when the body returns, even if the body caught the
-    error. ``reaches`` is what the arc that handed the net over names, by place: the
-    places the body may change, the ports of an encapsulated net, any place of an
-    exposed one (``EncapsulatedNets.ensure_tokens``), each with its ``Reach``.
-    ``does`` is what that arc does: ``"take"``, whose body's
-    writes land with its firing (``CarriedWrites``), ``"read"``, whose body writes
-    nothing, or ``""`` for a subnet lent by ``subnet_scope``. ``transition`` is the
+    ``controls`` is the before-record of what the transition function could still
+    change in the net behind the library's back (``EncapsulatedNets.record``).
+    ``refusal`` is the first refusal or difference found while the hold stood, which
+    fails the firing as it lands, even if the function caught the error. ``reaches``
+    is what the arc that handed the net over names, by place: the places the function
+    may change, the ports of an encapsulated net, any place of an exposed one
+    (``EncapsulatedNets.ensure_tokens``), each with its ``Reach``. ``does`` is what
+    that arc does: ``"take"``, whose transition function's writes land with its firing
+    (``CarriedWrites``), ``"read"``, whose function writes nothing, or ``""`` for a
+    subnet lent by ``subnet_scope``. ``transition`` is the
     transition whose firing holds the net, which a refusal names, ``""`` for a subnet
     lent by ``subnet_scope``, and ``arc`` the arc that handed it over, ``""`` likewise."""
 
@@ -11590,24 +11601,25 @@ class EncapsulatedNets:
     Every net is **encapsulated** unless its definition declares it
     ``exposed`` (``Net.is_encapsulated``), at the top level as anywhere else.
 
-    **Outside** a net: a body, guard or key function of a transition of the net
-    around it, by any arc; the program and its drivers; the runner's requests.
-    **Inside** it: its own transitions' bodies, guards and keys, the handlers of its
-    own controls (a ``press``, ``apply_control``) as the program or a viewer presses
-    them, the tokens its definition starts it with, and the engine's own moves (a
-    firing's inputs and outputs, a failed firing's restore, a deep step's inner
-    firings).
+    **Outside** a net: a transition function, guard or key function of a transition
+    of the net around it, by any arc; the program and its drivers; the runner's
+    requests. **Inside** it: its own transitions' functions, guards and keys, the
+    handlers of its own controls (a ``press``, ``apply_control``) as the program
+    or a viewer presses them, the tokens its definition starts it with, and the
+    engine's own moves (a firing's inputs and outputs, a failed firing's restore,
+    a deep step's inner firings).
 
-    - **A body's own tree.** A body changes no net of the tree its own net is in,
-      that net, every net around it and every net inside any of those, nor of the
-      tree of a body whose call launched its firing, but the nets a token its firing
-      took carries, where what it writes lands with the firing (``CarriedWrites``). Each
-      act below that changes a net is refused it with ``ReadOnlyError`` before any
-      other rule judges it (``ensure_may_change``), and its firing fails. Nor
-      does it read such a net but those a token its firing took or read carries: a
-      reading is refused with ``NotCarriedError`` (``ensure_may_read``), and its
-      firing fails. So the rules below judge a body's acts on a net it holds, and on
-      a net of another tree: one it built, or one no place holds.
+    - **A transition function's own tree.** A transition function changes no net of
+      the tree its own net is in, that net, every net around it and every net inside
+      any of those, nor of the tree of a transition function whose call launched its
+      firing, but the nets a token its firing took carries, where what it writes lands
+      with the firing (``CarriedWrites``). Each act below that changes a net is
+      refused it with ``ReadOnlyError`` before any other rule judges it
+      (``ensure_may_change``), and its firing fails. Nor does it read such a net but
+      those a token its firing took or read carries: a reading is refused with
+      ``NotCarriedError`` (``ensure_may_read``), and its firing fails. So the rules
+      below judge a transition function's acts on a net it holds, and on a net of
+      another tree: one it built, or one no place holds.
     - **Tokens.** From outside an encapsulated net, putting, taking or replacing tokens is
       allowed at its ports and refused at any other place with ``EncapsulatedNetError``
       (``ensure_tokens``): ``NestedNets.put`` and ``NestedNets.take``, the runtime's
@@ -11615,24 +11627,25 @@ class EncapsulatedNets:
       ``Port(subnet place, port)`` is a write to a place of the net around the
       subnet, judged by that net's rule: an encapsulated net refuses it, since a port of a
       subnet place is never one of its own ports, and an exposed one lets it land at
-      the subnet's port. An exposed net lets every write land but a body's: a body
-      that took the token that carries a net writes only the places its arc names
-      in ``reaches``, ports of an encapsulated net, any place of an exposed one: at any
-      other it is refused with ``UndeclaredReachError``. A body writes only in the net its own token
-      carries: no place of a net inside it, a net a token there
-      carries or a subnet, at any depth, exposed or not, and by any route (the net
-      itself, ``subnet_scope``, a port pair): it is refused, ``deeper``; what goes
-      deeper is put at a place of the carried net and moved on by a transition of
-      that net. The program, its drivers and the runner write
-      any port of a net that is inside no encapsulated net. A body that builds a new net
-      has made a net no hold covers, so it writes any of its ports.
+      the subnet's port. An exposed net lets every write land but a transition
+      function's: one whose firing took the token that carries a net writes only the
+      places its arc names in ``reaches``, ports of an encapsulated net, any place of
+      an exposed one: at any other it is refused with ``UndeclaredReachError``. A
+      transition function writes only in the net its own token carries: no place of a
+      net inside it, a net a token there carries or a subnet, at any depth, exposed or
+      not, and by any route (the net itself, ``subnet_scope``, a port pair): it is
+      refused, ``deeper``; what goes deeper is put at a place of the carried net and
+      moved on by a transition of that net. The program, its drivers and the runner
+      write any port of a net that is inside no encapsulated net. A transition
+      function that builds a new net has made a net no hold covers, so it writes any of
+      its ports.
     - **The nets inside an encapsulated net**. An encapsulated net shields
       what is inside it: the program, its drivers and the runner write no place of
       a net inside an encapsulated net, a subnet of it or a net one of its tokens carries,
       at any depth, at a port or not (``EncapsulatedNetError``, its ``around`` the encapsulated
-      net), and so is a body at such a net of another tree. So the drawing of an
-      encapsulated net shows every way a token comes into it from outside, and nothing
-      reaches a subnet past the route the net draws. Such
+      net), and so is a transition function at such a net of another tree. So the
+      drawing of an encapsulated net shows every way a token comes into it from
+      outside, and nothing reaches a subnet past the route the net draws. Such
       a write lands when every net around its net is declared exposed, the net's own
       rule allowing it; or the outer net is given a port and a transition that
       carries the token in. Loading a marking or a saved form into a net inside an
@@ -11641,66 +11654,69 @@ class EncapsulatedNets:
       program. Which net a net is inside is ``Containment``'s to say.
     - **Knobs and firing by name.** Setting a parameter, a transition's switch or
       keywords, and firing by name (``Fire``) stay with the program, its drivers and
-      the runner. A body of the net around a net, while it
+      the runner. A transition function of the net around a net, while its firing
       holds the net, is refused them with ``HeldByFiringError`` (``ensure_controls``),
-      on an encapsulated net and on one declared exposed alike: ``exposed`` exposes the places, not
-      the knobs; and so is a body on a net inside one it holds. A net whose state a
-      body changes gives the change to a transition of its own, or leaves it to the
-      program. While a body holds a net the program is refused them too, until the
-      firing lands: a change made meanwhile would be found as the body's own.
-    - **Events, cursor and controls**. A body is refused, on a
+      on an encapsulated net and on one declared exposed alike: ``exposed`` exposes the
+      places, not the knobs; and so is one on a net inside one it holds. A net whose
+      state a transition function changes gives the change to a transition of its
+      own, or leaves it to the program. While a firing holds a net the program is
+      refused them too, until the firing lands: a change made meanwhile would be found
+      as the transition function's own.
+    - **Events, cursor and controls**. A transition function is refused, on a
       net it holds or a net inside one, with ``HeldByFiringError``
       (``ensure_not_by_its_holder``): draining its events, which the net around
       gathers as the firing lands; moving its tie-break cursor without firing it
       (``default_transition_selector`` called directly, ``forget_cursors``); and a
       control of it, pressed or applied (``apply_control``, a ``by_control``
       command). The program, its drivers, the runner and a viewer keep all three.
-      While a body holds the net, the program is refused a press of its controls
+      While a firing holds the net, the program is refused a press of its controls
       too, until the firing lands, as its knobs (``ensure_press``).
-    - **Stepping.** A body fires or steps no net of its tree, and none it took or
-      read with its token, nor a net inside one (``ensure_not_driven``): a carried
-      net fires on its own turn. It reads a net it holds, and steps a net it built.
-    - **A body that read a token** writes nothing in the nets it carries, nor in a net
-      inside one, exposed or encapsulated (``ensure_not_read``), and
-      a body that took it writes there as its firing lands (``CarriedWrites``).
+    - **Stepping.** A transition function fires or steps no net of its tree, and none
+      it took or read with its token, nor a net inside one (``ensure_not_driven``): a
+      carried net fires on its own turn. It reads a net it holds, and steps a net it
+      built.
+    - **A transition function whose firing read a token** writes nothing in the nets
+      it carries, nor in a net inside one, exposed or encapsulated
+      (``ensure_not_read``), and one whose firing took it writes there as its firing
+      lands (``CarriedWrites``).
     - **Questions.** A guard, a priority, a timing, a key function, a transition
       selector and a placement function change no net at all, at a port or anywhere
       else, whichever side of it they are on: each of the three checks here refuses
       them first, with ``ReadOnlyError`` (``Questions``).
     - **Whole-state acts** (``import_marking``, ``NetJson.load_into`` and
       ``restore``, a duplicate, saving) reach every place. Loading is the program's: a
-      body is refused loading a marking or a saved form into a net it holds or a net
-      inside one, exposed or encapsulated, with ``HeldByFiringError`` (``ensure_whole_state``),
-      and so is the program while a body holds the net. Everyone is refused a load
-      while a firing is reserved or in flight in the net or a net inside it, or of
-      the net around it at its ports (``firing_in_flight``).
-      Saving, duplicating and restoring into a new net stay allowed to a body, on a
-      net it may read.
-    - **Who is failed.** A refusal a running body meets fails its firing when the
-      body returns, also when the body caught the error: kept on the firing for a
-      change to its tree or a reading of it (``FiringTokenIds.refusal``), and on its holds (``note``). A
-      body that holds no net and catches a refusal on a net of another tree is not
-      failed for it. One the program meets is the program's alone: no body that
-      holds the net is failed for it.
+      transition function is refused loading a marking or a saved form into a net it
+      holds or a net inside one, exposed or encapsulated, with ``HeldByFiringError``
+      (``ensure_whole_state``), and so is the program while a firing holds the net.
+      Everyone is refused a load while a firing is reserved or in flight in the net or
+      a net inside it, or of the net around it at its ports (``firing_in_flight``).
+      Saving, duplicating and restoring into a new net stay allowed to a transition
+      function, on a net it may read.
+    - **Who is failed.** A refusal a running transition function meets fails its
+      firing as it lands, also when the function caught the error: kept on the firing
+      for a change to its tree or a reading of it (``FiringTokenIds.refusal``), and on
+      its holds (``note``). A transition function that holds no net and catches a
+      refusal on a net of another tree is not failed for it. One the program meets is
+      the program's alone: no firing that holds the net is failed for it.
 
-    **The before-and-after check.** A body holds the live net. Its places' tokens,
-    its parameters and its switches are read-only to it, as to a program, but it can
-    still change a parameter's value in place (a list appended to), a place's
-    stepping rule by assigning it, and a transition by putting another in the net's
-    list. So each hold records these (``record``), and the firing fails when the body
-    returns if they differ (``settle``). Each move of the net's own while the hold
-    stands compares first and records afresh after (``moving``), so that the net's
-    own firings count as its own. The record keeps the plain dicts, lists, tuples
-    and sets in a parameter or a keyword, to any depth, so an edit of one in place is
-    seen; any other object it keeps by reference (``_KnobRecords``). A change made
-    inside a token object, or inside such an object, is not seen."""
+    **The before-and-after check.** A transition function holds the live net. Its
+    places' tokens, its parameters and its switches are read-only to it, as to a
+    program, but it can still change a parameter's value in place (a list appended
+    to), a place's stepping rule by assigning it, and a transition by putting another
+    in the net's list. So each hold records these (``record``), and the firing fails
+    as it lands if they differ (``release``). Each move of the net's own while the
+    hold stands compares first and records afresh after (``moving``), so that the
+    net's own firings count as its own. The record keeps the plain dicts, lists,
+    tuples and sets in a parameter or a keyword, to any depth, so an edit of one in
+    place is seen; any other object it keeps by reference (``_KnobRecords``). A
+    change made inside a token object, or inside such an object, is not seen."""
 
     @staticmethod
     def inside_a_net_the_running_function_holds(net: Net) -> bool:
-        """Whether the net is inside a net that the body running in this context
-        holds: carried by a token in one of its places, or the subnet of one of its
-        subnet places, at any depth. False when no body is running. Walked only when
-        a body writes a net it does not hold itself."""
+        """Whether the net is inside a net that the transition function running in this
+        context holds: carried by a token in one of its places, or the subnet of one of
+        its subnet places, at any depth. False when none is running. Walked only when a
+        transition function writes a net it does not hold itself."""
         active = _ACTIVE_FIRING_IDS.get()
         return active is not None and any(EncapsulatedNets._within(hold.net, net) for hold in active.held)
 
@@ -11726,9 +11742,9 @@ class EncapsulatedNets:
 
     @staticmethod
     def holding(net: Net) -> Optional[_Hold]:
-        """The hold under which the body running in this context reaches the net:
-        its hold on the net itself, else its hold on a net the
-        net is inside; ``None`` when no body runs or it holds neither."""
+        """The hold under which the transition function running in this context
+        reaches the net: its hold on the net itself, else its hold on a net the net is
+        inside; ``None`` when none runs or it holds neither."""
         active = _ACTIVE_FIRING_IDS.get()
         if active is None or not active.held:
             return None
@@ -11739,19 +11755,20 @@ class EncapsulatedNets:
 
     @staticmethod
     def ensure_may_change(net: Net, act: str) -> None:
-        """Refuse with ``ReadOnlyError`` ``act``, a change to the net, by the body
-        running in this context. Every act the rules here judge asks this first; a
+        """Refuse with ``ReadOnlyError`` ``act``, a change to the net, by the transition
+        function running in this context. Every act the rules here judge asks this first; a
         reading asks ``ensure_may_read``.
 
-        - A body whose firing has ended without landing (``FiringTokenIds.ended``)
-          changes no net: a function the engine abandoned (``AbandonedFunctions``) runs
-          on after its firing failed, timed out or was cancelled, and what it wrote was
-          to land with that firing.
-        - A body changes no net of the tree its own net is in, nor of the tree of a
-          body whose call launched its firing (``in_its_tree``), unless it reaches the
-          net through a hold of its own: a net a token its firing took or read
-          carries, or a net inside one, which the rules on holds judge. The refusal
-          fails the firing as it lands, also when the body caught it."""
+        - A transition function whose firing has ended without landing
+          (``FiringTokenIds.ended``) changes no net: a function the engine abandoned
+          (``AbandonedFunctions``) runs on after its firing failed, timed out or was
+          cancelled, and what it wrote was to land with that firing.
+        - A transition function changes no net of the tree its own net is in, nor of the
+          tree of a transition function whose call launched its firing
+          (``in_its_tree``), unless it reaches the net through a hold of its own: a net
+          a token its firing took or read carries, or a net inside one, which the rules
+          on holds judge. The refusal fails the firing as it lands, also when the
+          function caught it."""
         active = _ACTIVE_FIRING_IDS.get()
         if active is None:
             return
@@ -11773,28 +11790,30 @@ class EncapsulatedNets:
 
     @staticmethod
     def ensure_may_read(nets: Union[Net, Iterable[Net]], act: str) -> None:
-        """Refuse with ``NotCarriedError`` ``act``, a reading of ``nets``, by the body
-        running in this context. Each reading the library offers as a function or a
-        method calls this itself, first, before it works anything out or keeps
-        anything: what is judged is who called that function.
+        """Refuse with ``NotCarriedError`` ``act``, a reading of ``nets``, by the
+        transition function running in this context. Each reading the library
+        offers as a function or a method calls this itself, first, before it
+        works anything out or keeps anything: what is judged is who called that
+        function.
 
-        A body reads no net of the tree its own net is in, nor of the tree of a body
-        whose call launched its firing (``in_its_tree``), but a net it reaches through
-        a hold of its own: a net a token its firing took or read carries, or a net
-        inside one. A body whose firing has ended without landing holds nothing. The
-        refusal fails the firing as it lands, also when the body caught it, as a
-        change's does (``ensure_may_change``).
+        A transition function reads no net of the tree its own net is in, nor of the
+        tree of a transition function whose call launched its firing (``in_its_tree``),
+        but a net it reaches through a hold of its own: a net a token its firing took or
+        read carries, or a net inside one. One whose firing has ended without landing
+        holds nothing. The refusal fails the firing as it lands, also when the function
+        caught it, as a change's does (``ensure_may_change``).
 
         A placement function reads no net at all, wherever it runs, a net
-        it was handed in what the body returned or one it built included
-        (``ResultsByArc.placed``): the refusal is kept on it, as a change's is
-        (``Questions.ensure_none_asked``), so its firing fails also when it caught it.
+        it was handed in what the transition function returned or one it
+        built included (``ResultsByArc.placed``): the refusal is kept on
+        it, as a change's is (``Questions.ensure_none_asked``), so its
+        firing fails also when it caught it.
 
-        Only a call from outside the library is judged, the body's own: a reading the
-        library makes as it serves that call, and one by a question it asks
+        Only a call from outside the library is judged, the transition function's own: a
+        reading the library makes as it serves that call, and one by a question it asks
         (``Questions``), are not. Python cannot judge a plain attribute
-        (``net.places``), nor a thread the body starts itself, which carries no record
-        of its firing."""
+        (``net.places``), nor a thread the function starts itself, which carries no
+        record of its firing."""
         active = _ACTIVE_FIRING_IDS.get()
         asked = _ASKED.get()
         placing = asked is not None and asked.kind == "placement"
@@ -11833,9 +11852,10 @@ class EncapsulatedNets:
     @staticmethod
     def in_its_tree(net: Net, firing_ids: "FiringTokenIds") -> bool:
         """Whether ``net`` is in the tree of the net the firing is in, or of the net of
-        a firing whose body launched it, at any remove (``FiringTokenIds.within``):
-        whether they have one outermost net (``Containment.outermost``). A net in no
-        place, one a body built say, is in a tree of its own."""
+        a firing whose transition function launched it, at any remove
+        (``FiringTokenIds.within``): whether they have one outermost net
+        (``Containment.outermost``). A net in no place, one a transition function built
+        say, is in a tree of its own."""
         root = Containment.outermost(net)
         firing: Optional[FiringTokenIds] = firing_ids
         while firing is not None:
@@ -11846,13 +11866,13 @@ class EncapsulatedNets:
 
     @staticmethod
     def ensure_not_driven(net: Net, act: str, *, landing: bool = False) -> None:
-        """Refuse with ``HeldByFiringError`` a running body's firing or step of a net
-        it took or read with its token, or of a net inside one: a
-        carried net fires on its own turn, so a failed firing leaves nothing behind
-        in it. A body still steps a net it built, and is refused any other net of its
-        tree first (``ensure_may_change``). Anyone else's is refused while that
-        firing holds the net (``ensure_not_held_still``); a call ``landing`` only,
-        a wait or a catch-up, not while a subnet is held still at a port."""
+        """Refuse with ``HeldByFiringError`` a running transition function's firing or
+        step of a net it took or read with its token, or of a net inside one: a carried
+        net fires on its own turn, so a failed firing leaves nothing behind in it. A
+        transition function still steps a net it built, and is refused any other net of
+        its tree first (``ensure_may_change``). Anyone else's is refused while that
+        firing holds the net (``ensure_not_held_still``); a call ``landing`` only, a
+        wait or a catch-up, not while a subnet is held still at a port."""
         EncapsulatedNets.ensure_may_change(net, act)
         hold = EncapsulatedNets.holding(net)
         if hold is not None and hold.does in ("take", "read"):
@@ -11867,10 +11887,10 @@ class EncapsulatedNets:
     def ensure_not_held_still(net: Net, act: str, *, landing: bool = False) -> None:
         """Refuse with ``HeldByFiringError`` ``act`` on a net a firing holds
         (``HeldTokens.held_still``): a write or a run by the program, its drivers or a
-        body other than that firing's. The refusal names every firing that holds it.
-        Then, unless the act only lands what has returned (``landing``), refuse it with
-        ``SubnetHeldError`` on a subnet held still at a port, or a net inside one
-        (``ensure_not_held_at_a_port``)."""
+        transition function other than that firing's. The refusal names every firing
+        that holds it. Then, unless the act only lands what has returned
+        (``landing``), refuse it with ``SubnetHeldError`` on a subnet held still at a
+        port, or a net inside one (``ensure_not_held_at_a_port``)."""
         found = HeldTokens.held_still(net)
         if found is not None:
             who, why = found
@@ -11913,8 +11933,9 @@ class EncapsulatedNets:
         or in flight, has an arc other than an inhibitor arc on one of its ports
         (``held_at_a_port``): it fires nothing and nothing from outside changes it
         until that firing ends. With ``place`` a ``Port`` pair of ``net``, a write
-        there is judged by the subnet of that pair alone. A firing's arcs, and a body's
-        writes into a net its firing holds (``ensure_tokens``), never come here."""
+        there is judged by the subnet of that pair alone. A firing's arcs, and a
+        transition function's writes into a net its firing holds (``ensure_tokens``),
+        never come here."""
         if isinstance(place, Port):
             holder = NestedNets.held_subnets(net).get(place.place)
             if holder is None:
@@ -11931,9 +11952,9 @@ class EncapsulatedNets:
 
     @staticmethod
     def ensure_not_read(net: Net, act: str) -> None:
-        """Refuse with ``HeldByFiringError`` a running body's write into a net it only
-        read with its token, or into a net inside one, exposed or encapsulated:
-        a body that reads a token reads its net."""
+        """Refuse with ``HeldByFiringError`` a running transition function's write into a
+        net it only read with its token, or into a net inside one, exposed or
+        encapsulated: a transition function whose firing reads a token reads its net."""
         hold = EncapsulatedNets.holding(net)
         if hold is None or hold.does != "read":
             return
@@ -11945,11 +11966,11 @@ class EncapsulatedNets:
 
     @staticmethod
     def standing(net: Net) -> Optional[str]:
-        """How an act on the net meets the holds bodies have: ``"caller"`` when the
-        body running in this context holds the net; ``"inside"`` when it holds a net
-        this net is inside; ``"other"`` when some other body holds the net now (the
-        caller is the program, or a body that does not hold it); ``None`` when no
-        hold bears on it."""
+        """How an act on the net meets the holds firings have: ``"caller"`` when the
+        transition function running in this context holds the net; ``"inside"`` when it
+        holds a net this net is inside; ``"other"`` when some other firing holds the net
+        now (the caller is the program, or a transition function that does not hold
+        it); ``None`` when no hold bears on it."""
         active = _ACTIVE_FIRING_IDS.get()
         if active is not None:
             if any(hold.net is net for hold in active.held):
@@ -11961,21 +11982,21 @@ class EncapsulatedNets:
     @staticmethod
     def ensure_whole_state(net: Net, act: str) -> None:
         """Refuse with ``HeldByFiringError`` a whole-state act (loading a marking or a
-        saved form) on a net a body holds now, or, by a running body, on a net inside
-        one it holds: such an act replaces the tokens of every place, the ports no
-        arc names among them. It is the program's and the runner's, between
-        firings: one made while a body holds the net would be found as that body's
-        own edit when it returns, and anyone else's is refused on a net inside one a
-        firing holds, at any depth (``ensure_not_held_still``). Refuse it too, from
-        everyone, while a firing is reserved or in flight in the net or in a net
-        inside it, at any depth (``firing_in_flight``), and with ``SubnetHeldError``
-        while one of the net around a subnet it is or is inside is, on one of the
-        subnet's ports (``ensure_not_held_still``): the landing would deposit into the marking loaded or
-        into a net the load replaced, and a cancellation put its tokens back there;
-        the program cancels first. Refuse with
-        ``EncapsulatedNetError`` the same act on a net inside an encapsulated net, by the
-        program, the runner or a body that does not hold it: the net around it is
-        loaded as a whole instead, or declared exposed."""
+        saved form) on a net a firing holds now, or, by a running transition function,
+        on a net inside one it holds: such an act replaces the tokens of every place,
+        the ports no arc names among them. It is the program's and the runner's,
+        between firings: one made while a firing holds the net would be found as its
+        transition function's own edit as it lands, and anyone else's is refused on a
+        net inside one a firing holds, at any depth (``ensure_not_held_still``).
+        Refuse it too, from everyone, while a firing is reserved or in flight in the
+        net or in a net inside it, at any depth (``firing_in_flight``), and with
+        ``SubnetHeldError`` while one of the net around a subnet it is or is inside
+        is, on one of the subnet's ports (``ensure_not_held_still``): the landing
+        would deposit into the marking loaded or into a net the load replaced, and a
+        cancellation put its tokens back there; the program cancels first. Refuse with
+        ``EncapsulatedNetError`` the same act on a net inside an encapsulated net, by
+        the program, the runner or a transition function that does not hold it: the
+        net around it is loaded as a whole instead, or declared exposed."""
         Questions.ensure_none_asked(net, act)
         EncapsulatedNets.ensure_may_change(net, act)
         holder = EncapsulatedNets.standing(net)
@@ -11992,7 +12013,7 @@ class EncapsulatedNets:
             )
             EncapsulatedNets.note(net, refusal)
             raise refusal
-        # No body holds the net. An encapsulated net around it shields it from a load as
+        # No firing holds the net. An encapsulated net around it shields it from a load as
         # from a put: the load writes every place of it.
         active = _ACTIVE_FIRING_IDS.get()
         held = () if active is None else tuple(hold.net for hold in active.held)
@@ -12081,12 +12102,12 @@ class EncapsulatedNets:
 
     @staticmethod
     def note(net: Net, refusal: Exception) -> None:
-        """Keep ``refusal`` for the firing whose body met it, so that the firing
-        fails when the body returns even if the body caught the error: on that
-        firing's holds on ``net``, or, when it holds no hold on this
-        net (the net is inside one it holds), on all its holds. A refusal met by the
-        program, outside any running body, is the program's alone and is kept on no
-        hold: a body that holds the net is not failed for it. The firing keeps the
+        """Keep ``refusal`` for the firing whose transition function met it, so that the
+        firing fails as it lands even if the function caught the error: on that firing's
+        holds on ``net``, or, when it holds no hold on this net (the net is inside one it
+        holds), on all its holds. A refusal met by the program, outside any running
+        transition function, is the program's alone and is kept on no hold: a firing
+        that holds the net is not failed for it. The firing keeps the
         first it met (``FiringTokenIds.refusal``), whichever hold it is kept on, and
         each is marked met (``_Refusals.met``)."""
         active = _ACTIVE_FIRING_IDS.get()
@@ -12106,23 +12127,24 @@ class EncapsulatedNets:
         encapsulated net, unless it is one of the net's ports; a ``Port`` pair is never
         one. Called after the place is known to exist.
 
-        At a port, a write by a running body that holds the net is refused with
-        ``UndeclaredReachError`` unless the arc that handed it the net names the
-        port in its ``reaches``, and so at any place of an exposed net held by an
-        arc that takes: what an arc declares is every place its body may change.
-        The body is the one running in this context (``_ACTIVE_FIRING_IDS``), and
-        its holds on this net carry their arcs' reaches. A body writes only in the
-        net its own token carries: a write into a net inside it,
-        a net one of its tokens carries or one of its subnets, at any depth and by
-        any route (a ``Port`` pair included), is refused at any place, exposed or
-        encapsulated (``deeper``); what goes deeper is put at a place of the carried
-        net and moved on by a transition of that net. A body's write into any other
-        net of its own tree is refused before all of these (``ensure_may_change``).
-        A write by the program, a driver or the runner, and one by a body to a net of
-        another tree (one it built, say), is judged by the nets' own rules.
+        At a port, a write by a running transition function that holds the net is
+        refused with ``UndeclaredReachError`` unless the arc that handed it the net
+        names the port in its ``reaches``, and so at any place of an exposed net held by
+        an arc that takes: what an arc declares is every place its transition function
+        may change. The function is the one running in this context
+        (``_ACTIVE_FIRING_IDS``), and its holds on this net carry their arcs' reaches. A
+        transition function writes only in the net its own token carries: a write into
+        a net inside it, a net one of its tokens carries or one of its subnets, at any
+        depth and by any route (a ``Port`` pair included), is refused at any place,
+        exposed or encapsulated (``deeper``); what goes deeper is put at a place of the
+        carried net and moved on by a transition of that net. A transition function's
+        write into any other net of its own tree is refused before all of these
+        (``ensure_may_change``). A write by the program, a driver or the runner, and one
+        by a transition function to a net of another tree (one it built, say), is
+        judged by the nets' own rules.
 
-        A body that only read the token that carries the net, or a net it is
-        inside, writes nothing there, at a port or anywhere else, exposed or
+        A transition function whose firing only read the token that carries the net, or
+        a net it is inside, writes nothing there, at a port or anywhere else, exposed or
         encapsulated (``ensure_not_read``). Anyone else's write the
         rules let land is refused while a firing reads or has that token
         (``ensure_not_held_still``)."""
@@ -12138,10 +12160,10 @@ class EncapsulatedNets:
             raise refusal
         EncapsulatedNets._ensure_by_its_own_rule(net, place, act, holder)
         if holder == "caller":
-            return  # the body's arc handed it this net: its reach is the arc's, judged above
+            return  # the transition function's arc handed it this net: its reach is the arc's, judged above
         # The net's own rule lets the write land, and every net around it must too:
-        # for the program and the runner, and for a body that does not hold the
-        # net, up to a net it does hold, whose own side the body is on.
+        # for the program and the runner, and for a transition function that does not
+        # hold the net, up to a net it does hold, whose own side it is on.
         active = _ACTIVE_FIRING_IDS.get()
         held = () if active is None else tuple(hold.net for hold in active.held)
         around = Containment.encapsulated_around(net, held)
@@ -12160,10 +12182,10 @@ class EncapsulatedNets:
     ) -> None:
         """``ensure_tokens`` for the net alone, whatever nets are around it;
         ``holder`` is how the write stands to the holds on the net (``standing``),
-        never a body's write into a net inside one it holds, refused before. A body
-        that took the token that carries the net changes only the places its arc
-        reaches, exposed net or encapsulated (``_ensure_reached``); an encapsulated net
-        only at its ports."""
+        never a transition function's write into a net inside one it holds, refused
+        before. A transition function whose firing took the token that carries the net
+        changes only the places its arc reaches, exposed net or encapsulated
+        (``_ensure_reached``); an encapsulated net only at its ports."""
         if not isinstance(place, Port):
             node = net.place_named(place)
             if not isinstance(node, Place):
@@ -12184,11 +12206,11 @@ class EncapsulatedNets:
     @staticmethod
     def _ensure_reached(net: Net, place: str, act: str, taking: bool) -> None:
         """Refuse with ``UndeclaredReachError`` ``act`` at ``place`` of ``net`` by the
-        running body, which holds the net, unless a hold of it on the net names the
-        place in its reach; with ``taking``, for an exposed net, unless too no hold of
-        the body on the net is one an arc that takes set, a subnet's lent by
-        ``subnet_scope`` say, which the rules on such a net judge. The body holds the
-        net (``standing``), so it has a hold on it."""
+        running transition function, which holds the net, unless a hold of it on the net
+        names the place in its reach; with ``taking``, for an exposed net, unless too no
+        hold of the function on the net is one an arc that takes set, a subnet's lent by
+        ``subnet_scope`` say, which the rules on such a net judge. The function holds
+        the net (``standing``), so it has a hold on it."""
         active = _ACTIVE_FIRING_IDS.get()
         holds = [hold for hold in active.held if hold.net is net] if active is not None else []
         if taking:
@@ -12205,10 +12227,11 @@ class EncapsulatedNets:
     @staticmethod
     def ensure_controls(net: Net, act: str) -> None:
         """Refuse with ``HeldByFiringError`` a knob or a firing by name on a net that a
-        body holds now, exposed or encapsulated, or, by a running body, on a net inside one
-        it holds; and, by anyone else, on a net inside one a firing holds, at any depth,
-        as a write there is (``ensure_not_held_still``). A body is refused it on any other
-        net of its own tree first (``ensure_may_change``)."""
+        firing holds now, exposed or encapsulated, or, by a running transition function,
+        on a net inside one it holds; and, by anyone else, on a net inside one a firing
+        holds, at any depth, as a write there is (``ensure_not_held_still``). A
+        transition function is refused it on any other net of its own tree first
+        (``ensure_may_change``)."""
         Questions.ensure_none_asked(net, act)
         EncapsulatedNets.ensure_may_change(net, act)
         holder = EncapsulatedNets.standing(net)
@@ -12221,11 +12244,11 @@ class EncapsulatedNets:
 
     @staticmethod
     def ensure_not_by_its_holder(net: Net, act: str, why: str) -> None:
-        """Refuse with ``HeldByFiringError`` ``act`` by a running body on a net it holds
-        or a net inside one: draining its events, moving its
-        tie-break cursor without firing it, a control of it. ``why`` says why. The
-        program and the runner are not refused, nor is a body on a net of another
-        tree; on any other net of its own it is refused first (``ensure_may_change``)."""
+        """Refuse with ``HeldByFiringError`` ``act`` by a running transition function on
+        a net it holds or a net inside one: draining its events, moving its tie-break
+        cursor without firing it, a control of it. ``why`` says why. The program and the
+        runner are not refused, nor is a transition function on a net of another tree;
+        on any other net of its own it is refused first (``ensure_may_change``)."""
         if _ACTIVE_FIRING_IDS.get() is None:
             return
         EncapsulatedNets.ensure_may_change(net, act)
@@ -12239,15 +12262,15 @@ class EncapsulatedNets:
     @staticmethod
     def ensure_press(net: Net, act: str, why: str) -> None:
         """Refuse with ``HeldByFiringError`` a control of the net, pressed or applied,
-        while a body holds the net. A running body is refused it on a net it holds
-        or a net inside one, ``why`` saying why (``ensure_not_by_its_holder``). The
-        program, its drivers and any other body are refused it while some body
-        holds the net, until the firing lands, as they are its
-        knobs and a load: what the control did meanwhile would be found as the
-        body's own change. That refusal is the program's alone (``note``). A press
-        while no body holds the net is the net's own and lands. A question (a guard
-        and its kin) is refused it first, with ``ReadOnlyError``, as it is every
-        change to a net."""
+        while a firing holds the net. A running transition function is refused it on a
+        net it holds or a net inside one, ``why`` saying why
+        (``ensure_not_by_its_holder``). The program, its drivers and any other
+        transition function are refused it while some firing holds the net, until the
+        firing lands, as they are its knobs and a load: what the control did meanwhile
+        would be found as the transition function's own change. That refusal is the
+        program's alone (``note``). A press while no firing holds the net is the net's
+        own and lands. A question (a guard and its kin) is refused it first, with
+        ``ReadOnlyError``, as it is every change to a net."""
         Questions.ensure_none_asked(net, act)
         EncapsulatedNets.ensure_not_by_its_holder(net, act, why)
         if not net._holds:
@@ -12262,9 +12285,9 @@ class EncapsulatedNets:
 
     @staticmethod
     def record(net: Net) -> tuple:
-        """The before-record of a hold: what a body could still change in the net
-        behind the library's back, its parameters' values, the stepping rules of its
-        places and each transition's keywords."""
+        """The before-record of a hold: what a transition function could still
+        change in the net behind the library's back, its parameters' values, the
+        stepping rules of its places and each transition's keywords."""
         return (
             _KnobRecords.of(dict(net.params)),
             tuple(getattr(place, "stepping", None) for place in net.places),
@@ -12288,8 +12311,8 @@ class EncapsulatedNets:
 
     @staticmethod
     def nets_lent(lent: Iterable[tuple[Any, "InputArc"]]) -> list[tuple[Net, "InputArc"]]:
-        """The nets carried by the tokens a launch hands a body, each with the arc that
-        hands its token over. A token that holds none, or whose
+        """The nets carried by the tokens a launch hands a transition function, each
+        with the arc that hands its token over. A token that holds none, or whose
         ``__petritype_nets__`` answers what is no dict of nets (``TypeError``), lends
         none. Asked before any token is removed, so a
         ``__petritype_nets__`` that raises anything else is an error before launch,
@@ -12307,9 +12330,9 @@ class EncapsulatedNets:
 
     @staticmethod
     def lend(firing_ids: "FiringTokenIds", nets: Iterable[tuple[Net, "InputArc"]], transition: str = "") -> None:
-        """A launch hands tokens to a body of ``transition``: hold every net they carry
-        (``nets_lent``), each with the reach of the arc that hands it over and what
-        that arc does."""
+        """A launch hands tokens to the transition function of ``transition``: hold
+        every net they carry (``nets_lent``), each with the reach of the arc that
+        hands it over and what that arc does."""
         nets = list(nets)
         if not firing_ids.lent:
             firing_ids.lent.extend(nets)
@@ -12320,9 +12343,10 @@ class EncapsulatedNets:
 
     @staticmethod
     def release(firing_ids: "FiringTokenIds") -> Optional[Exception]:
-        """Release the firing's holds and return the first refusal its body met
-        (``FiringTokenIds.refusal``), else the first refusal or difference found on
-        a hold, if any; releasing again releases nothing."""
+        """Release the firing's holds and return the first refusal its
+        transition function met (``FiringTokenIds.refusal``), else the first
+        refusal or difference found on a hold, if any; releasing again releases
+        nothing."""
         held, firing_ids.held = firing_ids.held, []
         found = firing_ids.refusal
         for hold in held:
@@ -12333,7 +12357,7 @@ class EncapsulatedNets:
 
     @staticmethod
     def settle(firing_ids: "FiringTokenIds") -> None:
-        """The body returned: release the firing's holds, and raise the first
+        """The transition function returned: release the firing's holds, and raise the first
         refusal or difference, which fails the firing."""
         found = EncapsulatedNets.release(firing_ids)
         if found is not None:
@@ -12361,9 +12385,9 @@ class EncapsulatedNets:
     @contextmanager
     def moving(net: Net) -> Iterator[None]:
         """Around a move of the net's own (one of its firings, a deep step from it)
-        while a body holds it: compare each hold's record first, keeping what a body
-        changed as the hold's refusal, and record afresh after, so that what the net
-        did itself is its own. Nothing for a net no body holds."""
+        while a firing holds it: compare each hold's record first, keeping what a
+        transition function changed as the hold's refusal, and record afresh after, so
+        that what the net did itself is its own. Nothing for a net no firing holds."""
         if not net._holds:
             yield
             return
@@ -12378,7 +12402,7 @@ class EncapsulatedNets:
 
     @staticmethod
     def pass_on(net: Net, subnet: Net) -> list[_Hold]:
-        """``subnet_scope`` on a net a body holds lends the body its subnet: hold
+        """``subnet_scope`` on a net a firing holds lends its transition function the subnet: hold
         the subnet for the block's time."""
         return [EncapsulatedNets.hold(subnet)] if net._holds else []
 
@@ -12421,9 +12445,9 @@ class _KnobRecords:
     structure, to any depth and round any cycle, so an edit of it in place is found.
     Anything else, a subclass of one of those included, is a leaf, kept by reference
     and never copied, so a change inside it where it lies goes unseen, as inside a
-    token. A leaf that is still the same object is the same, so a body that changes
-    nothing never differs, whatever its values are; a leaf put in its place is the
-    same only if it is equal by ``==``."""
+    token. A leaf that is still the same object is the same, so a transition
+    function that changes nothing never differs, whatever its values are; a leaf put
+    in its place is the same only if it is equal by ``==``."""
 
     @staticmethod
     def of(value: Any) -> Any:
