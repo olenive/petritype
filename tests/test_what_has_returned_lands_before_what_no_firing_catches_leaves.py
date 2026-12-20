@@ -82,4 +82,6 @@ def test_what_an_observer_raises_as_it_lands_is_noted_on_the_error(call: str):
     if call == "step":
         assert raised.__notes__ == ["petritype: an observer raised too: KeyError: 'seen Landed'"]
     else:
-        assert raised.__notes__ == ["petritype: 'A', in flight as the run ended, failed as it landed: 'seen Landed'"]
+        assert raised.__notes__ == [
+            "petritype: an observer raised at the landing of 'A' as the run ended: KeyError: 'seen Landed'"
+        ]

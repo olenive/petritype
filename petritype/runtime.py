@@ -1477,10 +1477,11 @@ async def _land_in_flight(ctx: RunContext, later: list[_Flight], ending_with: Op
     transition function had returned (``later``), launched after them all. Then the
     failures told in the
     run's tree while it went, a cancelled one left out (``_told``), whoever landed them,
-    and what an observer that stops on failure raised as a landing was told: on an
-    error, ``ending_with``, each other than the error itself is told in a note on it,
-    and it stays the one raised; otherwise the first failure told is raised, or with
-    none the first an observer raised, with a note for each other."""
+    and what an observer that stops on failure raised as a landing was told
+    (``_observer_note``): on an error, ``ending_with``, each other than the error
+    itself is told in a note on it, and it stays the one raised; otherwise the first
+    failure told is raised, or with none the first an observer raised, with a note for
+    each other."""
     net = ctx.net
     failures = ctx._failures if ctx._failures is not None else []
     before = len(failures)
@@ -1506,14 +1507,24 @@ async def _land_in_flight(ctx: RunContext, later: list[_Flight], ending_with: Op
             else:
                 ending_with.add_note(f"petritype: {name!r} failed too, before the run ended: {_said(error)}")
         for name, error in raised:
-            ending_with.add_note(f"petritype: {name!r}, in flight as the run ended, failed as it landed: {_said(error)}")
+            ending_with.add_note(_observer_note(name, error, "ended"))
         return
-    met = [(name, error) for _as_it_ended, name, error in told] + raised
+    met = [(error, f"petritype: {name!r}, in flight as the run stopped, failed too: {error}")
+           for _as_it_ended, name, error in told]
+    met += [(error, _observer_note(name, error, "stopped")) for name, error in raised]
     if met:
-        first = met[0][1]
-        for name, other in met[1:]:
-            first.add_note(f"petritype: {name!r}, in flight as the run stopped, failed too: {other}")
+        first = met[0][0]
+        for _error, note in met[1:]:
+            first.add_note(note)
         raise first
+
+
+def _observer_note(name: str, error: Exception, when: Literal["ended", "stopped"]) -> str:
+    """A note of what an observer raised as the landing of a firing of transition
+    ``name`` was told, as the run ``when``: its type and its words, as the library
+    notes an observer that raised elsewhere (``NetEvents.note_observer``). The landing
+    is whole whatever an observer raised."""
+    return f"petritype: an observer raised at the landing of {name!r} as the run {when}: {type(error).__name__}: {error}"
 
 
 def _error_of(handle: Firing) -> Exception:
@@ -1568,9 +1579,12 @@ def _land_what_has_returned(ctx: RunContext, later: list[_Flight], ending_with: 
             if flight.done is not None and flight not in later:
                 _land_one(ctx, flight, observer_raised)
     _land_inner(ctx, later, observer_raised)
-    told = [(handle.transition, _error_of(handle)) for handle in failures[before:]]
-    for name, error in [*told, *raised]:
-        ending_with.add_note(f"petritype: {name!r}, in flight as the run ended, failed as it landed: {_said(error)}")
+    for handle in failures[before:]:
+        ending_with.add_note(
+            f"petritype: {handle.transition!r}, in flight as the run ended, failed as it landed: {_said(_error_of(handle))}"
+        )
+    for name, error in raised:
+        ending_with.add_note(_observer_note(name, error, "ended"))
 
 
 async def _cancel_and_cleanup(
