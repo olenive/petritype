@@ -21,7 +21,7 @@ Canonical URL: <https://github.com/olenive/petritype/blob/main/PROTOCOL.md>.
 
 ## 1. What it is for
 
-A Petri net is written in one language: its transition bodies are code. The
+A Petri net is written in one language: its transition functions are code. The
 protocol lets anything that wants to watch or drive a net do so without
 knowing which language that is. It has two ends:
 
@@ -54,8 +54,8 @@ are out of scope.
   Within one generation of a net (§4) an id is handed out once and never
   given to another token, so a viewer may key animations, caches and
   selections by it. A token keeps its id while it rests in a place, when a
-  failed firing puts it back, and when a body passes it on to a place of the
-  same net (since 2026-12-04); passed on into another net it takes an id of
+  failed firing puts it back, and when a firing passes it on to a place of
+  the same net (since 2026-12-04); passed on into another net it takes an id of
   that net. The first id of a generation is the runtime's choice (the Rust
   runner starts at `"0"`, the Python runner at `"1"`); nothing may depend on
   it. Strings rather than numbers because a JavaScript number loses
@@ -95,9 +95,10 @@ told apart by their keys:
   for its firings and a read that waits for a landing (§6.3). A request
   without `params`, or with `params: null`, has the params `{}`.
 - **Every notification a request causes up to its answer is written before
-  the answer.** A `fire` or `step` answers at launch, so the landing of a body
-  that runs on is told after it unless the request asked to `wait` (§6.3).
-- **stdout belongs to the protocol.** User code in transition bodies prints;
+  the answer.** A `fire` or `step` answers at launch, so the landing of a
+  firing whose function runs on is told after it unless the request asked
+  to `wait` (§6.3).
+- **stdout belongs to the protocol.** User code in transition functions prints;
   the net process sends that to stderr (the Python runner swaps `sys.stdout`
   for `sys.stderr` at start; the Rust runner moves file descriptor 1). A host
   treats stderr as free text, logs it, and may relay each line to viewers as
@@ -112,8 +113,8 @@ told apart by their keys:
   `invalid_params` and the `id` `""`, since none could be read, as a line that
   is not JSON is, and the process goes on serving the lines after it.
 - When stdin reaches end of file the net process exits at once, abandoning
-  the bodies still running; an inline body holds the runner until it lands
-  (§6.3).
+  the transition functions still running; an inline one holds the runner
+  until its firing lands (§6.3).
 
 ### Error codes
 
@@ -135,16 +136,16 @@ without parsing `message`:
 | `held_by_firing` | a change addressed into a net a firing holds, a subnet held by a firing at one of its ports included: an `inject`, a `launch`, a `cancel` (§12.3) or a press's command (§6.6) |
 | `place_full` | a request's write would take a place over its capacity (§5.1): an `inject`, after every other refusal, or a press's command (§6.6); nothing changes |
 | `below_minimum` | a request's write would leave fewer tokens present than before and fewer than the place's minimum (§5.1): a press's command (§6.6); nothing changes |
-| `function_still_running` | a launch (`fire`, `step`, `launch`, `start`, a `press` that fires or launches) while a function the engine abandoned still runs (§6.3) |
+| `function_still_running` | a launch (`fire`, `step`, `launch`, `start`, a `press` that fires or launches) while a function the engine abandoned has not returned (§6.3) |
 | `net_held` | a launch in a net held still: a `launch` addressed to a net inside (§12.3) |
 | `not_enabled` | a `fire` or press of a transition that is not enabled, a place's limit holding it back included (§5.2), the `message` saying why where one reason is plain; a `launch` or a launch control's press of a reservation whose transition is switched off (§6.3) |
 | `not_due` | a `fire` or press of a timed transition enabled and not yet due, the `message` naming it, its net and the instant it is due (§6.3) |
 | `outranked` | a `fire` or press of a transition a transition of higher priority holds back (§5.2) |
 | `tokens_being_read`, `carrier_busy` | a `fire` or press of a transition that waits for a free token: one a firing reads, or one carrying a net with a firing in flight, or reserved to an arc that does not pass on every token it takes or cancel what is reserved (§5.2); `tokens_being_read` also a press's command that removes or replaces a token a firing reads, and `carrier_busy` one that would send away a token whose net has a firing reserved or in flight, at any depth (§6.6) |
-| `waiting_for_thread` | a `fire` or press of a transition whose body does not fit the capacity in threads (§6.3) |
+| `waiting_for_thread` | a `fire` or press of a transition whose transition function does not fit the capacity in threads (§6.3) |
 | `thread_unavailable` | the system refused a thread, nothing being in flight (§6.3) |
-| `no_spawner` | a launch of an async body that no executor takes: the runtime was handed none, or its executor refused the task; nothing was taken (§6.3) |
-| `wait_would_block` | a request that would wait for an async body whose executor runs tasks only on the runtime's own thread, a `fire`, `step` or `launch` with `wait` among them; nothing changes (§6.3) |
+| `no_spawner` | a launch of an async transition function that no executor takes: the runtime was handed none, or its executor refused the task; nothing was taken (§6.3) |
+| `wait_would_block` | a request that would wait for an async transition function whose executor runs tasks only on the runtime's own thread, a `fire`, `step` or `launch` with `wait` among them; nothing changes (§6.3) |
 | `not_reserved` | a `launch` or a `cancel`, or a press of a launch or cancel control, when nothing is reserved for the transition, the firing named is not reserved, or the transition does not wait for its launch (§6.3) |
 | `clock_not_simulated` | `advance` or `set_clock_rate` on a real clock (§6.3) |
 | `due_first` | `advance` on a clock that stands still while something due has not happened, or past the next time something is due; `message` names what, its net and the instant (§6.3) |
@@ -276,11 +277,12 @@ launched_at, generation?}`: `kind`, why the firing failed, `"timed_out"`,
 `generation` for a firing of an earlier generation (§6.3). It is empty
 otherwise. The state of a net that a firing holds through a token carrying
 it directly carries `held_by` (§12.3). `capacity` is the loaded net's capacity in threads (§6.3):
-`threads`, the cap `load` set, and `in_use`, what the bodies of the firings in
-flight on threads use, as `[per_thread, bodies]` pairs in ascending
-`per_thread`, each with `bodies` above 0, counted over the loaded net and
-every net inside it; `[]` when no body is on a thread. A body counts from its
-`launched` to its `landed` or `failed`. Every net's state shows it.
+`threads`, the cap `load` set, and `in_use`, `[per_thread, count]` pairs in
+ascending `per_thread`, `count` the calls on threads of transition functions
+whose transitions declare that `per_thread`, above 0, counted over the loaded
+net and every net inside it; `[]` when no call is on a thread. A call counts
+from its firing's `launched` to its `landed` or `failed`. Every net's state
+shows it.
 
 ### 5.1 Topology
 
@@ -334,19 +336,20 @@ once per generation and lays it out.
   [...]}`, or a designer's guard by its name alone, `{"function": "fits"}`,
   what it reads not listed. `placement_function?`, present only when it has
   one, its name alone in a function's shape, `{"function": "interleave"}`:
-  the function that answers, from what the body returned, an ordered list
-  of output arcs and tokens, the order in which they land (§6.3). `runs`,
-  how its body runs: `"thread"`, on a thread of its own; `"inline"`, on the
+  the function that answers, from what the transition function returned,
+  an ordered list of output arcs and tokens, the order in which they land
+  (§6.3). `runs`, how its transition function runs: `"thread"`, on a thread
+  of its own; `"inline"`, on the
   engine's own thread; or `"async"`, as a task of the runtime's executor
   (§6.3); `waits_for_launch`, whether a firing
   chosen for it is reserved and waits for a `launch` (§6.3); `real_time_limit`,
   the seconds of real time one of its firings may take, its own or its net's (§6.3);
   `auto_concurrency`, the most of its firings that may be in flight at once, a
   whole number, at least 1, 1 by default: above 1 no order is promised between
-  them, and two may read one token; `per_thread`, how many of its bodies are
-  counted for each thread of a run's capacity, each running on a thread of its
-  own, a whole number, at least 1, 1 by default and always 1 for a body on no
-  thread; and `priority`, a finite number, `0.0` by default, or
+  them, and two may read one token; `per_thread`, how many calls of its
+  transition function are counted for each thread of a run's capacity, each
+  running on a thread of its own, a whole number, at least 1, 1 by default and
+  always 1 for a function on no thread; and `priority`, a finite number, `0.0` by default, or
   the name of its priority function as a string (§5.2). All six on every
   transition (Python since 2026-12-06 and 2026-12-07). `reads_external_state?`
   on a transition whose guard, a filter or its priority reads what the net
@@ -375,14 +378,14 @@ once per generation and lays it out.
   `"any"`. A reader refuses one without the other, a bound that is not a whole
   number of 1 or more, and a least above a numeric most (since 2026-12-14).
 - `arcs[]`: each arc's `name`, as its transition declares it (an input's is
-  what the body is handed its tokens as, an output's names the body's
-  result); `place`; `port?`, one of the place's ports when `place` is a
+  what the transition function is handed its tokens as, an output's names
+  its result); `place`; `port?`, one of the place's ports when `place` is a
   subnet place (§12.7); `transition`; and `direction`, `"in"` place to
   transition or `"out"` transition to place. No two arcs of one transition
   in one direction share a name, so a reader keys an arc by its transition,
   its direction and its name. An input arc also carries:
-  - `does`: `"take"` takes the tokens; `"read"` hands them to the body to
-    look at where they lie; `"inhibit"` hands over nothing and enables its
+  - `does`: `"take"` takes the tokens; `"read"` hands them to the function
+    to look at where they lie; `"inhibit"` hands over nothing and enables its
     transition only while fewer than `count` tokens the filter keeps are in
     its place. A reader keeps any other word as it came.
   - `list_of?`, on an arc that takes or reads, present where it declares
@@ -390,8 +393,8 @@ once per generation and lays it out.
     keeps, and the transition waits for that many; or `"all"`, every token
     the filter keeps that may leave, oldest first, zero or more: none below
     its place's `minimum`, and no more than an output arc taking its number
-    from it has room for (`left_behind`, §5.2). The body gets them as a
-    list, a 1 included. An arc without it gets one token, as itself, and
+    from it has room for (`left_behind`, §5.2). The function gets them as
+    a list, a 1 included. An arc without it gets one token, as itself, and
     counts as 1 wherever a number of tokens is read. A drawing writes the
     number wherever `list_of` is present.
   - `count`, on an `"inhibit"` arc: the number of tokens that holds the
@@ -403,11 +406,12 @@ once per generation and lays it out.
     that take or read `"all"` alone.
   - `reaches?`, on an arc that takes from a place whose tokens carry nets
     (a nested place, or a port of a subnet place that is nested itself):
-    each place its body changes in those tokens' nets, the ports of an
-    encapsulated net or any place of an exposed one, in the order the arc
-    declares them, present only when it names one (a body that reads a
-    token only reads its net). An entry is `{"place"}` with, where it
-    declares them, how many tokens the body puts there for each net taken,
+    each place its transition function changes in those tokens' nets, the
+    ports of an encapsulated net or any place of an exposed one, in the
+    order the arc declares them, present only when it names one (a function
+    that reads a token only reads its net). An entry is `{"place"}` with,
+    where it declares them, how many tokens the function puts there for
+    each net taken,
     in an output arc's forms (below), `passes_on`, the input arc whose
     tokens it moves there, and how many it removes there: `"removes"`, a
     number of 1 or more, or `"removes_at_least"` and `"removes_at_most"`, a
@@ -420,7 +424,7 @@ once per generation and lays it out.
     with a removal and no put puts none; one with no removal carries none of
     the three and removes none. A least alone for what is put has `"at_most":
     "any"`; a most of 0 for what is put is never sent, and a reader refuses
-    it. A body that holds a net changes only the places its arc names, puts
+    it. A function that holds a net changes only the places its arc names, puts
     and removes no more than an entry allows, and a firing that does
     otherwise fails, told as any failed firing is (`failed`, §7.1). Neither
     runner checks, when the net is built or when the arc fires, that a
@@ -438,8 +442,8 @@ once per generation and lays it out.
   took; or `at_least`, 0 or more, and `at_most`, a number of 1 or more,
   `"any"` or `{"as_many_as": "<input arc>"}`. It carries `passes_on`, the
   input arc whose tokens it passes on, where it passes tokens on; one that
-  only passes on carries `"count": {"as_many_as": "<that arc>"}`. A body
-  gives its result along it by its `name`. A reader refuses a topology whose
+  only passes on carries `"count": {"as_many_as": "<that arc>"}`. A
+  transition function gives its result along it by its `name`. A reader refuses a topology whose
   output arc carries neither form, both, a value of another shape, or a
   least above a numeric most, as it refuses an input arc's `list_of` or
   `count` that is no number of tokens, a `count` on an arc that takes or
@@ -469,9 +473,10 @@ once per generation and lays it out.
   token its filter accepts that none of them chose and that may leave, then
   a survey arc reads every such token left, whatever the order declared;
   both runners refuse two reset arcs, or two survey arcs, of one transition
-  on one place when the net is built. A body leaves what it reads as it is: the Rust core lends
-  the tokens read-only, and the Python library hands the body a token
-  itself only when its type is frozen and a copy otherwise, so a change to
+  on one place when the net is built. A transition function leaves what it
+  reads as it is: the Rust core lends the tokens read-only, and the Python
+  library hands the function a token itself only when its type is frozen
+  and a copy otherwise, so a change to
   the copy never reaches the place (a value in a `Shared`, handed as
   itself, is left unchanged on the net author's word). Arcs that take
   nothing are listed: they move no tokens but they are part of the net.
@@ -502,7 +507,7 @@ once per generation and lays it out.
 - `exposed?`: `true` when the net's definition declares it exposed, absent
   otherwise (since 2026-11-23). A net that marks at least one place as a port
   (`port?`, above) and does not declare itself exposed is **encapsulated**: from
-  outside it, a body of the net around it, the host's program or the runner's
+  outside it, a transition function of the net around it, the host's program or the runner's
   requests, a token is put, taken or replaced only at its ports (§12.7). A net
   declared exposed lets anyone outside write to any of its places, ports or not.
   Until stage two of the rule a net that marked no port was exposed whether or
@@ -520,7 +525,7 @@ once per generation and lays it out.
   wants to know whether they may write a net inside others reads the `exposed`
   of every net around it as well, from the loaded net down: they may only
   when each of those shows `exposed` and the net's own rule lets the write
-  land. A body of the net around is not affected.
+  land. A transition function of the net around is not affected.
 - `tie_break`: how the net chooses among the transitions it could launch, which
   share one priority, when it has no selector: `"first_declared"`,
   `"last_declared"` or `"round_robin"`. `selector?`: the name of the net's
@@ -640,9 +645,9 @@ once per generation and lays it out.
   back; a timed one not yet due holds nothing back. It is the library's reading
   as the state is written: on a clock that moves a transition comes due with no
   event and no notification, so a reader that holds `due` knows from when.
-- `waiting_for_thread`: firable, its tokens free, and its body does not fit
-  the capacity in threads (§6.3), so nothing launches it until a body
-  returns. In a net inside it is a reading (§4): `enabled` tells it when the
+- `waiting_for_thread`: firable, its tokens free, and its transition
+  function does not fit the capacity in threads (§6.3), so nothing launches
+  it until a call on a thread ends. In a net inside it is a reading (§4): `enabled` tells it when the
   net's entries change for another cause, not when only the capacity in use
   does.
 - `reserved`: its firings reserved and not launched (§6.3), in the order
@@ -773,8 +778,8 @@ A token is `{id, label, fill?, type_name?, keys?, nets?, held_by?}`:
 ### 5.4 Progress
 
 `counts`, the net's firings since load or reset, `{reserved, launched, landed,
-failed}`: reserved when a firing's tokens are taken, launched when its body
-is launched, both at once for a transition that does not wait for its launch;
+failed}`: reserved when a firing's tokens are taken, launched when it is
+launched, both at once for a transition that does not wait for its launch;
 landed when its outputs are placed, failed when it fails, a cancelled firing
 included, a reservation cancelled before its launch among them (§7.1). So
 `reserved` is the landed, the failed, the still reserved and those in flight
@@ -814,7 +819,7 @@ clears `last_landed`; the firing ids go on (§4).
 | `query` | `{filter?, places?, prefix?, token_limit?, path?, nested_id?}` | `{marking_version, count, matches}` (§13.3) | |
 | `distinct` | `{key, places?, path?, nested_id?}` | `{marking_version, key, values}` (§13.3) | |
 | `set_filter` | `{filter?, places?, prefix?, path?, nested_id?}` | `{marking_version}` | the connection's projection (§13.4) |
-| `shutdown` | `{}` | `{status: "ok"}` | then the process exits, abandoning the bodies still running |
+| `shutdown` | `{}` | `{status: "ok"}` | then the process exits, abandoning the transition functions still running |
 
 `path` and `nested_id` name an inner net (§12.1); a method that takes them
 acts on that net instead of the outer one. Without either, a method acts on
@@ -900,9 +905,9 @@ request when it arrives.
   it. An F carries the firing's end when it has ended as the answer is
   written: `"status": "landed"` with `produced`, and `note` when there is
   one, as its `landed` gave them, or `"status": "failed"` with its `kind`
-  and `error`. So it is for an inline body and for a firing in a net
+  and `error`. So it is for an inline firing and for a firing in a net
   inside, which end before the answer, their `landed` or `failed` told
-  first; a body on a thread or a task has no status, and its landing is
+  first; a firing on a thread or a task has no status, and its landing is
   told after the answer. With `"wait": true` the answer is written once every
   firing the request launched has ended, after their lines, and each F
   carries its end. Other requests are answered meanwhile, so these answers
@@ -911,8 +916,8 @@ request when it arrives.
   `waits_for_launch` (§5.1), by any `fire`, `step`, press or run, is reserved:
   its tokens are taken and held as a launch holds them, it has its id, and it
   is told `reserved` (§7.1), listed under its transition's `reserved` (§5.2)
-  and counted `reserved`; no thread is taken, no clock starts and its body
-  does not start. An answer lists it under `"reserved"`, shaped as an F,
+  and counted `reserved`; no thread is taken, no clock starts and its
+  transition function does not start. An answer lists it under `"reserved"`, shaped as an F,
   `"firings"` listing only what launched, the key absent when nothing was
   reserved; no answer waits for it, `wait` or not. A reservation needs no
   thread, counts against its transition's `auto_concurrency`, holds no lower
@@ -940,7 +945,7 @@ request when it arrives.
   `value` and no `wait`. It is refused as `launch` is, nothing changing:
   `invalid_params`, `unknown_net`, `held_by_firing`, `unknown_transition`,
   `not_reserved`, a firing in flight or ended among those not reserved; what
-  keeps a body from starting refuses no cancel. A `reset` or `load` cancels
+  keeps a reservation from launching refuses no cancel. A `reset` or `load` cancels
   every reservation as any firing in flight.
 - **Refusals** are errors, in this order where several apply (§3):
   `unknown_transition`; `function_still_running`; `net_held`;
@@ -951,32 +956,34 @@ request when it arrives.
   instant it is due; `outranked`;
   `tokens_being_read` or `carrier_busy`; `waiting_for_thread`. Then
   `thread_unavailable`, when the system refused a thread with nothing in
-  flight; `no_spawner`, when no executor takes an async body's task;
-  `wait_would_block`, when a request with `wait` would wait for an async body
-  whose executor runs tasks only on the runtime's own thread; and
+  flight; `no_spawner`, when no executor takes an async transition
+  function's task; `wait_would_block`, when a request with `wait` would wait
+  for an async transition function whose executor runs tasks only on the
+  runtime's own thread; and
   `net_function_failed`, when a guard, filter, priority, timing or
   selector, or a copy of a token, raised before any launch. An unnamed `fire`
   and a `step` are refused only for what stops the whole net. A refusal
   changes nothing.
 - **The capacity in threads.** `load` states the loaded net's `threads`
-  (§6.2), kept by `reset`. The bodies on threads in the net and in every net
-  inside it, whoever launched them, never use more: each uses `1 /
-  per_thread` of a thread (§5.1) from its launch until it lands or fails, and
-  an inline or async body none. A transition whose body does not fit waits
-  for a thread (§5.2): `step` and the net's choice pass over it, a named
-  `fire` is refused. Every launch is judged against it: `fire`, `step`, a
-  press and a run, and the launch of an async body changes no `capacity`.
-  Each body runs as its transition's `runs` says (§5.1): the Python runner
-  runs an async one as a task of its event loop, the Rust runner on the
-  executor its host hands it. A runtime whose executor is its own event loop,
+  (§6.2), kept by `reset`. The calls of transition functions on threads in
+  the net and in every net inside it, whoever launched them, never use more:
+  each uses `1 / per_thread` of a thread (§5.1) from its firing's launch
+  until it lands or fails, and an inline or async one none. A transition
+  whose function does not fit waits for a thread (§5.2): `step` and the
+  net's choice pass over it, a named `fire` is refused. Every launch is
+  judged against it: `fire`, `step`, a press and a run, and the launch of an
+  async function changes no `capacity`. Each transition function runs as its
+  transition's `runs` says (§5.1): the Python runner runs an async one as a
+  task of its event loop, the Rust runner on the executor its host hands it. A runtime whose executor is its own event loop,
   as the Python runner's is, never sends `no_spawner` or `wait_would_block`.
   In a started net either is a refusal of the run's own choice, and stops it
   as any does: `execution_stopped`, reason `transition_failed`, the Rust
-  runner's `error_type` `"error"`. An inline body holds the
-  runner, which reads no request until it lands.
-- **The runner lands a firing when its body returns**, woken by the return
-  itself, and writes `landed` or `failed`, then `enabled`. No polling: it
-  wakes for a request, a body's return, the earliest real-time limit or
+  runner's `error_type` `"error"`. An inline function holds the runner,
+  which reads no request until its firing lands.
+- **The runner lands a firing when its transition function returns**, woken
+  by the return itself, and writes `landed` or `failed`, then `enabled`. No
+  polling: it wakes for a request, a function's return, the earliest
+  real-time limit or
   net-time deadline of a firing in flight, an abandoned function's return,
   and, while running on a clock that moves, with one timer for the earliest in
   the tree, the next instant something comes due: a timed transition's due
@@ -1043,19 +1050,19 @@ request when it arrives.
 - **`reset` and `load` are done at once**, whatever is in flight: what has
   returned lands, then each firing still in flight is cancelled, told `failed`
   with `kind: "cancelled"` and its `put_back`, before `reloaded`. A function
-  of such a firing that still runs is abandoned, below.
+  of such a firing that has not returned is abandoned, below.
 - **The real-time limit, the net-time deadline and abandoned functions.** A
-  firing's function is its body and, where the transition has one, the
-  placement function asked right after the body returns, where it ran: all
-  that follows holds for the two as one. A failure of the body, or a change
-  it made refused as it returns, is of kind `transition_function`; of the
-  placement function, `placement_function`; of a function the net is given,
-  its deadline at the launch or its wait between tries, `net_function`; of a
-  copy of a token as a later try launches, `token_copy`, and of a net
-  parameter its function reads, `parameter_copy`, which only a Rust net
-  tells. A firing that fails
-  again before it ends, a change refused to its function, or its limit
-  passed, and then the function's own failure say, is told by the first,
+  firing's functions are its transition function and, where the transition
+  has one, the placement function asked right after it returns, where it
+  ran: all that follows holds for the two as one. A failure of the
+  transition function, or a change it made refused as it returns, is of
+  kind `transition_function`; of the placement function,
+  `placement_function`; of a function the net is given, its deadline at the
+  launch or its wait between tries, `net_function`; of a copy of a token as
+  a later try launches, `token_copy`, and of a net parameter its function
+  reads, `parameter_copy`, which only a Rust net tells. A firing that fails
+  twice before it ends, its function's change refused, say, or its limit
+  passed, and then the function's own failure, is told by the first,
   whenever the net looks; a limit or a cancel goes first of all, then a
   change refused, else the function's failure. The first sets `kind`, and
   `error` goes on `<first>; then <what failed>: <later>`, `<first>` less a
@@ -1069,14 +1076,15 @@ request when it arrives.
   firing whose function has not returned when the clock reads its
   `deadline_at` fails alike, of kind `deadline_passed`, at the net's next look;
   where one look finds both passed, `timed_out` is told, and a deadline at the
-  launch fails the firing there, its body never started.
-  A body on a thread that has begun cannot be stopped, and is abandoned
-  while it runs on, what it returns going nowhere; an async body is stopped,
-  and abandoned only while its code may still run; one that has not begun
-  never runs; an inline body, and an async body that blocks the thread the
-  net is called on, are checked when they return. A `failed` whose function runs on
-  says so, `"abandoned": true`; a `timed_out`, `deadline_passed` or
-  `cancelled` without it left nothing running. While an abandoned function runs, its firing is listed in its
+  launch fails the firing there, its transition function never started. A
+  transition function on a thread cannot be stopped: it is abandoned, what
+  it returns going nowhere, and never runs if its thread has not yet called
+  it; an async one is stopped, abandoned only while its code may still run,
+  and never runs if its task has not begun; an inline one, and an async one
+  that blocks the thread the net is called on, are checked when they return.
+  A `failed` whose function has not returned says so, `"abandoned": true`;
+  a `timed_out`, `deadline_passed` or `cancelled` without it left nothing
+  running. Until an abandoned function returns, its firing is listed in its
   net's state under `abandoned` (§5), with why and since when, every token it
   was handed, read or taken and put back, is in use and names it in
   `held_by` (§5.3), and every launch is refused `function_still_running`,
@@ -1085,8 +1093,9 @@ request when it arrives.
   return is told by the next call on its net, which the runner makes as it
   returns: `function_returned` (§7.1), then the `enabled` its tokens being
   free brings. A function that raised or panicked once abandoned gives it an
-  `error`, worded as a `failed`'s; the runtime's own stop of an async
-  function is no error. A net counts its firings from 1, so an `abandoned`
+  `error`, worded as a `failed`'s; a change refused only because it was
+  abandoned, which it went on from, is no error, nor is the runtime's own
+  stop of an async function. A net counts its firings from 1, so an `abandoned`
   entry and a `function_returned` of an earlier generation carry that
   `generation`. After a `load` of a different net, a function of the old net
   is listed and told so under its old transition's name, whether or not the
@@ -1128,15 +1137,15 @@ request when it arrives.
   between tries and the abandoned functions in the loaded net's tree, and names the firing in flight launched
   earliest, from the readings a state uses, so a reader can check its picture
   against the counts and read the state again when they differ. No heartbeat
-  can tell a long body from one that never returns.
-- A failing body emits `failed`; a running net stops on it with
+  can tell a slow transition function from one that never returns.
+- A firing that fails emits `failed`; a running net stops on it with
   `execution_stopped`, `reason: "transition_failed"` and the failure's
   `error_type` and `message`. Each runner words a failure its own way: the
   Python runner's `error_type` is the exception's class and the text of a
   `failed`, a `function_returned` or a log entry `"Type: message"`, the Rust
   runner's `error_type` is `"error"` and the text the error's own.
-- A `landed` carries the body's `duration_ms`. A body fires and steps no net
-  its tokens carry: what it writes into such a net lands with its firing,
+- A `landed` carries the transition function's time as `duration_ms`. A
+  transition function fires and steps no net its tokens carry: what it writes into such a net lands with its firing,
   told in `nested` lines before the firing's `landed` (§12.4).
 
 ### 6.4 Input
@@ -1275,16 +1284,16 @@ effects arrive as the usual notifications, and its answer carries the
 
 | method | params | when |
 |---|---|---|
-| `reserved` | `{firing, transition, reserved_at, due_at?, tokens: [{arc, place, port?, id, does}], room_reserved?, left_behind?, times?}` | a firing's first piece, for a transition that waits for its launch: its tokens taken or read, its body waiting for a `launch` (§6.3) |
-| `launched` | `{firing, transition, launched_at, due_at?, deadline_at?, tokens?: [{arc, place, port?, id, does}], room_reserved?, left_behind?, times?, launch_value?}` | a firing's first piece: its tokens taken or read, its body started; for a firing that was reserved, its launch: no `tokens`, `room_reserved`, `left_behind` or `times`, its `reserved` told them, and `launch_value` when the launch carried one, `false`, `0` and `""` included: a whole number without a fraction (`3`, not `3.0`), any other number as JSON writes it, a boolean and a string as themselves |
-| `landed` | `{firing, transition, produced: [{arc, place, port?, id, label, fill?, keys?}], duration_ms, note?}` | its second piece: the body returned, its outputs placed; `note`, a string, what the firing meant as its body handed it back, absent when there is none |
-| `failed` | `{firing, transition, kind, error, put_back: [{arc, place, port?, id}], abandoned?}` | its second piece when it failed: the tokens it took are back, same ids, each where it was among the others, and nothing it would have produced landed; `abandoned: true` when its function runs on (§6.3); a reservation cancelled before its launch is told as any cancelled firing |
-| `try_failed` | `{firing, transition, try_number, kind, error, next_try_at, abandoned?}` | a try failed and another follows (§6.3): `kind` `"transition_function"`, `"placement_function"` or `"timed_out"` and `error` as `failed` gives them, `abandoned: true` while its function runs on; the firing keeps its tokens and room. The last try's failure is told as `failed` alone |
+| `reserved` | `{firing, transition, reserved_at, due_at?, tokens: [{arc, place, port?, id, does}], room_reserved?, left_behind?, times?}` | a firing's first piece, for a transition that waits for its launch: its tokens taken or read, its transition function waiting for a `launch` (§6.3) |
+| `launched` | `{firing, transition, launched_at, due_at?, deadline_at?, tokens?: [{arc, place, port?, id, does}], room_reserved?, left_behind?, times?, launch_value?}` | a firing's first piece: its tokens taken or read, its transition function started; for a firing that was reserved, its launch: no `tokens`, `room_reserved`, `left_behind` or `times`, its `reserved` told them, and `launch_value` when the launch carried one, `false`, `0` and `""` included: a whole number without a fraction (`3`, not `3.0`), any other number as JSON writes it, a boolean and a string as themselves |
+| `landed` | `{firing, transition, produced: [{arc, place, port?, id, label, fill?, keys?}], duration_ms, note?}` | its second piece: the transition function returned, its outputs placed; `note`, a string, what the firing meant as its function handed it back, absent when there is none |
+| `failed` | `{firing, transition, kind, error, put_back: [{arc, place, port?, id}], abandoned?}` | its second piece when it failed: the tokens it took are back, same ids, each where it was among the others, and nothing it would have produced landed; `abandoned: true` when its function has not returned (§6.3); a reservation cancelled before its launch is told as any cancelled firing |
+| `try_failed` | `{firing, transition, try_number, kind, error, next_try_at, abandoned?}` | a try failed and another follows (§6.3): `kind` `"transition_function"`, `"placement_function"` or `"timed_out"` and `error` as `failed` gives them, `abandoned: true` while its function has not returned; the firing keeps its tokens and room. The last try's failure is told as `failed` alone |
 | `try_launched` | `{firing, transition, try_number, launched_at}` | a try after the first was launched: `try_number` 2 or more, `launched_at` this try's launch |
 | `function_returned` | `{firing, transition, generation?, error?}` | the function of a failed firing, which the engine abandoned, returned (§6.3); the net's `abandoned` no longer lists it; `generation` for a firing of an earlier generation; `error`, worded as `failed`'s, only when the function raised or panicked once abandoned |
 | `held` | `{held_by: [{firing, transition, nested_id?, reserved?, between_tries?}], places?: [{place, coming}]}` | who holds a net that a token carries directly changed, or the room its holder reserved in it, told on that net's own stream (§12.3): `held_by` as its state now gives it, `[]` once nothing holds it; `places`, each place whose `coming` changed with it, in the order of the firing's `room_reserved`, with the new value |
-| `added` | `{place, port?, id, label, fill?, keys?, firing?}` | a token arrived from outside (`inject`, a command, a body's write, §12.4) |
-| `removed` | `{place, port?, id, firing?}` | a token was removed from outside (replacing a place's tokens, a body's write) |
+| `added` | `{place, port?, id, label, fill?, keys?, firing?}` | a token arrived from outside (`inject`, a command, a transition function's write, §12.4) |
+| `removed` | `{place, port?, id, firing?}` | a token was removed from outside (replacing a place's tokens, a transition function's write) |
 | `mutated` | `{place, port?, id, label?, keys?, firing?}` | a caller replaced a token in place, keeping its id; no firing sends it |
 | `hidden` | `{kind: "added" \| "removed" \| "mutated", place, port?}` | stands in for an `added`, `removed` or `mutated` about a token the connection's filter hides (§13.4) |
 | `switched` | `{transition, switched_on}` | the switch changed |
@@ -1322,7 +1331,7 @@ declared, or in the order of a placement function's list), with the output
 reader that follows the notifications adds a firing's room to `coming` in
 each place of the firing's net it names, from its `reserved` or `launched`
 until its `landed` or `failed`; a carried net's place, named by
-`nested_id`, is told on that net's stream by `held` (§12.3). A token a body passes on is
+`nested_id`, is told on that net's stream by `held` (§12.3). A token a firing passes on is
 in both, under the id it had, or under its new id when it went through a
 port into another net, as it is in the firing's log entry (§8). A
 `landed`'s `note` is data: no part of the marking, and read by nothing in a
@@ -1335,12 +1344,14 @@ could not be placed (given along an arc the transition does not have, of
 the wrong type, with a key that could not be worked out, and the like),
 `"timed_out"` when it ran past its transition's `real_time_limit` (§6.3),
 `"deadline_passed"` when the clock read its `deadline_at` before it landed, and
-`"cancelled"` when its body was cancelled, or let go of, before it landed. Its
+`"cancelled"` when it, or its async transition function, was cancelled, or
+let go of, before it landed. Its
 `put_back` lists the tokens the firing took, each with its arc; a token it
 only read never left its place and is not listed. `added` and `mutated`
 carry `keys` under the same condition as `produced`, the keys as they
 stand after the change. `firing` on an `added`, `removed` or `mutated` in a
-net a token carries is the id of the firing whose body made the write, a
+net a token carries is the id of the firing whose transition function made
+the write, a
 firing of the net that holds the token, whose `landed` follows (§12.4);
 absent on a write made by a call from outside.
 
@@ -1368,7 +1379,7 @@ holds a token there, are changes of the port place, told so.
 | `clock` | `{now, rate, next_due?}` | after an `advance` or a `set_clock_rate` that was done, a run's advance among them: the loaded net's clock, its reading, rate and `next_due` (§5), so that every viewer follows (§6.3) |
 | `idle` | `{idle_since, next_due?}` | a `"24/7"` net found nothing to fire; once per idle spell; `next_due` while it waits for the clock |
 | `execution_stopped` | `{reason, error_type?, message?, next_due?}` | the net stopped running on its own: `reason` `"transition_failed"`, `"waiting_for_launch"`, `"waiting_for_clock"`, with `next_due`, `"no_enabled_transitions"` or `"until_reached"` (§6.3) |
-| `heartbeat` | `{reserved, in_flight, between_tries, abandoned, longest?: {firing, transition, launched_at, path?, nested_id?}}` | periodic while loaded: `reserved`, the firings reserved in the loaded net and every net inside it, those between tries apart; `in_flight`, the firings in flight in the loaded net and every net inside it, a body that has returned and not landed included; `between_tries`, those between tries; `abandoned`, the abandoned functions that make the tree refuse launches, each until its `function_returned`, so it agrees with the states' `abandoned` lists, and those carried over a `reset` or `load` and not listed until they return (§6.3); `longest`, the firing in flight launched earliest, absent when none is, with `path` and `nested_id` when its net is a net inside, as an F names it (§6.3). An abandoned function and a reservation are never the longest |
+| `heartbeat` | `{reserved, in_flight, between_tries, abandoned, longest?: {firing, transition, launched_at, path?, nested_id?}}` | periodic while loaded: `reserved`, the firings reserved in the loaded net and every net inside it, those between tries apart; `in_flight`, the firings in flight in the loaded net and every net inside it, one whose function has returned and that has not landed included; `between_tries`, those between tries; `abandoned`, the abandoned functions that make the tree refuse launches, each until its `function_returned`, so it agrees with the states' `abandoned` lists, and those carried over a `reset` or `load` and not listed until they return (§6.3); `longest`, the firing in flight launched earliest, absent when none is, with `path` and `nested_id` when its net is a net inside, as an F names it (§6.3). An abandoned function and a reservation are never the longest |
 | `load_progress` | `{step, message}` | during `load` |
 | `nested` | `{path, nested_id, event: {method, params}}` | a notification of an inner net, an event in it or a `held`, wrapped (§12.4); moves the inner net's version, carried inside `event`, and moves the loaded net's, carried by the wrapper, only when the event changed one of the loaded net's port places (§12.7) |
 
@@ -1392,7 +1403,7 @@ runner keeps (at least the last 1000 firings). An entry is:
 `launched_at`, or its `reserved_at` for a reservation cancelled before its
 launch; `due_at?`, `deadline_at?` and `times?` follow it as its `reserved` or
 `launched` told them (§7.1);
-`duration_ms` is the body's time for a firing that landed. An entry carries no
+`duration_ms` is the transition function's time for a firing that landed. An entry carries no
 `kind`: a failure's `error` says what it was.
 `outcome` is `"landed"` (with `note` when its `landed` had one) or `"failed"`
 (with `error`). `consumed` lists the
@@ -1520,7 +1531,7 @@ enforces that by its own means (§13.4).
   server's design doc.
 - Version 4 differs from version 3 in five points: a topology's transition
   carries `runs`, `"thread"`, `"inline"` or `"async"`, in place of `inline`,
-  so that a reader can tell an async body, which runs as a task of the
+  so that a reader can tell an async transition function, which runs as a task of the
   runtime's executor and uses no thread (§5.1, §6.3), and no message carries
   `inline`; one with a placement function carries `placement_function`
   (§5.1); a failure's `kind` `"body"` is `"transition_function"`,
@@ -1554,8 +1565,8 @@ enforces that by its own means (§13.4).
     (§13.2 to §13.5).
   - A failed firing always puts back what it took, each token where it was,
     so `failed` and a log entry no longer carry `restored` (§7.1, §8).
-  - An output arc no longer carries `slot`: a body gives its result by the
-    arc's name (§5.1).
+  - An output arc no longer carries `slot`: a transition function gives its
+    result by the arc's name (§5.1).
   - An input arc's `does` is `"take"`, `"read"` or `"inhibit"`, never
     `"mutate"` or `"snapshot"`, and `reaches` is on an arc that takes alone
     (§5.1). No firing sends `mutated`, which stays for a caller's
@@ -1616,7 +1627,7 @@ enforces that by its own means (§13.4).
     addressed into a held net is refused `held_by_firing`; a state and an
     `enabled` entry carry `outranked_by` and `priority_failed`; `failed`
     carries `abandoned`, an `abandoned` entry `kind` and `launched_at`; a
-    body's write into a net its token carries names its `firing` (§3, §5,
+    firing's write into a net its token carries names its `firing` (§3, §5,
     §5.2, §5.3, §7.1, §8, §12.3).
   - A firing may be reserved and launched on request: a topology's
     transition carries `waits_for_launch`, a state's transition `reserved`,
@@ -1633,7 +1644,7 @@ enforces that by its own means (§13.4).
     §6.6). An arc that takes may carry `cancels_reserved`, and its firing
     tells each reservation it cancels `failed` before its own `landed`
     (§5.1, §12.6).
-  - A body may hand back a note: `landed`, a landed firing's F and its log
+  - A transition function may hand back a note: `landed`, a landed firing's F and its log
     entry carry `note` (§6.3, §7.1, §8).
   - A log entry's `outcome` is `"landed"` where it was `"fired"`, and its
     `consumed` and `produced` list `{arc, place, port?, id}` where they listed
@@ -1755,7 +1766,7 @@ enforces that by its own means (§13.4).
   either: nothing new goes on
   the wire. What changes is what an `inject` into a net that marks no port
   does, which answers `encapsulated_net` where it landed before unless the net
-  declares itself exposed, and what a body may do to a net it holds. A client
+  declares itself exposed, and what a transition function may do to a net it holds. A client
   that injected into such a net meets the code it already meets at an encapsulated
   net's other places (§3).
 - An encapsulated net's shield over the nets inside it (since 2026-11-27 in the
@@ -1847,8 +1858,9 @@ against the runner binary.
   firings alike (§7.1).
 - **Every load states `threads`.** **A recording is exact**: no
   exchange's lines or their order depend on timing, so a `step` that launches
-  several firings has inline bodies, or one body on a thread with `wait`. The
-  harness follows each body to its landing before the next request, as a
+  several firings has inline transition functions, or one function on a
+  thread with `wait`. The harness follows each firing to its landing before
+  the next request, as a
   reader over pipes reads lines until no `launched` waits for its `landed`.
 - **An abandoned function's return** comes after whatever the request that
   ended its firing caused, so the exchange whose `expect` holds
@@ -1872,7 +1884,7 @@ against the runner binary.
   launcher does so from a source checkout at the release tag.
 - Each conformance net is defined in both libraries, and the two agree on
   everything a transcript sees: names, arcs' names included, declaration
-  order, seed, parameters, JSON forms, and the transitions whose bodies
+  order, seed, parameters, JSON forms, and the transitions whose functions
   pass a token on (§2), every other result being a new token, and the
   priorities. None sets a selector or a tie-break (§6.3). A change to a net changes both definitions
   and the transcripts over it, which `tests/record_transcript.py` records
@@ -1895,24 +1907,24 @@ in modules of their own.
 | `levels` | Py `examples/subnet_places/levels.py`; Rs `petritype/examples/levels/net.rs` | `09` | subnet places: arcs into and out of ports, two levels from one template with different parameters, ports named by their pair, writes refused at an encapsulated net, a run |
 | `stepping-rules` | Py `tests/protocol_nets/stepping_rules.py`; Rs `nets.rs` | `10` | the four stepping rules over two levels of nets; registered templates |
 | `groups` | Py `tests/protocol_nets/groups.py`; Rs `nets.rs` | `11` | groups in a net and in its subnet |
-| `workshop` | Py `tests/protocol_nets/workshop.py`; Rs `nets.rs` | `12` | failed firings that put their tokens back, one at a subnet's port; a result that cannot be placed; a firing that runs past its real-time limit, read from a source of real time of the net's own that the body moves once begun, its function abandoned, a step refused while it runs and its return, and a cracked pot's that raises once abandoned, its return with an `error`; a `per_thread` of 10; an exposed net; an `inject` by path; a `"24/7"` run that a host's `cancel` of its reservation leaves running and the host's `launch` that fails stops; `Ship`, an async body (`runs` `"async"`), launched with no change of `capacity` and landing, and, for a lost pot, stopped at its real-time limit by the call that notices, its `failed` with no `abandoned` |
+| `workshop` | Py `tests/protocol_nets/workshop.py`; Rs `nets.rs` | `12` | failed firings that put their tokens back, one at a subnet's port; a result that cannot be placed; a firing that runs past its real-time limit, read from a source of real time of the net's own that the function moves once begun, its function abandoned, a step refused while it runs and its return, and a cracked pot's that raises once abandoned, its return with an `error`; a `per_thread` of 10; an exposed net; an `inject` by path; a `"24/7"` run that a host's `cancel` of its reservation leaves running and the host's `launch` that fails stops; `Ship`, an async transition function (`runs` `"async"`), launched with no change of `capacity` and landing, and, for a lost pot, stopped at its real-time limit by the call that notices, its `failed` with no `abandoned` |
 | `cellar` | Py `tests/protocol_nets/cellar.py`; Rs `nets.rs` | `13` | a subnet's port seen from outside, by its pair in firings, reads, `query`, `distinct` and `inject`, through the subnet's connection filter; a reservation reading a port's token, its holder seen from the subnet, whose version moves at each of the reservation's lines |
 | `harbour` | Py `tests/protocol_nets/harbour.py`; Rs `nets.rs` | `14` | a subnet inside a net a token carries: its path through the token, read and stepped, moving with the token and ending with it; a deep step reserving in the subnet, launched by `nested_id`; after a `reset`, the reservation moving with the ship and cancelled by `Scrap`, which declares `cancels_reserved`, told `failed` before its `landed` |
 | `odd-names` | Py `tests/protocol_nets/odd_names.py`; Rs `nets.rs` | `15` | names holding a slash, a hash, a space and a double quote, wherever a name goes |
 | `couriers` | Py `tests/protocol_nets/couriers.py`; Rs `nets.rs` | `16` | `same_key` on two arcs that take, an order with no match passed over, a failure putting both tokens back, filters a query refuses |
-| `roll-call` | Py `tests/protocol_nets/roll_call.py`; Rs `nets.rs` | `17` | a survey arc and read arcs on a place of nets, `same_key` beside a read arc, a key from a carried net; what is read keeps its ids; a taker of higher priority than the readers, firable while it waits for a free token and holding them back, and a named `fire` it outranks; an inline body, so that a `step` launching two, and one launching an inline body beside one on a thread with `wait`, are told in one order |
+| `roll-call` | Py `tests/protocol_nets/roll_call.py`; Rs `nets.rs` | `17` | a survey arc and read arcs on a place of nets, `same_key` beside a read arc, a key from a carried net; what is read keeps its ids; a taker of higher priority than the readers, firable while it waits for a free token and holding them back, and a named `fire` it outranks; an inline transition function, so that a `step` launching two, and one launching an inline one beside one on a thread with `wait`, are told in one order |
 | `trays` | Py `tests/protocol_nets/trays.py`; Rs `nets.rs` | `18` | ports on a net a token carries and the `reaches` of the arcs that take it, one that passes on, one that only removes and one that removes 1 as it passes on; inner events between a firing's pieces; room reserved in a carried net (`room_reserved` with `nested_id`, and `held` with the place's `coming`), `held_back` naming a carried net's place in the state and in `enabled`, a named `fire` held back `not_enabled`; a swap at a full place that reserves no room, and a unit passed over with no order to remove, a named `fire` then `not_enabled` with no `held_back`; an `inject` refused `place_full` at a port |
-| `post-office` | Py `tests/protocol_nets/post_office.py`; Rs `nets.rs` | `19` | carried nets encapsulated and exposed: a body's refused write failing its firing, `inject` by path and by nested id landing or refused; a reservation taking a post, the held net told who holds it (`held`), read, and an `inject` into it refused `held_by_firing` until the launch lands; a `reset` cancelling a reservation, and a `cancel` letting the post go |
+| `post-office` | Py `tests/protocol_nets/post_office.py`; Rs `nets.rs` | `19` | carried nets encapsulated and exposed: a transition function's refused write failing its firing, `inject` by path and by nested id landing or refused; a reservation taking a post, the held net told who holds it (`held`), read, and an `inject` into it refused `held_by_firing` until the launch lands; a `reset` cancelling a reservation, and a `cancel` letting the post go |
 | `ballroom` | Py `tests/protocol_nets/ballroom.py`; Rs `nets.rs` | `20` stepped; `21` running until a failure stops it | the order of `arcs[]` and of `launched.tokens` for two arcs that take from one place |
 | `kitchen` | Py `tests/protocol_nets/kitchen.py`; Rs `nets.rs` | `22`; `30` arcs sharing a place; `31` a placement function | inhibitor arcs (a count of 2, a filter, sharing a place), weights on a take and a read, leasts on reset and survey arcs; a named selector, `prefer_urgent`; input arcs of one transition sharing a place: a take and a read paired by `same_key`, a token never its own partner, and the enabling degree they allow; a take, a reset and a survey declared before them, with overlapping filters, the search going back for the survey's least, and a failure putting the tokens back where they stood; output arcs sharing a place: a token passed on and a new one, arriving in the order declared and held back by room for both, and two tokens passed back to their own place, each to its old position, needing no room; a batch whose survey's least limits `times`; a placement function, `soup_salad_soup`, listed by name, interleaving two arcs passed on into one place, the tokens landing and told in its order, and a placement that leaves a token out, refused as it lands, the tokens put back; a placement function that raises, `placement_function` |
 | `depot` | Py `tests/protocol_nets/depot.py`; Rs `nets.rs` | `23` | eight standard filters, designer's filters, a filter over all, real and optional keys, a parameter in a filter changed while loaded, queries refused; the tie-break `last_declared`; a place's capacity: an arc of every token that fills it and leaves the rest (`left_behind`, `room`), `held_back` by room in the state and in `enabled`, a named `fire` held back `not_enabled` |
 | `crew` | Py `tests/protocol_nets/crew.py`; Rs `nets.rs` | `24` | the search for a binding going back, a weight and a take on one place, an `all_of` guard of `same_key` and a designer's guard, true/false keys |
-| `bakery` | Py `tests/protocol_nets/bakery.py`; Rs `nets.rs` | `25` timings; `26` a deadline; `27` runs | on a clock that stands still: `after` a length parameter, `every` from an anchor, `daily_at`, a designer's timing, a net-time deadline by a parameter; `enabled_since`, `due`, `next_due`; `not_due`; `advance {}` and `due_first`; a timed transition above an untimed one; a parameter that moves two due instants and the step that launches them in due order; a timed transition that waits for its launch; a body held open until another's lets it go; a deadline at the launch, `deadline_passed`; a deadline no clock keeps, `net_function`; runs that stop `until_reached`, `waiting_for_launch` and `waiting_for_clock` |
+| `bakery` | Py `tests/protocol_nets/bakery.py`; Rs `nets.rs` | `25` timings; `26` a deadline; `27` runs | on a clock that stands still: `after` a length parameter, `every` from an anchor, `daily_at`, a designer's timing, a net-time deadline by a parameter; `enabled_since`, `due`, `next_due`; `not_due`; `advance {}` and `due_first`; a timed transition above an untimed one; a parameter that moves two due instants and the step that launches them in due order; a timed transition that waits for its launch; a transition function held open until another's lets it go; a deadline at the launch, `deadline_passed`; a deadline no clock keeps, `net_function`; runs that stop `until_reached`, `waiting_for_launch` and `waiting_for_clock` |
 | `kiln` | Py `tests/protocol_nets/kiln.py`; Rs `nets.rs` | `28` limits; `29` batch firing | a place's limits: a capacity, a minimum and a carried net's capacity in the topology; `inject` up to a capacity and one more `place_full`, and while a reservation holds tokens out; a reservation's `room_reserved`, `out` and `coming`, and `held_back` by room in the state and in `enabled` while it stands and after it lands; a place below its minimum filled, and `held_back` by the minimum; an arc that takes all leaving the minimum (`left_behind`); a full carried net passed over and `held_back` naming one; controls that read the shelf and give one command: `break_one`'s removal, one `removed` with the other pots keeping their ids, `nothing` on an empty shelf and `below_minimum` at the minimum, and `glaze_one`'s replacement at the minimum, `mutated` with the id kept, `nothing` once every pot is glazed; `Load`'s switch, launch and cancel controls: a reservation switched off, its `launch` by transition, by firing id and by press refused `not_enabled` while it stands with its room, launched once switched on; a `cancel` by firing id while off, its `failed`, the pots back and the room free; a press of `cancel_load`; a `cancel` with nothing reserved `not_reserved`; a list of one, `Pack`'s `pot`, `"list_of": 1`; `Throw`, a batch transition of 2 to 3 times with a read arc: `not_enabled` below its least, a batch of 2, one held to 3 by its most and one held to 2 by the room in `Greenware`, each `launched` and log entry with its `times`, and none on `Load`'s |
 
 `01` also asks for `nowhere`, a net no runner carries. `slow-body`
 (`tests/protocol_nets/slow_body.py`), a Python runner net for watching a
-long body, has no transcript.
+slow transition function, has no transcript.
 
 ## 12. Nested nets
 
@@ -2010,7 +2022,8 @@ the list counted from 0.
   place may carry different nets. A token's net shows its own ports, `port:
   true` in its own topology, read by `path` or `nested_id` (§5.1, §12.3,
   since 2026-11-23), and an input arc on the place names the places its
-  body changes in them, and what it puts and removes there, as `reaches`
+  transition function changes in them, and what it puts and removes there,
+  as `reaches`
   (§5.1, §12.7).
 - A subnet place's entry in `marking.places` carries its subnet's
   `{nested_id, path, template?, count}` as `subnet` (§12.7).
@@ -2068,9 +2081,9 @@ the list counted from 0.
   3. every net in a place of `N` whose rule is `outer_first`, in walk
      order: a deep step of that net.
 
-  Nets in a `passive` place are never tried. While a body of `N`'s own is
-  in flight, the nets of its `outer_first` places wait: until that body
-  lands, `N` may still have something to fire. **Walk order** is places in
+  Nets in a `passive` place are never tried. While a firing of `N`'s own is
+  in flight, the nets of its `outer_first` places wait: until it lands, `N`
+  may still have something to fire. **Walk order** is places in
   declaration order, a place's tokens oldest first, and a token's nets in
   their declared order; a subnet place counts as one net, its subnet, at its
   place's position. A port place is a place of its subnet, so the nets of
@@ -2099,8 +2112,8 @@ the list counted from 0.
   every net in its places whose rule is not `passive` are at rest, at every
   depth; the outer net's quiescence is that, and `execution_stopped {reason:
   "no_enabled_transitions"}` means it. A net in a `passive` place fires only
-  when the program steps it; a body that took or read its token steps no net
-  it carries.
+  when the program steps it; a transition function whose firing took or read
+  its token steps no net it carries.
 - **A launch inside.** A `launch` addressed to an inner net launches a
   reservation of that net, encapsulated or exposed alike, as the program
   does. Its lines are those of a firing inside, wrapped in `nested` (§12.4),
@@ -2135,8 +2148,8 @@ the list counted from 0.
   took is `unknown_net` for every method, and an address that names no net
   is `unknown_net` at once.
   - A read is answered at once, as every read is (§6.3). The state shows the
-    net as it stands, which is as it was at the launch, since a body's writes
-    land with its firing (§12.4). The state of a net that the token carries
+    net as it stands, which is as it was at the launch, since a firing's
+    writes land with it (§12.4). The state of a net that the token carries
     directly says who holds it: `"held_by": [{"firing": 7, "transition":
     "Sort"}]`, each with the `nested_id` of the net whose firing it is when
     that is not the loaded net, and `"reserved": true` while that firing is
@@ -2158,7 +2171,7 @@ the list counted from 0.
     lets the net go, at its `landed` or `failed`, or, for a function
     abandoned, at its `function_returned`, the room alone coming back at its
     `failed`. A `held` follows the line of its moment and the `nested` lines
-    of what the body wrote, one per net, in the order of the firing's tokens
+    of what the transition function wrote, one per net, in the order of the firing's tokens
     and of the nets in a token, and comes before every `enabled`. Its path is
     where the token is once that line is applied; for a token taken, where it
     was taken from. Nothing is told of a net gone with its token. The
@@ -2211,7 +2224,7 @@ each outer firing that consumes a nested token, the driver drains the inner
 net's events into the outer log, so none are lost when the token is dropped
 (§12.6).
 
-Order within an outer firing: what its body did inside the tokens it holds
+Order within an outer firing: what its transition function did inside the tokens it holds
 (the `nested` lines for the inner `added` and `removed`, each with the
 outer firing's id as `firing`) lands with the firing, so it comes after its
 `launched` and before its `landed` (a firing that fails leaves those nets as
@@ -2286,7 +2299,7 @@ a token carries as long as that net, so it is born with the token's net and
 dies with the token, in both runners (stated since 2026-11-22). No
 runtime changes an inner net's topology once built; no inner transition
 reads or writes the net around it. That net reaches a token's nets only
-through its own bodies, and a subnet of its own only through the arcs on
+through its own transition functions, and a subnet of its own only through the arcs on
 that subnet's port places. The program that holds the nets may also read a
 subnet, and step or change it, as it may a token's net; what it changes is
 told by the subnet.
@@ -2520,9 +2533,9 @@ at whatever depth, and the loaded net is the one the process loaded.
 - **Ports on a net a token carries** (since 2026-11-23). A net that a token
   carries may mark places as ports too, and its own topology shows them
   (§5.1). No arc of the net around it names one, since the net arrives in a
-  token as the net runs: a body that takes the token reaches into its net,
-  and the arc declares the places the body changes, and what it puts and
-  removes there, in `reaches` (§5.1). A place there with a capacity has room
+  token as the net runs: a transition function that takes the token reaches
+  into its net, and the arc declares the places the function changes, and
+  what it puts and removes there, in `reaches` (§5.1). A place there with a capacity has room
   reserved for an entry's most less the least it removes as the token is
   taken, told in `room_reserved` by the net's `nested_id` (§5.2) and on the
   net's own stream by `held`, with the place's new `coming` (§12.3); a full
@@ -2532,37 +2545,40 @@ at whatever depth, and the loaded net is the one the process loaded.
   with no `held_back`.
   Neither runner checks that the net has the ports an arc names, when the
   net is built or when the arc fires, so a name the net does not have goes
-  unnoticed. Which places of the net a body may write is the rule on encapsulated
-  nets, below; within it, a body that holds an encapsulated net writes only the
-  ports its arc names in `reaches`, in the Python library since 2026-11-27
-  and in the Rust library since 2026-11-28, and a body that holds an exposed
-  net only the places its arc names, since stage 4 (§5.1).
+  unnoticed. Which places of the net a transition function may write is the
+  rule on encapsulated nets, below; within it, a function that holds an
+  encapsulated net writes only the ports its arc names in `reaches`, in the
+  Python library since 2026-11-27 and in the Rust library since 2026-11-28,
+  and one that holds an exposed net only the places its arc names, since
+  stage 4 (§5.1).
 - **Encapsulated nets** (since 2026-11-23). A net whose definition marks at least
   one place as a port, whether it is a subnet, a net a token carries or the
   loaded net, is **encapsulated** unless its definition declares it exposed (`exposed?`,
   §5.1); since 2026-11-27 in the Python library and 2026-11-28 in the Rust
   one, so is every net that does not declare itself exposed, whether or not it marks a port (stage two,
-  below). **Outside** a net are a body, guard or key function of a transition
-  of the net around it, by any arc; the host's program and its drivers; and
-  the runner's requests. **Inside** it are its own transitions' bodies,
-  guards and keys, the controls it declares (`press`, §6.6), the tokens its
+  below). **Outside** a net are a transition function, guard or key function
+  of a transition of the net around it, by any arc; the host's program and
+  its drivers; and the runner's requests. **Inside** it are its own
+  transitions' functions, guards and keys, the controls it declares (`press`, §6.6), the tokens its
   definition starts it with, and the runtime's own moves: a firing's inputs
   and outputs, the tokens a failed firing puts back and a deep step's inner firings.
   Since 2026-11-27 in the Python library and 2026-11-28 in the Rust one,
   the host's program, its drivers and the runner's requests are outside
   every net around the net they write as well, so an encapsulated net keeps them
-  out of the nets inside it (below, the nets inside an encapsulated net); a body is
-  outside the nets it holds as before.
+  out of the nets inside it (below, the nets inside an encapsulated net); a
+  transition function is outside the nets it holds as before.
   From outside an encapsulated net:
-  - **Tokens** are put, taken, removed or replaced only at its ports. A body that writes to another of its places fails its firing, an
+  - **Tokens** are put, taken, removed or replaced only at its ports. A
+    transition function that writes to another of its places fails its firing, an
     ordinary failure told as `failed` with the error (§7.1): the tokens it
     took go back, and nothing it wrote into a net it took lands (below). A
     call of the host's program is refused with an error. The runner's `inject`, at the top level or by `path` or
     `nested_id`, answers `encapsulated_net` and adds nothing (§6.4). The outer
     net's own arcs on a subnet's ports are inside it, and land as before.
     Since 2026-11-27 the Python library, and since 2026-11-28 the Rust
-    library, hold a body that holds an encapsulated net to the ports its arc names
-    in `reaches` (§5.1). A body writes only in the net its own token carries
+    library, hold a function that holds an encapsulated net to the ports its
+    arc names in `reaches` (§5.1). A function writes only in the net its own
+    token carries
     (since 2026-12-05 in both): a write at any place of a net inside that one,
     a subnet or a net a token there carries, at any depth and by any route, is
     refused whatever its arc names and whether or not the nets on the way are
@@ -2573,8 +2589,8 @@ at whatever depth, and the loaded net is the one the process loaded.
     write at `{place, port}` is judged by that net's rule first, then by the
     subnet's at the port. An encapsulated net refuses it from outside, since a port
     of a subnet place is never one of its own ports; an exposed one lets it
-    land, the subnet's port allowing it. The net's own bodies' outputs into
-    the port are inside it, and land. Addressed to the subnet by `path` or
+    land, the subnet's port allowing it. The outputs of the net's own
+    firings into the port are inside it, and land. Addressed to the subnet by `path` or
     `nested_id` instead, a write is judged by the subnet's rule, and from
     the host's program or the runner it landed at the subnet's port even
     when the net around was encapsulated; since 2026-11-27 in the Python library
@@ -2586,23 +2602,24 @@ at whatever depth, and the loaded net is the one the process loaded.
   - **Knobs and firing by name** (setting a parameter, a transition's switch
     or keywords, the tie-break or the stepping rule, and firing a
     transition by name) stay with the program, its drivers and the runner,
-    on every net. A body of the net around a net that marks a port is
-    refused them while it holds the net, whether the net is encapsulated or
-    declared exposed: `exposed` exposes the places, not the knobs. Since
-    2026-11-27 in the Python library and 2026-11-28 in the Rust one (stage
-    two, below), a body is refused them on every net it holds, a net that
-    marks no port included.
-  - **A net a body took or read with its token** (since 2026-12-05 in the
-    Python library, stage two's step 6 in both). A body is handed a copy of
-    the token that shares its nets. A body that took it writes in that net,
+    on every net. A transition function of the net around a net that marks
+    a port is refused them while it holds the net, whether the net is
+    encapsulated or declared exposed: `exposed` exposes the places, not the
+    knobs. Since 2026-11-27 in the Python library and 2026-11-28 in the Rust
+    one (stage two, below), such a function is refused them on every net it
+    holds, a net that marks no port included.
+  - **A net a firing took or read with its token** (since 2026-12-05 in the
+    Python library, stage two's step 6 in both). The transition function is
+    handed a copy of the token that shares its nets. One that took it writes
+    in that net,
     and in no net inside it: at the places its arc reaches, ports of an
     encapsulated net or any place of an exposed one, each put and removal
     checked as it is made and landing
-    with the firing, in order and all or nothing with its outputs: the body
-    does not see its own writes, a failed firing leaves the net as it was,
+    with the firing, in order and all or nothing with its outputs: the
+    function does not see its own writes, a failed firing leaves the net as it was,
     and the inner net's `added` and `removed` come with the landing. A token
     the firing took is moved into such a port by passing it on there, and
-    takes an id of that net. A body that only read the token reads the net
+    takes an id of that net. One that only read the token reads the net
     and writes nothing there. Neither fires nor steps the net, nor a net
     inside it: a carried net fires on its own turn. A changed carrier is a
     new token, which carries the net on under a new id; a net lands in at
@@ -2612,10 +2629,10 @@ at whatever depth, and the loaded net is the one the process loaded.
     duplicating, resetting and saving, stay allowed for the program and for the
     runner's `load` and `reset`: they replace the state as a whole and are
     how a save is loaded. Since 2026-11-27 the Python library, and since
-    2026-11-28 the Rust library, refuse a body the loading of a marking or a
+    2026-11-28 the Rust library, refuse a transition function the loading of a marking or a
     saved form into a net it holds, or into a net inside one, since that
     writes every place, the ports its arc does not name among them.
-  - A body that builds a new net and puts it in place of a token's net has
+  - A transition function that builds a new net and puts it in place of a token's net has
     made a new net, and the tokens that net's definition starts it with are
     inside it.
   - **Guards and keys change no net.** Since 2026-11-27 the Python library
@@ -2638,19 +2655,19 @@ at whatever depth, and the loaded net is the one the process loaded.
   encapsulated net shuts the nets inside it to them, exposed ones included (below). Each runtime enforces the rule in its
   library. The Rust core
   checks it in every method of a net that writes a token and marks each net
-  a firing lends its body. The Python library checks it in its own
+  a firing lends its transition function. The Python library checks it in its own
   functions, its runtime's commands and the runner; a place's tokens, a net's
-  parameters and its switches are read-only to a program and a body alike, and a
+  parameters and its switches are read-only to a program and a transition function alike, and a
   change made inside a token object where it lies is not caught.
 
   **Stage two** encapsulates every net that does not declare itself exposed, a net
   that marks no port included. Until 2026-11-27 this paragraph called it not
   yet built; that day the Python library built it, and the Rust library
-  built it on 2026-11-28. A net whose places a body or the program writes from
+  built it on 2026-11-28. A net whose places a transition function or the program writes from
   outside marks them as ports, starts with its tokens in its definition, or
   declares itself exposed; a net that does none of these takes nothing from
   outside, the loaded net included, so an `inject` into it answers
-  `encapsulated_net` (§6.4). A body that sets the parameters of a net it holds is
+  `encapsulated_net` (§6.4). A transition function that sets the parameters of a net it holds is
   refused on every net, since `exposed` exposes the places, not the knobs: such
   a net gives that setting to a transition of its own, or leaves it to the
   program.
@@ -2658,7 +2675,7 @@ at whatever depth, and the loaded net is the one the process loaded.
   **The nets inside an encapsulated net** (since 2026-11-27 in the Python library
   and 2026-11-28 in the Rust one). An encapsulated net shields the nets
   inside it from the host's program, its drivers and the runner: a token
-  put, taken or replaced by any of them, with no body of a transition
+  put, taken or replaced by any of them, with no transition function
   running, at a place of a net inside an encapsulated net, a subnet of it or a net
   one of its tokens carries, at any depth, is refused, at a port as at any
   other place and however the net is addressed. The runner answers such an
@@ -2671,10 +2688,10 @@ at whatever depth, and the loaded net is the one the process loaded.
   a port of a net a token carries, by a transition the encapsulated net draws. An
   author who wants the program or the runner to write such a port declares
   every net around it exposed, or gives the outer net a port and a transition
-  that carries the token in. A body that holds a net is held there as
-  before, to its arc's `reaches`, and writes in no net inside it (above).
-  Anywhere else a body is outside as the program is: it is refused at a net
-  no arc handed it that is inside an encapsulated net. A body changes no net
+  that carries the token in. A transition function that holds a net is held
+  there as before, to its arc's `reaches`, and writes in no net inside it
+  (above). Anywhere else it is outside as the program is: it is refused at a
+  net no arc handed it that is inside an encapsulated net. It changes no net
   of the tree its net is in but a net carried by a token its firing took
   (Python refuses it; the Rust library cannot express it). Not affected are the runtime's own moves, a firing's outputs into
   a subnet's port among them, the runner's `load` and `reset`, which act
@@ -2777,7 +2794,7 @@ The standard filters, which every runner has:
   subnet place's position (§12.7). `count` is the number of matches and
   `matches` holds the first `token_limit` of them (default 200, clamped to
   1..1000, as `get_state`). It reflects the marking at `marking_version` and
-  is answered while a body runs exactly when `get_state` is (§6.3).
+  is answered while a firing is in flight exactly when `get_state` is (§6.3).
 - A place that does not declare a key the filter names contributes nothing,
   whichever standard filter names it, and a key no place declares matches
   nothing without an error. A query takes the standard filters only: a filter
