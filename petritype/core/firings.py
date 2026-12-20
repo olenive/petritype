@@ -750,7 +750,8 @@ class Flights:
         """End a firing whose limit ``kind`` has passed, its function abandoned or, async,
         cancelled; it lands, failed, with what has returned. A failure its function came
         to meanwhile, an async one's as it stopped or one on a thread that ended before
-        it could be abandoned, is told after the limit (``later``) and is the limit
+        it could be abandoned, what no firing catches (``SystemExit``, say) among them
+        (``_function_failed``), is told after the limit (``later``) and is the limit
         error's cause, the limit saying the latter failed late, and an async one's is
         logged at warning level, with its traceback (``_log_stopped``)."""
         transition, firing_ids, net = flight.transition, flight.firing_ids, flight.net
@@ -779,7 +780,7 @@ class Flights:
         with running.lock:
             # What its function came to first, under the lock it ends under, is told after the limit.
             done = flight.done
-            flight.later = None if done is None or done[0] else Flights._function_failed(done[1])
+            flight.later = None if done is None or done[0] else Flights._function_failed(flight, done[1])
             if flight.later is not None and not cancelled:
                 error = NetOperations._failed_late(error)  # it raised before the call could abandon it
             flight.done = (False, error, ended, duration_ms)
@@ -817,10 +818,12 @@ class Flights:
         (``NetOperations._ended_late``) or the net's clock's (``NetTimeDeadlines.late``),
         fails as the limit says, whatever it came to, and a failure of its own is told
         after the limit and is the limit error's cause, the limit saying it failed late,
-        as when a call finds the firing out of time first (``_end_overdue``). After a
+        as when a call finds the firing out of time first (``_end_overdue``); so is what
+        no firing catches (``SystemExit``, say), which alone fails it as cancelled. After a
         limit or a cancel, a refusal its function met and went on from is told in place
         of that, the earlier of the two (``_refused``). A failed try is tried again only
-        where each failure it tells would be alone (``Retries.tried_again``). Either way
+        where each failure it tells would be alone (``Retries.tried_again``), and never
+        once its function raised what no firing catches. Either way
         it leaves the net's firings in flight, and its outcome is set on its handle,
         which is handed back. An observer that raises as it is told is raised once the
         landing is whole (``NetEvents.one_change``)."""
@@ -835,8 +838,10 @@ class Flights:
         ok, value, _ended, duration_ms = done
         failure, function = (None, "transition_function") if ok else Flights._failure_of(value)
         own = failure
-        then = None if ok else Flights._function_failed(value)
+        then = None if ok else Flights._function_failed(flight, value)
         later: Optional[LaterFailure | _FailedTry] = flight.later
+        # What no firing catches ends it whatever tries remain, also told after a limit.
+        halted = Flights._cancelled(own) or (flight.later is not None and Flights._cancelled(flight.later.error))
         limited = firing_ids.timed_out or firing_ids.deadline_passed
         if not limited and (ok or then is not None):
             late = Flights._ended_past(flight, own)
@@ -851,7 +856,7 @@ class Flights:
             elif ok or then is not None:
                 failure, function, later = Flights._after_refusal(flight, found, then, value)
         if isinstance(failure, Exception) and not isinstance(failure, asyncio.CancelledError) \
-                and not flight.cancelling and not flight.last:
+                and not flight.cancelling and not flight.last and not halted:
             kind = NetTimeDeadlines.kind(firing_ids, function)
             tries = Retries.tries_of(net, transition)
             if Retries.tried_again(kind, firing_ids, tries, None if later is None else later.kind):
@@ -1187,17 +1192,26 @@ class Flights:
         return failure
 
     @staticmethod
-    def _function_failed(value: BaseException) -> Optional[LaterFailure]:
-        """``value``, what a firing came to that failed, as its transition function's
-        or its placement function's own failure (``LaterFailure``); ``None`` for a
-        cancellation, what no firing catches, and a failure of a function the net is
-        given or of a copy of a token."""
+    def _function_failed(flight: _Flight, value: BaseException) -> Optional[LaterFailure]:
+        """``value``, what the function of ``flight`` came to that failed, as its
+        transition function's or its placement function's own failure
+        (``LaterFailure``): what no firing catches (``SystemExit``, say) among them,
+        and a cancellation raised on a thread (``_on_thread``), where only the function
+        raises one. ``None`` for an async function's cancellation, which may be the
+        library's own stopping of it, and a failure of a function the net is given or
+        of a copy of a token."""
         error, function = Flights._failure_of(value)
-        if not isinstance(error, Exception) or isinstance(error, asyncio.CancelledError):
+        if isinstance(error, asyncio.CancelledError) and not Flights._on_thread(flight):
             return None
         if function == "transition_function" or function == "placement_function":
             return LaterFailure(function, error)
         return None
+
+    @staticmethod
+    def _on_thread(flight: _Flight) -> bool:
+        """Whether the transition function of ``flight`` runs on a thread: neither
+        inline nor async."""
+        return not flight.transition.inline and not AsyncFunctions.is_async(flight.transition.function)
 
     @staticmethod
     def _after_refusal(
@@ -1315,7 +1329,8 @@ class Flights:
         abandoned, every token it took goes back and ``Failed`` is recorded, of kind
         ``"cancelled"``, or, unless ``cancelled``, of the kind of a failure it had come to
         before it was let go of, after a refusal its function met as a landing tells it
-        (``_after_refusal``), and as the limit a function that ended past it says, then a
+        (``_after_refusal``), what no firing catches (``SystemExit``, say) leading as
+        it does there, and as the limit a function that ended past it says, then a
         failure of its own or a refusal it met, as a landing tells that too
         (``_ended_past``). Cancelled, a failure its function came to meanwhile is told
         after the cancel (``later``), or, where its function met a refusal and went on,
@@ -1346,17 +1361,18 @@ class Flights:
         limited = firing_ids.timed_out or firing_ids.deadline_passed
         later = flight.later if failure is not None else None
         if not cancelled and done is not None and not limited:
-            then = None if done[0] else Flights._function_failed(done[1])
+            then = None if done[0] else Flights._function_failed(flight, done[1])
             if done[0] or then is not None:
                 late = Flights._ended_past(flight, failure)
                 if late is not None:
                     failure, later, limited = late, then, True
         own = None
         if cancelled and done is not None and not done[0] and not limited:
-            own = later = Flights._function_failed(done[1])
+            own = later = Flights._function_failed(flight, done[1])
         found = EncapsulatedNets.release(firing_ids)
         if found is not None:
-            then = None if failure is None or done is None or limited else Flights._function_failed(done[1])
+            then = None if failure is None or done is None or limited or Flights._cancelled(failure) \
+                else Flights._function_failed(flight, done[1])
             if then is not None:
                 failure, function, later = Flights._after_refusal(flight, found, then, None)
             elif failure is None or limited or Flights._cancelled(failure):
@@ -1370,6 +1386,10 @@ class Flights:
                         transition.name, firing_ids, flight.place_nodes, net, failure, kind, later,
                     )
                     outcome = Flights._failed(transition, firing_ids, failure, kind, later)
+                elif failure is not None and not isinstance(failure, asyncio.CancelledError):
+                    # What no firing catches (``SystemExit``, say), as a landing tells it.
+                    NetOperations._drop_firing(transition.name, firing_ids, flight.place_nodes, net, failure, later=later)
+                    outcome = Flights._failed(transition, firing_ids, failure, "cancelled", later)
                 else:
                     NetOperations._drop_firing(transition.name, firing_ids, flight.place_nodes, net, error, later=later)
                     cancel = error if error is not None else asyncio.CancelledError("the firing was cancelled")
@@ -1758,7 +1778,7 @@ class Flights:
                 Flights._task_ended(flight, flight.task)
         for flight in stopping:
             done = flight.done
-            raised = None if done is None or done[0] else Flights._function_failed(done[1])
+            raised = None if done is None or done[0] else Flights._function_failed(flight, done[1])
             if raised is not None:
                 Flights._log_stopped(flight, raised.error, "cancelled")
         return stopping

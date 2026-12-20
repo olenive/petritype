@@ -961,11 +961,13 @@ def test_a_placement_function_s_refused_write_is_told_after_the_limit_in_its_wor
     assert net.place("Rack").tokens == ["Teapot"] and shelf.place("Shelf").tokens == []
 
 
-@pytest.mark.parametrize("how", ["task_cancelled", "system_exit"])
-def test_a_refused_write_is_told_after_a_cancel_from_outside_the_library(how: str):
+@pytest.mark.parametrize("how, ends", [
+    ("task_cancelled", "lands"), ("system_exit", "lands"), ("system_exit", "let_go"),
+])
+def test_a_refused_write_is_told_after_a_cancel_from_outside_the_library(how: str, ends: str):
     """A function whose task the program cancels, or that raises what no firing catches,
-    after its refused write, fails its firing as cancelled as it lands: then the refused
-    write."""
+    after its refused write, fails its firing as cancelled as it lands, or as a run lets go
+    of it unlanded: then the refused write."""
     tasks: list[asyncio.Task] = []
     entered = threading.Event()
 
@@ -989,10 +991,17 @@ def test_a_refused_write_is_told_after_a_cancel_from_outside_the_library(how: st
             assert await asyncio.to_thread(entered.wait, 5), "the function never began"
             [task] = tasks
             task.cancel()
-        await NetOperations.wait(net, [firing])
+        if ends == "lands":
+            await NetOperations.wait(net, [firing])
+        else:
+            await NetOperations.until_returned(net)
+            flight = firing._flight
+            assert flight is not None and flight.done is not None, "it ended, and nothing landed it"
+            Flights.drop(flight)
         return firing
 
     firing = asyncio.run(go())
     [failed] = [event for event in net.drain_events() if isinstance(event, Failed)]
     first = "CancelledError: the transition function's task was cancelled" if cancelled else "SystemExit: the clerk went home"
     assert failed.kind == "cancelled" and failed.error == refusal_after(firing, first)
+    assert words(cause_of(firing)) == first, "and the outcome's cause"
