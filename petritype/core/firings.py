@@ -63,7 +63,7 @@ import functools
 import logging
 import math
 from dataclasses import dataclass
-from typing import Any, Callable, Literal, Optional, Sequence
+from typing import Any, Callable, Literal, NoReturn, Optional, Sequence
 
 from pydantic import BaseModel, ConfigDict
 
@@ -548,8 +548,10 @@ class Flights:
     @staticmethod
     def start(flight: _Flight) -> None:
         """Start the transition function of a firing ``launch`` launched: an inline one
-        runs here and now, on the caller's thread, its limits judged as it lands, at once;
-        an async one as a task on the running loop; any other on its thread. Those two
+        runs here and now, on the caller's thread, its limits judged as it lands, at once,
+        and one that raises what no firing catches has its firing ended before the error
+        goes on (``_end_and_raise``); an async one as a task on the running loop; any
+        other on its thread. Those two
         begin a moment later, and one whose firing has ended, or run out of time, by then
         is never called (``_Running.begin``); one on a thread counts as begun all the
         same, and is abandoned. Its placement function, if any, is asked in the same
@@ -577,9 +579,11 @@ class Flights:
                     True, NetOperations._call_inline(transition, flight.arguments, net.params, firing_ids),
                     RealTimeLimits.elapsed(firing_ids), Flights._since(flight),
                 )
-            except Exception as error:
+            except BaseException as error:
                 came = (False, error, RealTimeLimits.elapsed(firing_ids), Flights._since(flight))
             flight.done, flight.returned_at = came, ClockStates.reading(net._clock)
+            if not came[0] and not isinstance(came[1], Exception):
+                Flights._end_and_raise(flight, came[1])
             return
         kwargs = NetOperations._handed(transition, flight.arguments, net.params, firing_ids)
         running = _Running(on_thread=not AsyncFunctions.is_async(transition.function))
@@ -618,6 +622,18 @@ class Flights:
         assert thread is not None
         flight.thread = None
         ThreadCapacities.hand(thread, run)
+
+    @staticmethod
+    def _end_and_raise(flight: _Flight, error: BaseException) -> NoReturn:
+        """An inline transition function, or its placement function, raised what no
+        firing catches (``SystemExit``, ``KeyboardInterrupt``, a cancellation): its
+        firing ends here, as a landing ends one whose function on a thread raised it
+        (``_land``), its tokens back and ``Failed`` told, whatever tries remain; then the
+        error goes on out of the call, which the program must see. What an observer
+        raised as the failure was told is noted on it (``NetEvents.one_change``)."""
+        with NetEvents.one_change():
+            Flights._land(flight)
+            raise error
 
     @staticmethod
     async def _call_async(
@@ -1221,22 +1237,16 @@ class Flights:
         """``value``, what the function of ``flight`` came to that failed, as its
         transition function's or its placement function's own failure
         (``LaterFailure``): what no firing catches (``SystemExit``, say) among them,
-        and a cancellation raised on a thread (``_on_thread``), where only the function
-        raises one. ``None`` for an async function's cancellation, which may be the
-        library's own stopping of it, and a failure of a function the net is given or
+        and a cancellation raised by a function on a thread or inline, where only the
+        function raises one. ``None`` for an async function's cancellation, which may be
+        the library's own stopping of it, and a failure of a function the net is given or
         of a copy of a token."""
         error, function = Flights._failure_of(value)
-        if isinstance(error, asyncio.CancelledError) and not Flights._on_thread(flight):
+        if isinstance(error, asyncio.CancelledError) and AsyncFunctions.is_async(flight.transition.function):
             return None
         if function == "transition_function" or function == "placement_function":
             return LaterFailure(function, error)
         return None
-
-    @staticmethod
-    def _on_thread(flight: _Flight) -> bool:
-        """Whether the transition function of ``flight`` runs on a thread: neither
-        inline nor async."""
-        return not flight.transition.inline and not AsyncFunctions.is_async(flight.transition.function)
 
     @staticmethod
     def _after_refusal(
