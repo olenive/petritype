@@ -1033,8 +1033,10 @@ request when it arrives.
   `"24/7"` idles (`idle`, once per idle spell, with `next_due`; an `advance`
   wakes it), and any other stops,
   its `reason`, in this order, `"waiting_for_launch"` while a firing reserved in
-  the tree waits for its launch, `"waiting_for_clock"`, with `next_due`, while a
-  timed transition is enabled and not yet due, and `"no_enabled_transitions"`.
+  the tree waits for its launch, `"waiting_for_clock"`, with `next_due`, while
+  something is due later: a timed transition enabled and not yet due, in a net
+  a deep step enters, or the next try or the deadline of a firing between
+  tries, in a passive place's net too; and `"no_enabled_transitions"`.
   On a clock that moves a net waiting for the clock neither stops nor idles,
   whatever is reserved: its timer wakes it at the next due instant and it goes on. A turn that reserves is
   followed by the next at once. With nothing to fire and something in flight it
@@ -2119,10 +2121,12 @@ the list counted from 0.
   and the F and the log entry carry its `path` and `nested_id`; the answer's
   `marking_version` is the outer net's. A net is **quiescent deep** when it and
   every net in its places whose rule is not `passive` are at rest, at every
-  depth; the outer net's quiescence is that, and `execution_stopped {reason:
-  "no_enabled_transitions"}` means it. A net in a `passive` place fires only
-  when the program steps it; a transition function whose firing took or read
-  its token steps no net it carries.
+  depth; the outer net's quiescence is that. `execution_stopped {reason:
+  "no_enabled_transitions"}` means it and, besides, that nothing is reserved
+  anywhere in the tree, a passive place's net included, and nothing waits for
+  the clock (§6.3). A net in a `passive` place fires only when the program
+  steps it; a transition function whose firing took or read its token steps no
+  net it carries.
 - **A launch inside.** A `launch` addressed to an inner net launches a
   reservation of that net, encapsulated or exposed alike, as the program
   does. Its lines are those of a firing inside, wrapped in `nested` (§12.4),
