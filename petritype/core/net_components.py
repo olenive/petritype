@@ -10947,12 +10947,18 @@ class NetEvents:
                 yield
         except BaseException as error:
             for other in raised:
-                error.add_note(f"petritype: an observer raised too: {type(other).__name__}: {other}")
+                NetEvents.note_observer(error, other)
             raise
         finally:
             _TELLING.reset(token)
         if raised:
             NetEvents._raise_first(raised)
+
+    @staticmethod
+    def note_observer(error: BaseException, raised: Exception) -> None:
+        """Note on ``error``, which goes on out of a call, what an observer ``raised``
+        as the call's change was told, so that the program sees both."""
+        error.add_note(f"petritype: an observer raised too: {type(raised).__name__}: {raised}")
 
     @staticmethod
     def _raise_first(raised: list[Exception]) -> NoReturn:

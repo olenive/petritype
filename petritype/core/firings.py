@@ -630,7 +630,12 @@ class Flights:
         firing ends here, as a landing ends one whose function on a thread raised it
         (``_land``), its tokens back and ``Failed`` told, whatever tries remain; then the
         error goes on out of the call, which the program must see. What an observer
-        raised as the failure was told is noted on it (``NetEvents.one_change``)."""
+        raised as its launch, or its try's, was told, which the call would have raised
+        once the launch was whole (``observer_error``), is noted on it first, then what
+        one raised as the failure was told (``NetEvents.one_change``)."""
+        launch_error, flight.observer_error = flight.observer_error, None
+        if launch_error is not None:
+            NetEvents.note_observer(error, launch_error)
         with NetEvents.one_change():
             Flights._land(flight)
             raise error
@@ -1107,7 +1112,8 @@ class Flights:
         launched, and the try it last failed told after it (``tried``): the caller finds
         it ended. An observer that raised when told of the
         launch does not stop it, as at a first launch: its error is handed back, for the
-        caller to raise once the launch is whole (``NetEvents.tell_launched``)."""
+        caller to raise once the launch is whole (``NetEvents.tell_launched``), or noted
+        on what no firing catches that its inline function raises (``_end_and_raise``)."""
         net, transition, firing_ids = flight.net, flight.transition, flight.firing_ids
         Flights._ensure_loop(transition)
         flight.thread = ThreadCapacities.make_sure(transition, capacity)
@@ -1143,7 +1149,10 @@ class Flights:
                     firing=flight.handle.id, transition=transition.name, try_number=firing_ids.try_number,
                     launched_at=launched_at,
                 ))
+        # Kept while its function starts, to be noted on what no firing catches should an inline one raise it.
+        flight.observer_error = observer_error
         Flights.start(flight)
+        flight.observer_error = None
         return observer_error
 
     @staticmethod

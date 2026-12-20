@@ -5,7 +5,8 @@ on a thread raised the same: ``Failed`` of kind ``"cancelled"``, in the error's 
 its tokens back, nothing left in flight or abandoned, and no try after it. The error
 still leaves the call, a fire, a step or a run, since the program must see it; a run ends
 with it. Past its limit it is told after the limit, as any failure of the function's own
-is. So in a net a token carries and in a subnet.
+is. So in a net a token carries and in a subnet. What an observer raised as its launch, or
+its failure, was told goes with the error as a note.
 
 Before, the firing stayed in flight with its tokens taken, only ``Launched`` told, and no
 later call landed it.
@@ -215,6 +216,67 @@ def test_an_observer_that_raises_as_the_failure_is_told_is_noted_on_the_error():
     assert isinstance(raised, SystemExit)
     assert raised.__notes__ == ["petritype: an observer raised too: KeyError: 'seen'"]
     ended(kiln)
+
+
+def at_the(*kinds: type) -> Callable[[Any, Any, Any], None]:
+    """An observer that raises as each event of ``kinds`` is told, naming it."""
+    def observer(event: Any, _path: Any, _net: Any) -> None:
+        if isinstance(event, kinds):
+            raise KeyError(f"seen {type(event).__name__}")
+
+    return observer
+
+
+LAUNCHES: dict[str, Callable[[Net], Any]] = {
+    **CALLS,
+    "launch": lambda net: NetOperations.launch(net, "Dry"),
+}
+
+
+@pytest.mark.parametrize("call", list(LAUNCHES))
+def test_an_observer_that_raises_as_its_launch_is_told_is_noted_on_the_error(call: str):
+    """An observer raises as the launch is told, which the call would raise once the
+    launch is whole; the function then raises what no firing catches, which leaves the
+    call first: what the observer raised goes with it as a note, as one raised as the
+    failure is told does, the launch's first. A launch of a reserved firing too. It
+    was only logged."""
+    kiln = Kiln("exits")
+    if call == "launch":
+        kiln.net = NetOperations.build([
+            Place("Rack", str, ["Teapot"]), Place("Shelf", str),
+            Transition("Dry", kiln.dry, inline=True, waits_for_launch=True, inputs=[Arcs.take("pot", "Rack")],
+                       outputs=[Arcs.output("pot", "Shelf")]),
+        ], record_events=True, exposed=True)
+    NetOperations.observe(kiln.net, at_the(Launched, Failed), stop_on_failure=True)
+
+    async def go() -> BaseException:
+        if call == "launch":
+            assert await NetOperations.fire(kiln.net, "Dry") is not None  # reserved
+            kiln.net.drain_events()
+        return await raised_by(LAUNCHES[call](kiln.net))
+
+    raised = asyncio.run(go())
+    assert type(raised) is SystemExit and str(raised) == str(kiln.error())
+    assert raised.__notes__ == [
+        "petritype: an observer raised too: KeyError: 'seen Launched'",
+        "petritype: an observer raised too: KeyError: 'seen Failed'",
+    ]
+    ended(kiln)
+
+
+def test_an_observer_that_raises_as_a_later_try_launches_is_noted_on_the_error():
+    """The first try is declined; an observer raises as the second is told launched, and
+    the second raises what no firing catches: the note goes with the error."""
+    kiln = Kiln("exits", raises_on=2, tries=2)
+    NetOperations.observe(kiln.net, at_the(TryLaunched), stop_on_failure=True)
+
+    async def go() -> BaseException:
+        return await raised_by(NetOperations.fire(kiln.net, "Dry"))
+
+    raised = asyncio.run(go())
+    assert type(raised) is SystemExit
+    assert raised.__notes__ == ["petritype: an observer raised too: KeyError: 'seen TryLaunched'"]
+    assert [type(event).__name__ for event in told(kiln.net)] == ["Launched", "TryFailed", "TryLaunched", "Failed"]
 
 
 def test_no_try_follows_it():
