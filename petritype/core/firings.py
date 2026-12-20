@@ -1319,7 +1319,8 @@ class Flights:
         failure of its own or a refusal it met, as a landing tells that too
         (``_ended_past``). Cancelled, a failure its function came to meanwhile is told
         after the cancel (``later``), or, where its function met a refusal and went on,
-        that refusal, the earlier of the two (``_refused``), as after a limit. Whether the
+        that refusal, the earlier of the two (``_refused``), as after a limit; either way
+        that failure is the cancel error's cause, as it is a limit error's. Whether the
         function is abandoned is settled before what it came to is read, under the lock
         its return takes (``AbandonedFunctions._let_go``): one that ends after is
         abandoned, and its error is told on its return (``FunctionReturned``). An
@@ -1350,8 +1351,9 @@ class Flights:
                 late = Flights._ended_past(flight, failure)
                 if late is not None:
                     failure, later, limited = late, then, True
+        own = None
         if cancelled and done is not None and not done[0] and not limited:
-            later = Flights._function_failed(done[1])
+            own = later = Flights._function_failed(done[1])
         found = EncapsulatedNets.release(firing_ids)
         if found is not None:
             then = None if failure is None or done is None or limited else Flights._function_failed(done[1])
@@ -1370,11 +1372,11 @@ class Flights:
                     outcome = Flights._failed(transition, firing_ids, failure, kind, later)
                 else:
                     NetOperations._drop_firing(transition.name, firing_ids, flight.place_nodes, net, error, later=later)
-                    outcome = Flights._failed(
-                        transition, firing_ids,
-                        error if error is not None else asyncio.CancelledError("the firing was cancelled"),
-                        "cancelled", later,
-                    )
+                    cancel = error if error is not None else asyncio.CancelledError("the firing was cancelled")
+                    if own is not None:
+                        # Its own failure is the cause, also where a refused write is told in its place.
+                        cancel.__cause__ = own.error
+                    outcome = Flights._failed(transition, firing_ids, cancel, "cancelled", later)
         finally:
             Flights.let_go(flight)
         object.__setattr__(flight.handle, "_outcome", outcome)
@@ -1719,9 +1721,10 @@ class Flights:
         async transition function's task is cancelled and given one turn of the loop to
         stop; one that has not returned is abandoned (``AbandonedFunctions``); its tokens
         go back and ``Failed`` is recorded (``drop``), of kind ``"cancelled"`` whatever the
-        function came to meanwhile, a failure of its told after the cancel and, for an
-        async one that raised as it stopped, logged at warning level, with its traceback
-        (``_log_stopped``). Hands back the handles of those it ended."""
+        function came to meanwhile, a failure of its told after the cancel and the cancel
+        error's cause and, for an async one that raised as it stopped, logged at warning
+        level, with its traceback (``_log_stopped``). Hands back the handles of those it
+        ended."""
         pending = [flight for flight in flights if flight.handle.outcome is None]
         for flight in pending:
             flight.cancelling = True  # whoever lands it while its task stops

@@ -15,8 +15,8 @@ function met a refused write, is told by the limit or the cancel, which sets the
 then the refused write, of the kind of the function that met it, whenever a call looks:
 on a thread, inline or async, on a try, for ``cancel_in_flight`` and for a run's own
 cancel. A failure of the function's own that came after both is not told on the firing:
-it is the limit error's cause, and logged where an async function raised it as it was
-stopped.
+it is the limit's or the cancel's error's cause, and logged where an async function
+raised it as it was stopped.
 
 A refused write alone, and a later failure alone, are told as before; and so is a
 function that passes the refusal on, raising it, raising its own error from it or while
@@ -790,7 +790,9 @@ def test_a_refused_write_is_told_after_the_limit_or_the_cancel_that_stopped_its_
     else:
         stop = cause_of(firing)
         assert failed.error == refusal_after(firing, words(stop) if kind == "timed_out" else CANCELLED)
-        assert isinstance(stop.__cause__, Broke) == (kind == "timed_out" and stops == "raises")
+        assert isinstance(stop.__cause__, Broke) == (stops == "raises"), "the limit's or the cancel's cause"
+        if stops == "stops":
+            assert stop.__cause__ is None
 
 
 def test_a_refused_write_is_told_after_the_cancel_of_a_function_on_a_thread():
@@ -803,7 +805,44 @@ def test_a_refused_write_is_told_after_the_cancel_of_a_function_on_a_thread():
         [failed] = overrun.told()
         assert (failed.kind, failed.abandoned) == ("cancelled", True)
         assert failed.error == refusal_after(firing, CANCELLED)
+        assert cause_of(firing).__cause__ is None, "its function had not ended"
         await overrun.let_go()
+
+    asyncio.run(go())
+
+
+def test_a_refused_write_is_told_after_the_cancel_and_the_error_its_function_ended_with_first_is_its_cause(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """The function on a thread goes on from its refused write, raises and ends just
+    before a cancel of what is in flight reaches its firing, once what had returned has
+    landed. It is not abandoned: the cancel is told, then the refused write, the earlier
+    of its two failures, and its own error, told on neither, is the cancel error's
+    cause, as it would be a limit error's, so that a program can reach it."""
+    overrun = Overrun("thread", then="errs")
+    cancel = Flights.cancel
+
+    async def once_its_function_ended(flights: Any) -> list[Firing]:
+        overrun.open.set()
+        [thread] = overrun.threads
+        thread.join(5)
+        assert not thread.is_alive(), "the function ended"
+        return await cancel(flights)
+
+    async def go() -> None:
+        firing = await overrun.begun()
+        monkeypatch.setattr(Flights, "cancel", staticmethod(once_its_function_ended))
+        [cancelled] = await NetOperations.cancel_in_flight(overrun.net)
+        assert cancelled is firing
+        await NetOperations.catch_up(overrun.net)
+        told = overrun.net.drain_events()
+        [failed] = [event for event in told if isinstance(event, Failed)]
+        assert (failed.kind, failed.abandoned) == ("cancelled", False)
+        assert failed.error == refusal_after(firing, CANCELLED) and "Broke" not in failed.error
+        assert not any(isinstance(event, FunctionReturned) for event in told), "nothing ran on"
+        stop = cause_of(firing)
+        assert isinstance(stop, asyncio.CancelledError) and isinstance(stop.__cause__, Broke)
+        assert str(stop.__cause__) == "the pen broke"
 
     asyncio.run(go())
 
@@ -840,6 +879,7 @@ def test_a_refused_write_is_told_after_the_cancel_and_the_error_that_then_ends_i
         assert failed.error == refusal_after(firing, CANCELLED)
         [returned] = [event for event in told if isinstance(event, FunctionReturned)]
         assert returned.error == "Broke: the pen broke"
+        assert cause_of(firing).__cause__ is None, "it ended once abandoned: its error is its return's"
 
     asyncio.run(go())
 
@@ -857,6 +897,7 @@ def test_a_refused_write_is_told_after_the_cancel_of_a_firing_let_go_of_once_its
         Flights.drop(flight)
         [failed] = [event for event in net.drain_events() if isinstance(event, Failed)]
         assert failed.kind == "cancelled" and failed.error == refusal_after(firing, CANCELLED)
+        assert cause_of(firing).__cause__ is None, "its function returned"
 
     asyncio.run(go())
 

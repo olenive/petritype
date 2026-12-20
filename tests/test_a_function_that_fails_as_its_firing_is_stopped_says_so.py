@@ -2,14 +2,16 @@
 anything is abandoned, says so: the firing is told by the limit or the cancel, first in
 time, as before, and its function's own failure goes on after it, ``"<the limit or the
 cancel>; then its transition function failed: <its error>"``, or its placement
-function failed. So for an async function the library stops, which raises something
-other than its cancellation as it stops, also logged at warning level with its
-traceback, as an abandoned function's late error is; and for a function on a thread that
-raises after a call has found its firing out of time, or has set out to cancel it, and
-before the call abandons it, which is then not abandoned, so no ``FunctionReturned``
-could tell its error. One that raises once a cancel has reached its firing was abandoned
-as it ran, and its ``FunctionReturned`` tells the error; an async one whose task ended
-just before the cancel, not yet saying so, is told after the cancel, not abandoned.
+function failed, and is the limit's or the cancel's error's cause. So for an async
+function the library stops, which raises something other than its cancellation as it
+stops, also logged at warning level with its traceback, as an abandoned function's late
+error is; and for a function on a thread that raises after a call has found its firing
+out of time, or has set out to cancel it, and before the call abandons it, which is then
+not abandoned, so no ``FunctionReturned`` could tell its error. One that raises once a
+cancel has reached its firing was abandoned as it ran, and its ``FunctionReturned``
+tells the error, not the cancel's cause; an async one whose task ended just before the
+cancel, not yet saying so, is told after the cancel, not abandoned. One that stopped or
+returned gives the limit's or the cancel's error no cause.
 
 A function that ends past its real-time limit, or as the clock reads its net-time
 deadline or later, and that raises, or whose placement function raises, is told alike
@@ -157,10 +159,7 @@ def test_an_async_function_that_raises_as_it_is_stopped_is_told_after_the_stop(
         assert failed.kind == how, "the kind told as before"
         assert failed.error.endswith(f"; then {then}")
         stop = cause_of(kiln.firing)
-        if how == "timed_out":
-            assert isinstance(stop.__cause__, Cracked), "the limit error's cause, as for one that ended past it"
-        else:
-            assert stop.__cause__ is None
+        assert isinstance(stop.__cause__, Cracked), "the limit's or the cancel's cause, as for one that ended past it"
         [logged] = warnings_of(caplog)
         error = then.split(": ", 1)[1]
         assert logged.getMessage() == (
@@ -186,6 +185,7 @@ def test_an_async_function_the_stop_ends_without_an_error_is_told_by_the_stop_al
     with caplog.at_level(logging.WARNING):
         failed = asyncio.run(go())
     assert failed is not None and "; then " not in failed.error
+    assert cause_of(kiln.firing).__cause__ is None, "no failure of its own to be the cause"
     assert warnings_of(caplog) == []
 
 
@@ -245,6 +245,8 @@ def test_a_function_on_a_thread_that_raises_as_its_cancel_is_made_is_told_after_
         "CancelledError: the firing was cancelled before it landed; then its transition function failed: Cracked: "
         "Teapot cracked as it cooled"
     )
+    stop = cause_of(kiln.firing)
+    assert isinstance(stop.__cause__, Cracked), "the cancel's cause, as a limit's"
     assert warnings_of(caplog) == []
 
 
@@ -276,6 +278,7 @@ def test_a_function_on_a_thread_that_raises_as_its_cancel_goes_on_is_told_on_its
         monkeypatch.setattr(EncapsulatedNets, "release", staticmethod(as_the_cancel_goes_on))
         [cancelled] = await NetOperations.cancel_in_flight(kiln.net)
         assert cancelled is firing and gated
+        assert cause_of(firing).__cause__ is None, "it ended once abandoned: its error is its return's"
         await NetOperations.catch_up(kiln.net)
         return kiln.net.drain_events()
 
@@ -322,6 +325,7 @@ def test_an_async_function_that_ended_before_its_cancel_is_told_after_the_cancel
         )
         [cancelled] = await NetOperations.cancel_in_flight(net)
         assert cancelled is firing
+        assert isinstance(cause_of(firing).__cause__, Cracked), "the cancel's cause"
         await NetOperations.catch_up(net)
         assert net.place("Rack").tokens == ["Teapot"]
         return net.drain_events()
