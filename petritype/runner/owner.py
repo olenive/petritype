@@ -1,7 +1,7 @@
 """The runner's state machine: one net and the nets inside its tokens, the
 protocol's bookkeeping, no I/O.
 
-``Owner`` turns each request, each body's return and each abandoned function's
+``Owner`` turns each request, each transition function's return and each abandoned function's
 return into the lines the protocol says to write, in order, as plain dicts. It
 writes nothing, and reads time only from the clock of the loaded net, made from
 ``load``'s ``clock`` on the source of real time the net's factory gave it, or the
@@ -13,10 +13,11 @@ library records both moments of every firing, ``Launched`` and ``Landed`` or
 ``Launched``, and the owner tells what it recorded.
 
 The owner launches with the library's calls: ``fire`` naming a transition, ``step``
-and ``launch``, which launches a firing reserved (``NetOperations``), and, for ``fire`` naming none and each turn of a run, the
-net's choice with a turn inside a net within handed back in flight (``Launching.fire``
-with ``run_inside`` off), so that no request waits while a body inside runs. Each holds
-the net's capacity in threads, ``load``'s ``threads``. It holds any number of firings
+and ``launch``, which launches a firing reserved (``NetOperations``), and, for
+``fire`` naming none and each turn of a run, the net's choice with a turn inside a
+net within handed back in flight (``Launching.fire`` with ``run_inside`` off), so
+that no request waits while a transition function inside runs. Each holds the
+net's capacity in threads, ``load``'s ``threads``. It holds any number of firings
 in flight. While any is in flight it hands the caller one wake, a ``Launch`` in
 ``Outgoing.launches``: a coroutine that waits, changing nothing, until a call on the
 loaded net has something to land (``NetOperations.until_returned``), and resolves to a
@@ -89,16 +90,16 @@ its ``enabled`` compared too, a net's before the nets inside it.
 
 Reads
 -----
-A body is handed copies of the tokens it takes or reads, unless they are frozen,
-and the marking changes only on the owner's turn, at a launch or a landing, so
-every read is answered at once, from the live marking at the version it stands at.
-A taken token is in no place, so ``get_token`` for it answers ``unknown_token``, and a
-path through it names no net; the nets it carries, held by its firing, are reached
-by ``nested_id`` (``_held_nets``), as they stood at the launch, since a body's writes
-land with its firing. What a state tells of firings, the firings in flight, the
-tokens they hold, the nets they hold, what outranks and why a function was
-abandoned, is the library's reading (``NetOperations``), passed on as it is.
-"""
+A transition function is handed copies of the tokens it takes or reads, unless they
+are frozen, and the marking changes only on the owner's turn, at a launch or a
+landing, so every read is answered at once, from the live marking at the version it
+stands at. A taken token is in no place, so ``get_token`` for it answers
+``unknown_token``, and a path through it names no net; the nets it carries, held by
+its firing, are reached by ``nested_id`` (``_held_nets``), as they stood at the
+launch, since a transition function's writes land with its firing. What a state tells
+of firings, the firings in flight, the tokens they hold, the nets they hold, what
+outranks and why a function was abandoned, is the library's reading
+(``NetOperations``), passed on as it is. """
 
 from __future__ import annotations
 
@@ -242,8 +243,8 @@ class Landing:
 @dataclass
 class Launch:
     """A wait for the caller to run as a task: await ``coroutine`` and hand the
-    ``Landing`` it returns to ``Owner.completed``. The wake at a body's return, or a
-    run's next turn."""
+    ``Landing`` it returns to ``Owner.completed``. The wake at a transition
+    function's return, or a run's next turn."""
 
     coroutine: Coroutine[Any, Any, Landing]
 
@@ -260,11 +261,11 @@ class Returned:
 @dataclass
 class Outgoing:
     """What one call to the owner produced: ``lines`` to write in order,
-    ``launches`` to run, the wake at a body's return when a firing is in flight and
-    none is out, and one for a run's next turn, ``returning``, a coroutine for
-    each function abandoned in this call, which the caller awaits (as a task) and
-    whose ``Returned`` it passes back through ``Owner.function_returned``, and
-    ``exit`` once ``shutdown`` was answered."""
+    ``launches`` to run, the wake at a transition function's return when a firing
+    is in flight and none is out, and one for a run's next turn, ``returning``, a
+    coroutine for each function abandoned in this call, which the caller awaits (as
+    a task) and whose ``Returned`` it passes back through
+    ``Owner.function_returned``, and ``exit`` once ``shutdown`` was answered."""
 
     lines: list[dict] = field(default_factory=list)
     launches: list[Launch] = field(default_factory=list)
@@ -415,9 +416,10 @@ class _Flying:
     its ``launched`` or ``failed``: the nested id of the net it is in (``None`` for
     the outer), its id, transition and the time of its launch (``Launched.launched_at``),
     or of its reservation, and the real time passed then on the source of its net's
-    clock (``RealTime.elapsed``), for how long a firing that fails took,
-    and what it took, for its log entry, with its ``due_at``, ``deadline_at`` and ``times``; the net it is in, for its
-    landing (``None`` when the owner does not know the net); and whether its body is on a thread and that transition's
+    clock (``RealTime.elapsed``), for how long a firing that fails took, and what it
+    took, for its log entry, with its ``due_at``, ``deadline_at`` and ``times``; the
+    net it is in, for its landing (``None`` when the owner does not know the net); and
+    whether its transition function is on a thread and that transition's
     ``per_thread``, for the capacity in use as the lines told it."""
 
     net_id: Optional[int]
@@ -738,15 +740,15 @@ class Owner:
         self._hand_out(out)
 
     def _hand_out(self, out: Outgoing) -> None:
-        """The wake at a body's return, a ``Launch``, while a firing is in flight and
-        none is out, and a ``returning`` for each function abandoned in the loaded
-        net's tree that the caller does not await yet. One wake does for every firing:
-        a body started while it is out has it look again, and it ends too at the
-        earliest real-time limit or net-time deadline of a firing in flight. A net
-        running on a clock that moves wakes too at the earliest instant in its tree
-        that something comes due (``_timer``), once for each, so that its next turn
-        launches it; a net not running, and a net on a clock that stands still, sets
-        no such timer."""
+        """The wake at a transition function's return, a ``Launch``, while a firing is
+        in flight and none is out, and a ``returning`` for each function abandoned in
+        the loaded net's tree that the caller does not await yet. One wake does for
+        every firing: a transition function started while it is out has it look again,
+        and it ends too at the earliest real-time limit or net-time deadline of a
+        firing in flight. A net running on a clock that moves wakes too at the
+        earliest instant in its tree that something comes due (``_timer``), once for
+        each, so that its next turn launches it; a net not running, and a net on a
+        clock that stands still, sets no such timer."""
         loaded = self._loaded
         if loaded is None:
             return
@@ -996,9 +998,9 @@ class Owner:
 
     def _new_net(self, net: Net, marking_version: int, nested_id: Optional[int] = None) -> _NetRecord:
         """What the protocol keeps about a net, outer or inner, whose topology
-        shows its ports whichever net it is. A synchronous body runs on a thread
-        unless its transition declares it inline, so user code blocks the loop the
-        owner is driven from only where the net says so."""
+        shows its ports whichever net it is. A synchronous transition function
+        runs on a thread unless its transition declares it inline, so user code
+        blocks the loop the owner is driven from only where the net says so."""
         topology = Topologies.of(net)
         # Every place the net's transitions reach, its subnets' ports by their pairs.
         place_nodes = MapPlaceNames.to_places(net)
@@ -1812,9 +1814,9 @@ class Owner:
 
     def _capacity_now(self) -> ThreadCapacity:
         """The loaded net's capacity in threads as the wire tells it: the cap, and the
-        bodies on threads of the firings told launched and not yet told landed or
-        failed, in it and in every net inside it, so that what a line says follows
-        from the lines before it; and whether the system refused a thread."""
+        transition functions on threads of the firings told launched and not yet told
+        landed or failed, in it and in every net inside it, so that what a line says
+        follows from the lines before it; and whether the system refused a thread."""
         loaded = self._loaded
         in_flight: dict[int, int] = {}
         for flying in loaded.flying.values():
@@ -1829,7 +1831,8 @@ class Owner:
 
     def _waiting_for_thread(self, record: _NetRecord, standings: dict[str, Standing]) -> set[str]:
         """The transitions of ``record`` that wait for a thread (§5.2): firable, their
-        tokens free, and their body does not fit the capacity (``ThreadCapacities.fits``)."""
+        tokens free, and their transition function does not fit the capacity
+        (``ThreadCapacities.fits``)."""
         capacity = self._capacity_now()
         return {
             transition.name for transition, standing in zip(record.net.transitions, standings.values())
@@ -1946,7 +1949,8 @@ class Owner:
         the net inside it that ``path`` or ``nested_id`` names (``_target``), answered as
         a ``launch`` is, the firing with its end. ``invalid_params`` for both or neither;
         ``unknown_net``, ``held_by_firing``, ``unknown_transition`` and ``not_reserved``
-        as for ``launch``; nothing that keeps a body from starting refuses it."""
+        as for ``launch``; nothing that keeps a transition function from starting refuses
+        it."""
         name = _optional_string(params, "transition")
         firing = params.get("firing")
         if firing is not None and (isinstance(firing, bool) or not isinstance(firing, int)):
@@ -2165,7 +2169,7 @@ class Owner:
         firing. While a function abandoned in the tree runs, the run stops with
         ``function_still_running`` unless each such function's transition is switched
         off when it fails, when it waits for their return. One that lands within the
-        turn (an inline body) has the next turn
+        turn (an inline transition function) has the next turn
         handed out through the caller's queue (``Launch`` of a ``Landing`` with no
         firing), so that requests are served between turns. A
         turn that reserves a firing hands out the next turn likewise: no turn waits on
@@ -2982,11 +2986,11 @@ class Owner:
         notification: wire.Notification,
     ) -> None:
         """Keep a firing as its lines tell it: from its ``launched``, what it took and
-        read, its body's share of the capacity, the time and its net (``_Flying``); at
-        its ``landed`` or ``failed``, its log entry, progress and its end for the
-        answers that wait for it (``_Loaded.ends``), and, for a firing whose function
-        runs on, what it took and read until that function's ``function_returned``
-        (``_Loaded.keeping``)."""
+        read, its transition function's share of the capacity, the time and its net
+        (``_Flying``); at its ``landed`` or ``failed``, its log entry, progress and
+        its end for the answers that wait for it (``_Loaded.ends``), and, for a firing
+        whose function runs on, what it took and read until that function's
+        ``function_returned`` (``_Loaded.keeping``)."""
         loaded = self._loaded
         clock = (record.net if record is not None else loaded.outer.net)._clock
         if isinstance(event, core_events.Reserved):
