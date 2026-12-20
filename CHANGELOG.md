@@ -20,6 +20,8 @@
 
 - **An async function that ended just before a call finds its limit is not abandoned.** Its task had ended, raising, returning or cancelled by the program, but not yet said so: the firing was told `abandoned`, its function not returned, every launch beside it refused until the next call, and its error went only to `FunctionReturned`, a cancellation nowhere. It is now told as when the task had said so first: the limit, then its error, or the limit saying its result is refused, or its own cancellation as `cancelled`; nothing abandoned.
 
+- **What no firing catches from a placement function is told as its own.** A placement function's `SystemExit`, `KeyboardInterrupt`, cancellation or other `BaseException`, told after a limit or a cancel, read `"...; then its transition function failed: ..."`, and `TransitionFailedError.later` gave its kind as `"transition_function"`; both now say `"placement_function"`. In time it fails the firing as `cancelled` in its own words, as before, and still leaves an inline call or the event loop as it did.
+
 - **An abandoned function that raises says so.** What a function raised after the engine abandoned it went nowhere. `FunctionReturned.error` now gives it, worded as `Failed.error`, and the library logs it at warning level, with its traceback, as the function ends; the wire's `function_returned` carries `error` likewise (PROTOCOL.md §6.3, §7.1). A return that went well, a function its thread let go of uncalled and an async function the library stopped carry none. The conformance net `workshop`'s `Dry` raises for a cracked pot, shown at the end of `12`.
 
 - **A change that can break a program: the public names that said body are renamed**, with no alias kept.

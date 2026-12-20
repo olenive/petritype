@@ -24,7 +24,8 @@ go of such a firing, landing nothing, tells it as a landing would.
 What no firing catches (``SystemExit``, ``KeyboardInterrupt``, a ``BaseException`` of
 the designer's own, a cancellation a function on a thread raises) fails a firing as
 cancelled, told by itself, landed or let go of; after a limit or a cancel it is told as
-any failure of the function's is, and ends the firing whatever tries remain.
+any failure of the function's is, a placement function's as its own, and ends the firing
+whatever tries remain.
 
 Each function is gated on events: an async one waits until the library stops it, and
 one on a thread is let go between the call's look and its abandonment. Time passes only
@@ -694,10 +695,11 @@ class Exiting:
     ``tries``, its real-time limit 0.03 s, or ``limit`` its net-time deadline, five
     minutes on a simulated clock, both read from ``source``, moved by hand. Its function
     says it has begun, waits for ``open`` and raises what no firing catches, as
-    ``ends`` says (``UNCAUGHT``), on its first call; a later call shelves the pot."""
+    ``ends`` says (``UNCAUGHT``), on its first call; a later call shelves the pot. With
+    ``places``, it returns on its first call and its placement function raises."""
 
-    def __init__(self, ends: str, limit: str = "timed_out", tries: int = 1) -> None:
-        self.ends = ends
+    def __init__(self, ends: str, limit: str = "timed_out", tries: int = 1, places: bool = False) -> None:
+        self.ends, self.places = ends, places
         self.source = ManualTime(NINE)
         self.past = PAST_THE_LIMIT if limit == "timed_out" else 6 * MINUTE
         self.entered, self.open = threading.Event(), threading.Event()
@@ -710,7 +712,7 @@ class Exiting:
         self.net: Net = NetOperations.build([
             Place("Rack", str, ["Teapot"]), Place("Shelf", str),
             Transition("Dry", self.dry, inputs=[Arcs.take("pot", "Rack")], outputs=[Arcs.output("pot", "Shelf")],
-                       **limits),
+                       placement_function=self.place if places else None, **limits),
         ], record_events=True, exposed=True, clock=(
             Clock.real(self.source) if limit == "timed_out" else Clock.simulated(NINE, rate=1, source=self.source)
         ))
@@ -721,7 +723,14 @@ class Exiting:
             return pot
         self.entered.set()
         assert self.open.wait(5), "the test never opened the kiln"
+        if self.places:
+            return pot
         raise UNCAUGHT[self.ends](pot)
+
+    def place(self, pot: str) -> Placement:
+        if len(self.threads) == 1:
+            raise UNCAUGHT[self.ends](pot)
+        return Placement([("pot", pot)])
 
     def let_it_end(self) -> None:
         self.open.set()
@@ -869,6 +878,66 @@ def test_what_no_firing_catches_past_the_limit_ends_the_firing_whatever_tries_re
     assert kind == "timed_out" and error.endswith("; then its transition function failed: SystemExit: Teapot: the kiln "
                                                   "was switched off")
     assert firing.try_number == 1
+
+
+@pytest.mark.parametrize("ends", list(UNCAUGHT))
+@pytest.mark.parametrize("path, limit", [
+    ("cancel", "cancelled"), ("limit", "timed_out"), ("lands_late", "timed_out"), ("let_go_late", "timed_out"),
+    ("limit", "deadline_passed"), ("lands_late", "deadline_passed"),
+])
+def test_what_no_firing_catches_from_a_placement_function_is_told_as_its_own(
+    ends: str, path: str, limit: str, monkeypatch: pytest.MonkeyPatch,
+):
+    """The transition function returns and its placement function raises what no firing
+    catches, after a limit or as a cancel goes on: it follows them as the placement
+    function's failure, as any error of the placement function's does. It was named the
+    transition function's."""
+    exiting = Exiting(ends, "deadline_passed" if limit == "deadline_passed" else "timed_out", places=True)
+    firing = asyncio.run(exiting.ended(path, monkeypatch))
+    kind, failed_kind, error, cause = exiting.told(firing)
+    raised = cause.__cause__
+    assert (kind, failed_kind) == (limit, limit)
+    assert raised is not None and words(raised) == words(UNCAUGHT[ends]("Teapot")), "the limit's or the cancel's cause"
+    first = "CancelledError: the firing was cancelled before it landed" if limit == "cancelled" else words(cause)
+    assert error == f"{first}; then its placement function failed: {words(raised)}"
+    assert firing.outcome is not None and firing.outcome.error is not None
+    assert firing.outcome.error.later == LaterFailure("placement_function", raised)
+
+
+@pytest.mark.parametrize("limit", list(LIMITS))
+def test_what_no_firing_catches_from_an_inline_placement_function_past_the_limit_is_told_as_its_own(limit: str):
+    """Inline, the error still leaves the call, its firing ended first."""
+    source = ManualTime(NINE)
+
+    def dry(pot: str) -> str:
+        source.move_on(PAST_THE_LIMIT if limit == "timed_out" else 6 * MINUTE)
+        return pot
+
+    def place(pot: str) -> Placement:
+        raise SystemExit(f"no room on the shelf for {pot}")
+
+    limits: dict = {"real_time_limit": LIMIT} if limit == "timed_out" else {
+        "real_time_limit": 600, "net_time_deadline": Timings.after(5 * MINUTE),
+    }
+    net = NetOperations.build([
+        Place("Rack", str, ["Teapot"]), Place("Shelf", str),
+        Transition("Dry", dry, inline=True, placement_function=place, inputs=[Arcs.take("pot", "Rack")],
+                   outputs=[Arcs.output("pot", "Shelf")], **limits),
+    ], record_events=True, exposed=True, clock=(
+        Clock.real(source) if limit == "timed_out" else Clock.simulated(NINE, rate=1, source=source)
+    ))
+
+    async def go() -> None:
+        with pytest.raises(SystemExit):  # caught, so that the test run goes on
+            await NetOperations.fire(net, "Dry")
+
+    asyncio.run(go())
+    [failed] = [event for event in net.drain_events() if isinstance(event, Failed)]
+    assert failed.kind == limit
+    assert failed.error.endswith(
+        ": it failed late; then its placement function failed: SystemExit: no room on the shelf for Teapot"
+    )
+    assert net.place("Rack").tokens == ["Teapot"] and NetOperations.firings_in_flight(net) == ()
 
 
 TASK_CANCELLED = "CancelledError: the transition function's task was cancelled"

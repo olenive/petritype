@@ -17239,7 +17239,9 @@ class ResultsByArc:
         function's real-time limit counts the time of both, a slow placement function
         is abandoned as a function is, it is asked again at each try, and what it
         raises fails the firing, or its try, as the function raising would, but of
-        kind ``"placement_function"``: it is handed on as ``_FunctionFailed``. It
+        kind ``"placement_function"``: it is handed on as ``_FunctionFailed``, or, what
+        no firing catches (``SystemExit``, say), as it is, marked its own
+        (``raised_by_placement``). It
         is asked even when the firing has meanwhile ended, cancelled or out of time,
         its answer then let go of as the function's result is.
 
@@ -17271,6 +17273,10 @@ class ResultsByArc:
             answer = Questions.ask("placement", transition.name, placement.call, returned)
         except Exception as error:
             raise _FunctionFailed(error, "placement_function") from error
+        except BaseException as error:
+            # What no firing catches goes on as it is, out of an inline call or the event loop, marked as its own.
+            error._petritype_placement = True  # pyright: ignore[reportAttributeAccessIssue]
+            raise
         hidden = AsyncFunctions.hidden(answer)
         if hidden is not None:
             return _Refused(
@@ -17278,6 +17284,12 @@ class ResultsByArc:
                 f"answers at once and cannot be async: give it a plain function that returns a Placement"
             )
         return answer
+
+    @staticmethod
+    def raised_by_placement(error: BaseException) -> bool:
+        """Whether ``error``, what no firing catches, was raised by a placement
+        function, which hands it on as it is (``placed``)."""
+        return getattr(error, "_petritype_placement", False) is True
 
     @staticmethod
     def transition_function_placement_words(transition: Transition) -> str:

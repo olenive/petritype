@@ -1207,9 +1207,13 @@ class Flights:
     ) -> tuple[BaseException, Literal["transition_function", "placement_function", "net_function", "token_copy"]]:
         """What a firing came to that failed, ``value``, as the error it fails with and
         the kind of what raised it, should no limit or cancel have ended it: its
-        transition function's, unless it stands for another's (``_FunctionFailed``)."""
+        transition function's, unless it stands for another's (``_FunctionFailed``) or
+        is what no firing catches raised by its placement function
+        (``ResultsByArc.raised_by_placement``)."""
         if isinstance(value, _FunctionFailed):
             return value.error, value.kind
+        if ResultsByArc.raised_by_placement(value):
+            return value, "placement_function"
         return value, "transition_function"
 
     @staticmethod
