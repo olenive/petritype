@@ -12,8 +12,8 @@ the ``Shelf``, which keeps two. ``Pack`` takes one pot from the shelf, as a list
 of one (``list_of=1``), and a crate from ``Crates`` and moves the pot into the
 crate's ``Slots``, which holds two at most: a full crate is passed over. ``Sell``
 takes every pot of the shelf but the two it keeps into ``Sold``. Each of these
-bodies passes its pots on, and ``Pack`` its crate. Lumps of clay arrive at
-``Clay``, the other port, which has no limits. ``Throw``, declared last, fires in
+transition functions passes its pots on, and ``Pack`` its crate. Lumps of clay arrive
+at ``Clay``, the other port, which has no limits. ``Throw``, declared last, fires in
 batches, 2 times at least and 3 at most: each time takes two lumps, reads the
 ``Wheel``'s one token and throws one new pot into ``Greenware``, named ``pot-`` and
 the id of that time's first lump.

@@ -9,8 +9,8 @@ a courier to ``Light``; ``hold`` one at most ``limit`` without a courier to
 over all; ``load_van`` loads every parcel of ``Light`` for the zone ``home``,
 two at least, into ``Van``; ``load_truck`` loads one for another zone into
 ``Truck`` while no rush parcel, of zone 7 or 9, waits at ``Dock``; and
-``claim`` sends a held parcel of an even zone to ``Claimed``. Every body passes
-its parcels on (``PassOn``). ``Crane`` holds five parcels at most, so once it is
+``claim`` sends a held parcel of an even zone to ``Claimed``. Every transition function
+passes its parcels on (``PassOn``). ``Crane`` holds five parcels at most, so once it is
 nearly full ``lift`` lifts no more than there is room for, leaving the rest, and
 once it is full ``lift`` is held back. Where several stations could work, the one declared
 last goes first (``tie_break="last_declared"``), so that a parcel goes as far as it

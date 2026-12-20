@@ -173,7 +173,7 @@ async def run_the_quickstart() -> None:
     net = quickstart()
     firing: Optional[Firing] = await NetOperations.fire(net, "Double", threads=2)
     assert firing is not None
-    await NetOperations.until_returned(net)  # woken by the body's return, landing nothing
+    await NetOperations.until_returned(net)  # woken by the transition function's return, landing nothing
     step: list[Firing] = await NetOperations.step(net, threads=2)
     outcomes: list[Optional[FiringOutcome]] = await NetOperations.wait(net, [firing, *step])
     outcome = outcomes[0]
@@ -556,9 +556,9 @@ async def run_the_world() -> None:
         print(error.net, error.place, error.act)
 
 
-def why_a_body_was_refused(failed: TransitionFailedError) -> str:
-    """Names the transition, the arc, the net and the place of a body's write its
-    arc's reach does not name."""
+def why_a_transition_function_was_refused(failed: TransitionFailedError) -> str:
+    """Names the transition, the arc, the net and the place of a transition
+    function's write its arc's reach does not name."""
     cause = failed.__cause__
     if isinstance(cause, UndeclaredReachError):
         transition: str = cause.transition
@@ -972,7 +972,7 @@ async def pass_on() -> None:
     print(tokens_of(net, "Sifted"))
 
 
-# --- What a body returns: by arc name, by type, through a placement function ------------------
+# --- What a transition function returns: by arc name, by type, through a placement function ---
 
 
 def deliver(order: Order) -> Results:

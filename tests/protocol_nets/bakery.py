@@ -7,9 +7,9 @@ order, a firing's due instant and deadline, and runs that go until an instant or
 for the clock.
 
 Its names, places, transitions, parameter, seed and timings match its Rust twin's (PROTOCOL.md
-§11). Every token is a string, every arc is named ``token``, and every body passes its
-token on to its output place. The net is declared exposed, so that a transcript injects into
-any place.
+§11). Every token is a string, every arc is named ``token``, and every transition function
+passes its token on to its output place. The net is declared exposed, so that a transcript
+injects into any place.
 
 - ``Rest`` takes from ``Kneaded`` to ``Rested``; its timing is the designer's ``rested``, due
   ``rising`` after its start.
@@ -19,14 +19,14 @@ any place.
 - ``Open`` takes from ``Door`` back to ``Door``, daily at 07:30 at +01:00, and waits for its
   launch.
 - ``Proof`` takes from ``Tray`` to ``Proofed``, and must land within ``proving`` of its launch
-  on the net's clock, its net-time deadline ``after(proving)``; its body, on a thread, is held
-  open until a ``Ring`` lets it go, so that a step that launches both lands both.
-- ``Ring`` takes from ``Bell`` to ``Rung``, untimed; its body lets one ``Proof`` go.
+  on the net's clock, its net-time deadline ``after(proving)``; its function, on a thread, is
+  held open until a ``Ring`` lets it go, so that a step that launches both lands both.
+- ``Ring`` takes from ``Bell`` to ``Rung``, untimed; its function lets one ``Proof`` go.
 
-Every body but ``Proof``'s is inline, so a step that launches several tells them in one order.
-``Shaped``, ``Starter`` and ``Door`` start with one token each; the others start empty.
-``rising`` and ``proving`` are lengths, an hour and five minutes unless the load says
-otherwise.
+Every transition function but ``Proof``'s is inline, so a step that launches several tells
+them in one order. ``Shaped``, ``Starter`` and ``Door`` start with one token each; the others
+start empty. ``rising`` and ``proving`` are lengths, an hour and five minutes unless the load
+says otherwise.
 """
 
 import threading
@@ -34,8 +34,8 @@ from datetime import datetime, timedelta, timezone
 
 from petritype import Arcs, Net, NetOperations, Parameter, PassOn, Place, Timings, Transition, petri_net
 
-# How long ``Proof``'s body waits for a ``Ring`` before it gives up, in seconds of real time:
-# far longer than any transcript, so that only a ``Ring`` lets it go there.
+# How long ``Proof``'s function waits for a ``Ring`` before it gives up, in seconds of real
+# time: far longer than any transcript, so that only a ``Ring`` lets it go there.
 HELD_AT_MOST = 30.0
 
 
@@ -45,7 +45,7 @@ def rested(start: datetime, rising: timedelta) -> datetime:
 
 
 def passed_on(token: str) -> PassOn[str]:
-    """The body of every transition but ``Proof`` and ``Ring``."""
+    """The transition function of every transition but ``Proof`` and ``Ring``."""
     return PassOn(token)
 
 

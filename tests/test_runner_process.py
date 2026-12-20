@@ -216,7 +216,7 @@ def test_a_session_answers_in_order_with_notifications_first(spawn):
     assert shutdown[-1] == {"id": str(runner.next_id), "result": {"status": "ok"}}
     runner.process.stdin.close()
     assert runner.finish() == 0
-    assert "hello from a body" in runner.stderr.decode()
+    assert "hello from a transition function" in runner.stderr.decode()
     for raw in runner.raw:
         assert raw.endswith(b"\n")
         json.loads(raw)
@@ -322,7 +322,7 @@ def test_no_heartbeat_before_a_net_is_loaded(spawn):
 def test_heartbeats_name_the_firing_and_shutdown_abandons_it(spawn):
     runner = spawn("--module", "runner_slow_nets")
     runner.request("load", {"net": "sleeper"})
-    step_id = runner.send("fire", {"wait": True})  # the body sleeps for a minute
+    step_id = runner.send("fire", {"wait": True})  # the transition function sleeps for a minute
     beat = runner.until(
         lambda line: line.get("method") == "heartbeat" and line["params"].get("longest")
     )[-1]
@@ -335,16 +335,16 @@ def test_heartbeats_name_the_firing_and_shutdown_abandons_it(spawn):
     assert "path" not in beat["params"]["longest"] and "nested_id" not in beat["params"]["longest"], (
         "a firing of the loaded net"
     )
-    assert runner.finish() == 0  # well inside the body's minute
+    assert runner.finish() == 0  # well inside the transition function's minute
 
 
-def test_a_heartbeat_names_the_inner_net_a_body_runs_in(spawn):
+def test_a_heartbeat_names_the_inner_net_a_transition_function_runs_in(spawn):
     runner = spawn("--module", "runner_slow_nets")
     runner.request("load", {"net": "deep-sleeper"})
     [ship] = runner.request("get_state")[-1]["result"]["marking"]["places"]["Quay"]["tokens"]
     hold_path = [{"place": "Quay", "token": ship["id"], "net": ""}, {"place": "Hold"}]
     hold_id = runner.request("get_state", {"path": hold_path})[-1]["result"]["nested_id"]
-    runner.send("fire")  # the turn falls to the hold, whose body sleeps for a minute
+    runner.send("fire")  # the turn falls to the hold, whose function sleeps for a minute
     beat = runner.until(
         lambda line: line.get("method") == "heartbeat" and line["params"].get("longest")
     )[-1]

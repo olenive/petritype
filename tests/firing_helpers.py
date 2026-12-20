@@ -4,7 +4,8 @@ tests that do that.
 ``fire(net, wait=True)`` hands back the firing with its outcome, a failure among them;
 these helpers raise a failure's ``TransitionFailedError``, so a test that expects a
 landing fails when a firing fails, and one that expects a failure catches it.
-``HeldStarts`` holds the threads bodies run on back from calling them."""
+``HeldStarts`` holds the threads transition functions run on back from calling
+them."""
 
 import asyncio
 import threading
@@ -17,10 +18,11 @@ from petritype import Firing, InnerFiring, Net, NetOperations, RunContext, Runne
 
 
 class HeldStarts:
-    """A gate on the threads bodies run on: each thread handed a body waits at the
-    gate until the test opens it before it goes on to the body, so that the body's
-    firing can end before its thread calls it. ``reached`` counts the threads that
-    have come to the gate, ``gone_on`` those that have gone on."""
+    """A gate on the threads transition functions run on: each thread handed a
+    transition function waits at the gate until the test opens it before it goes
+    on to the function, so that the function's firing can end before its thread
+    calls it. ``reached`` counts the threads that have come to the gate,
+    ``gone_on`` those that have gone on."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.open = threading.Event()
@@ -98,8 +100,9 @@ async def run_one(ctx: RunContext) -> int:
 
 async def until(condition: Callable[[], bool], within: float = 5.0) -> None:
     """Until ``condition`` holds; ``AssertionError`` if it has not within ``within``
-    seconds. For what waits on a body on a thread: it returns once the system gives its
-    thread a turn, which no number of turns of the event loop makes sure of."""
+    seconds. For what waits on a transition function on a thread: it returns once the
+    system gives its thread a turn, which no number of turns of the event loop makes
+    sure of."""
     deadline = time.monotonic() + within
     while not condition():
         if time.monotonic() > deadline:

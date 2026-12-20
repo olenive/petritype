@@ -15,8 +15,8 @@ hold, launches it. The outer net's ``Sail`` takes the ship from the quay and pas
 on to sea, and ``Scrap`` takes it from the sea and puts nothing back, cancelling what is
 reserved in it (``cancels_reserved``): a ``Settle`` still reserved in its hold is
 cancelled as ``Scrap`` lands, so the transcript's second voyage, after a ``reset``,
-shows that cancel told before the ship's end. Every other body passes its token on
-(``PassOn``), and none fails.
+shows that cancel told before the ship's end. Every other transition function passes its
+token on (``PassOn``), and none fails.
 
 The ship's and the hold's nets are stamped with the template names ``Ship`` and
 ``Hold`` by ``build(template=...)`` and not registered by those names: the

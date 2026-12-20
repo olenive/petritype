@@ -19,11 +19,11 @@ out into ``Reports`` (its reach removes at least one there, the shot its guard
 waits for, and puts none); its ``Change Order`` takes a change from ``Changes`` and
 a unit, removes the order in the unit's ``Orders In`` and moves the change in (its
 reach removes 1 and passes the change on). Each passes the unit on back into ``Field``, where it keeps its id
-and its position, and names in its ``reaches`` the port its body changes, as a
-body changing a port of an encapsulated net it took must. ``Orders``, holding one
-order at most, and ``Changes`` are the net's own ports, where a transcript
-``inject``s the orders: every net not declared exposed is encapsulated, the loaded
-net included.
+and its position, and names in its ``reaches`` the port its transition function
+changes, as a transition function changing a port of an encapsulated net it took
+must. ``Orders``, holding one order at most, and ``Changes`` are the net's own
+ports, where a transcript ``inject``s the orders: every net not declared exposed is
+encapsulated, the loaded net included.
 
 The template is registered, so a unit has a saved form and ``Field`` is
 serializable through it, as the ``roll-call`` net registers its own.

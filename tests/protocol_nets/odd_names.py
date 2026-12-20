@@ -9,8 +9,8 @@ runners replay ``tests/protocol/15_odd_names.json``. Every place holds strings a
 serializable. A memo goes from the outer place ``Inbox #1 / "new"`` by the
 transition ``File it #1 / "now"`` into the port ``Clerk's tray #4 / "in"`` of
 the subnet place ``Cabinet "C" #2/3``, whose own transition ``Sort #2 / "A-Z"``
-moves it into its place ``Folder "D" #5/6``. Every body passes its memo on
-(``PassOn``), and none fails. The inbox is the net's port, where a transcript
+moves it into its place ``Folder "D" #5/6``. Every transition function passes its
+memo on (``PassOn``), and none fails. The inbox is the net's port, where a transcript
 ``inject``s a note: every net not declared exposed is encapsulated, and from outside
 an encapsulated net takes tokens only at its ports.
 

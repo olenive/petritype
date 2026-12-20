@@ -9,9 +9,9 @@ while fewer than two urgent orders wait in the same place, and ``Serve Urgent``
 takes an urgent one. ``Clear Crates`` takes every crate once two stand,
 ``Compost`` every scrap that is food once there is one, and ``Brief Staff``
 takes a notice and reads every member of staff once there is one. Each of these
-bodies writes one line into ``Log``. The kitchen's selector, ``prefer_urgent``,
-serves an urgent order whenever that is one of the things it could do, and
-otherwise does the first declared.
+transition functions writes one line into ``Log``. The kitchen's selector,
+``prefer_urgent``, serves an urgent order whenever that is one of the things it
+could do, and otherwise does the first declared.
 
 The transitions declared after them show arcs of one transition sharing a place,
 each place empty at load. ``Sort Fridge`` has three arcs on ``Fridge``, declared
