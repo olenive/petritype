@@ -961,9 +961,8 @@ def test_a_placement_function_s_refused_write_is_told_after_the_limit_in_its_wor
     assert net.place("Rack").tokens == ["Teapot"] and shelf.place("Shelf").tokens == []
 
 
-@pytest.mark.parametrize("how, ends", [
-    ("task_cancelled", "lands"), ("system_exit", "lands"), ("system_exit", "let_go"),
-])
+@pytest.mark.parametrize("how", ["task_cancelled", "system_exit"])
+@pytest.mark.parametrize("ends", ["lands", "let_go"])
 def test_a_refused_write_is_told_after_a_cancel_from_outside_the_library(how: str, ends: str):
     """A function whose task the program cancels, or that raises what no firing catches,
     after its refused write, fails its firing as cancelled as it lands, or as a run lets go

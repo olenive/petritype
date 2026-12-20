@@ -1329,8 +1329,9 @@ class Flights:
         abandoned, every token it took goes back and ``Failed`` is recorded, of kind
         ``"cancelled"``, or, unless ``cancelled``, of the kind of a failure it had come to
         before it was let go of, after a refusal its function met as a landing tells it
-        (``_after_refusal``), what no firing catches (``SystemExit``, say) leading as
-        it does there, and as the limit a function that ended past it says, then a
+        (``_after_refusal``), a cancellation it came to, its task cancelled by the
+        program, say, and what no firing catches (``SystemExit``, say) leading in their
+        own words as they do there, and as the limit a function that ended past it says, then a
         failure of its own or a refusal it met, as a landing tells that too
         (``_ended_past``). Cancelled, a failure its function came to meanwhile is told
         after the cancel (``later``), or, where its function met a refusal and went on,
@@ -1386,8 +1387,9 @@ class Flights:
                         transition.name, firing_ids, flight.place_nodes, net, failure, kind, later,
                     )
                     outcome = Flights._failed(transition, firing_ids, failure, kind, later)
-                elif failure is not None and not isinstance(failure, asyncio.CancelledError):
-                    # What no firing catches (``SystemExit``, say), as a landing tells it.
+                elif failure is not None:
+                    # Its own cancellation, its task's or its loop's, or what no firing catches (``SystemExit``,
+                    # say), in its own words, as a landing tells it.
                     NetOperations._drop_firing(transition.name, firing_ids, flight.place_nodes, net, failure, later=later)
                     outcome = Flights._failed(transition, firing_ids, failure, "cancelled", later)
                 else:

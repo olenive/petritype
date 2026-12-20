@@ -700,15 +700,14 @@ class Exiting:
         return outcome.kind or "", failed.kind, failed.error, outcome.error.__cause__
 
 
-@pytest.mark.parametrize("path, ends", [
-    (path, ends) for path in ("lands", "let_go") for ends in UNCAUGHT if (path, ends) != ("let_go", "cancels_itself")
-])
+@pytest.mark.parametrize("ends", list(UNCAUGHT))
+@pytest.mark.parametrize("path", ["lands", "let_go"])
 def test_what_no_firing_catches_fails_its_firing_as_cancelled_told_by_itself_landed_or_let_go(
     ends: str, path: str, monkeypatch: pytest.MonkeyPatch,
 ):
     """A function on a thread that raises what no firing catches in time fails its
     firing as cancelled, told by that error, which is the outcome's cause, whether a call
-    lands it or a run lets go of it unlanded."""
+    lands it or a run lets go of it unlanded; a cancellation in its own words too."""
     exiting = Exiting(ends)
     firing = asyncio.run(exiting.ended(path, monkeypatch))
     kind, failed_kind, error, cause = exiting.told(firing)
@@ -779,3 +778,59 @@ def test_what_no_firing_catches_past_the_limit_ends_the_firing_whatever_tries_re
     assert kind == "timed_out" and error.endswith("; then its transition function failed: SystemExit: Teapot: the kiln "
                                                   "was switched off")
     assert firing.try_number == 1
+
+
+TASK_CANCELLED = "CancelledError: the transition function's task was cancelled"
+
+
+@pytest.mark.parametrize("path", ["lands", "let_go", "run_cancelled"])
+def test_a_task_the_program_cancelled_is_told_in_its_own_words_landed_or_let_go(path: str):
+    """The program cancels an async function's task: its firing fails as cancelled,
+    told by the task's cancellation, whether a call lands it, a run lets go of it
+    unlanded, or a run cancelled as the task is lets go of it. Let go of, it was told by
+    the cancel's own words, ``the firing was cancelled before it landed``."""
+    async def go() -> tuple[Net, Firing]:
+        tasks: list[asyncio.Task] = []
+        entered = asyncio.Event()
+
+        async def dry(pot: str) -> str:
+            task = asyncio.current_task()
+            assert task is not None
+            tasks.append(task)
+            entered.set()
+            await asyncio.Event().wait()
+            return pot
+
+        net = NetOperations.build([
+            Place("Rack", str, ["Teapot"]), Place("Shelf", str),
+            Transition("Dry", dry, inputs=[Arcs.take("pot", "Rack")], outputs=[Arcs.output("pot", "Shelf")]),
+        ], record_events=True, exposed=True)
+        if path == "run_cancelled":
+            run = asyncio.ensure_future(Runner.run(RunContext(net=net)))
+            await entered.wait()
+            [handle] = [flight.handle for flight in net._live.values()]
+            tasks[0].cancel()
+            run.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await run
+            return net, handle
+        firing = await NetOperations.fire(net, "Dry")
+        assert firing is not None
+        await entered.wait()
+        [task] = tasks
+        task.cancel()
+        await NetOperations.until_returned(net)
+        if path == "lands":
+            await NetOperations.catch_up(net)
+        else:
+            flight = firing._flight
+            assert flight is not None and flight.done is not None, "it ended, and nothing landed it"
+            Flights.drop(flight)
+        return net, firing
+
+    net, firing = asyncio.run(go())
+    assert firing.outcome is not None and firing.outcome.kind == "cancelled"
+    assert words(cause_of(firing)) == TASK_CANCELLED
+    [failed] = [event for event in net.drain_events() if isinstance(event, Failed)]
+    assert (failed.kind, failed.error, failed.abandoned) == ("cancelled", TASK_CANCELLED, False)
+    assert net.place("Rack").tokens == ["Teapot"] and AbandonedFunctions.of(net) == ()
