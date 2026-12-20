@@ -1,12 +1,12 @@
 """The protocol runner and a firing's real-time limit. Its
-topology shows how each transition's body ``runs`` and its ``real_time_limit``. A firing that
-runs out of time is told ``failed`` of kind ``timed_out``, and its function, still
+topology shows how each transition's function ``runs`` and its ``real_time_limit``. A firing
+that runs out of time is told ``failed`` of kind ``timed_out``, and its function, still
 running on its thread, is abandoned: the net's state lists it under ``abandoned``,
 ``fire``, ``step``, ``start`` and a ``press`` that fires are refused
 ``function_still_running``, a ``reset`` does not lift that, and ``function_returned``
 is told when it returns, after which the net launches again; after a ``reset`` both
-name the generation the firing was of. A synchronous body runs on a thread unless its
-transition declares it inline, in the runner too."""
+name the generation the firing was of. A synchronous transition function runs on a thread
+unless its transition declares it inline, in the runner too."""
 
 import asyncio
 import datetime
@@ -88,8 +88,9 @@ def cracking_room() -> Net:
 class Runner:
     """Feeds the owner, lands every launch at once, and keeps what it hands over to
     await as functions are abandoned. Its nets count real time moved by hand
-    (``source``): a body that has not begun when its firing runs out of time never
-    runs, so a test moves it past a limit only once the body has begun."""
+    (``source``): a transition function that has not begun when its firing runs out
+    of time never runs, so a test moves it past a limit only once the transition
+    function has begun."""
 
     def __init__(self):
         self.source = ManualTime(datetime.datetime(2026, 12, 12, 9, tzinfo=datetime.timezone.utc))
@@ -138,7 +139,7 @@ async def runner():
 
 async def timed_out(runner: Runner) -> list[dict]:
     pressing = asyncio.ensure_future(runner.send("press", {"control": "dry"}))
-    assert await asyncio.to_thread(BEGUN.wait, 5), "the body began"
+    assert await asyncio.to_thread(BEGUN.wait, 5), "the transition function began"
     runner.source.move_on(datetime.timedelta(seconds=1))
     lines = await pressing
     [failed] = [line for line in lines if line.get("method") == "failed"]
@@ -152,7 +153,7 @@ def told(lines: list[dict]) -> list[dict]:
     return [line["params"]["transitions"] for line in lines if line.get("method") == "enabled"]
 
 
-async def test_the_topology_shows_how_each_body_runs_and_its_limit(runner):
+async def test_the_topology_shows_how_each_transition_function_runs_and_its_limit(runner):
     [line] = await runner.send("get_state")
     transitions = line["result"]["topology"]["transitions"]
     assert [(t["name"], t["runs"], t["real_time_limit"]) for t in transitions] == [
@@ -161,7 +162,7 @@ async def test_the_topology_shows_how_each_body_runs_and_its_limit(runner):
     assert line["result"]["abandoned"] == []
 
 
-async def test_an_inline_body_runs_on_the_runners_own_thread_and_another_on_a_thread_of_its_own(runner):
+async def test_an_inline_transition_function_runs_on_the_runners_own_thread_and_another_on_a_thread_of_its_own(runner):
     await runner.send("switch_off", {"transition": "Dry"})
     lines = await runner.send("step")
     assert [firing["transition"] for firing in lines[-1]["result"]["firings"]] == ["Note"]
@@ -231,10 +232,10 @@ async def test_a_reset_does_not_lift_the_refusal(runner):
 async def test_a_firing_out_of_time_before_its_thread_called_the_function_is_told_as_one_that_ran(
     runner, monkeypatch: pytest.MonkeyPatch,
 ):
-    """The body's thread is held back from calling it (``HeldStarts``) until its firing
-    has run out of time: the wire tells the same lines as for a function that runs on,
-    the net refuses to launch until the thread lets go of it, which is told as its
-    return, and the function never runs."""
+    """The transition function's thread is held back from calling it (``HeldStarts``)
+    until its firing has run out of time: the wire tells the same lines as for a
+    function that runs on, the net refuses to launch until the thread lets go of it,
+    which is told as its return, and the function never runs."""
     held = HeldStarts(monkeypatch)
     pressing = asyncio.ensure_future(runner.send("press", {"control": "dry"}))
     await held.at_the_gate()
@@ -261,10 +262,11 @@ async def test_a_firing_out_of_time_before_its_thread_called_the_function_is_tol
 
 
 async def fired_out_of_time(runner: Runner, transition: str) -> None:
-    """Fire ``transition`` of the cracking room and, once its body has begun, move
-    real time past its limit: its firing fails, its function abandoned."""
+    """Fire ``transition`` of the cracking room and, once its transition function
+    has begun, move real time past its limit: its firing fails, its function
+    abandoned."""
     firing = asyncio.ensure_future(runner.send("fire", {"transition": transition}))
-    assert await asyncio.to_thread(BEGUN.wait, 5), "the body began"
+    assert await asyncio.to_thread(BEGUN.wait, 5), "the transition function began"
     runner.source.move_on(datetime.timedelta(seconds=1))
     lines = await firing
     [failed] = [line for line in lines if line.get("method") == "failed"]

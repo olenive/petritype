@@ -199,7 +199,7 @@ def late_guard() -> Net:
 
 
 def forge(post: Net) -> None:
-    """A body that writes the private ledger of the post it holds."""
+    """A transition function that writes the private ledger of the post it holds."""
     NestedNets.put(post, "Ledger", ["Forgery"])
 
 
@@ -209,7 +209,7 @@ def forge_and_pass_on(post: Net) -> PassOn[Net]:
     return PassOn(post)
 
 
-@petri_net(name="forger", description="A body that writes the ledger of a post it takes and passes on")
+@petri_net(name="forger", description="A transition function that writes the ledger of a post it takes and passes on")
 def forger() -> Net:
     return construct([
         Place("Posts", Net, [bare_post()], nested=True),
@@ -218,7 +218,7 @@ def forger() -> Net:
     ])
 
 
-@petri_net(name="taker", description="A body that writes the ledger of a post it takes, which its failure loses")
+@petri_net(name="taker", description="A transition function that writes the ledger of a post it takes, which its failure loses")
 def taker() -> Net:
     return construct([
         Place("Posts", Net, [bare_post()], nested=True),
@@ -227,12 +227,12 @@ def taker() -> Net:
 
 
 def tune(post: Net) -> PassOn[Net]:
-    """A body that sets a parameter of the post it holds and passes the post on."""
+    """A transition function that sets a parameter of the post it holds and passes the post on."""
     NestedNets.set_param(post, "speed", 2)
     return PassOn(post)
 
 
-@petri_net(name="tuner", description="A body that sets a parameter of a post it holds")
+@petri_net(name="tuner", description="A transition function that sets a parameter of a post it holds")
 def tuner() -> Net:
     post = construct([Place("Inbox", str, port=True)], params={"speed": 1}, template="Tuned Post")
     return construct([
@@ -259,7 +259,7 @@ def placing_post() -> Net:
     return net
 
 
-@petri_net(name="scribbler", description="A post inside the net whose own body writes another post")
+@petri_net(name="scribbler", description="A post inside the net whose own transition function writes another post")
 def scribbler() -> Net:
     """The runner's ``fire`` fires the post's ``Scribble``, which writes the ledger
     of another post."""
@@ -279,7 +279,7 @@ def scribbler() -> Net:
     ])
 
 
-@petri_net(name="peeker", description="A post inside the net whose own body reads another post")
+@petri_net(name="peeker", description="A post inside the net whose own transition function reads another post")
 def peeker() -> Net:
     """The runner's ``fire`` fires the post's ``Peek``, which reads the marking of
     another post."""
@@ -300,12 +300,12 @@ def peeker() -> Net:
 
 
 async def drive(order: str, post: Net) -> PassOn[Net]:
-    """Fire the post it took, which a body may not do, and pass the post on."""
+    """Fire the post it took, which a transition function may not do, and pass the post on."""
     await fire_and_land(post, times=1)
     return PassOn(post)
 
 
-@petri_net(name="driver", description="A body that fires a post it took, which is refused")
+@petri_net(name="driver", description="A transition function that fires a post it took, which is refused")
 def driver() -> Net:
     return construct([
         Place("Posts", Net, [filing()], nested=True, stepping="passive"),
@@ -719,7 +719,7 @@ class TestHowTheTextOfAFailureNamesANet:
     question built) is named by its template, ``(not loaded)``, or as a net that is
     not loaded (PROTOCOL.md §3)."""
 
-    async def test_a_body_that_writes_a_net_it_holds(self):
+    async def test_a_transition_function_that_writes_a_net_it_holds(self):
         connection, said = await failing(forger, "forger", "fire", {"wait": True})
         post = token_path("Posts", (await token_ids(connection, "Posts"))[0])
         text = f"a put at place 'Ledger' of the net with nested_id {await nested_id(connection, post)} is refused: {ENCAPSULATED}"
@@ -747,7 +747,7 @@ class TestHowTheTextOfAFailureNamesANet:
             ("failed", f"EncapsulatedNetError: {text}"), ("execution_stopped", text), ("log", f"EncapsulatedNetError: {text}"),
         ]
 
-    async def test_a_body_that_sets_a_parameter_of_a_net_it_holds(self):
+    async def test_a_transition_function_that_sets_a_parameter_of_a_net_it_holds(self):
         connection, said = await failing(tuner, "tuner", "start")
         post = token_path("Posts", (await token_ids(connection, "Posts"))[0])
         text = (
@@ -775,8 +775,8 @@ class TestHowTheTextOfAFailureNamesANet:
     async def test_an_inner_firing_the_runner_launched(self):
         """The runner's ``fire`` launches the inner firing: the ``failed`` the engine
         lifts from the inner net carries the refusal to the runner, and the answer,
-        written at the landing, carries it too. The body wrote a net of its own tree,
-        which names the body's transition."""
+        written at the landing, carries it too. The transition function wrote a net
+        of its own tree, which names the transition function's transition."""
         connection, said = await failing(scribbler, "scribbler", "fire")
         other = token_path("Others", (await token_ids(connection, "Others"))[0])
         text = (
@@ -786,9 +786,9 @@ class TestHowTheTextOfAFailureNamesANet:
         )
         assert said == [("nested failed", text), ("answer", text), ("log", text)]
 
-    async def test_an_inner_firing_whose_body_reads_a_net_of_its_tree(self):
-        """A body's reading of a net of its tree is named as a change is: the net as
-        the wire names it."""
+    async def test_an_inner_firing_whose_transition_function_reads_a_net_of_its_tree(self):
+        """A transition function's reading of a net of its tree is named as a change
+        is: the net as the wire names it."""
         connection, said = await failing(peeker, "peeker", "fire")
         other = token_path("Others", (await token_ids(connection, "Others"))[0])
         text = (
@@ -798,9 +798,9 @@ class TestHowTheTextOfAFailureNamesANet:
         )
         assert said == [("nested failed", text), ("answer", text), ("log", text)]
 
-    async def test_a_body_that_fires_a_net_it_took(self):
-        """A body fires no net it took: its firing fails, and the ``failed`` names
-        the net as an error answer does."""
+    async def test_a_transition_function_that_fires_a_net_it_took(self):
+        """A transition function fires no net it took: its firing fails, and the
+        ``failed`` names the net as an error answer does."""
         connection, said = await failing(driver, "driver", "fire", {"wait": True})
         post = token_path("Posts", (await token_ids(connection, "Posts"))[0])
         text = (

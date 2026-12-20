@@ -230,7 +230,7 @@ class TestQueryAndDistinct:
         assert error(await harness.send("distinct", {"key": "class", "places": ["Nowhere"]})) == "unknown_place"
 
     @pytest.mark.counts_calls
-    async def test_distinct_while_a_body_runs_tells_one_from_true_and_extracts_only_its_key(self):
+    async def test_distinct_while_a_transition_function_runs_tells_one_from_true_and_extracts_only_its_key(self):
         gate = asyncio.Event()
         started = asyncio.Event()
         other_calls = 0

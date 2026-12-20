@@ -214,7 +214,7 @@ async def test_a_held_nets_stream_alone_keeps_its_state_through_take_launch_and_
     await follower.agrees(harness)
     assert [event["method"] for event in inside(delivered, held) if event["method"] != "enabled"] == [
         "held", "added", "held",
-    ], "taken, the body's write landing with its firing, let go"
+    ], "taken, the transition function's write landing with its firing, let go"
     assert follower.versions == [0, 1, 2, 3, 4, 5, 6], "every version one more than the last"
 
 
@@ -283,17 +283,19 @@ async def test_a_net_gone_with_its_token_is_told_nothing_at_the_landing():
 
 LIMIT = 0.03
 GATE = threading.Event()
-# Set as a body held by ``GATE`` begins. A body that has not begun when its firing runs out
-# of time never runs, so a test moves real time past the limit only once one has begun.
+# Set as a transition function held by ``GATE`` begins. A transition function that has not
+# begun when its firing runs out of time never runs, so a test moves real time past the
+# limit only once one has begun.
 BEGUN = threading.Event()
 
 
 async def run_out_of_time(harness: Harness, method: str, params: dict) -> list[dict]:
-    """``method`` that launches a firing held by ``GATE``; once its body has begun, real
-    time is moved past its limit: what was told, from the launch to the failure."""
+    """``method`` that launches a firing held by ``GATE``; once its transition function
+    has begun, real time is moved past its limit: what was told, from the launch to the
+    failure."""
     BEGUN.clear()
     sent = await harness.send(method, params, land=False)
-    assert await asyncio.to_thread(BEGUN.wait, 5), "the body began"
+    assert await asyncio.to_thread(BEGUN.wait, 5), "the transition function began"
     harness.real_time.move_on(timedelta(seconds=1))
     return [*sent, *await harness.land()]
 

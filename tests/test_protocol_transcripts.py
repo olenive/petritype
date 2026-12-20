@@ -10,12 +10,12 @@ the same to both:
   request without its ``id``: the harness numbers them ``"1"``, ``"2"``, ... in
   order, and a missing ``params`` is ``{}``. ``expect`` is every line the request
   causes, in order: its notifications, then its response, and, for a ``start``,
-  the firings that follow it. A launched body is awaited at once and its landing
-  fed back, so the lines of a whole firing belong to the exchange that caused it.
-  A function the engine abandoned (``function_returned``, PROTOCOL.md §6.3) is
-  awaited only by an exchange that expects more lines than its request caused,
-  as a reader over pipes waits for the lines it expects; its return is fed back
-  and what it causes belongs to that exchange.
+  the firings that follow it. A launched transition function is awaited at once and
+  its landing fed back, so the lines of a whole firing belong to the exchange that
+  caused it. A function the engine abandoned (``function_returned``, PROTOCOL.md
+  §6.3) is awaited only by an exchange that expects more lines than its request
+  caused, as a reader over pipes waits for the lines it expects; its return is fed
+  back and what it causes belongs to that exchange.
 - Masks in any value position: ``"<label>"``, ``"<time>"`` and ``"<id>"`` match
   any string; ``"<ms>"`` and ``"<version>"`` any number (a boolean is not a
   number). Numbers compare by value (``0`` matches ``0.0``); objects must have
@@ -311,11 +311,12 @@ async def test_transcript_holds(path: Path):
 
 
 @pytest.mark.asyncio
-async def test_the_failures_transcript_holds_however_late_a_body_begins(monkeypatch):
-    """``12_failures`` shows ``Dry`` run out of time while its body runs, abandoned:
-    the workshop reads real time from a source only that body moves, so a body that
-    begins long after its launch, as on a loaded machine, changes nothing. Each body
-    here begins four of ``Dry``'s limits late."""
+async def test_the_failures_transcript_holds_however_late_a_transition_function_begins(monkeypatch):
+    """``12_failures`` shows ``Dry`` run out of time while its transition function
+    runs, abandoned: the workshop reads real time from a source only that transition
+    function moves, so a transition function that begins long after its launch, as
+    on a loaded machine, changes nothing. Each transition function here begins four
+    of ``Dry``'s limits late."""
     from petritype.core.net_components import ThreadCapacities
     from tests.protocol_nets.workshop import DRY_LIMIT
 

@@ -62,9 +62,9 @@ def build_pantry(**settings) -> Net:
     """``Stack`` takes all of ``Stock`` (minimum 2) into ``Shelf`` (capacity 3), and
     ``Tip`` all of ``Bucket`` into ``Pail`` (capacity 2), each waiting for its launch;
     ``Pour`` takes one of ``Jug`` into ``Cup`` (capacity 2), waiting for its launch,
-    three at a time; ``Spill`` takes one of ``Cup`` into ``Floor``. The bodies of
-    ``Pour`` and ``Spill`` run on a thread, so that a firing of either can be kept in
-    flight."""
+    three at a time; ``Spill`` takes one of ``Cup`` into ``Floor``. The transition
+    functions of ``Pour`` and ``Spill`` run on a thread, so that a firing of either
+    can be kept in flight."""
     return NetOperations.build([
         Place("Stock", int, [1, 2, 3, 4, 5], minimum=2),
         Place("Shelf", int, capacity=3),
@@ -717,7 +717,7 @@ class TestTheConformanceNetsDeclareAsTheirTwinsDo:
     def reaches(net: Net, transition: str) -> list[list[dict]]:
         return [arc["reaches"] for arc in arcs_of(net) if arc["transition"] == transition and "reaches" in arc]
 
-    def test_a_body_that_moves_its_token_into_a_carried_net_declares_passing_on(self):
+    def test_a_transition_function_that_moves_its_token_into_a_carried_net_declares_passing_on(self):
         from examples.tokens_as_nets.transit import build_city
         from tests.protocol_nets.post_office import post_office
         from tests.protocol_nets.trays import trays
@@ -733,7 +733,7 @@ class TestTheConformanceNetsDeclareAsTheirTwinsDo:
             [{"place": "Inbox", "count": {"as_many_as": "letter"}, "passes_on": "letter"}],
         ]
 
-    def test_a_body_that_only_removes_from_a_carried_net_states_its_removal_and_no_put(self):
+    def test_a_transition_function_that_only_removes_from_a_carried_net_states_its_removal_and_no_put(self):
         from examples.tokens_as_nets.transit import build_city
         from tests.protocol_nets.trays import trays
 

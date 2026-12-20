@@ -4,8 +4,8 @@ from one read of the state, working none of it out itself (PROTOCOL.md §5.2, §
 §6.3, §7.1, §7.2, §12.3). Each is the library's reading passed on, and a token a
 firing placed is told as it was when it landed, though the same call takes it again.
 
-Every body that matters to an order waits on a gate the test opens, so no assertion
-depends on timing.
+Every transition function that matters to an order waits on a gate the test opens, so
+no assertion depends on timing.
 """
 
 import asyncio
@@ -30,7 +30,7 @@ ISO = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z")
 
 
 class Gate:
-    """A body that waits on its thread until the test opens the gate."""
+    """A transition function that waits on its thread until the test opens the gate."""
 
     def __init__(self) -> None:
         self.entered = threading.Event()
@@ -41,7 +41,7 @@ class Gate:
         assert self.open.wait(5), "the test never opened the gate"
 
     async def is_entered(self) -> None:
-        assert await asyncio.to_thread(self.entered.wait, 5), "the body never started"
+        assert await asyncio.to_thread(self.entered.wait, 5), "the transition function never started"
 
 
 def post(gate: Gate, failing: bool = False):
@@ -573,7 +573,7 @@ async def test_a_put_back_and_a_read_token_carry_the_abandoned_functions_id_unti
     h = Harness(factory, real_time=ManualTime(NOW))
     await h.loaded("limited")
     await h.send("fire", {"wait": True}, land=False)
-    assert await asyncio.to_thread(gate.entered.wait, 5), "the body began"
+    assert await asyncio.to_thread(gate.entered.wait, 5), "the transition function began"
     h.real_time.move_on(timedelta(seconds=1))
     lines = await h.land()
     [failed] = [line for line in lines if line.get("method") == "failed"]
@@ -645,10 +645,10 @@ async def test_a_function_of_a_net_inside_the_old_tree_is_not_listed_after_a_res
     assert result(await h.send("fire", {"wait": True}))["firings"][0]["status"] == "landed"
 
 
-# --- a body's write into a net its token carries -------------------------------------------
+# --- a transition function's write into a net its token carries ----------------------------
 
 
-async def test_a_bodys_write_into_a_net_its_token_carries_is_told_with_its_firing():
+async def test_a_transition_function_s_write_into_a_net_its_token_carries_is_told_with_its_firing():
     def unload(x: Net) -> Net:
         NestedNets.take(x, "Hold", 1)
         NestedNets.put(x, "Hold", [8])
@@ -784,10 +784,10 @@ def loading():
 
 
 async def test_a_write_into_a_carried_net_tells_its_label_though_the_same_call_takes_the_carrier():
-    """A body's write into the net its token carries is told with the label of the token
-    it put, and its ``landed`` with the label the carrier had as it landed, though the step
-    that lands ``Load`` reserves ``Ship`` on the crate at once, which holds the crate and
-    its net from then on."""
+    """A transition function's write into the net its token carries is told with the label
+    of the token it put, and its ``landed`` with the label the carrier had as it landed,
+    though the step that lands ``Load`` reserves ``Ship`` on the crate at once, which holds
+    the crate and its net from then on."""
     h = Harness(loading())
     await h.send("load", {"net": "loading", "clock": {"kind": "simulated", "start": "2026-12-14T08:00:00.000Z"}})
     await h.send("fire", {"transition": "Load"})
@@ -836,10 +836,10 @@ def crate_id(state: dict) -> str:
 
 
 async def test_a_filter_judges_a_write_into_a_carried_net_as_it_was_though_the_same_call_takes_the_carrier():
-    """A filter on the crate's own net judges what a body wrote into it as it was at the
-    write: the 8 ``Load`` puts into the hold is told ``added``, not hidden, though the step
-    that lands ``Load`` reserves ``Ship`` on the crate, which holds the crate and its net
-    from then on."""
+    """A filter on the crate's own net judges what a transition function wrote into it as
+    it was at the write: the 8 ``Load`` puts into the hold is told ``added``, not hidden,
+    though the step that lands ``Load`` reserves ``Ship`` on the crate, which holds the
+    crate and its net from then on."""
     h = Harness(loading())
     await h.send("load", {"net": "loading", "clock": {"kind": "simulated", "start": "2026-12-14T08:00:00.000Z"}})
     crate = crate_id(result(await h.send("get_state")))

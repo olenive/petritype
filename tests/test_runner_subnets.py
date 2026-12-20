@@ -42,8 +42,9 @@ L1, L2 = [{"place": "Level 1"}], [{"place": "Level 2"}]
 construct = NetOperations.build
 # The capacity in threads every net is loaded with.
 THREADS = 4
-# The gate the bodies of this file's nets wait at on their threads: open, but while a
-# test holds a body in flight (``held_fire``), so that it cannot return meanwhile.
+# The gate the transition functions of this file's nets wait at on their threads: open, but
+# while a test holds a transition function in flight (``held_fire``), so that it cannot
+# return meanwhile.
 HELD = threading.Event()
 HELD.set()
 
@@ -149,9 +150,9 @@ def named(beat):
 
 
 async def held_fire(harness):
-    """One ``fire`` that waits, its body held on its thread (``HELD`` closed) while
-    the heartbeat is read, then let go: the heartbeat meanwhile, and the firing as
-    the answer gives it once it has landed."""
+    """One ``fire`` that waits, its transition function held on its thread
+    (``HELD`` closed) while the heartbeat is read, then let go: the heartbeat
+    meanwhile, and the firing as the answer gives it once it has landed."""
     HELD.clear()
     lines = await harness.send("fire", {"wait": True}, land=False)
     beat = heartbeat(harness)
@@ -160,7 +161,7 @@ async def held_fire(harness):
     return beat, fired(lines)
 
 
-def names_no_body(beat):
+def names_no_function(beat):
     """Nothing in flight: no ``longest``."""
     return set(beat) == {"reserved", "between_tries", "in_flight", "abandoned", "marking_version", "running"} \
         and beat["in_flight"] == 0
@@ -242,8 +243,8 @@ def keyed_world() -> Net:
 
 
 def let_go() -> None:
-    """Wait at ``HELD``, as each body of the nets below does before it returns."""
-    assert HELD.wait(5), "the test never let the body go"
+    """Wait at ``HELD``, as each transition function of the nets below does before it returns."""
+    assert HELD.wait(5), "the test never let the transition function go"
 
 
 def moves(hero: Hero) -> Hero:
@@ -428,10 +429,10 @@ def booked_level() -> Net:
     ], exposed=True)
 
 
-# --- slow bodies on a port, outside and inside ----------------------------------------------------
+# --- slow transition functions on a port, outside and inside --------------------------------------
 
 
-GATE = {"open": None}  # an asyncio.Event the slow bodies wait on, set per test
+GATE = {"open": None}  # an asyncio.Event the slow transition functions wait on, set per test
 
 
 async def slow(hero: Hero) -> Hero:
@@ -467,10 +468,11 @@ def lone_level() -> Net:
     return level()
 
 
-@petri_net(name="held-levels", description="A hero enters a level and walks in, each body held at HELD")
+@petri_net(name="held-levels", description="A hero enters a level and walks in, each transition function held at HELD")
 def held_levels() -> Net:
     """The world of ``levels`` cut down to a door and level 1's lobby and arena,
-    its bodies those of this file, which a test can hold in flight."""
+    its transition functions those of this file, which a test can hold in
+    flight."""
     inside = construct([
         Place("Lobby", Hero, port=True),
         Place("Arena", Hero),
@@ -689,24 +691,25 @@ class TestAddresses:
 class TestHeartbeat:
     """While a firing flies, the heartbeat counts it and names it as ``longest``, and
     names the inner net it is in by the ``path`` and ``nested_id`` that its ``fire``
-    answer carries. Each body is held on its thread while the heartbeat is read."""
+    answer carries. Each transition function is held on its thread while the
+    heartbeat is read."""
 
-    async def test_a_body_in_a_subnet_and_one_in_the_loaded_net(self, held):
+    async def test_a_transition_function_in_a_subnet_and_one_in_the_loaded_net(self, held):
         h = await loaded(held_levels, net="held-levels")
-        assert names_no_body(heartbeat(h))
+        assert names_no_function(heartbeat(h))
         beat, answer = await held_fire(h)
         assert answer["transition"] == named(beat)["transition"] == "Enter"
         assert named(beat)["launched_at"].endswith("Z") and named(beat)["firing"] == answer["firing"]
         assert "path" not in named(beat) and "nested_id" not in named(beat), "a firing of the loaded net"
         assert "path" not in answer and "nested_id" not in answer
-        assert names_no_body(heartbeat(h))
+        assert names_no_function(heartbeat(h))
         level_1 = await nested_id(h, L1)
         beat, answer = await held_fire(h)
         assert (named(beat)["transition"], named(beat)["path"], named(beat)["nested_id"]) == ("Walk In", L1, level_1)
         assert (answer["transition"], answer["path"], answer["nested_id"]) == ("Walk In", L1, level_1)
-        assert names_no_body(heartbeat(h))
+        assert names_no_function(heartbeat(h))
 
-    async def test_a_body_in_a_tokens_net_and_in_a_subnet_inside_it(self, held):
+    async def test_a_transition_function_in_a_tokens_net_and_in_a_subnet_inside_it(self, held):
         h = await loaded(harbour, net="harbour")
         token = result(await h.send("get_state"))["marking"]["places"]["Harbour"]["tokens"][0]
         ship_path = [{"place": "Harbour", "token": token["id"], "net": ""}]
@@ -718,13 +721,13 @@ class TestHeartbeat:
                 transition, path, net_id,
             )
             assert (answer["transition"], answer["path"], answer["nested_id"]) == (transition, path, net_id)
-            assert names_no_body(heartbeat(h))
+            assert names_no_function(heartbeat(h))
         beat, answer = await held_fire(h)
         assert answer["transition"] == named(beat)["transition"] == "Scrap"
         assert "path" not in named(beat) and "nested_id" not in named(beat), "a firing of the loaded net"
-        assert names_no_body(heartbeat(h))
+        assert names_no_function(heartbeat(h))
 
-    async def test_a_body_in_a_tokens_net_inside_a_port(self, held):
+    async def test_a_transition_function_in_a_tokens_net_inside_a_port(self, held):
         h = await loaded(yard_world, net="yard")
         await h.send("fire", {"wait": True})  # Hire: the worker onto the yard's bench
         [token] = result(await h.send("get_place_tokens", {"place": "Yard", "port": "Bench"}))["tokens"]
@@ -927,7 +930,8 @@ class TestTwoViews:
     async def test_a_change_is_told_once_by_the_net_through_which_it_was_made(self):
         """The world's ``enabled`` tells, besides its own transitions, the threads in
         use in it and every net inside it, so a firing in the level writes one for the
-        world, telling the thread the body holds and gives back, its transitions empty."""
+        world, telling the thread the transition function holds and gives back, its
+        transitions empty."""
         h = await loaded(levels, net="levels")
         # Enter, told by the world, whose set loses Enter while it is in flight and has
         # it back once it lands, Bram waiting at the door.
@@ -939,7 +943,7 @@ class TestTwoViews:
         ]
         assert [(params["transitions"], params["capacity"]) for params in outer(lines, "enabled")] == [
             ({}, {"threads": THREADS, "in_use": [[1, 1]]}), ({}, {"threads": THREADS, "in_use": []}),
-        ], "the world tells only the thread the level's body holds"
+        ], "the world tells only the thread the level's transition function holds"
 
     async def test_after_a_change_of_a_port_both_nets_enabled_sets_are_compared_the_outer_first(self):
         """The landing of the last ``Enter``, which changes no transition of the world,

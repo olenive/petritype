@@ -74,7 +74,7 @@ def nested_events(lines, method=None):
             if line.get("method") == "nested" and (method is None or line["params"]["event"]["method"] == method)]
 
 
-# --- a net whose outer bodies reach into crates holding tallies ---------------------------------
+# --- a net whose outer transition functions reach into crates holding tallies -------------------
 
 
 def tick(x: int) -> int:
@@ -113,8 +113,8 @@ def make(label: str) -> Crate:
 
 @petri_net(name="crates", description="Crates are made, then filled")
 def crates(seeded: bool = False, labels: Optional[list[str]] = None, exposed: bool = False) -> Net:
-    """Passive places, so the driver never fires a tally: only the outer bodies
-    change one, which is what an ``enabled`` baseline is about. ``Labels`` and
+    """Passive places, so the driver never fires a tally: only the outer transition
+    functions change one, which is what an ``enabled`` baseline is about. ``Labels`` and
     ``Spare`` are ports, where the runner injects; it injects into a tally only
     when ``exposed`` declares the net exposed, an encapsulated net shielding the nets inside
     it."""

@@ -391,7 +391,7 @@ async def test_an_instant_is_read_when_it_is_told_so_a_landing_after_an_advance_
     h = await loaded(factory, clock=STILL, net="slow")
     lines = await h.send("start", land=False)
     assert [line["params"]["launched_at"] for line in lines if line.get("method") == "launched"] == [AT_NINE]
-    gate.set()  # the body returns; its landing is the next input the owner handles
+    gate.set()  # the transition function returns; its landing is the next input the owner handles
     assert methods(await h.send("advance", {"by": 3}, land=False)) == ["clock", "result"]
     lines = await h.land()
     assert methods(lines)[0] == "landed"
@@ -410,7 +410,7 @@ async def test_an_instant_is_written_with_three_digits_of_milliseconds_and_z():
 
 
 async def test_a_failed_firings_duration_is_real_time_read_from_the_clocks_source():
-    """The clock stands still; real time, on the source, passes while the body runs."""
+    """The clock stands still; real time, on the source, passes while the transition function runs."""
     source = ManualTime(NINE)
     entered, release = threading.Event(), threading.Event()
 

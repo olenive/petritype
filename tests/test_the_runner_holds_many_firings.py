@@ -5,8 +5,8 @@ threads is ``load``'s, a ``reset`` or ``load`` lands what has returned and cance
 rest, and a started net goes one transition at a time beside whatever else is in
 flight (PROTOCOL.md §6.3).
 
-Every body that matters to an order waits on a gate the test opens, so no assertion
-depends on timing.
+Every transition function that matters to an order waits on a gate the test opens, so
+no assertion depends on timing.
 """
 
 import asyncio
@@ -24,20 +24,20 @@ pytestmark = pytest.mark.asyncio
 
 
 class Gate:
-    """A body that waits on its thread until the test opens the gate: ``entered`` once
-    it runs, ``open`` to let it return."""
+    """A transition function that waits on its thread until the test opens the gate:
+    ``entered`` once it runs, ``open`` to let it return."""
 
     def __init__(self) -> None:
         self.entered = threading.Event()
         self.open = threading.Event()
 
-    def body(self, x: int) -> int:
+    def function(self, x: int) -> int:
         self.entered.set()
         assert self.open.wait(5), "the test never opened the gate"
         return x * 10
 
     async def is_entered(self) -> None:
-        assert await asyncio.to_thread(self.entered.wait, 5), "the body never started"
+        assert await asyncio.to_thread(self.entered.wait, 5), "the transition function never started"
 
 
 def double(x: int) -> int:
@@ -55,7 +55,7 @@ def lane(gate: Gate, *, name: str = "lane", tokens=(1,), others=(), inline_other
             Place("In", int, list(tokens), port=True),
             Place("Other", int, list(others), port=True),
             Place("Out", int),
-            Transition("Slow", gate.body, inputs=[Arcs.take("x", "In")], outputs=[Arcs.output("y", "Out")],
+            Transition("Slow", gate.function, inputs=[Arcs.take("x", "In")], outputs=[Arcs.output("y", "Out")],
                        auto_concurrency=auto_concurrency, per_thread=per_thread),
             Transition("Quick", double, inline=inline_others, inputs=[Arcs.take("x", "Other")],
                        outputs=[Arcs.output("y", "Out")]),
@@ -73,8 +73,8 @@ def entries(lines, request_id: str) -> list[dict]:
 
 
 async def test_a_fire_is_answered_at_launch_and_its_landing_follows_the_answer():
-    """Rules 1 to 3: without ``wait`` a body on a thread has no status in the answer,
-    and its ``landed`` comes after."""
+    """Rules 1 to 3: without ``wait`` a transition function on a thread has no status
+    in the answer, and its ``landed`` comes after."""
     gate = Gate()
     h = Harness(lane(gate))
     await h.loaded("lane")
@@ -99,7 +99,7 @@ async def test_a_named_fire_launches_that_transition_and_no_other():
     h = Harness(lane(gate, others=(5,), inline_others=True))
     await h.loaded("lane")
     lines = await h.send("fire", {"transition": "Quick"})
-    assert methods(lines) == ["launched", "landed", "enabled", "result"], "an inline body lands within the request"
+    assert methods(lines) == ["launched", "landed", "enabled", "result"], "an inline transition function lands within the request"
     assert fired(lines) == {"firing": 1, "transition": "Quick", "status": "landed",
                             "produced": [made("y", "Out", "3", "10")]}
     assert result(await h.send("get_state"))["marking"]["places"]["In"]["count"] == 1, "Slow did not fire"
@@ -107,7 +107,8 @@ async def test_a_named_fire_launches_that_transition_and_no_other():
 
 async def test_a_step_launches_a_maximal_step_and_tells_each_inline_landing_before_its_answer():
     """Rules 1 and 3: every transition firable as the step starts, each as often as its
-    auto-concurrency allows; inline bodies land before the answer, in launch order."""
+    auto-concurrency allows; inline transition functions land before the answer, in
+    launch order."""
 
     @petri_net(name="inline-pair")
     def inline_pair() -> Net:
@@ -132,7 +133,7 @@ async def test_a_step_launches_a_maximal_step_and_tells_each_inline_landing_befo
 
 async def test_a_step_that_waits_is_answered_once_every_firing_it_launched_has_ended():
     """Rule 4: the inline firing lands within the request, the one on a thread when its
-    body returns, and only then the answer, each firing with its end."""
+    transition function returns, and only then the answer, each firing with its end."""
     gate = Gate()
     h = Harness(lane(gate, others=(5,), inline_others=True))
     await h.loaded("lane")
@@ -151,13 +152,14 @@ async def test_a_step_that_waits_is_answered_once_every_firing_it_launched_has_e
 
 async def test_an_unnamed_fire_whose_turn_falls_inside_is_answered_after_that_firing_ends():
     """Rule 3: a firing in a net inside ends before the answer, which names its net by
-    ``path`` and ``nested_id``; other requests are answered while its body runs."""
+    ``path`` and ``nested_id``; other requests are answered while its transition
+    function runs."""
     gate = Gate()
 
     def hold() -> Net:
         return NetOperations.build([
             Place("Crates", int, [1]), Place("Stacked", int),
-            Transition("Stack", gate.body, inputs=[Arcs.take("x", "Crates")], outputs=[Arcs.output("y", "Stacked")]),
+            Transition("Stack", gate.function, inputs=[Arcs.take("x", "Crates")], outputs=[Arcs.output("y", "Stacked")]),
         ])
 
     @petri_net(name="ship")
@@ -174,7 +176,7 @@ async def test_an_unnamed_fire_whose_turn_falls_inside_is_answered_after_that_fi
     assert beat is not None and beat.in_flight == 1 and beat.longest is not None
     assert (beat.longest.transition, beat.longest.nested_id) == ("Stack", hold_id)
     assert [step.wire() for step in beat.longest.path or []] == [{"place": "Hold"}]
-    assert methods(await h.send("describe")) == ["result"]  # answered while the body runs
+    assert methods(await h.send("describe")) == ["result"]  # answered while the transition function runs
     await gate.is_entered()
     gate.open.set()
     lines = await h.land()
@@ -287,11 +289,11 @@ async def test_load_sets_the_capacity_reset_keeps_it_and_the_state_shows_it(monk
     assert result(await h.send("get_state"))["capacity"] == {"threads": 16, "in_use": []}, "left out, 16"
 
 
-async def test_a_transition_whose_body_does_not_fit_waits_for_a_thread_and_is_told_so():
-    """Rules 14 to 16: what is in use counts every body on a thread, whoever launched
-    it; a firable transition with free tokens that does not fit waits for a thread, in
-    the state and in ``enabled``; the net's choice passes over it, a named fire is
-    refused."""
+async def test_a_transition_whose_transition_function_does_not_fit_waits_for_a_thread_and_is_told_so():
+    """Rules 14 to 16: what is in use counts every transition function on a thread,
+    whoever launched it; a firable transition with free tokens that does not fit waits
+    for a thread, in the state and in ``enabled``; the net's choice passes over it, a
+    named fire is refused."""
     gate = Gate()
     h = Harness(lane(gate, others=(5,)))
     await h.loaded("lane", threads=1)
@@ -320,9 +322,9 @@ async def test_what_is_in_use_is_told_by_per_thread_in_ascending_order():
     def shares() -> Net:
         return NetOperations.build([
             Place("A", int, [1]), Place("B", int, [2]), Place("Out", int),
-            Transition("Tenth", gate.body, per_thread=10, inputs=[Arcs.take("x", "A")],
+            Transition("Tenth", gate.function, per_thread=10, inputs=[Arcs.take("x", "A")],
                        outputs=[Arcs.output("y", "Out")]),
-            Transition("Whole", other.body, inputs=[Arcs.take("x", "B")], outputs=[Arcs.output("y", "Out")]),
+            Transition("Whole", other.function, inputs=[Arcs.take("x", "B")], outputs=[Arcs.output("y", "Out")]),
         ])
 
     h = Harness(shares)
@@ -364,7 +366,7 @@ async def test_a_run_with_nothing_to_fire_waits_for_a_landing_while_something_is
     def relay() -> Net:
         return NetOperations.build([
             Place("In", int, [1]), Place("Mid", int), Place("Out", int),
-            Transition("First", gate.body, inputs=[Arcs.take("x", "In")], outputs=[Arcs.output("y", "Mid")]),
+            Transition("First", gate.function, inputs=[Arcs.take("x", "In")], outputs=[Arcs.output("y", "Mid")]),
             Transition("Second", double, inline=True, inputs=[Arcs.take("x", "Mid")],
                        outputs=[Arcs.output("y", "Out")]),
         ])
@@ -386,9 +388,9 @@ async def test_a_run_with_nothing_to_fire_waits_for_a_landing_while_something_is
 
 async def test_reset_cancels_each_firing_in_flight_and_the_new_net_waits_for_its_function():
     """Rule 12: ``failed``, kind ``cancelled``, with ``put_back``, before ``reloaded``; the
-    body still runs, an abandoned function of the net built next, which launches nothing
-    until it returns, its ``abandoned`` entry and its ``function_returned`` carrying the
-    generation it was of."""
+    transition function still runs, an abandoned function of the net built next, which
+    launches nothing until it returns, its ``abandoned`` entry and its
+    ``function_returned`` carrying the generation it was of."""
     gate = Gate()
     h = Harness(lane(gate))
     await h.loaded("lane")
@@ -426,8 +428,9 @@ def refuse(x: int) -> int:
     ("failing", {"method": "failed", "kind": "transition_function"}),
 ], ids=["well", "failing"])
 async def test_reset_lands_what_has_returned_and_cancels_the_rest(returns, told):
-    """As every call does, a ``reset`` first lands what has returned, a body that
-    returned well or one that raised; only the firing still running is cancelled."""
+    """As every call does, a ``reset`` first lands what has returned, a transition
+    function that returned well or one that raised; only the firing still running is
+    cancelled."""
     running = Gate()
 
     @petri_net(name="pair")
@@ -436,7 +439,7 @@ async def test_reset_lands_what_has_returned_and_cancels_the_rest(returns, told)
             Place("A", int, [1]), Place("B", int, [2]), Place("Out", int),
             Transition("Quick", double if returns == "well" else refuse, inputs=[Arcs.take("x", "A")],
                        outputs=[Arcs.output("y", "Out")]),
-            Transition("Slow", running.body, inputs=[Arcs.take("x", "B")], outputs=[Arcs.output("y", "Out")]),
+            Transition("Slow", running.function, inputs=[Arcs.take("x", "B")], outputs=[Arcs.output("y", "Out")]),
         ])
 
     h = Harness(pair)
@@ -456,15 +459,15 @@ async def test_reset_lands_what_has_returned_and_cancels_the_rest(returns, told)
     assert methods(await h.returned())[0] == "function_returned"
 
 
-async def test_one_wake_does_for_every_firing_in_flight_and_a_body_started_later_ends_it():
+async def test_one_wake_does_for_every_firing_in_flight_and_a_transition_function_started_later_ends_it():
     first, second = Gate(), Gate()
 
     @petri_net(name="two-lanes")
     def two_lanes() -> Net:
         return NetOperations.build([
             Place("A", int, [1]), Place("B", int, [2]), Place("Out", int),
-            Transition("Early", first.body, inputs=[Arcs.take("x", "A")], outputs=[Arcs.output("y", "Out")]),
-            Transition("Late", second.body, inputs=[Arcs.take("x", "B")], outputs=[Arcs.output("y", "Out")]),
+            Transition("Early", first.function, inputs=[Arcs.take("x", "A")], outputs=[Arcs.output("y", "Out")]),
+            Transition("Late", second.function, inputs=[Arcs.take("x", "B")], outputs=[Arcs.output("y", "Out")]),
         ])
 
     h = Harness(two_lanes)
@@ -474,7 +477,7 @@ async def test_one_wake_does_for_every_firing_in_flight_and_a_body_started_later
     waiting = asyncio.ensure_future(wake.coroutine)  # as the process runs it: at once
     for _ in range(5):
         await asyncio.sleep(0)
-    assert not waiting.done(), "the wake waits, Early's body running"
+    assert not waiting.done(), "the wake waits, Early's transition function running"
     await h.send("fire", {"transition": "Late"}, land=False)
     assert h.pending == [wake], "one wake for both firings"
     await second.is_entered()
@@ -514,8 +517,8 @@ async def test_the_heartbeat_counts_the_firings_in_flight_and_names_the_one_laun
     def two_lanes() -> Net:
         return NetOperations.build([
             Place("A", int, [1]), Place("B", int, [2]), Place("Out", int),
-            Transition("Early", first.body, inputs=[Arcs.take("x", "A")], outputs=[Arcs.output("y", "Out")]),
-            Transition("Late", second.body, inputs=[Arcs.take("x", "B")], outputs=[Arcs.output("y", "Out")]),
+            Transition("Early", first.function, inputs=[Arcs.take("x", "A")], outputs=[Arcs.output("y", "Out")]),
+            Transition("Late", second.function, inputs=[Arcs.take("x", "B")], outputs=[Arcs.output("y", "Out")]),
         ])
 
     h = Harness(two_lanes)
@@ -541,7 +544,7 @@ async def test_the_heartbeat_counts_the_firings_in_flight_and_names_the_one_laun
     assert beat is not None and (beat.in_flight, beat.abandoned, beat.longest) == (0, 0, None)
 
 
-async def test_the_wait_handed_out_ends_when_the_body_returns_and_lands_nothing_itself():
+async def test_the_wait_handed_out_ends_when_the_transition_function_returns_and_lands_nothing_itself():
     """Rule 9: woken by the return itself; the landing is the owner's."""
     gate = Gate()
     h = Harness(lane(gate))
@@ -551,7 +554,7 @@ async def test_the_wait_handed_out_ends_when_the_body_returns_and_lands_nothing_
     task = asyncio.ensure_future(launch.coroutine)
     await gate.is_entered()
     await asyncio.sleep(0)
-    assert not task.done(), "the body has not returned"
+    assert not task.done(), "the transition function has not returned"
     gate.open.set()
     landing = await asyncio.wait_for(task, 5)
     assert result(await h.send("get_state"))["marking"]["places"]["Out"]["count"] == 0, "nothing landed yet"

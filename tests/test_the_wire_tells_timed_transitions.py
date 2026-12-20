@@ -5,7 +5,7 @@ it is due, the next instant anything is due, a firing's due instant and deadline
 past its deadline as ``deadline_passed``, a firing refused ``not_due``, and runs that go
 ``until`` an instant, stop or idle to wait for the clock, or wake at the next due instant.
 No test here sleeps or reads the machine's time: a clock that stands still, or a source moved
-by hand (``ManualTime``), stands for it, and a gate holds a body open."""
+by hand (``ManualTime``), stands for it, and a gate holds a transition function open."""
 
 import asyncio
 import threading
@@ -41,7 +41,7 @@ def fails(start: datetime) -> datetime:
     raise RuntimeError("no oven")
 
 
-def timed(timing=None, *, name="timed", tokens=(1,), mode=None, deadline=None, body=same, **transition):
+def timed(timing=None, *, name="timed", tokens=(1,), mode=None, deadline=None, function=same, **transition):
     """``In -(Tick)-> Out``, ``Tick`` timed by ``timing`` (after 10 seconds unless given),
     and an untimed ``Plain`` of its own place, ``Idle -(Plain)-> Done``, empty."""
 
@@ -49,7 +49,7 @@ def timed(timing=None, *, name="timed", tokens=(1,), mode=None, deadline=None, b
     def factory(delay: timedelta = timedelta(seconds=10)) -> Net:
         return NetOperations.build([
             Place("In", int, list(tokens)), Place("Out", int), Place("Idle", int), Place("Done", int),
-            Transition("Tick", body, inputs=[Arcs.take("x", "In")], outputs=[Arcs.output("y", "Out")], inline=True,
+            Transition("Tick", function, inputs=[Arcs.take("x", "In")], outputs=[Arcs.output("y", "Out")], inline=True,
                        timing=timing if timing is not None else Timings.after(Parameter("delay")),
                        net_time_deadline=deadline, **transition),
             Transition("Plain", same, inputs=[Arcs.take("x", "Idle")], outputs=[Arcs.output("y", "Done")],
@@ -89,9 +89,9 @@ FIVE_MINUTES = Timings.after(5 * MINUTE)
 
 
 def held(gate: threading.Event, *, deadline=FIVE_MINUTES, name="held", begun: Optional[threading.Event] = None):
-    """``Work`` takes ``In``'s token, its body on a thread held open by ``gate``, and
-    must land within five minutes of its launch on the net's clock. ``begun``, if
-    given, is set as the body begins."""
+    """``Work`` takes ``In``'s token, its transition function on a thread held open
+    by ``gate``, and must land within five minutes of its launch on the net's clock.
+    ``begun``, if given, is set as the transition function begins."""
 
     def work(x: int) -> int:
         if begun is not None:
@@ -465,7 +465,7 @@ async def test_a_firing_tells_its_deadline_wherever_it_tells_its_launch_and_pass
     lines = await h.send("fire", {"transition": "Work", "wait": True}, land=False)
     [launched] = notes(lines, "launched")
     assert (launched["launched_at"], launched["deadline_at"]) == (AT_NINE, at(300)) and "due_at" not in launched
-    assert await asyncio.to_thread(begun.wait, 5), "the body began"
+    assert await asyncio.to_thread(begun.wait, 5), "the transition function began"
     [flying] = state_of(await h.send("get_state"))["transitions"]["Work"]["in_flight"]
     assert flying["deadline_at"] == at(300) and list(flying)[:3] == ["firing", "launched_at", "deadline_at"]
     assert owner_beat(h)["longest"] == {"firing": 1, "transition": "Work", "launched_at": AT_NINE}
@@ -550,7 +550,7 @@ async def test_start_refuses_an_until_invalid_params_before_function_still_runni
     gate, begun = threading.Event(), threading.Event()
     h = await loaded(held(gate, begun=begun), clock=STILL, net="held")
     await h.send("fire", {"transition": "Work", "wait": True}, land=False)
-    assert await asyncio.to_thread(begun.wait, 5), "the body began"
+    assert await asyncio.to_thread(begun.wait, 5), "the transition function began"
     assert result(await h.send("advance")) == {"now": at(300)}, "to the firing's deadline"
     assert notes(await h.land(), "failed")[0]["abandoned"] is True, "its function runs on"
     assert code(await h.send("start", {"until": until})) == "invalid_params", "the until first"

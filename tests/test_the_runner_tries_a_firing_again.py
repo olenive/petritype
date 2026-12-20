@@ -6,7 +6,7 @@ later try ``try_launched``; the firing is listed under its transition's
 refused, a ``fire`` that waits answers with it between tries on a clock that stands
 still, and a started net carries on past a failure that switches its transition off,
 waiting for the return of a function such a firing left behind. Clocks stand still or
-read real time moved by hand, and bodies wait on gates."""
+read real time moved by hand, and transition functions wait on gates."""
 
 import asyncio
 import datetime
@@ -28,7 +28,7 @@ class Declined(Exception):
 
 
 def charge_once_declined():
-    """A body that declines each order the first time it sees it."""
+    """A transition function that declines each order the first time it sees it."""
     seen: set[int] = set()
 
     def charge(order: int) -> int:

@@ -39,7 +39,7 @@ def ship(crate: int) -> int:
 
 def build_desk(orders=("a", "b"), **settings):
     """``Approve`` waits for its launch: it takes an order and reads the rate. ``Ship``
-    beside it launches as it is chosen. Both bodies run inline."""
+    beside it launches as it is chosen. Both transition functions run inline."""
     return NetOperations.build([
         Place("Orders", str, list(orders), port=True),
         Place("Rates", str, ["r"]),
@@ -409,7 +409,7 @@ def counter(order: str, firing: FiringInfo) -> str:
 
 
 def counter_net(template: str, **settings):
-    """A desk inside: ``Approve`` waits for its launch, its body inline."""
+    """A desk inside: ``Approve`` waits for its launch, its transition function inline."""
     return NetOperations.build([
         Place("Orders", str, ["a"], port=True), Place("Approved", str),
         Transition("Approve", counter, inputs=[Arcs.take("order", "Orders")], outputs=[Arcs.output("out", "Approved")],
@@ -573,16 +573,16 @@ async def test_a_launch_in_a_net_inside_is_judged_by_the_capacity_of_the_loaded_
     reserved = result(await h.send("fire"))["reserved"][0]
     await h.send("fire", {"transition": "Work"}, land=False)
     [line] = await h.send("launch", {"transition": "Approve", "nested_id": reserved["nested_id"]}, land=False)
-    assert line["error"]["code"] == "waiting_for_thread", "the loaded net's one thread is the body of Work's"
+    assert line["error"]["code"] == "waiting_for_thread", "the loaded net's one thread is held by Work's function"
     gate.set()
     await h.land()
     answer = result(await h.send("launch", {"transition": "Approve", "nested_id": reserved["nested_id"], "wait": True}))
     assert [entry["status"] for entry in answer["firings"]] == ["landed"], "the reservation stood"
 
 
-async def test_a_launch_in_a_net_inside_counts_a_body_running_in_a_net_beside_it():
-    """The bodies counted are those anywhere in the loaded net's tree, not only in the
-    net addressed and the nets inside it."""
+async def test_a_launch_in_a_net_inside_counts_a_transition_function_running_in_a_net_beside_it():
+    """The transition functions counted are those anywhere in the loaded net's tree,
+    not only in the net addressed and the nets inside it."""
     gate = threading.Event()
 
     def work(job: str) -> str:
@@ -609,9 +609,9 @@ async def test_a_launch_in_a_net_inside_counts_a_body_running_in_a_net_beside_it
         line["params"]["event"]["params"] for line in await h.send("fire", land=False)
         if line.get("method") == "nested" and line["params"]["event"]["method"] == "launched"
     ]
-    assert [each["transition"] for each in working] == ["Work"], "in the bench beside the desk, its body held"
+    assert [each["transition"] for each in working] == ["Work"], "in the bench beside the desk, its transition function held"
     [line] = await h.send("launch", {"transition": "Approve", "nested_id": reserved["nested_id"]}, land=False)
-    assert line["error"]["code"] == "waiting_for_thread", "the loaded net's one thread is the body of Work's"
+    assert line["error"]["code"] == "waiting_for_thread", "the loaded net's one thread is held by Work's function"
     gate.set()
     await h.land()
     answer = result(await h.send("launch", {"transition": "Approve", "nested_id": reserved["nested_id"], "wait": True}))

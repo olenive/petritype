@@ -8,8 +8,8 @@ both its moments, ``launched`` when it is launched and ``landed`` (or
 ``marking_version`` by one, and each followed by ``enabled`` when it changed the
 enabling degree or the waiting of a transition (a transition in flight at its
 auto-concurrency is not enabled). ``duration_ms``
-of a ``landed`` is the engine's own measurement of the body, so it is
-masked.
+of a ``landed`` is the engine's own measurement of the transition function, so it
+is masked.
 """
 
 import asyncio
@@ -161,7 +161,7 @@ def told(**degrees):
 
 def capacity(*in_use, threads=THREADS):
     """An ``enabled``'s or a state's ``capacity``: the cap and what is in use, as
-    ``(per_thread, bodies)`` pairs."""
+    ``(per_thread, count)`` pairs."""
     return {"threads": threads, "in_use": [list(pair) for pair in in_use]}
 
 
@@ -313,14 +313,15 @@ def echo(text: str) -> str:
     return text
 
 
-# Shared by the blocking-body test: the body waits on ``RELEASE`` on its thread.
+# Shared by the test of a transition function that blocks: the function waits on ``RELEASE``
+# on its thread.
 RELEASE = threading.Event()
 ENTERED = threading.Event()
 
 
 def slow_double(x: int) -> int:
     ENTERED.set()
-    assert RELEASE.wait(5), "the test never released the body"
+    assert RELEASE.wait(5), "the test never released the transition function"
     return x * 2
 
 
@@ -822,7 +823,7 @@ async def test_tokens_put_back_land_with_the_firings_other_results():
     ], lines)
 
 
-async def test_a_failing_body_answers_a_fire_that_waits_with_its_failure():
+async def test_a_failing_transition_function_answers_a_fire_that_waits_with_its_failure():
     h = Harness(fails)
     await h.loaded("fails")
     lines = await h.send("fire", {"wait": True})
@@ -850,7 +851,7 @@ async def test_a_failing_body_answers_a_fire_that_waits_with_its_failure():
     assert line["result"]["progress"]["last_landed"] is None
 
 
-async def test_a_failing_body_puts_the_launched_tokens_back_where_they_were():
+async def test_a_failing_transition_function_puts_the_launched_tokens_back_where_they_were():
     h = Harness(fails)
     await h.loaded("fails")
     lines = await h.send("fire", land=False)
@@ -860,7 +861,7 @@ async def test_a_failing_body_puts_the_launched_tokens_back_where_they_were():
         {"id": "2", "result": {"firings": [{"firing": 1, "transition": "Explode"}], "marking_version": 1,
                                "running": False}},
     ], lines)
-    [line] = await h.send("get_place_tokens", {"place": "In"})  # mid-body: token 1 has left
+    [line] = await h.send("get_place_tokens", {"place": "In"})  # while the function runs: token 1 has left
     assert [t["id"] for t in line["result"]["tokens"]] == ["2"]
     lines = await h.land()
     assert lines == [
@@ -883,7 +884,7 @@ async def test_every_request_is_answered_at_once_while_a_firing_is_in_flight():
 
     def held_double(x: int) -> int:
         entered.set()
-        assert release.wait(5), "the test never released the body"
+        assert release.wait(5), "the test never released the transition function"
         return x * 2
 
     @petri_net(name="chain")
@@ -905,7 +906,7 @@ async def test_every_request_is_answered_at_once_while_a_firing_is_in_flight():
         {"id": "2", "result": {"firings": [{"firing": 1, "transition": "Double"}], "marking_version": 1,
                                "running": False}},
     ], await h.send("fire", land=False))
-    beat = h.owner.beat  # a body of the loaded net: no path, no nested id
+    beat = h.owner.beat  # a transition function of the loaded net: no path, no nested id
     assert beat is not None and beat.in_flight == 1 and beat.longest is not None
     assert (beat.longest.transition, beat.longest.path, beat.longest.nested_id) == ("Double", None, None)
     [line] = await h.send("get_state")  # id 3
@@ -927,7 +928,7 @@ async def test_every_request_is_answered_at_once_while_a_firing_is_in_flight():
     assert state["capacity"] == capacity((1, 1))
     [line] = await h.send("get_place_tokens", {"place": "Input"})  # id 4
     assert line["result"]["count"] == 1 and line["result"]["marking_version"] == 1
-    [line] = await h.send("get_token", {"id": "2"})  # id 5: not handed to the body
+    [line] = await h.send("get_token", {"id": "2"})  # id 5: not handed to the transition function
     assert line["result"]["value"] == 2
     [line] = await h.send("get_log")  # id 6
     assert line["result"] == {"entries": []}
@@ -944,7 +945,8 @@ async def test_every_request_is_answered_at_once_while_a_firing_is_in_flight():
     assert await h.send("fire") == [  # id 10: nothing can launch, and nothing forbids it
         {"id": "10", "result": {"firings": [], "marking_version": 2, "running": False}},
     ]
-    # id 11: the body took token 1, so it is in no place (as the Rust runner answers).
+    # id 11: the transition function took token 1, so it is in no place (as the Rust runner
+    # answers).
     assert await h.send("get_token", {"id": "1"}) == [
         {"id": "11", "error": {"code": "unknown_token", "message": "no live token '1'"}},
     ]
@@ -1026,16 +1028,16 @@ async def test_get_token_does_not_wait_for_a_plain_token_handed_over_through_a_r
     await harness._follow(await harness.owner.completed(landing), True)
 
 
-async def test_get_state_does_not_wait_for_a_body_running_on_its_thread():
+async def test_get_state_does_not_wait_for_a_transition_function_running_on_its_thread():
     RELEASE.clear()
     ENTERED.clear()
     h = Harness(slow)
     await h.loaded("slow")
     await h.send("fire", land=False)
     task = asyncio.ensure_future(h.pending.pop(0).coroutine)
-    assert await asyncio.to_thread(ENTERED.wait, 5)  # the body is now blocked on its thread
+    assert await asyncio.to_thread(ENTERED.wait, 5)  # the transition function is now blocked on its thread
     [line] = await h.send("get_state")
-    assert line["result"]["marking"]["places"]["Input"]["count"] == 1  # the body took one
+    assert line["result"]["marking"]["places"]["Input"]["count"] == 1  # the transition function took one
     assert [entry["firing"] for entry in line["result"]["transitions"]["Slow"]["in_flight"]] == [1]
     [line] = await h.send("stop")
     assert line["result"] == {"status": "stopped", "marking_version": 1, "running": False}
@@ -1082,8 +1084,9 @@ def ids_by_place(state) -> dict:
 async def test_what_take_reset_read_and_survey_arcs_hand_over():
     """``launched`` names what the argument arcs take and read, arc by arc: the
     front token of a take or a read, and every token of one of list_of "all", an
-    empty one's none. While the body runs, the taken tokens are gone from the
-    state; ``get_token`` answers at once for what the read arcs handed over."""
+    empty one's none. While the transition function runs, the taken tokens are
+    gone from the state; ``get_token`` answers at once for what the read arcs
+    handed over."""
     def work(a: int, t_all: list[int], empty: list[int], r_one: str, r_all: list[str]) -> int:
         return a
 
@@ -1131,8 +1134,9 @@ async def test_what_take_reset_read_and_survey_arcs_hand_over():
 
 async def test_a_keyed_take_beside_a_plain_take_on_one_place_hands_over_both():
     """The two takes leave the place at two indices apart, or at the two at the
-    front taken in the other order; either way the state while the body runs
-    lacks exactly the two that ``launched`` names, as the place does after it."""
+    front taken in the other order; either way the state while the transition
+    function runs lacks exactly the two that ``launched`` names, as the place
+    does after it."""
     def pair(first: int, second: int) -> int:
         return first + second
 
@@ -1239,9 +1243,10 @@ async def test_arcs_paired_by_same_key_hand_over_what_the_order_names():
 
 async def test_a_read_in_flight_lacks_the_keyed_taken_tokens_and_what_is_passed_on_goes_back_to_its_place():
     """Two keyed takes from one place, and one from each of two others whose token
-    the body passes on back: while the body runs the state lists the rest of each
-    place in order and ``get_token`` answers at once, and once it lands the tokens
-    passed on are back with their ids at their places."""
+    the transition function passes on back: while the transition function runs the
+    state lists the rest of each place in order and ``get_token`` answers at once,
+    and once it lands the tokens passed on are back with their ids at their
+    places."""
     def work(first: Item, second: Item, one: Item, other: Item) -> Results:
         return Results(done=first.name + second.name, one=PassOn(one), other=PassOn(other))
 
@@ -1453,7 +1458,7 @@ async def test_the_answer_to_a_waited_fire_that_lands_with_the_runs_failing_firi
     failure gives."""
     h, gate = await a_running_forge(toll_fails=True, iron=7)
     gate.set()
-    for _ in range(10):  # both bodies return before the landing
+    for _ in range(10):  # both transition functions return before the landing
         await asyncio.sleep(0)
     lines = await h.land(again=False)
     said = methods(lines)
@@ -1583,7 +1588,7 @@ async def test_enabled_is_sent_only_when_it_changes():
 async def test_set_param_sets_a_net_parameter_and_no_constant_of_a_transition():
     """A transition's constants are fixed when the net is built:
     a ``set_param`` that names a transition is refused, whatever else it says, and
-    the body reads the built value; a net parameter is set."""
+    the transition function reads the built value; a net parameter is set."""
     h = Harness(tunable)
     await h.loaded("tunable")
     for params in [
@@ -1618,7 +1623,7 @@ async def test_set_param_sets_a_net_parameter_and_no_constant_of_a_transition():
         assert line["error"]["code"] == "invalid_params", (params, line)
 
 
-# --- a body's direct edit and async bodies ------------------------------------------------
+# --- a transition function's direct edit and async transition functions -------------------
 
 
 @petri_net(name="grower")
@@ -1637,7 +1642,7 @@ def grower():
     ])
 
 
-async def test_a_body_that_resizes_a_place_directly_fails_its_firing_and_nothing_is_resynced():
+async def test_a_transition_function_that_resizes_a_place_directly_fails_its_firing_and_nothing_is_resynced():
     h = Harness(grower)
     await h.loaded("grower")
     lines = await h.send("fire", {"wait": True})
@@ -1652,8 +1657,8 @@ async def halve(x: int) -> int:
     return x // 2
 
 
-@petri_net(name="async-body")
-def async_body():
+@petri_net(name="async-function")
+def async_function():
     return NetOperations.build([
         Place("In", int, [8]),
         Transition("Halve", halve, inputs=[Arcs.take("x", "In")], outputs=[Arcs.output("out", "Out")]),
@@ -1661,18 +1666,18 @@ def async_body():
     ])
 
 
-async def test_an_async_body_fires_on_the_loop():
-    h = Harness(async_body)
-    await h.loaded("async-body")
+async def test_an_async_transition_function_fires_on_the_loop():
+    h = Harness(async_function)
+    await h.loaded("async-function")
     lines = await h.send("fire", {"wait": True})
-    # An async body runs on no thread: the capacity in use never moves.
+    # An async transition function runs on no thread: the capacity in use never moves.
     assert methods(lines) == ["launched", "enabled", "landed", "result"]
     assert "capacity" not in lines[1]["params"]
     assert lines[2]["params"]["produced"] == [made("out", "Out", "2", "4")]
 
 
 class Halver:
-    """A callable object whose ``__call__`` is a coroutine function: an async body."""
+    """A callable object whose ``__call__`` is a coroutine function: an async transition function."""
 
     async def __call__(self, x: int) -> int:
         return await halve(x)
@@ -1694,7 +1699,7 @@ def three_ways():
     ])
 
 
-async def test_the_topology_says_how_each_body_runs_and_no_message_says_inline():
+async def test_the_topology_says_how_each_transition_function_runs_and_no_message_says_inline():
     """``runs`` (PROTOCOL.md §5.1, version 4) in place of ``inline``: ``"thread"``,
     ``"inline"`` or ``"async"``, a callable object whose ``__call__`` is a coroutine
     function among the async ones."""

@@ -11,11 +11,11 @@ and refuses one bound without the other.
 
 The net ``studio``: ``Throw`` throws one pot for each lump of ``Clay`` it takes
 into ``Pots``, which holds ten at most, reading the ``Wheel``, 2 times at least and
-4 at most, its body on a thread so that a firing of it can be kept in flight;
-``Glaze`` glazes pots in batches of any number and waits for its launch; ``Sweep``
-takes one dust from ``Dust`` and fires once. The net ``retry-kiln``: ``Bake``, a
-batch transition of 2 tries whose first fails, on a clock that stands still so that
-its firing waits between tries.
+4 at most, its transition function on a thread so that a firing of it can be kept in
+flight; ``Glaze`` glazes pots in batches of any number and waits for its launch;
+``Sweep`` takes one dust from ``Dust`` and fires once. The net ``retry-kiln``:
+``Bake``, a batch transition of 2 tries whose first fails, on a clock that stands
+still so that its firing waits between tries.
 """
 
 import pytest
@@ -66,7 +66,7 @@ def studio() -> Net:
 
 
 def cracks_once():
-    """A body that fails its first try and passes its pots on at its second."""
+    """A transition function that fails its first try and passes its pots on at its second."""
     tried: list[bool] = []
 
     def bake(pots: list[str]) -> list[PassOn[str]]:

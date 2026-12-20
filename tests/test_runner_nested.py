@@ -1,8 +1,8 @@
 """The protocol runner over nested nets (PROTOCOL.md §12), driven through
 ``Owner`` directly: what the shared transcript ``05_nested_nets.json`` cannot
-show, chiefly the reads that wait while a body holds the token they would read
-through, and the snapshots a firing inside an inner net leaves for its
-ancestors.
+show, chiefly the reads that wait while a transition function holds the token
+they would read through, and the snapshots a firing inside an inner net leaves
+for its ancestors.
 """
 
 import asyncio
@@ -129,11 +129,11 @@ def held_line(marking_version, *holders, places=None):
 
 def capacity(*in_use):
     """An ``enabled``'s ``capacity``: the cap and what is in use, as ``(per_thread,
-    bodies)`` pairs."""
+    count)`` pairs."""
     return {"threads": THREADS, "in_use": [list(pair) for pair in in_use]}
 
 
-# --- a small nested net with a slow outer body ------------------------------------------------
+# --- a small nested net with a slow outer transition function ---------------------------------
 
 
 def tick(x: int) -> int:
@@ -144,7 +144,7 @@ def tick(x: int) -> int:
 def build_counter(low: tuple[int, ...] = ()) -> Net:
     """A counter that starts with ``low`` to count. ``Low`` is its port: the
     runner injects there when every net around the counter is declared exposed, and
-    the outer bodies put there."""
+    the outer transition functions put there."""
     return NetOperations.build([
         Place("Low", int, list(low), port=True),
         Transition("Up", tick, inputs=[Arcs.take("x", "Low")], outputs=[Arcs.output("high", "High")]),
@@ -160,12 +160,12 @@ class Box(BaseModel):
         return {"counter": self.counter}
 
 
-GATE = {"open": None}  # an Event the slow body waits on, set per test
+GATE = {"open": None}  # an Event the slow transition function waits on, set per test
 
 
 async def fill(box: Box) -> PassOn[Box]:
-    """Reach inside the box, wait until the test lets the body finish, and pass
-    the box on back to the shelf."""
+    """Reach inside the box, wait until the test lets the transition function
+    finish, and pass the box on back to the shelf."""
     NestedNets.put(box.counter, "Low", [10])
     await GATE["open"].wait()
     return PassOn(box)
@@ -204,7 +204,7 @@ async def loaded_boxes(exposed: bool = False):
     return harness, shelf, spare
 
 
-# --- reads during an outer body that holds the token --------------------------------------------
+# --- reads during an outer transition function that holds the token -----------------------------
 
 
 class TestReadsWhileHeld:
@@ -221,16 +221,17 @@ class TestReadsWhileHeld:
             "the box taken, its counter is told who holds it, on its own stream"
         )
         assert lines[2]["params"]["transitions"] == told(Fill=0), "Fill, in flight, is not enabled"
-        assert "capacity" not in lines[2]["params"], "an async body uses no thread"
+        assert "capacity" not in lines[2]["params"], "an async transition function uses no thread"
         assert result(lines)["firings"] == [{"firing": 1, "transition": "Fill"}], "answered at launch"
-        # The box the body took: its counter is read at once by nested_id, as it stood
-        # at the launch, naming the firing that holds it; a path through it names no net.
+        # The box the transition function took: its counter is read at once by nested_id, as
+        # it stood at the launch, naming the firing that holds it; a path through it names
+        # no net.
         held_state = result(await harness.send("get_state", {"nested_id": held}))
         assert held_state["held_by"] == [{"firing": 1, "transition": "Fill"}]
-        assert held_state["marking"]["places"]["Low"]["count"] == 1, "the body's writes land with its firing"
+        assert held_state["marking"]["places"]["Low"]["count"] == 1, "the transition function's writes land with its firing"
         [refused] = await harness.send("get_state", {"path": [step("Shelf", shelf[0]["id"], "counter")]})
         assert refused["error"]["code"] == "unknown_net"
-        # A box the body does not hold: read at once, live, held by none.
+        # A box the transition function does not hold: read at once, live, held by none.
         free_state = result(await harness.send("get_state", {"nested_id": free}))
         assert free_state["net"] == "counter" and free_state["nested_id"] == free and "held_by" not in free_state
         # The taken box is in no place until the landing.
@@ -241,8 +242,8 @@ class TestReadsWhileHeld:
         GATE["open"].set()
         lines = await harness.land()
         assert methods(lines)[:3] == ["nested", "landed", "nested"], lines
-        assert lines[0]["params"]["event"]["method"] == "added", "what the body put inside"
-        assert lines[2]["params"]["event"] == held_line(3), "let go, after what the body wrote"
+        assert lines[0]["params"]["event"]["method"] == "added", "what the transition function put inside"
+        assert lines[2]["params"]["event"] == held_line(3), "let go, after what the transition function wrote"
         assert [[entry["arc"], entry["place"], entry["id"]] for entry in lines[1]["params"]["produced"]] == [
             ["box", "Shelf", shelf[0]["id"]],
         ], "passed on"
@@ -256,9 +257,10 @@ class TestReadsWhileHeld:
         assert [token["id"] for token in after] == [token["id"] for token in shelf]
         assert result(await harness.send("get_token", {"id": shelf[0]["id"]}))["nets"][0]["count"] == 2
 
-    async def test_a_read_of_an_inner_net_during_an_inner_body_comes_from_its_snapshot(self):
+    async def test_a_read_of_an_inner_net_during_an_inner_transition_function_comes_from_its_snapshot(self):
         """A ``fire`` whose turn falls to a net inside is answered at that firing's
-        landing, so while the inner body runs the reads come first."""
+        landing, so while the inner transition function runs the reads come
+        first."""
         harness, shelf, spare = await loaded_boxes()
         nested_id = shelf[0]["nets"][0]["nested_id"]
         path = [step("Shelf", shelf[0]["id"], "counter")]
@@ -266,7 +268,7 @@ class TestReadsWhileHeld:
         assert methods(lines) == ["nested", "enabled", "nested"], "no answer until the inner firing lands"
         assert [lines[0]["params"]["event"]["method"], lines[2]["params"]["event"]["method"]] == ["launched", "enabled"]
         assert lines[1]["params"]["transitions"] == {} and lines[1]["params"]["capacity"] == capacity((1, 1)), (
-            "the loaded net's enabled tells the thread the inner body uses, before the inner net's"
+            "the loaded net's enabled tells the thread the inner transition function uses, before the inner net's"
         )
         assert lines[2]["params"]["event"]["params"]["transitions"] == told(Up=0), "Up, in flight, is not enabled"
         assert [lines[0]["params"]["nested_id"], lines[2]["params"]["nested_id"]] == [nested_id, nested_id]
@@ -290,9 +292,10 @@ class TestReadsWhileHeld:
         ], "the fire is answered after the landing"
         assert produced == [{"arc": "high", "place": "High", "id": "2", "label": "2"}]
 
-    async def test_a_read_arc_holds_the_inner_net_and_the_outer_state_shows_it_from_before_the_body(self):
-        """A body that read the box only reads its net: the net is held, read at once
-        by nested_id and by path, naming the firing that holds it."""
+    async def test_a_read_arc_holds_the_inner_net_and_the_outer_state_shows_it_from_before_the_transition_function(self):
+        """A transition function that read the box only reads its net: the net is
+        held, read at once by nested_id and by path, naming the firing that holds
+        it."""
         gate = asyncio.Event()
         modified = asyncio.Event()
         seen = []
@@ -339,10 +342,12 @@ class TestReadsWhileHeld:
         by_path = result(await harness.send("get_state", {"path": [step("Shelf", held_box_id, "counter")]}))
         assert by_id == by_path and by_id["held_by"] == [{"firing": 1, "transition": "Inspect"}]
         assert by_id["marking"]["places"]["Low"]["count"] == 1
-        # The token the body reads is not a read into its net: answered at once.
+        # The token the transition function reads is not a read into its net: answered at
+        # once.
         assert result(await harness.send("get_token", {"id": held_box_id}))["nets"][0]["count"] == 1
 
-        # Outer get_state answers immediately using the eagerly captured pre-body snapshot (count == 1).
+        # Outer get_state answers immediately using the snapshot captured eagerly before the transition
+        # function ran (count == 1).
         mid_outer = result(await harness.send("get_state"))
         assert mid_outer["marking"]["places"]["Shelf"]["tokens"][0]["nets"][0]["count"] == 1
 
@@ -735,16 +740,17 @@ class TestInnerNetRecords:
         assert fired(await harness.send("fire", {"wait": True}))["transition"] == "Move"
         assert await versions() == [3, 1], "the keeper's net is told held and let go, and keeps its version"
 
-    async def test_a_token_read_while_a_body_runs_is_answered_alone_and_a_failure_lands_no_write(self):
-        """The body holds box ``a``, taken from the inbox, and box ``r``, taken from
-        the shelf to write in its counter. A ``get_token`` in box ``b`` answered
-        meanwhile writes its answer alone, as every other read does: no ``enabled``
-        is compared while the body runs. The body fails, so what it wrote inside
-        ``r`` never lands and is never told: ``failed``, each box's counter let go
-        (``held``), and the ``enabled`` that has ``Fail`` back are all. Box ``a``, put
-        back by the failure, keeps its net's version, raised by an inject before the
-        fire and by its two ``held`` lines: the net is declared exposed, so that the
-        inject reaches box ``a``'s counter."""
+    async def test_a_token_read_while_a_transition_function_runs_is_answered_alone_and_a_failure_lands_no_write(self):
+        """The transition function holds box ``a``, taken from the inbox, and box
+        ``r``, taken from the shelf to write in its counter. A ``get_token`` in box
+        ``b`` answered meanwhile writes its answer alone, as every other read does: no
+        ``enabled`` is compared while the transition function runs. The transition
+        function fails, so what it wrote inside ``r`` never lands and is never told:
+        ``failed``, each box's counter let go (``held``), and the ``enabled`` that has
+        ``Fail`` back are all. Box ``a``, put back by the failure, keeps its net's
+        version, raised by an inject before the fire and by its two ``held`` lines:
+        the net is declared exposed, so that the inject reaches box ``a``'s
+        counter."""
         gate = asyncio.Event()
         entered = asyncio.Event()
 
@@ -976,7 +982,7 @@ class TestTransitOverTheProtocol:
                 for line in lines if line.get("method") == "nested"][:5] == [
             ("held", None), ("removed", "Doors Closed"), ("added", "Doors Open"), ("added", "Announcements"),
             ("held", None),
-        ], "the doors opened, and the announcement, both by the outer body at the cabin's ports, while it held the cabin"
+        ], "the doors opened, and the announcement, both by the outer transition function at the cabin's ports, while it held the cabin"
         arrived = result(await harness.send("get_state", {"nested_id": cabin}))
         at_central = result(await harness.send("get_place_tokens", {"place": "Central"}))["tokens"][0]["id"]
         assert arrived["path"] == [step("Central", at_central, "cabin")]
