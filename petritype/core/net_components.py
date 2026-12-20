@@ -6115,8 +6115,9 @@ class ThreadCapacity:
     holds back every transition function that needs one until a call's share is
     given back. The call counts each launch it makes as it makes it
     (``ThreadCapacities.took``), and reads the count from the tree again after it has
-    landed a firing (``ThreadCapacities._recount``). ``RunContext.capacity`` while a
-    run goes, read afresh each round."""
+    landed a firing or told an abandoned function's return
+    (``ThreadCapacities._recount``). ``RunContext.capacity`` while a run goes, read
+    afresh each round."""
 
     cap: int
     in_flight: dict[int, int] = field(default_factory=dict)
@@ -6259,9 +6260,10 @@ class ThreadCapacities:
     @staticmethod
     def _recount(capacity: ThreadCapacity) -> None:
         """Read ``capacity``'s count from its net again (``in_flight_of``), as a call
-        does after it has landed a firing and before it judges another launch: the share
-        a landing, a failure or a try's failure gave back is free again, and a launch
-        another caller made meanwhile counts. A capacity built by hand is left as it is.
+        does after it has landed a firing or told an abandoned function's return and
+        before it judges another launch: the share a landing, a failure, a try's failure
+        or a told return gave back is free again, and a launch another caller made
+        meanwhile counts. A capacity built by hand is left as it is.
         Whether the system refused a thread stays as the call found it."""
         net = capacity._net
         if net is not None:

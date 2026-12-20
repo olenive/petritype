@@ -1406,10 +1406,16 @@ def _abandoned_waited_for(
     anything this round, none when none runs or the limit leaves no launch: each one's
     transition is switched off when it fails. Where any is not,
     ``FunctionStillRunningError`` ends the run, naming those
-    (``Retries.ensure_run_may_launch``)."""
+    (``Retries.ensure_run_may_launch``). Each that has returned is told first, and the
+    round's capacity is read again after (``ThreadCapacities._recount``), so that what
+    the round launches next is judged without the shares those returns gave back,
+    whenever they returned: the round read its capacity before."""
     if _launches_left(ctx, limit, at_start) == 0:
         return []
-    return Retries.ensure_run_may_launch(ctx.net, "a launch")
+    waited = Retries.ensure_run_may_launch(ctx.net, "a launch")
+    if ctx.capacity is not None:
+        ThreadCapacities._recount(ctx.capacity)
+    return waited
 
 
 def _launch_due(ctx: RunContext, net: Optional[Net] = None) -> int:

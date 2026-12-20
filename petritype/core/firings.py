@@ -1956,6 +1956,17 @@ class Launching:
     # --- refusals ---
 
     @staticmethod
+    def none_abandoned(net: Net, act: str, capacity: ThreadCapacity) -> None:
+        """Refuse ``act`` while a function abandoned in the tree has not returned
+        (``AbandonedFunctions.ensure_none``), which first tells each that has; then
+        read ``capacity``'s count again (``ThreadCapacities._recount``), so that the
+        share a return told here gave back is free for what the call judges next. The
+        call read its capacity before, and the function may have returned since,
+        whenever it did."""
+        AbandonedFunctions.ensure_none(net, act)
+        ThreadCapacities._recount(capacity)
+
+    @staticmethod
     def held(net: Net, act: str) -> None:
         """Refuse ``act`` with ``NetHeldError`` while the net is held still (``Firable._hold``)."""
         found = Firable.holding_it(net)
@@ -1980,7 +1991,7 @@ class Launching:
         transition = net.transition_named(name) if isinstance(name, str) else None
         if transition is None:
             raise UnknownTransitionError(name, act)
-        AbandonedFunctions.ensure_none(net, act)
+        Launching.none_abandoned(net, act, capacity)
         Launching.held(net, act)
         maps = NetOperations.maps(net)
         if transition.name in net.switched_off:
@@ -2058,7 +2069,7 @@ class Launching:
         transition is switched off, ``WaitingForThreadError``. ``before_launch`` is
         asked once it would launch (a run's fuse)."""
         named = Launching._named(net, transition, act)
-        AbandonedFunctions.ensure_none(net, act)
+        Launching.none_abandoned(net, act, capacity)
         Launching.held(net, act)
         flight = Launching._reserved(net, named, firing, act)
         chosen = flight.transition
@@ -2538,7 +2549,7 @@ class Launching:
         if transition is not None:
             flight = Launching.named(net, transition, capacity, act)
         else:
-            AbandonedFunctions.ensure_none(net, act)
+            Launching.none_abandoned(net, act, capacity)
             Launching.held(net, act)
             found = await Launching.choice(net, capacity, land=True, run_inside=run_inside)
             if found is None:
@@ -2603,7 +2614,7 @@ class Launching:
         Flights._land_returned(net)
         capacity = Launching.capacity(net, threads)
         Flights.launch_due(net, capacity)
-        AbandonedFunctions.ensure_none(net, act)
+        Launching.none_abandoned(net, act, capacity)
         Launching.held(net, act)
         NestedNets.drain(net)
         raised: list[Exception] = []
