@@ -228,7 +228,7 @@ def test_a_body_that_returns_a_placement_fails_its_firing_as_it_lands(placement)
     cause = outcome.error.__cause__
     assert isinstance(cause, TypeError)
     assert str(cause).startswith(
-        "the body of transition 'Alternate' returned a Placement, which only a placement function gives."
+        "the transition function of transition 'Alternate' returned a Placement, which only a placement function gives."
     )
     assert net.place_named("Soups").tokens == ["leek", "pea"] and net.place_named("Salads").tokens == ["green"]
     assert net.place_named("Counter").tokens == []
@@ -245,7 +245,7 @@ def test_a_body_whose_return_annotation_shows_a_placement_is_refused_when_the_ne
             "soups": list[str], "salad": str, "return": Optional[Placement] if annotation != "an alias" else Placed,
         }
     with pytest.raises(TypeError, match=re.escape(
-        "transition 'Alternate': its body's return annotation, ",
+        "transition 'Alternate': its transition function's return annotation, ",
     )) as refused:
         counter(placement=placement, body=body)
     assert "shows a Placement, which only a placement function gives" in str(refused.value)
@@ -330,7 +330,7 @@ FAULTS: dict[str, tuple[PlacementFunction, type, str]] = {
     ),
     "a Results as a token": (
         faulty(SOUP_1, SALAD, lambda soups, salad: ("soup_out", Results())), TypeError,
-        "a Results gives a body's result by output arc name, and is never a token",
+        "a Results gives a transition function's result by output arc name, and is never a token",
     ),
 }
 

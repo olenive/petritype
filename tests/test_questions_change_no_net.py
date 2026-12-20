@@ -148,7 +148,8 @@ class TestAGuardChangesNoNet:
         with pytest.raises(ReadOnlyError) as raised:
             await step(net)
         assert raised.value.asked == "the guard of transition 'Move'"
-        assert "guard of transition 'Move'" in str(raised.value) and "transition's body" in str(raised.value)
+        assert "guard of transition 'Move'" in str(raised.value) \
+            and "Make the change in a transition function" in str(raised.value)
         assert isinstance(raised.value, PetritypeError) and isinstance(raised.value, RuntimeError)
         assert unchanged(net)
 

@@ -211,9 +211,10 @@ class TestAnAsyncFunctionHiddenBehindASynchronousWrapper:
         assert firing is not None and firing.outcome is not None and firing.outcome.kind == "result"
         error = firing.outcome.error
         assert error is not None and str(error.__cause__) == (
-            "the body of transition 'Work' returned a coroutine: an async function hidden behind a synchronous "
-            "wrapper, such as one made with functools.wraps or functools.lru_cache, or an object whose __call__ is "
-            "another object. Give the transition the async function itself, which runs as a task of the event loop"
+            "the transition function of transition 'Work' returned a coroutine: an async function hidden behind a "
+            "synchronous wrapper, such as one made with functools.wraps or functools.lru_cache, or an object whose "
+            "__call__ is another object. Give the transition the async function itself, which runs as a task of the "
+            "event loop"
         )
         assert net.place("Out").tokens == [] and net.place("In").tokens == [1]
 

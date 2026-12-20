@@ -119,7 +119,7 @@ def test_an_async_body_declared_inline_is_refused_when_the_net_is_built():
     async def body(x: int) -> int:
         return x
 
-    with pytest.raises(ValueError, match="'Work' declares its body inline, but the body is async"):
+    with pytest.raises(ValueError, match="'Work' declares its transition function inline, but the function is async"):
         one_step(body, inline=True)
 
 

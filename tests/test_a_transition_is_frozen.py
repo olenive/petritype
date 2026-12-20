@@ -297,7 +297,7 @@ class TestACopyWithAChangeIsChecked:
 
     @pytest.mark.parametrize("update, said", [
         ({"auto_concurrency": 0}, "the auto_concurrency of transition 'Bill' is 0"),
-        ({"per_thread": 4}, "declares per_thread=4, but its body runs inline"),
+        ({"per_thread": 4}, "declares per_thread=4, but its transition function runs inline"),
         ({"real_time_limit": -1.0}, "real_time_limit"),
         ({"kwargs": {"rate": (1, 2)}}, "the constant 'rate' of transition 'Bill' is (1, 2), of type tuple"),
         ({"kwargs": {"firing": 1}}, "names an input arc or a constant 'firing'"),

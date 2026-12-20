@@ -294,10 +294,10 @@ class TestTheBodySaysItMeansIt:
     def test_the_refusal_says_why_and_what_to_write(self):
         assert refused(lambda: poll(None, Optional[float])) == (
             "transition 'Poll': output arc 'reading' to 'Readings' must carry a token, 1 for each firing, and its "
-            f"place's type, {Optional[float]}, admits None, so a None its body returns is that token; the body has "
-            "no return annotation, and without one a forgotten return could not be told from a None token. Annotate "
-            "the body's return: Optional[T] where None is the token, T where the body never gives None, or Results "
-            "to give its tokens by arc name"
+            f"place's type, {Optional[float]}, admits None, so a None its transition function returns is that token; "
+            "the function has no return annotation, and without one a forgotten return could not be told from a None "
+            "token. Annotate the function's return: Optional[T] where None is the token, T where the function never "
+            "gives None, or Results to give its tokens by arc name"
         )
 
     def test_with_two_output_arcs_the_refusal_names_the_one(self):
@@ -321,7 +321,7 @@ class TestTheBodySaysItMeansIt:
             Transition("Poll", functools.partial(read, 2), inputs=[Arcs.take("x", "In")],
                        outputs=[Arcs.output("reading", "Readings")]),
         ]))
-        assert "the body has no return annotation" in message
+        assert "the function has no return annotation" in message
 
     @pytest.mark.parametrize("place_type, declared", [
         (Optional[float], {"at_least": 0, "at_most": 1}),
@@ -364,9 +364,9 @@ class TestTheBodySaysItMeansIt:
     def test_an_annotation_that_excludes_none_fails_the_firing_that_returns_it(self, how, place_type):
         message = fails_as_it_lands(poll(None, place_type, returns=float), "", how)
         assert message == (
-            "the body of transition 'Poll' returned None against its own return annotation, float, which does not "
-            "admit None; a body that reaches no return statement returns None too. Return what the annotation "
-            "says, or annotate the return to admit None, Optional[T], where None is the token"
+            "the transition function of transition 'Poll' returned None against its own return annotation, float, which "
+            "does not admit None; a function that reaches no return statement returns None too. Return what the "
+            "annotation says, or annotate the return to admit None, Optional[T], where None is the token"
         )
         net = poll(2.5, place_type, returns=float)
         asyncio.run(fire(net))
@@ -375,8 +375,8 @@ class TestTheBodySaysItMeansIt:
     @pytest.mark.parametrize("place_type", [Optional[float], Any], ids=["Optional", "Any"])
     def test_a_body_that_gives_results_names_none_and_fails_on_a_bare_none(self, place_type):
         message = fails_as_it_lands(poll(None, place_type, returns=Results), "")
-        assert message.startswith("the body of transition 'Poll' returned None against its own return annotation, "
-                                  "Results, which does not admit None;")
+        assert message.startswith("the transition function of transition 'Poll' returned None against its own return "
+                                  "annotation, Results, which does not admit None;")
         assert message.endswith("Return what the annotation says, or give None as the token by arc name, "
                                 "Results(arc=None)")
         net = poll(Results(reading=None), place_type, returns=Results)
@@ -432,11 +432,11 @@ class TestTheBuildChecks:
         would fail every firing: refused when the net is built, saying what to do."""
         message = refused(lambda: poll(None, place_type, returns=type(None), **declared))
         assert message == (
-            f"transition 'Poll': its body's return annotation is None, but output arc 'reading' to 'Readings' must "
-            f"carry a token, {Arcs.count_words(Arcs.output('reading', 'Readings', **declared))} for each firing, and "
-            f"its place's type, {spelt}, does not admit None, so every firing would fail as it lands. Annotate the "
-            f"body's return with what it gives, or declare at_least=0, at_most=1 on the arc if a firing may give no "
-            f"token along it"
+            "transition 'Poll': its transition function's return annotation is None, but output arc 'reading' to "
+            f"'Readings' must carry a token, {Arcs.count_words(Arcs.output('reading', 'Readings', **declared))} for "
+            f"each firing, and its place's type, {spelt}, does not admit None, so every firing would fail as it lands. "
+            "Annotate the function's return with what it gives, or declare at_least=0, at_most=1 on the arc if a "
+            "firing may give no token along it"
         )
 
     @pytest.mark.parametrize("declared, said, remedy", [

@@ -257,8 +257,8 @@ class TestALandingThatIsNoListOfLists:
         assert message == (
             f"transition 'Pack': output arc 'batches' to 'Batches' {said} into a place of lists, list[int], and along "
             f"an arc that declares how many the value is a list of tokens, each of them a list[int], [] for none; the "
-            f"body gave {gave}. Give a list of lists, or declare no number on the arc for one list as its token "
-            f"(Arcs.output)"
+            f"transition function gave {gave}. Give a list of lists, or declare no number on the arc for one list as "
+            f"its token (Arcs.output)"
         )
 
     def test_a_list_of_lists_is_still_counted(self):
@@ -271,8 +271,8 @@ class TestALandingThatIsNoListOfLists:
     def test_a_results_among_the_lists_is_never_a_token(self):
         message = fails_as_it_lands(packed(a_body([[1], Results()], "name"), count=2))
         assert message == (
-            "Results() offered to place 'Batches' as a token: a Results gives a body's result by output arc name, and "
-            "is never a token"
+            "Results() offered to place 'Batches' as a token: a Results gives a transition function's result by output "
+            "arc name, and is never a token"
         )
 
     def test_one_list_along_an_arc_of_exactly_1_is_the_token_as_before(self):
@@ -337,9 +337,9 @@ class TestPassingOnSeveralLists:
             return Results(batches=PassOn(rows[0]))
 
         assert fails_as_it_lands(passing(move)) == (
-            "transition 'Move': output arc 'batches' to 'Batches' declares as many as rows, 2 here for each firing "
-            "into a place of lists, list[int], and along an arc that declares how many the value is a list of "
-            "tokens, each of them a list[int], [] for none; the body gave a value of type PassOn. Pass on a list of "
+            "transition 'Move': output arc 'batches' to 'Batches' declares as many as rows, 2 here for each firing into "
+            "a place of lists, list[int], and along an arc that declares how many the value is a list of tokens, each "
+            "of them a list[int], [] for none; the transition function gave a value of type PassOn. Pass on a list of "
             "tokens, [PassOn(token), ...] (Arcs.output)"
         )
 

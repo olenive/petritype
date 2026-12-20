@@ -291,9 +291,9 @@ async def test_a_refusal_it_raises_is_worded_as_the_runner_names_the_net(runner)
     GATE.set()
     lines = await runner.returned()
     assert lines[0]["params"]["error"] == (
-        "ReadOnlyError: a put at place 'Shelf' on net 'cracking-room' is refused: a body whose firing has ended "
-        "asked for it, and a body changes no net once its firing has failed, timed out or was cancelled: what it "
-        "writes was to land with its firing, which will not land."
+        "ReadOnlyError: a put at place 'Shelf' on net 'cracking-room' is refused: a transition function whose firing "
+        "has ended asked for it, and a transition function changes no net once its firing has failed, timed out or was "
+        "cancelled: what it writes was to land with its firing, which will not land."
     )
     [state] = await runner.send("get_state")
     assert state["result"]["marking"]["places"]["Shelf"]["count"] == 0, "nothing it wrote landed"

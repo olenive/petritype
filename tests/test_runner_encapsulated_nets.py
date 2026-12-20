@@ -433,19 +433,19 @@ def inside(net: str) -> str:
 
 
 IN_ITS_TREE = (
-    "a body changes no net of the tree its own net is in, nor of the tree of a body whose call launched its firing, "
-    "but a net a token its firing took carries, where what it writes lands with the firing. So a net changes only "
-    "inside the program's own calls, the order of events does not depend on timing, and the drawing shows every way "
-    "a transition reaches a net. Hand the result on through an output arc, or through a port of a net the firing "
-    "takes."
+    "a transition function changes no net of the tree its own net is in, nor of the tree of a transition function whose "
+    "call launched its firing, but a net a token its firing took carries, where what it writes lands with the firing. "
+    "So a net changes only inside the program's own calls, the order of events does not depend on timing, and the "
+    "drawing shows every way a transition reaches a net. Hand the result on through an output arc, or through a port of "
+    "a net the firing takes."
 )
 
 
 CARRIED = (
-    "a body reads only the nets of its tree that its firing carries, a net a token it took or read carries and "
-    "the nets inside it: it is handed its tokens through its arcs, its parameters by name and its firing by "
-    "`firing`. So the drawing shows every way a transition reaches a net, and what a body sees does not depend "
-    "on timing. Hand the body what it needs through an arc that takes or reads a token, a parameter of its "
+    "a transition function reads only the nets of its tree that its firing carries, a net a token it took or read "
+    "carries and the nets inside it: it is handed its tokens through its arcs, its parameters by name and its firing by "
+    "`firing`. So the drawing shows every way a transition reaches a net, and what a transition function sees does not "
+    "depend on timing. Hand the function what it needs through an arc that takes or reads a token, a parameter of its "
     "net, or its `firing`."
 )
 
@@ -462,17 +462,17 @@ def asked_of_a_control(label: str) -> str:
 def asked(what: str) -> str:
     return (
         f"{what} asked for it, and a guard, a priority, a timing, a key function and a selector change no net. The "
-        f"library calls them to decide what fires and when, and what it decides must still hold when it acts. Make "
-        f"the change in a transition's body, or from the program between firings."
+        "library calls them to decide what fires and when, and what it decides must still hold when it acts. Make the "
+        "change in a transition function, or from the program between firings."
     )
 
 
 def asked_of_a_placement(transition: str) -> str:
     """Why a placement function, by its transition's name, changes no net."""
     return (
-        f"the placement function of transition {transition!r} asked for it, and a placement function is handed "
-        f"what the body returned and nothing else: it reads no net and changes none. Read or change a net in the "
-        f"body, through what it is handed, and return what the routing needs."
+        f"the placement function of transition {transition!r} asked for it, and a placement function is handed what the "
+        "transition function returned and nothing else: it reads no net and changes none. Read or change a net in the "
+        "transition function, through what it is handed, and return what the routing needs."
     )
 
 
@@ -752,7 +752,7 @@ class TestHowTheTextOfAFailureNamesANet:
         post = token_path("Posts", (await token_ids(connection, "Posts"))[0])
         text = (
             f"setting parameter 'speed' on net 'Tuned Post' (nested_id {await nested_id(connection, post)}) is "
-            "refused: a body of the net around it holds the net, and its parameters, switches, tie-break, stepping "
+            "refused: a transition function of the net around it holds the net, and its parameters, switches, tie-break, stepping "
             "rules, selector and firing by name stay with the program and the runner. Make the change from the "
             "program or the runner, between firings, or give the net a transition of its own that makes it."
         )
@@ -781,7 +781,7 @@ class TestHowTheTextOfAFailureNamesANet:
         other = token_path("Others", (await token_ids(connection, "Others"))[0])
         text = (
             "ReadOnlyError: a put at place 'Ledger' on the net with nested_id "
-            f"{await nested_id(connection, other)} is refused: the body of transition 'Scribble' asked for it, and "
+            f"{await nested_id(connection, other)} is refused: the transition function of transition 'Scribble' asked for it, and "
             f"{IN_ITS_TREE}"
         )
         assert said == [("nested failed", text), ("answer", text), ("log", text)]
@@ -793,7 +793,7 @@ class TestHowTheTextOfAFailureNamesANet:
         other = token_path("Others", (await token_ids(connection, "Others"))[0])
         text = (
             "NotCarriedError: reading the marking of the net with nested_id "
-            f"{await nested_id(connection, other)} is refused: the body of transition 'Peek' asked for it, and "
+            f"{await nested_id(connection, other)} is refused: the transition function of transition 'Peek' asked for it, and "
             f"{CARRIED}"
         )
         assert said == [("nested failed", text), ("answer", text), ("log", text)]
@@ -804,10 +804,10 @@ class TestHowTheTextOfAFailureNamesANet:
         connection, said = await failing(driver, "driver", "fire", {"wait": True})
         post = token_path("Posts", (await token_ids(connection, "Posts"))[0])
         text = (
-            f"a firing on the net with nested_id {await nested_id(connection, post)} is refused: a body of the net "
-            "around it holds the net, and a net a token carries fires on its own turn, never inside a firing of the "
-            "net around it, so that a failed firing leaves nothing behind in it. Let the net fire on its turn, and "
-            "take what a body needs from one of its ports once it is at rest."
+            f"a firing on the net with nested_id {await nested_id(connection, post)} is refused: a transition "
+            "function of the net around it holds the net, and a net a token carries fires on its own turn, never "
+            "inside a firing of the net around it, so that a failed firing leaves nothing behind in it. Let the net "
+            "fire on its turn, and take what a transition function needs from one of its ports once it is at rest."
         )
         assert said == [
             ("failed", f"HeldByFiringError: {text}"), ("answer", f"HeldByFiringError: {text}"),

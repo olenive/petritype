@@ -518,7 +518,7 @@ def test_an_async_body_whose_task_goes_on_once_its_firing_is_out_of_time_never_r
         assert outcome is not None and outcome.kind == "timed_out" and outcome.error is not None
         cause = outcome.error.__cause__
         assert isinstance(cause, TimedOutError) and not cause.abandoned and not cause.begun
-        assert str(cause).endswith(": its body had not begun, and never runs")
+        assert str(cause).endswith(": its transition function had not begun, and never runs")
         [failed] = [event for event in net.drain_events() if isinstance(event, Failed)]
         assert (failed.kind, failed.abandoned) == ("timed_out", False)
         assert AbandonedFunctions.of(net) == () and net.place("Jobs").tokens == [1]
@@ -559,7 +559,7 @@ def test_an_async_body_whose_task_is_cancelled_at_its_limit_before_it_began_says
         assert outcome is not None and outcome.kind == "timed_out" and outcome.error is not None
         cause = outcome.error.__cause__
         assert isinstance(cause, TimedOutError) and not cause.abandoned and not cause.begun
-        assert str(cause).endswith(": its body had not begun, and never runs")
+        assert str(cause).endswith(": its transition function had not begun, and never runs")
         assert AbandonedFunctions.of(net) == () and net.place("Jobs").tokens == [1]
 
     asyncio.run(go())

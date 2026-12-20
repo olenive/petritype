@@ -171,8 +171,9 @@ class TestListOfIsDeclared:
     @pytest.mark.parametrize("make", [Arcs.take, Arcs.read])
     def test_one_token_annotated_as_a_list_is_refused(self, make):
         with pytest.raises(TypeError, match="annotated list\\[int\\], a list of the place's tokens, but the arc "
-                                            "declares no list_of, so it hands the body one token. Declare list_of=n "
-                                            "for a list of n tokens or list_of=\"all\" for every token"):
+                                            "declares no list_of, so it hands the transition function one token. "
+                                            "Declare list_of=n for a list of n tokens or list_of=\"all\" for every "
+                                            "token"):
             net(make("xs", "In"), body=every)
 
     @pytest.mark.parametrize("make", [Arcs.take, Arcs.read])
@@ -184,8 +185,8 @@ class TestListOfIsDeclared:
         def body(xs: int) -> int:
             return xs
 
-        with pytest.raises(TypeError, match=f"must be annotated list\\[int\\], since the arc is declared to hand "
-                                            f"the body {handed}; it has int"):
+        with pytest.raises(TypeError, match="must be annotated list\\[int\\], since the arc is declared to hand the "
+                                            f"transition function {handed}; it has int"):
             net(make("xs", "In", list_of=list_of), body=body)
 
     @pytest.mark.parametrize("list_of", ["all", 1])
@@ -276,9 +277,9 @@ class TestListOfIsDeclared:
                 Transition("Sum", body, inputs=[arc], outputs=[Arcs.output("sum", "Sums")]),
             ])
 
-        with pytest.raises(TypeError, match="input arc 'row' from place 'Rows' to transition 'Sum': argument 'row' "
-                                            "must be annotated list\\[int\\], the place's type, since the arc "
-                                            "hands the body one token; it has int"):
+        with pytest.raises(TypeError, match="input arc 'row' from place 'Rows' to transition 'Sum': argument 'row' must "
+                                            "be annotated list\\[int\\], the place's type, since the arc hands the "
+                                            "transition function one token; it has int"):
             rows(make("row", "Rows"), element)
         rows(make("row", "Rows"), anything)
         rows(make("row", "Rows"), whole)
@@ -288,8 +289,8 @@ class TestListOfIsDeclared:
         def flat(rows: list[int]) -> int:
             return 0
 
-        with pytest.raises(TypeError, match="must be annotated list\\[list\\[int\\]\\], since the arc is "
-                                            "declared to hand the body a list of 1 token"):
+        with pytest.raises(TypeError, match="must be annotated list\\[list\\[int\\]\\], since the arc is declared to "
+                                            "hand the transition function a list of 1 token"):
             NetOperations.build([
                 Place("Rows", list[int], [[5, 6]]),
                 Place("Sums", int),
@@ -379,7 +380,8 @@ class TestAnAnnotatedPlace:
             return 0
 
         with pytest.raises(TypeError, match="argument 'x' must be annotated typing.Annotated\\[int, 'count'\\], the "
-                                            "place's type, since the arc hands the body one token; it has str"):
+                                            "place's type, since the arc hands the transition function one token; it "
+                                            "has str"):
             NetOperations.build([
                 Place("In", Annotated[int, "count"], [1]), Place("Out", int),
                 Transition("T", body, inputs=[make("x", "In")], outputs=[Arcs.output("out", "Out")]),

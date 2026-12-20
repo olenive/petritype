@@ -549,7 +549,8 @@ class TestTheBuildRefuses:
             pass
 
         with pytest.raises(TypeError, match="input arc 'unit' .* is annotated list\\[.*Unit\\], a list of the place's "
-                                            "tokens, but the arc declares no list_of, so it hands the body one token"):
+                                            "tokens, but the arc declares no list_of, so it hands the transition "
+                                            "function one token"):
             build(
                 Transition("Look", body, inputs=[Arcs.take("order", "Orders"), Arcs.read("unit", "Units")]),
             )

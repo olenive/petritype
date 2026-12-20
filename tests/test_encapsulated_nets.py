@@ -613,7 +613,7 @@ class TestABodyOnOtherNets:
         refusal = fails_with(net, EncapsulatedNetError).__cause__
         assert refusal.deeper and type(refusal) is EncapsulatedNetError and (refusal.net, refusal.place, refusal.act) == (
             "Test Post", "Inbox", "a put")
-        assert "a body writes only in the net its own token carries" in str(refusal) and tokens(sack, "Inbox") == []
+        assert "a transition function writes only in the net its own token carries" in str(refusal) and tokens(sack, "Inbox") == []
         refusal = fails_with(office_passing_on(into_the_sack("Ledger"), outer_post(post())),
                              EncapsulatedNetError).__cause__
         assert refusal.deeper and refusal.place == "Ledger" and "mark the place as a port" not in str(refusal)
@@ -887,7 +887,7 @@ class TestWhoIsRefusedAndWhoIsFailedForIt:
             refusal = fails_with(office_passing_on(
                 lambda net, reach=reach: NestedNets.set_param(reach(net), "speed", 9), unit),
                 HeldByFiringError).__cause__
-            assert refusal.holder == "inside" and "inside a net that the running body holds" in str(refusal)
+            assert refusal.holder == "inside" and "inside a net that the running transition function holds" in str(refusal)
             assert reach(unit).params["speed"] == 1, "nothing was set"
 
     def test_the_program_is_refused_while_a_body_holds_the_net_and_the_body_is_not_failed_for_it(self):
@@ -914,7 +914,8 @@ class TestWhoIsRefusedAndWhoIsFailedForIt:
                 NetJson.import_marking(unit, {"Ledger": ["Forgery"]})
             assert knob.value.holder == load.value.holder == "other"
             assert load.value.whole_state and not knob.value.whole_state
-            assert "until its firing lands" in str(knob.value) and "loading replaces the tokens" in str(load.value)
+            assert "a firing holds the net until it lands" in str(knob.value) \
+                and "loading replaces the tokens" in str(load.value)
             gate.set()
             await asyncio.wait_for(firing, 5)
             assert tokens(net, "Done") == ["Letter"], "the body's firing landed"
@@ -1865,7 +1866,7 @@ class TestTheRecordOfItsKnobs:
         net = office(Arcs.take("unit", "Posts"),
                        body_doing(lambda net: net.params["tags"].append("sneaky"), False), unit)
         failure = fails_with(net, HeldByFiringError)
-        assert "a change by a body to its parameters" in str(failure.__cause__)
+        assert "a change by a transition function to its parameters" in str(failure.__cause__)
         assert unit.params["tags"] == ["a", "sneaky"], "what the body did stays done"
 
     @pytest.mark.parametrize("where", KNOBS)

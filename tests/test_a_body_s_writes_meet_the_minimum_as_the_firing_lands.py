@@ -27,9 +27,9 @@ from petritype.core.firings import FiringOutcome
 from petritype.runtime import SetTokens
 
 SAID = (
-    "landing the body's writes into net 'Truck' is refused: place '{place}' keeps 1, and it would be left with "
-    "{left} of the {present} present. A body's removal is checked against the minimum as its firing lands, so a body "
-    "that removes puts others there before it returns"
+    "landing the transition function's writes into net 'Truck' is refused: place '{place}' keeps 1, and it would be "
+    "left with {left} of the {present} present. A transition function's removal is checked against the minimum as its "
+    "firing lands, so a function that removes puts others there before it returns"
 )
 
 
@@ -230,7 +230,7 @@ def test_a_body_s_removal_in_a_net_inside_the_carried_net_is_refused_as_before(h
     net = depot(hall, body, places=("Bay",))
     outcome = shift(net)
     assert not outcome.landed and outcome.kind == "transition_function"
-    assert "a body writes only in the net its own token carries" in str(outcome.error.__cause__)
+    assert "a transition function writes only in the net its own token carries" in str(outcome.error.__cause__)
     assert carried.place("Driver").tokens == ["old"]
 
 

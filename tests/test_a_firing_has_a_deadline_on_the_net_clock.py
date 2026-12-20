@@ -414,8 +414,8 @@ def test_a_deadline_at_the_launch_fails_the_firing_at_once_before_its_body_start
         "Work", 1, NINE, False, False,
     )
     assert str(cause) == (
-        "firing 1 of transition 'Work' had not landed by its net-time deadline, 2026-12-12T09:00:00.000Z: its "
-        "deadline was its launch, so its body never started"
+        "firing 1 of transition 'Work' had not landed by its net-time deadline, 2026-12-12T09:00:00.000Z: its deadline "
+        "was its launch, so its transition function never started"
     )
     assert called == [], "its body never started"
     assert net.place_named("In").tokens == [1] and net.place_named("Out").tokens == [], "the token is back"
@@ -534,7 +534,7 @@ def test_an_async_body_still_running_at_its_deadline_is_cancelled():
         await NetOperations.catch_up(net)
         outcome = firing.outcome
         assert outcome is not None and outcome.kind == "deadline_passed"
-        assert outcome.error is not None and "its body was cancelled" in str(outcome.error.__cause__)
+        assert outcome.error is not None and "its transition function was cancelled" in str(outcome.error.__cause__)
 
     asyncio.run(go())
 

@@ -3819,8 +3819,8 @@ def _threads(params: dict) -> int:
     if isinstance(value, bool) or not isinstance(value, int) or value < 1:
         raise ProtocolError(
             ErrorCode.INVALID_PARAMS,
-            f'"threads" must be a whole number of 1 or more, how many threads the net\'s bodies may use at once, '
-            f"not {value!r}",
+            f'"threads" must be a whole number of 1 or more, how many threads the net\'s transition functions may '
+            f"use at once, not {value!r}",
         )
     return value
 

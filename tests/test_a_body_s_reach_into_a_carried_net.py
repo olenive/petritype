@@ -183,12 +183,12 @@ class TestRefusedWhenTheNetIsBuilt:
         least, with passing on or alone, as an exact count of 0 is."""
         assert Arcs.allows(Arcs.reach("Bays", removes=1)) == (0, 0)
         assert Arcs.reach("Bays", removes_at_most="any").declares_a_most()
-        with pytest.raises(ValueError, match="has count 0; an exact count is 1 or more. For a body that puts "
-                                             "nothing there, declare what it removes and no put, removes=n"):
+        with pytest.raises(ValueError, match="has count 0; an exact count is 1 or more. For a transition function that "
+                                             "puts nothing there, declare what it removes and no put, removes=n"):
             Arcs.reach("Bays", count=0)
         for declared in ({"at_most": 0}, {"at_least": 0, "at_most": 0}, {"at_least": 1, "at_most": 0},
                          {"at_most": 0, "passes_on": "bus"}):
-            with pytest.raises(ValueError, match="has at_most=0; a most for what the body puts is 1 or more"):
+            with pytest.raises(ValueError, match="has at_most=0; a most for what the transition function puts is 1 or more"):
                 Arcs.reach("Bays", **declared)
         with pytest.raises(ValueError, match="output arc 'out' to 'Out' has at_most=0; a most is 1 or more"):
             Arcs.output("out", "Out", at_most=0)
@@ -286,10 +286,10 @@ class TestABodysChanges:
             "Park", "garage", "Garage", "Log", CHANGES[act],
         )
         assert str(refusal) == (
-            f"{CHANGES[act]} at place 'Log' of net 'Garage' is refused: input arc 'garage' of transition 'Park', "
-            f"which hands the body this net, does not name the place in its reaches, and a body changes only the "
-            f"places its arc reaches. Name it in the arc's reaches, reaches=({SUGGESTED[act]},), beside any it names "
-            f"already."
+            f"{CHANGES[act]} at place 'Log' of net 'Garage' is refused: input arc 'garage' of transition 'Park', which "
+            "hands the transition function this net, does not name the place in its reaches, and a transition function "
+            f"changes only the places its arc reaches. Name it in the arc's reaches, reaches=({SUGGESTED[act]},), "
+            "beside any it names already."
         )
         assert tokens(the_garage, "Log") == ["opened"], "nothing lands"
 
@@ -305,8 +305,9 @@ class TestABodysChanges:
         assert failed.error == f"UndeclaredReachError: {kept}"
         assert _Refusals.words(kept, lambda net, around: ("the garage", "it")) == (
             "a put at place 'Log' of the garage is refused: input arc 'garage' of transition 'Park', which hands the "
-            "body this net, does not name the place in its reaches, and a body changes only the places its arc "
-            "reaches. Name it in the arc's reaches, reaches=('Log',), beside any it names already."
+            "transition function this net, does not name the place in its reaches, and a transition function changes "
+            "only the places its arc reaches. Name it in the arc's reaches, reaches=('Log',), beside any it names "
+            "already."
         )
 
     @pytest.mark.parametrize("act, after", [("put", ["opened", "parked"]), ("take", []), ("remove", []),
@@ -339,18 +340,20 @@ class TestABodysChanges:
         outcome = fire(depot(park, [Arcs.reach("Bays", count=1)], the_garage))
         assert str(caught[0]) == (
             "a put into place 'Bays' is refused: input arc 'garage' reaches place 'Bays' of net 'Garage' with 1, and "
-            "the body would put 2 there. Put no more, or declare a higher most on the reach (Arcs.reach)"
+            "the transition function would put 2 there. Put no more, or declare a higher most on the reach (Arcs.reach)"
         )
         assert outcome.error.__cause__ is caught[0], "caught by the body, it fails the firing"
         assert tokens(the_garage, "Bays") == []
 
     @pytest.mark.parametrize("entry, put, words", [
-        (Arcs.reach("Bays", count=2), (1,), "with 2 for each net taken, and the body put 1 there: put exactly 2 "
-                                            "there, or declare a range on the reach, at_least and at_most (Arcs.reach)"),
-        (Arcs.reach("Bays", at_least=1, at_most=3), (), "with 1..3 for each net taken, and the body put 0 there: put "
-                                                         "at least 1 there, or declare a lower at_least on the reach"),
-        (Arcs.reach("Bays", at_least=2), (5,), "with 2..any for each net taken, and the body put 1 there: put at least "
-                                               "2 there"),
+        (Arcs.reach("Bays", count=2), (1,), "with 2 for each net taken, and the transition function put 1 there: put "
+                                            "exactly 2 there, or declare a range on the reach, at_least and at_most "
+                                            "(Arcs.reach)"),
+        (Arcs.reach("Bays", at_least=1, at_most=3), (), "with 1..3 for each net taken, and the transition function put "
+                                                        "0 there: put at least 1 there, or declare a lower at_least on "
+                                                        "the reach"),
+        (Arcs.reach("Bays", at_least=2), (5,), "with 2..any for each net taken, and the transition function put 1 "
+                                               "there: put at least 2 there"),
     ], ids=["exact", "range", "least alone"])
     def test_a_number_the_entry_does_not_allow_fails_the_firing_as_it_lands(self, entry, put, words):
         the_garage = garage(9)
@@ -380,7 +383,7 @@ class TestABodysChanges:
         assert tokens(the_garage, "Bays") == [3]
         refused = garage(1, 2)
         outcome = fire(depot(park, [Arcs.reach("Bays", count=1)], refused))
-        assert not outcome.landed and "with no removal, so the body removes nothing there" in str(
+        assert not outcome.landed and "with no removal, so the transition function removes nothing there" in str(
             outcome.error.__cause__
         )
         assert tokens(refused, "Bays") == [1, 2]
@@ -429,7 +432,7 @@ class TestABodysChanges:
 
         net, pair = a_pair_net(into("north"))
         outcome = fire(net)
-        assert outcome.kind == "result" and "of net 'South' with 1 for each net taken, and the body put 0" in str(
+        assert outcome.kind == "result" and "of net 'South' with 1 for each net taken, and the transition function put 0" in str(
             outcome.error.__cause__
         )
         net, pair = a_pair_net(into("north", "south"))
@@ -452,10 +455,10 @@ class TestPassingOnIntoACarriedNet:
         assert fire(net).landed and tokens(the_garage, "Bays") == [7] and tokens(net, "Buses") == [8]
 
     @pytest.mark.parametrize("entry, passed, words", [
-        (Arcs.reach("Bays", passes_on="bus"), False, "passing on the tokens of input arc 'bus', but the body put a "
-                                                     "new token there"),
-        (Arcs.reach("Bays", count=1), True, "without passing on, but the body passed on there a token input arc "
-                                            "'bus' took"),
+        (Arcs.reach("Bays", passes_on="bus"), False, "passing on the tokens of input arc 'bus', but the transition "
+                                                     "function put a new token there"),
+        (Arcs.reach("Bays", count=1), True, "without passing on, but the transition function passed on there a token "
+                                            "input arc 'bus' took"),
     ], ids=["a new token where it passes on", "a passed-on token where it does not"])
     def test_a_token_not_as_the_entry_declares_fails_the_firing_as_it_lands(self, entry, passed, words):
         def park(garage: Net, bus: int) -> PassOn:
@@ -482,7 +485,7 @@ class TestPassingOnIntoACarriedNet:
             ], outputs=[Arcs.output("garage", "Garages", passes_on="garage")]),
         ])
         outcome = fire(net)
-        assert "passing on the tokens of input arc 'car', but the body passed on there a token input arc 'bus' took" in (
+        assert "passing on the tokens of input arc 'car', but the transition function passed on there a token input arc 'bus' took" in (
             str(outcome.error.__cause__)
         )
 
@@ -689,8 +692,8 @@ def take_a_bay(garage: Net, **_given: Any) -> PassOn:
 
 PUTS_NONE = [Arcs.reach("Bays", removes_at_most="any")]
 PUTS_NONE_WORDS = (
-    "is refused: input arc 'garage' reaches place 'Bays' of net 'Garage' with what the body removes and no put, so "
-    "the body puts nothing there. Put nothing there, or declare what it puts on the reach as well, "
+    "is refused: input arc 'garage' reaches place 'Bays' of net 'Garage' with what the transition function removes and "
+    "no put, so the function puts nothing there. Put nothing there, or declare what it puts on the reach as well, "
     "Arcs.reach('Bays', count=n, ...)"
 )
 

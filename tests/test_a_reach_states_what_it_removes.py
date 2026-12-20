@@ -152,8 +152,8 @@ class TestASwapAtAFullPlace:
         assert str(outcome.error.__cause__) == (
             "transition 'Change shift': input arc 'taxi' reaches place 'Driver' of net '"
             + str(outcome.error.__cause__).split("of net '")[1].split("'")[0]
-            + "' removing 1 for each net taken, and the body removed 0 there: remove exactly 1 there, or declare "
-            "a range on the reach, removes_at_least and removes_at_most (Arcs.reach)"
+            + "' removing 1 for each net taken, and the transition function removed 0 there: remove exactly 1 there, or "
+              "declare a range on the reach, removes_at_least and removes_at_most (Arcs.reach)"
         )
         assert tokens(the_taxi, "Driver") == ["Ann"]
 
@@ -189,10 +189,10 @@ class TestARemovalTheEntryDoesNotAllow:
             assert "reaches=(Arcs.reach('Log', removes_at_most=\"any\"),)" in str(refusal)
         else:
             assert str(refusal) == (
-                f"a take from place 'Driver' is refused: input arc 'taxi' reaches place 'Driver' of net "
-                f"{str(refusal).split('of net ')[1].split(' with')[0]} with no removal, so the body removes nothing "
-                f"there. Remove nothing there, or declare what it removes on the reach, Arcs.reach('Driver', ..., "
-                f"removes=n), or removes_at_least and removes_at_most"
+                "a take from place 'Driver' is refused: input arc 'taxi' reaches place 'Driver' of net "
+                f"{str(refusal).split('of net ')[1].split(' with')[0]} with no removal, so the transition function "
+                "removes nothing there. Remove nothing there, or declare what it removes on the reach, "
+                "Arcs.reach('Driver', ..., removes=n), or removes_at_least and removes_at_most"
             )
         assert tokens(the_taxi, "Log") == ["trip"]
 
@@ -218,8 +218,8 @@ class TestARemovalTheEntryDoesNotAllow:
         assert "reaches place 'Log' of net" in str(caught[0])
         assert str(caught[0]).startswith("a removal from place 'Log' is refused")
         assert str(caught[0]).endswith(
-            "removing 0..2, and the body would remove 3 there. Remove no more, or declare a higher removes_at_most "
-            "on the reach (Arcs.reach)"
+            "removing 0..2, and the transition function would remove 3 there. Remove no more, or declare a higher "
+            "removes_at_most on the reach (Arcs.reach)"
         )
         assert tokens(the_taxi, "Log") == ["a", "b", "c"]
 
@@ -237,7 +237,7 @@ class TestARemovalTheEntryDoesNotAllow:
         ))
         [(act, refusal)] = caught
         assert act == "put Driver" and not outcome.landed
-        assert "with what the body removes and no put, so the body puts nothing there" in str(refusal)
+        assert "with what the transition function removes and no put, so the function puts nothing there" in str(refusal)
         assert tokens(also_puts, "Driver") == ["Ann"]
 
 
@@ -556,9 +556,9 @@ class TestRefusedWhenTheNetIsBuilt:
         with pytest.raises(ValidationError) as refused:
             Arcs.reach("Driver", at_most=0)
         assert (
-            "the reach of 'Driver' has at_most=0; a most for what the body puts is 1 or more. For a body that puts "
-            "nothing there and only removes, declare what it removes and no put: Arcs.reach('Driver', removes=n), "
-            "or removes_at_least and removes_at_most"
+            "the reach of 'Driver' has at_most=0; a most for what the transition function puts is 1 or more. For a "
+            "function that puts nothing there and only removes, declare what it removes and no put: "
+            "Arcs.reach('Driver', removes=n), or removes_at_least and removes_at_most"
         ) in str(refused.value)
 
     @pytest.mark.parametrize("make, words", [

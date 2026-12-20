@@ -201,20 +201,20 @@ class TestPerThread:
         with pytest.raises(ValueError) as refused:
             Transition("T", keep, per_thread=value)  # type: ignore[arg-type]
         assert (
-            "at least 1: how many of its bodies are counted for each thread of the run's capacity, each running on a "
-            "thread of its own"
+            "at least 1: how many calls of its transition function are counted for each thread of the run's capacity, "
+            "each running on a thread of its own"
         ) in str(refused.value)
         with pytest.raises(ValueError, match=rf"the auto_concurrency of transition 'T' is {value!r}"):
             Transition("T", keep, auto_concurrency=value)  # type: ignore[arg-type]
 
     def test_a_body_on_no_thread_declares_none_but_1(self):
         with pytest.raises(ValueError, match=(
-            "transition 'T' declares per_thread=2, but its body runs inline, on the engine's own thread, using no "
-            "thread of a run and none of its capacity; per_thread says how many of its bodies are counted for each "
-            "thread of the run's capacity, so leave it out"
+            "transition 'T' declares per_thread=2, but its transition function runs inline, on the engine's own thread, "
+            "using no thread of a run and none of its capacity; per_thread says how many calls of its transition "
+            "function are counted for each thread of the run's capacity, so leave it out"
         )):
             Transition("T", keep, inline=True, per_thread=2)
-        with pytest.raises(ValueError, match="declares per_thread=2, but its body runs async, on the event loop"):
+        with pytest.raises(ValueError, match="declares per_thread=2, but its transition function runs async, on the event loop"):
             Transition("T", keep_async, per_thread=2)
         assert Transition("T", keep, inline=True, per_thread=1).per_thread == 1
 
@@ -232,8 +232,8 @@ class TestPerThread:
             "Fetch", "×20", "10 per thread", "priority 5", "(keep)",
         ]
         assert (
-            "10 per thread: 10 of its bodies are counted for each thread of the run's capacity, each running on a "
-            "thread of its own"
+            "10 per thread: 10 calls of its transition function are counted for each thread of the run's capacity, each "
+            "running on a thread of its own"
         ) in NodeLabel.transition_tooltip(transition).split("\\n")
         assert [row for row, _what in NodeLabel.transition_rows(Transition("T", keep))] == ["T", "(keep)"]
 

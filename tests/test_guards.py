@@ -237,7 +237,7 @@ class TestWhatIsRefusedWhenTheNetIsBuilt:
         def heavy(parcel: Parcel, scale: int) -> bool:
             return True
 
-        with pytest.raises(ValueError, match="a keyword the transition fixes for its body is not handed to a guard"):
+        with pytest.raises(ValueError, match="a keyword the transition fixes for its transition function is not handed to a guard"):
             NetOperations.build([
                 Place("Parcels", Parcel), Place("Loaded", str),
                 Transition("Load", lambda parcel, scale: "x", kwargs={"scale": 3}, guard=Guards.function(heavy),

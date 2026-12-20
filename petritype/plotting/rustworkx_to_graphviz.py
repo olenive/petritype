@@ -189,8 +189,8 @@ class NodeLabel:
         if node.per_thread != 1:
             rows.append((
                 f"{node.per_thread} per thread",
-                f"{node.per_thread} of its bodies are counted for each thread of the run's capacity, each running "
-                f"on a thread of its own",
+                f"{node.per_thread} calls of its transition function are counted for each thread of the run's "
+                f"capacity, each running on a thread of its own",
             ))
         priority = node.priority
         if isinstance(priority, Priority) or priority != 0:
@@ -226,7 +226,7 @@ class NodeLabel:
         if node.waits_for_launch:
             rows.append((
                 "waits for launch",
-                "a firing chosen is reserved, its tokens taken, and its body runs once it is launched",
+                "a firing chosen is reserved, its tokens taken, and its transition function runs once it is launched",
             ))
         if failing is None:
             failing = (

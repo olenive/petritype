@@ -193,7 +193,7 @@ def test_a_refusal_it_raises_is_worded_and_kept_as_on_a_failed(caplog: pytest.Lo
         await kiln.abandon()
         told = await kiln.returned()
         assert told.error is not None and told.error.startswith("ReadOnlyError: ")
-        assert f"net '#{kiln.net.net_id}'" in told.error and "a body whose firing has ended" in told.error
+        assert f"net '#{kiln.net.net_id}'" in told.error and "a transition function whose firing has ended" in told.error
         kept = _Refusals.kept_on(told)
         assert isinstance(kept, ReadOnlyError) and kept._nets == (kiln.net,)
         assert kept.__traceback__ is None, "a twin, holding no traceback of the function"

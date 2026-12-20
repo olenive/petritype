@@ -133,10 +133,10 @@ class TestDeclaringAnInhibitorArc:
          "at_least=2; an inhibitor arc has no least. Its count says how many tokens hold its transition back: "
          "declare count=2"),
         (lambda: InputArc(name="x", place="In", does="inhibit", reaches=("Door",)),
-         r"reaches \['Door'\]; an inhibitor arc hands the body nothing, so it reaches no port. Leave reaches out"),
+         r"reaches \['Door'\]; an inhibitor arc hands the transition function nothing, so it reaches no port. Leave reaches out"),
         (lambda: InputArc(name="x", place="In", does="inhibit", list_of=2),
-         "list_of=2; an inhibitor arc hands the body nothing. Its count says how many tokens hold its transition "
-         "back: declare count=n"),
+         "list_of=2; an inhibitor arc hands the transition function nothing. Its count says how many tokens hold its "
+         "transition back: declare count=n"),
     ], ids=["count all", "count 0", "count below 0", "a least", "a reach", "a list"])
     def test_what_it_refuses_says_what_to_write_instead(self, make, match):
         with pytest.raises(ValueError) as refused:
@@ -149,9 +149,9 @@ class TestDeclaringAnInhibitorArc:
             return order.dish
 
         with pytest.raises(TypeError, match=(
-            "inhibitor arc 'urgent' from place 'Orders' to transition 'Serve': the body has an argument 'urgent', but an "
-            "inhibitor arc hands the body nothing and its name is no argument. Name the arc otherwise, or take or "
-            "read the place for a token"
+            "inhibitor arc 'urgent' from place 'Orders' to transition 'Serve': the transition function has an argument "
+            "'urgent', but an inhibitor arc hands it nothing and its name is no argument. Name the arc otherwise, or "
+            "take or read the place for a token"
         )):
             NetOperations.build([
                 Place("Orders", Order, keys=("priority",)),
@@ -599,8 +599,9 @@ class TestWeights:
             return eggs
 
         arc = Arcs.take("eggs", "Eggs", list_of=3) if does == "take" else Arcs.read("eggs", "Eggs", list_of=3)
-        with pytest.raises(TypeError, match=r"argument 'eggs' must be annotated list\[str\], since the arc is "
-                                            r"declared to hand the body a list of 3 tokens of the place; it has str"):
+        with pytest.raises(TypeError, match=r"argument 'eggs' must be annotated list\[str\], since the arc is declared "
+                                            r"to hand the transition function a list of 3 tokens of the place; it has "
+                                            r"str"):
             kitchen_of(arc, body=body)
 
     @pytest.mark.parametrize("list_of", [1, 2, "all"])

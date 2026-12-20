@@ -870,5 +870,5 @@ def test_a_refused_write_is_told_after_a_cancel_from_outside_the_library(how: st
 
     firing = asyncio.run(go())
     [failed] = [event for event in net.drain_events() if isinstance(event, Failed)]
-    first = "CancelledError: the body's task was cancelled" if cancelled else "SystemExit: the clerk went home"
+    first = "CancelledError: the transition function's task was cancelled" if cancelled else "SystemExit: the clerk went home"
     assert failed.kind == "cancelled" and failed.error == refusal_after(firing, first)

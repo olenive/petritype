@@ -393,15 +393,15 @@ class Unreadable:
 REFUSED: dict[str, tuple[PlacementFunction, str]] = {
     "a second argument": (
         Placements.function(lambda weight, firing: route(weight), name="with_firing"),
-        "asks for 'firing' as well as what the body returned",
+        "asks for 'firing' as well as what the transition function returned",
     ),
     "a second argument with a default": (
         Placements.function(lambda weight, limit=10: route(weight), name="with_a_limit"),
-        "asks for 'limit' as well as what the body returned",
+        "asks for 'limit' as well as what the transition function returned",
     ),
     "keywords beside": (
         Placements.function(lambda weight, **more: route(weight), name="with_more"),
-        "asks for 'more' as well as what the body returned",
+        "asks for 'more' as well as what the transition function returned",
     ),
     "no argument": (Placements.function(lambda: Placement([]), name="with_nothing"), "has no argument"),
     "an argument by keyword alone": (
@@ -427,8 +427,8 @@ def test_one_that_asks_for_more_than_the_result_is_refused_when_the_net_is_built
     assert message.startswith(f"the placement function of transition 'Sort', {placement.function!r}, ")
     assert said in message
     assert message.endswith(
-        "a placement function is handed what the body returned and nothing else, as its one argument, "
-        "by position: have the body return what the routing needs"
+        "a placement function is handed what the transition function returned and nothing else, as its one argument, by "
+        "position: have the transition function return what the routing needs"
     )
 
 
@@ -458,9 +458,9 @@ def test_an_async_one_is_refused_when_the_net_is_built(placement: Callable[..., 
     with pytest.raises(TypeError) as raised:
         sorting(weigher(how), placement)
     assert str(raised.value) == (
-        f"the placement function of transition 'Sort', {name!r}, is async: a placement function answers at once, "
-        f"and an async function cannot answer it. Await what the routing needs in the body, and have the body "
-        f"return it"
+        f"the placement function of transition 'Sort', {name!r}, is async: a placement function answers at once, and an "
+        "async function cannot answer it. Await what the routing needs in the transition function, and have that "
+        "return it"
     )
 
 
@@ -531,9 +531,9 @@ def test_it_reads_no_net(how: str, reads: str, catches: bool):
         assert isinstance(refusal, NotCarriedError)
         assert refusal.asked == "the placement function of transition 'Sort'"
         assert str(refusal).endswith(
-            "asked for it, and a placement function is handed what the body returned and nothing else: "
-            "it reads no net and changes none. Read or change a net in the body, through what it is handed, and "
-            "return what the routing needs."
+            "asked for it, and a placement function is handed what the transition function returned and nothing else: "
+            "it reads no net and changes none. Read or change a net in the transition function, through what it is "
+            "handed, and return what the routing needs."
         )
         assert tokens(net, "In") == [7] and tokens(net, "Light") == []
 

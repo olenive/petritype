@@ -228,7 +228,7 @@ class TestAResultsIsNeverAToken:
         assert not CompareTypes.between_value_and_type(Results(), object)
 
     def test_a_place_built_with_one_is_refused(self):
-        with pytest.raises(TypeError, match="a Results gives a body's result by output arc name, and is never a token"):
+        with pytest.raises(TypeError, match="a Results gives a transition function's result by output arc name, and is never a token"):
             Place("Anything", Any, [Results(a=1)])
 
     def test_one_given_as_a_value_fails_the_firing(self):

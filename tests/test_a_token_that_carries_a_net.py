@@ -787,7 +787,7 @@ class TestABodyWritesOnlyInTheNetItsTokenCarries:
         assert failed.__cause__ is refusal, "the firing fails though the body caught the refusal"
         assert type(refusal) is EncapsulatedNetError and refusal.deeper and refusal.around is None
         assert (refusal.net, refusal.place) == (f"#{inner.net_id}", place)
-        assert "a body writes only in the net its own token carries" in str(refusal)
+        assert "a transition function writes only in the net its own token carries" in str(refusal)
         assert "let a transition of that net move it on" in str(refusal)
         assert tokens(net, "Depot")[0] is vehicle and tokens(net, "Platform") == ["Bram"] and tokens(net, "Away") == []
         assert (as_it_stood(vehicle), list(inner.place("Door").tokens), list(inner.place("Door").token_ids)) == before

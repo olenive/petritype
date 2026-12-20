@@ -416,8 +416,9 @@ class Flights:
             asyncio.get_running_loop()
         except RuntimeError:
             raise RuntimeError(
-                f"transition {transition.name!r} did not launch: its body is a coroutine function, which runs as a "
-                f"task on the event loop running at its launch, and none is running; launch it from a coroutine"
+                f"transition {transition.name!r} did not launch: its transition function is a coroutine function, "
+                f"which runs as a task on the event loop running at its launch, and none is running; launch it from a "
+                f"coroutine"
             ) from None
 
     @staticmethod
@@ -618,7 +619,7 @@ class Flights:
         Its placement function, if any, is asked in the task as it returns
         (``ResultsByArc.placed``)."""
         if not running.begin(firing_ids):
-            raise asyncio.CancelledError("its firing ended, or ran out of time, before its body began")
+            raise asyncio.CancelledError("its firing ended, or ran out of time, before its transition function began")
         return ResultsByArc.placed(transition, await transition.function(**kwargs))
 
     @staticmethod
@@ -668,7 +669,10 @@ class Flights:
     def _task_ended(flight: _Flight, task: asyncio.Future, running: Optional[_Running] = None) -> None:
         ended = RealTimeLimits.elapsed(flight.firing_ids)
         if task.cancelled():
-            outcome: _Done = (False, asyncio.CancelledError("the body's task was cancelled"), ended, Flights._since(flight))
+            outcome: _Done = (
+                False, asyncio.CancelledError("the transition function's task was cancelled"), ended,
+                Flights._since(flight),
+            )
         else:
             error = task.exception()
             if error is not None:
@@ -702,7 +706,7 @@ class Flights:
         if flight.done is not None or task is None or loop is None or task.done() or not loop.is_closed():
             return
         Flights._returned(flight, (
-            False, asyncio.CancelledError("the event loop its body ran on closed before it returned"),
+            False, asyncio.CancelledError("the event loop its transition function ran on closed before it returned"),
             RealTimeLimits.elapsed(flight.firing_ids), Flights._since(flight),
         ))
 

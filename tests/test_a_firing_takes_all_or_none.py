@@ -212,7 +212,7 @@ def test_a_frozen_token_that_cannot_say_which_nets_it_carries_is_an_error_before
     before = marking(net)
     with pytest.raises(RuntimeError, match="cannot say which nets it carries") as raised:
         asyncio.run(fire(net, how))
-    assert_not_launched(net, raised.value, before, "Use", "asking the tokens it hands its body which nets they carry")
+    assert_not_launched(net, raised.value, before, "Use", "asking the tokens it hands its transition function which nets they carry")
     assert not unit.carried.value._holds, "nothing holds the unit's net"
 
 

@@ -342,7 +342,7 @@ class TestOnlyAnArcThatTakesReaches:
             InputArc(name="unit", place="Field", does=does, list_of=list_of, reaches=("Orders In",))
         message = str(refused.value)
         assert f"{words} on 'Field' reaches ['Orders In']" in message, "names the arc"
-        assert "a body that reads a token only reads the net it carries" in message, "says why"
+        assert "a transition function that reads a token only reads the net it carries" in message, "says why"
         assert "Arcs.take with the reach" in message and "PassOn" in message, "says what to write instead"
         assert InputArc(name="unit", place="Field", does=does, list_of=list_of).reaches == (), "made without one"
 
@@ -471,10 +471,10 @@ class TestTheReachIsEnforced:
             f"#{unit_net.net_id}", "Shots Out", "a put", "Use", "unit",
         )
         assert isinstance(refusal, ValueError) and str(refusal) == (
-            f"a put at place 'Shots Out' of net '#{unit_net.net_id}' is refused: input arc 'unit' of transition "
-            f"'Use', which hands the body this net, does not name the place in its reaches, and a body changes only "
-            f"the places its arc reaches. Name it in the arc's reaches, reaches=('Shots Out',), beside any it names "
-            f"already."
+            f"a put at place 'Shots Out' of net '#{unit_net.net_id}' is refused: input arc 'unit' of transition 'Use', "
+            "which hands the transition function this net, does not name the place in its reaches, and a transition "
+            "function changes only the places its arc reaches. Name it in the arc's reaches, reaches=('Shots Out',), "
+            "beside any it names already."
         ), "names the transition, the arc, the net and the place, and says what to name"
         assert tokens(net, "Orders") == ["Hold"] and tokens(net, "Done") == []
         assert tokens(net, "Field") == [unit_net] and not unit_net._held_by_body
@@ -548,7 +548,8 @@ class TestTheReachIsEnforced:
         with pytest.raises(TransitionFailedError) as failed:
             run(field_passing_on(replace_it, ("Shots Out",), net=unit_net))
         refusal = failed.value.__cause__
-        assert isinstance(refusal, ValueError) and "a body changes a token of a net it took by taking it" in str(refusal)
+        assert isinstance(refusal, ValueError) \
+            and "a transition function changes a token of a net it took by taking it" in str(refusal)
         assert tokens(unit_net, "Shots Out") == ["Shot: Ready"]
 
     @pytest.mark.parametrize("make, body, label", TAKING_ARCS, ids=TAKING_IDS)
@@ -709,10 +710,10 @@ class TestTheReachIsEnforced:
         [held] = (await wire_.state())["marking"]["places"]["Field"]["tokens"][0]["nets"]
         named = f"the net with nested_id {held['nested_id']}"
         assert failed["params"]["kind"] == "transition_function" and failed["params"]["error"] == (
-            f"UndeclaredReachError: a put at place 'Shots Out' of {named} is refused: input arc 'unit' of "
-            f"transition 'Use', which hands the body this net, does not name the place in its reaches, and a body "
-            f"changes only the places its arc reaches. Name it in the arc's reaches, reaches=('Shots Out',), beside "
-            f"any it names already."
+            f"UndeclaredReachError: a put at place 'Shots Out' of {named} is refused: input arc 'unit' of transition "
+            "'Use', which hands the transition function this net, does not name the place in its reaches, and a "
+            "transition function changes only the places its arc reaches. Name it in the arc's reaches, "
+            "reaches=('Shots Out',), beside any it names already."
         ), "the net named as the runner's requests address it"
         answer = (await wire_.send("inject", {"place": "Shots Out", "path": held["path"], "token": "Shot"}))[-1]
         if exposed:

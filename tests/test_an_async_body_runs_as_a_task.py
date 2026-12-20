@@ -192,10 +192,11 @@ class TestItsForm:
         with pytest.raises(ValueError) as raised:
             lane(body)
         message = str(raised.value)
-        assert "transition 'Work' has the body " in message
+        assert "transition 'Work' has the transition function " in message
         assert (
-            "an async generator function, which gives a value at each step of its iteration; a body gives its one "
-            "result as it returns. Write it as a coroutine function, async def without yield, that returns it"
+            "an async generator function, which gives a value at each step of its iteration; a transition function "
+            "gives its one result as it returns. Write it as a coroutine function, async def without yield, that "
+            "returns it"
         ) in message
         assert AsyncFunctions.is_async_generator(body) and not AsyncFunctions.is_async(body)
 
@@ -225,7 +226,7 @@ class TestItsForm:
         assert net.place("Out").tokens == [3]
 
     def test_a_partial_of_a_callable_object_whose_call_is_a_coroutine_function_takes_no_share_of_a_thread(self):
-        with pytest.raises(ValueError, match="declares per_thread=2, but its body runs async, on the event loop"):
+        with pytest.raises(ValueError, match="declares per_thread=2, but its transition function runs async, on the event loop"):
             lane(functools.partial(Adder(), by=2), per_thread=2)
 
 
@@ -261,11 +262,11 @@ class TestItRunsAsATask:
         assert sorted(net.place("Out").tokens) == [2, 3, 4]
 
     def test_declared_inline_it_is_refused_when_the_net_is_built(self, form):
-        with pytest.raises(ValueError, match="'Work' declares its body inline, but the body is async"):
+        with pytest.raises(ValueError, match="'Work' declares its transition function inline, but the function is async"):
             lane(FORMS[form](Courier()), inline=True)
 
     def test_a_share_of_a_thread_declared_for_it_is_refused_when_the_net_is_built(self, form):
-        with pytest.raises(ValueError, match="declares per_thread=2, but its body runs async, on the event loop"):
+        with pytest.raises(ValueError, match="declares per_thread=2, but its transition function runs async, on the event loop"):
             lane(FORMS[form](Courier()), per_thread=2)
 
     def test_its_launch_with_no_loop_running_is_refused_before_anything_is_taken(self, form):
@@ -307,7 +308,7 @@ class TestItIsStopped:
         assert firing.outcome is not None and firing.outcome.kind == "timed_out"
         cause = cause_of(firing)
         assert isinstance(cause, TimedOutError) and not cause.abandoned and cause.begun
-        assert str(cause).endswith(": its body was cancelled")
+        assert str(cause).endswith(": its transition function was cancelled")
         assert (body.cancels, body.ended) == (1, 1), "stopped in the one turn it was given"
         assert AbandonedFunctions.of(net) == ()
         assert net.place("In").tokens == [1] and net.place("Out").tokens == []
@@ -323,7 +324,7 @@ class TestItIsStopped:
         assert body.cancels == 0 and firing is not None and firing.outcome is None
         await NetOperations.catch_up(net)
         assert firing.outcome is not None and firing.outcome.kind == "deadline_passed"
-        assert "its body was cancelled" in str(cause_of(firing))
+        assert "its transition function was cancelled" in str(cause_of(firing))
         assert (body.cancels, body.ended) == (1, 1) and AbandonedFunctions.of(net) == ()
         assert net.place("In").tokens == [1]
 

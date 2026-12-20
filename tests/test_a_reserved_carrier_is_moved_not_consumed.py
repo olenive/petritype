@@ -440,7 +440,7 @@ async def test_a_launch_and_a_cancel_command_in_a_net_a_firing_holds_are_refused
             drain(work, command if given == "by the program" else by_control(command))
         assert refusal.value.holder == "other"
         if depth == 0:
-            assert "a body holds the net until its firing lands" in str(refusal.value)
+            assert "a firing holds the net until it lands" in str(refusal.value)
         else:
             assert str(refusal.value).startswith(
                 f"{act} on net 'Worker' is refused: firing {holding_firing.id} of transition 'Hold' of net "

@@ -1180,8 +1180,8 @@ def _replace_now(ctx: RunContext, cmd: Replace) -> bool:
     act = f"a Replace at {_place_words(cmd.place)}"
     if CarriedWrites.recording(net) is not None:
         refusal = ValueError(
-            f"{act} by a body: a body changes a token of a net it took by taking it and putting a new one, "
-            f"which land with its firing"
+            f"{act} by a transition function: a transition function changes a token of a net it took by taking it "
+            f"and putting a new one, which land with its firing"
         )
         EncapsulatedNets.note(net, refusal)
         return _refuse(ctx, refusal)

@@ -655,9 +655,9 @@ class TestAnArcToAPlaceOfLists:
         fire(two)
         assert two.place("Out").tokens == [[1], [2, 3]]
         fails_as_it_lands(net([1, 2]), (
-            f"transition 'Ship': output arc 'out' to 'Out' {said} into a place of lists, {spelt}, and along an arc "
-            f"that declares how many the value is a list of tokens, each of them a {spelt}, [] for none; the body "
-            f"gave a list whose element at 0, of type int, is no {spelt}"
+            f"transition 'Ship': output arc 'out' to 'Out' {said} into a place of lists, {spelt}, and along an arc that "
+            f"declares how many the value is a list of tokens, each of them a {spelt}, [] for none; the transition "
+            f"function gave a list whose element at 0, of type int, is no {spelt}"
         ))
 
     @pytest.mark.parametrize("declared, count", [

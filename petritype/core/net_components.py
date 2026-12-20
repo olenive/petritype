@@ -101,17 +101,17 @@ _FROZEN_TYPES: frozenset[type] = frozenset({
 # What every refusal of a write at a private place says, so that it says how to put it right.
 _PUT_IT_RIGHT = "start the net with the token in its definition, mark the place as a port, or declare the net exposed"
 
-# Why a body that holds a net may not move its tie-break cursor without firing it.
+# Why a transition function that holds a net may not move its tie-break cursor without firing it.
 _CURSOR_WHY = (
     "its tie-break cursor moves only as the net chooses a firing of its own, and the tie-break stays with the "
     "program and the runner. Step the net to have it choose and fire, or leave the choice to the program."
 )
 
-# Why a body may not fire or step a net it took or read with its token.
+# Why a transition function may not fire or step a net it took or read with its token.
 _DRIVEN_WHY = (
     "a net a token carries fires on its own turn, never inside a firing of the net around it, so that a failed "
-    "firing leaves nothing behind in it. Let the net fire on its turn, and take what a body needs from one of "
-    "its ports once it is at rest."
+    "firing leaves nothing behind in it. Let the net fire on its turn, and take what a transition function needs "
+    "from one of its ports once it is at rest."
 )
 
 # Why no one but its firing changes, or runs, a net whose token a firing has or reads.
@@ -142,8 +142,9 @@ _CONTROL_ASKED_WHY = (
 
 # Why a placement function reads and changes no net (``ResultsByArc.placed``).
 _PLACEMENT_WHY = (
-    "a placement function is handed what the body returned and nothing else: it reads no net and "
-    "changes none. Read or change a net in the body, through what it is handed, and return what the routing needs."
+    "a placement function is handed what the transition function returned and nothing else: it reads no net and "
+    "changes none. Read or change a net in the transition function, through what it is handed, and return what "
+    "the routing needs."
 )
 
 # What failed after a firing's first failure, by the kind it would have failed with alone (``NetEvents.then_words``);
@@ -179,38 +180,38 @@ _RESERVED_WHY = (
     "cancels what is reserved. Fire it again once that firing has landed or has been cancelled."
 )
 
-# Why a body's writes are judged against a place's minimum only as its firing lands.
+# Why a transition function's writes are judged against a place's minimum only as its firing lands.
 _BODY_MINIMUM_WHY = (
-    "A body's removal is checked against the minimum as its firing lands, so a body that removes puts others "
-    "there before it returns"
+    "A transition function's removal is checked against the minimum as its firing lands, so a function that "
+    "removes puts others there before it returns"
 )
 
 # Why a load waits while a firing it would land under is reserved: a reservation ends at
 # its launch or a cancel.
 _RESERVED_LOAD_WHY = "loading replaces the tokens of every place. Cancel the firing, or load once it has landed."
 
-# Why a body may not write into a net it only read with its token.
+# Why a transition function may not write into a net it only read with its token.
 _READ_WHY = (
-    "a body that reads a token only reads the net it carries, writing nothing there, at a port or elsewhere. Take "
-    "the token, with the port in the arc's reaches, to write at a port."
+    "a transition function that reads a token only reads the net it carries, writing nothing there, at a port or "
+    "elsewhere. Take the token, with the port in the arc's reaches, to write at a port."
 )
 
-# Why a body changes no net of its tree but those its firing took.
+# Why a transition function changes no net of its tree but those its firing took.
 _TREE_WHY = (
-    "a body changes no net of the tree its own net is in, nor of the tree of a body whose call launched its "
-    "firing, but a net a token its firing took carries, where what it writes lands with the firing. So a net "
-    "changes only inside the program's own calls, the order of events does not depend on timing, and the drawing "
-    "shows every way a transition reaches a net. Hand the result on through an output arc, or through a port of "
-    "a net the firing takes."
+    "a transition function changes no net of the tree its own net is in, nor of the tree of a transition "
+    "function whose call launched its firing, but a net a token its firing took carries, where what it writes "
+    "lands with the firing. So a net changes only inside the program's own calls, the order of events does not "
+    "depend on timing, and the drawing shows every way a transition reaches a net. Hand the result on through an "
+    "output arc, or through a port of a net the firing takes."
 )
 
-# Why a body reads no net of its tree but those its firing carries.
+# Why a transition function reads no net of its tree but those its firing carries.
 _CARRIED_WHY = (
-    "a body reads only the nets of its tree that its firing carries, a net a token it took or read carries and "
-    "the nets inside it: it is handed its tokens through its arcs, its parameters by name and its firing by "
-    "`firing`. So the drawing shows every way a transition reaches a net, and what a body sees does not depend "
-    "on timing. Hand the body what it needs through an arc that takes or reads a token, a parameter of its "
-    "net, or its `firing`."
+    "a transition function reads only the nets of its tree that its firing carries, a net a token it took or "
+    "read carries and the nets inside it: it is handed its tokens through its arcs, its parameters by name and "
+    "its firing by `firing`. So the drawing shows every way a transition reaches a net, and what a transition "
+    "function sees does not depend on timing. Hand the function what it needs through an arc that takes or reads "
+    "a token, a parameter of its net, or its `firing`."
 )
 
 def _ensure_named(name: Any, what: str) -> None:
@@ -745,12 +746,12 @@ class WaitingForThreadError(PetritypeError, RuntimeError):
         self.in_use = in_use
         said = f"{in_use.numerator}" if in_use.denominator == 1 else f"{in_use.numerator}/{in_use.denominator}"
         how = (
-            "the system refused a thread while a body of the net is in flight on one"
+            "the system refused a thread while a transition function of the net runs on one"
             if refused else f"{said} of the cap of {cap} threads is in use"
         )
         super().__init__(
-            f"{act} is refused: transition {transition!r} waits for a thread, since {how}; a body that returns "
-            f"frees its share"
+            f"{act} is refused: transition {transition!r} waits for a thread, since {how}; a transition function "
+            f"that returns frees its share"
         )
 
 
@@ -975,8 +976,9 @@ class _Refusals:
             entry = repr(place)
         return (
             f"{act} at {_place_words(place)} of {net} is refused: input arc {arc!r} of transition {transition!r}, "
-            f"which hands the body this net, does not name the place in its reaches, and a body changes only the "
-            f"places its arc reaches. Name it in the arc's reaches, reaches=({entry},), beside any it names already."
+            f"which hands the transition function this net, does not name the place in its reaches, and a "
+            f"transition function changes only the places its arc reaches. Name it in the arc's reaches, "
+            f"reaches=({entry},), beside any it names already."
         )
 
     @staticmethod
@@ -1243,9 +1245,10 @@ class _Refusals:
             )
         if deeper:
             return (
-                f"{act} at {_place_words(place)} of {first} is refused: the net is inside the net the body's "
-                f"token carries, and a body writes only in the net its own token carries, exposed or not. Put "
-                f"the token at a place of that net, and let a transition of that net move it on."
+                f"{act} at {_place_words(place)} of {first} is refused: the net is inside the net the transition "
+                f"function's token carries, and a transition function writes only in the net its own token "
+                f"carries, exposed or not. Put the token at a place of that net, and let a transition of that net "
+                f"move it on."
             )
         return (
             f"{act} at {_place_words(place)} of {first} is refused: the net is encapsulated, so from outside "
@@ -1259,9 +1262,9 @@ class _Refusals:
         """``HeldByFiringError``'s sentence, ``net`` as named."""
         if who is None:
             who = {
-                "caller": "a body of the net around it holds the net",
-                "inside": "the net is inside a net that the running body holds",
-                "other": "a body holds the net until its firing lands",
+                "caller": "a transition function of the net around it holds the net",
+                "inside": "the net is inside a net that the running transition function holds",
+                "other": "a firing holds the net until it lands",
                 "in_flight": "a firing is in flight there until it lands",
             }[holder]
         if why is not None:
@@ -1288,7 +1291,7 @@ class _Refusals:
         return (
             f"{act} on {net} is refused: {asked} asked for it, and a guard, a priority, a timing, a key "
             f"function and a selector change no net. The library calls them to decide what fires and when, and "
-            f"what it decides must still hold when it acts. Make the change in a transition's body, or from the "
+            f"what it decides must still hold when it acts. Make the change in a transition function, or from the "
             f"program between firings."
         )
 
@@ -1491,9 +1494,9 @@ class TimedOutError(PetritypeError, TimeoutError):
         if abandoned:
             return "its function still runs, abandoned, and no net launches beside it until it returns"
         if not begun:
-            return "its body had not begun, and never runs"
+            return "its transition function had not begun, and never runs"
         if cancelled:
-            return "its body was cancelled"
+            return "its transition function was cancelled"
         if raised:
             return "it failed late"
         return "it ended late, and its result is refused"
@@ -1526,7 +1529,7 @@ class DeadlinePassedError(PetritypeError, TimeoutError):
         self.abandoned = abandoned
         self.begun = begun and _started
         still = TimedOutError.still(abandoned, cancelled, begun, _raised) if _started else (
-            "its deadline was its launch, so its body never started"
+            "its deadline was its launch, so its transition function never started"
         )
         super().__init__(
             f"firing {firing} of transition {transition_name!r} had not landed by its net-time deadline, "
@@ -1577,9 +1580,9 @@ class ThreadUnavailableError(PetritypeError, RuntimeError):
     def __init__(self, transition: str, error: BaseException):
         self.transition = transition
         super().__init__(
-            f"transition {transition!r} did not launch: no thread could be had for its body "
-            f"({type(error).__name__}: {error}), so nothing was taken and no firing was recorded; a body runs on a "
-            f"thread of its own unless its transition is declared inline"
+            f"transition {transition!r} did not launch: no thread could be had for its transition function "
+            f"({type(error).__name__}: {error}), so nothing was taken and no firing was recorded; a transition "
+            f"function runs on a thread of its own unless its transition is declared inline"
         )
 
 
@@ -2314,15 +2317,15 @@ class Reach(BaseModel):
             )
         if isinstance(self.count, int) and self.count < 1:
             raise ValueError(
-                f"{said} has count {self.count}; an exact count is 1 or more. For a body that puts nothing there, "
-                f"declare what it removes and no put, removes=n; for one that may put none, a range, at_least=0 "
-                f"and a most"
+                f"{said} has count {self.count}; an exact count is 1 or more. For a transition function that puts "
+                f"nothing there, declare what it removes and no put, removes=n; for one that may put none, a range, "
+                f"at_least=0 and a most"
             )
         if self.at_most == 0:
             raise ValueError(
-                f"{said} has at_most=0; a most for what the body puts is 1 or more. For a body that puts nothing "
-                f"there and only removes, declare what it removes and no put: Arcs.reach({self.place!r}, "
-                f"removes=n), or removes_at_least and removes_at_most"
+                f"{said} has at_most=0; a most for what the transition function puts is 1 or more. For a function "
+                f"that puts nothing there and only removes, declare what it removes and no put: "
+                f"Arcs.reach({self.place!r}, removes=n), or removes_at_least and removes_at_most"
             )
         if isinstance(self.at_most, int) and self.at_most < 1:
             raise ValueError(f"{said} has at_most={self.at_most}; a most is 1 or more")
@@ -2352,13 +2355,13 @@ class Reach(BaseModel):
             )
         if isinstance(entry.removes, int) and entry.removes < 1:
             raise ValueError(
-                f"{said} has removes={entry.removes}; an exact removal is 1 or more. For a body that removes "
-                f"nothing there, declare no removal; for one that may remove none, removes_at_most=n"
+                f"{said} has removes={entry.removes}; an exact removal is 1 or more. For a transition function that "
+                f"removes nothing there, declare no removal; for one that may remove none, removes_at_most=n"
             )
         if isinstance(entry.removes_at_most, int) and entry.removes_at_most < 1:
             raise ValueError(
-                f"{said} has removes_at_most={entry.removes_at_most}; a most is 1 or more. For a body that removes "
-                f"nothing there, declare no removal"
+                f"{said} has removes_at_most={entry.removes_at_most}; a most is 1 or more. For a transition "
+                f"function that removes nothing there, declare no removal"
             )
         if isinstance(entry.removes_at_least, int) and entry.removes_at_least < 0:
             raise ValueError(
@@ -2545,9 +2548,9 @@ class InputArc(BaseModel):
             )
         if self.reaches and self.does == "read":
             raise ValueError(
-                f"{NetCheck.arc_words(self)} on {_named(self.place)} reaches {names}; a body that reads a "
-                f"token only reads the net it carries, so its arc reaches no port. Take the token, Arcs.take with "
-                f"the reach, and pass it on back to its place with PassOn"
+                f"{NetCheck.arc_words(self)} on {_named(self.place)} reaches {names}; a transition function that "
+                f"reads a token only reads the net it carries, so its arc reaches no port. Take the token, Arcs.take "
+                f"with the reach, and pass it on back to its place with PassOn"
             )
         if self.filter is not None and self.filter.over is not None and self.list_of != "all":
             raise ValueError(
@@ -2565,8 +2568,8 @@ class InputArc(BaseModel):
         said = "inhibitor " + said
         if arc.list_of is not None:
             raise ValueError(
-                f"{said} has list_of={arc.list_of!r}; an inhibitor arc hands the body nothing. Its count says how "
-                f"many tokens hold its transition back: declare count=n"
+                f"{said} has list_of={arc.list_of!r}; an inhibitor arc hands the transition function nothing. Its "
+                f"count says how many tokens hold its transition back: declare count=n"
             )
         if arc.count == "all":
             raise ValueError(
@@ -2586,8 +2589,8 @@ class InputArc(BaseModel):
             )
         if arc.reaches:
             raise ValueError(
-                f"{said} reaches {[reach.place for reach in arc.reaches]}; an inhibitor arc hands the body nothing, "
-                f"so it reaches no "
+                f"{said} reaches {[reach.place for reach in arc.reaches]}; an inhibitor arc hands the transition "
+                f"function nothing, so it reaches no "
                 f"port. Leave reaches out, or reach through an arc that takes"
             )
         if arc.filter is not None and arc.filter.over is not None:
@@ -2956,7 +2959,7 @@ class ReadOnlyConstants(Mapping[str, Any]):
             if type(name) is not str:
                 raise ValueError(
                     f"transition {transition!r} has a constant named {name!r}, of type {type(name).__name__}; a "
-                    f"constant is named by a string, the keyword its body is handed it by"
+                    f"constant is named by a string, the keyword its transition function is handed it by"
                 )
             Constants.ensure_plain(transition, name, value)
         self._transition = transition
@@ -3400,7 +3403,7 @@ class Transition(PositionalArgsBaseModel):
         if any(arc.name == FIRING_ARGUMENT for arc in self.inputs) or FIRING_ARGUMENT in (self.kwargs or {}):
             raise ValueError(
                 f"transition {self.name!r} names an input arc or a constant {FIRING_ARGUMENT!r}, which is the "
-                f"argument by which a body asks for its firing; name it otherwise"
+                f"argument by which a transition function asks for its firing; name it otherwise"
             )
         return self
 
@@ -3500,21 +3503,23 @@ class Transition(PositionalArgsBaseModel):
         no body (``AsyncFunctions``)."""
         if AsyncFunctions.is_async_generator(self.function):
             raise ValueError(
-                f"transition {self.name!r} has the body {TypeNames.callable_name(self.function)!r}, an async "
-                f"generator function, which gives a value at each step of its iteration; a body gives its one "
-                f"result as it returns. Write it as a coroutine function, async def without yield, that returns it"
+                f"transition {self.name!r} has the transition function {TypeNames.callable_name(self.function)!r}, "
+                f"an async generator function, which gives a value at each step of its iteration; a transition "
+                f"function gives its one result as it returns. Write it as a coroutine function, async def without "
+                f"yield, that returns it"
             )
         if self.inline and AsyncFunctions.is_async(self.function):
             raise ValueError(
-                f"transition {self.name!r} declares its body inline, but the body is async: an async body runs on "
-                f"the event loop, where its limit can be kept, and cannot be declared inline"
+                f"transition {self.name!r} declares its transition function inline, but the function is async: an "
+                f"async transition function runs on the event loop, where its limit can be kept, and cannot be "
+                f"declared inline"
             )
         if self.per_thread != 1 and not ThreadCapacities.needs_one(self):
             how = "inline, on the engine's own thread" if self.inline else "async, on the event loop"
             raise ValueError(
-                f"transition {self.name!r} declares per_thread={self.per_thread}, but its body runs {how}, using no "
-                f"thread of a run and none of its capacity; per_thread says how many of its bodies are counted for "
-                f"each thread of the run's capacity, so leave it out"
+                f"transition {self.name!r} declares per_thread={self.per_thread}, but its transition function runs "
+                f"{how}, using no thread of a run and none of its capacity; per_thread says how many calls of its "
+                f"transition function are counted for each thread of the run's capacity, so leave it out"
             )
         return self
 
@@ -3544,8 +3549,8 @@ class Transition(PositionalArgsBaseModel):
         if isinstance(value, bool) or not isinstance(value, int) or value < 1:
             raise ValueError(
                 f"the per_thread of transition {info.data.get('name')!r} is {value!r}; it is a whole number, at "
-                f"least 1: how many of its bodies are counted for each thread of the run's capacity, each running on a "
-                f"thread of its own"
+                f"least 1: how many calls of its transition function are counted for each thread of the run's "
+                f"capacity, each running on a thread of its own"
             )
         return value
 
@@ -3672,8 +3677,8 @@ class Transition(PositionalArgsBaseModel):
             if arc.list_of is None:
                 raise ValueError(
                     f"{said}, but input arc {arc.name!r} takes one token and declares no list; along an arc that "
-                    f"takes, a batch firing hands its body a list of its times times the arc's weight, so the arc "
-                    f"declares a list: list_of=1 for one token each time"
+                    f"takes, a batch firing hands its transition function a list of its times times the arc's "
+                    f"weight, so the arc declares a list: list_of=1 for one token each time"
                 )
         if not any(arc.does == "take" for arc in self.inputs):
             raise ValueError(
@@ -4635,14 +4640,14 @@ class Net(BaseModel):
                 if arc.name in self.params:
                     raise ValueError(
                         f"input arc {arc.name!r} of transition {transition.name!r} is named as the net parameter "
-                        f"{arc.name!r} is; the body takes one argument by that name. Name the arc or the parameter "
-                        f"otherwise"
+                        f"{arc.name!r} is; the transition function takes one argument by that name. Name the arc or "
+                        f"the parameter otherwise"
                     )
                 if arc.name in (transition.kwargs or {}):
                     raise ValueError(
                         f"input arc {arc.name!r} of transition {transition.name!r} is named as its constant "
-                        f"{arc.name!r} is; the body takes one argument by that name. Name the arc or the "
-                        f"constant otherwise"
+                        f"{arc.name!r} is; the transition function takes one argument by that name. Name the arc or "
+                        f"the constant otherwise"
                     )
                 if arc.does == "inhibit":
                     NetCheck.ensure_inhibitor_is_no_argument(arc, transition)
@@ -4655,8 +4660,8 @@ class Net(BaseModel):
                 if constant in self.params:
                     raise ValueError(
                         f"the constant {constant!r} of transition {transition.name!r} is named as the net parameter "
-                        f"{constant!r} is; the body takes one argument by that name. Name the constant or the "
-                        f"parameter otherwise"
+                        f"{constant!r} is; the transition function takes one argument by that name. Name the "
+                        f"constant or the parameter otherwise"
                     )
             NetCheck.ensure_constants_are_arguments(transition)
             NetCheck.ensure_arguments_are_supplied(transition, self.params)
@@ -4714,8 +4719,8 @@ class Net(BaseModel):
         _ensure_named(self.template, "the net's template")
         if FIRING_ARGUMENT in self.params:
             raise ValueError(
-                f"the net declares a parameter {FIRING_ARGUMENT!r}, which is the argument by which a body asks for "
-                f"its firing; name it otherwise"
+                f"the net declares a parameter {FIRING_ARGUMENT!r}, which is the argument by which a transition "
+                f"function asks for its firing; name it otherwise"
             )
         return self
 
@@ -5667,9 +5672,9 @@ class Constants:
         problem = Constants.problem(value)
         if problem is not None:
             raise ValueError(
-                f"the constant {name!r} of transition {transition!r} is {problem}; a transition hands its body "
-                f"constants that are plain data JSON can hold: None, true or false, a number, a string, and lists "
-                f"and dicts with string keys of these"
+                f"the constant {name!r} of transition {transition!r} is {problem}; a transition hands its "
+                f"transition function constants that are plain data JSON can hold: None, true or false, a number, "
+                f"a string, and lists and dicts with string keys of these"
             )
 
     @staticmethod
@@ -5772,7 +5777,7 @@ class FiringInfo:
         """The instant of the firing's launch on its net's clock, an aware UTC
         datetime, the one its ``Launched`` tells."""
         launched = self._ids.launched_at
-        assert launched is not None, "a body runs only once its firing has launched"
+        assert launched is not None, "a transition function runs only once its firing has launched"
         return launched
 
     @property
@@ -6047,7 +6052,7 @@ class ThreadCapacities:
         if isinstance(threads, bool) or not isinstance(threads, int) or threads < 1:
             raise ValueError(
                 f"a run's threads is {threads!r}; it is a whole number, at least 1: how many threads the run's "
-                f"bodies may use at once. Left out, it is {ThreadCapacities.available()}"
+                f"transition functions may use at once. Left out, it is {ThreadCapacities.available()}"
             )
         return threads
 
@@ -6114,7 +6119,7 @@ class ThreadCapacities:
         a fact about the net, whoever launched them. A body counts
         from its launch until it returns, or until its firing fails first; one that has
         returned uses no thread while its firing waits to land."""
-        EncapsulatedNets.ensure_may_read(net, "reading its bodies on threads")
+        EncapsulatedNets.ensure_may_read(net, "reading the functions it has running on threads")
         total: dict[int, int] = {}
         for current in KeptAnswers.with_flights(net):
             for flight in current._live.values():
@@ -6161,7 +6166,7 @@ class ThreadCapacities:
     def hand(thread: _BodyThread, run: Callable[[], None]) -> None:
         """Have ``thread`` call ``run``. A thread takes one body, and none once let go."""
         if thread.release.detach() is None:
-            raise RuntimeError("a body was handed to a thread that had been let go")
+            raise RuntimeError("a transition function was handed to a thread that had been let go")
         thread.slot.put(run)
 
     @staticmethod
@@ -11704,13 +11709,15 @@ class EncapsulatedNets:
             return
         if active.ended:
             raise _Refusals.read_only(
-                "a body whose firing has ended", net, act,
-                why="a body changes no net once its firing has failed, timed out or was cancelled: what it writes "
-                    "was to land with its firing, which will not land.",
+                "a transition function whose firing has ended", net, act,
+                why="a transition function changes no net once its firing has failed, timed out or was cancelled: "
+                    "what it writes was to land with its firing, which will not land.",
             )
         if not EncapsulatedNets.in_its_tree(net, active) or EncapsulatedNets.holding(net) is not None:
             return
-        refusal = _Refusals.read_only(f"the body of transition {active.transition!r}", net, act, why=_TREE_WHY)
+        refusal = _Refusals.read_only(
+            f"the transition function of transition {active.transition!r}", net, act, why=_TREE_WHY,
+        )
         if active.refusal is None:
             active.refusal = refusal
         EncapsulatedNets.note(net, refusal)
@@ -11764,7 +11771,10 @@ class EncapsulatedNets:
         for net in (nets,) if isinstance(nets, Net) else nets:
             if not EncapsulatedNets.in_its_tree(net, active) or EncapsulatedNets.holding(net) is not None:
                 continue
-            asked = "a body whose firing has ended" if active.ended else f"the body of transition {active.transition!r}"
+            asked = (
+                "a transition function whose firing has ended" if active.ended
+                else f"the transition function of transition {active.transition!r}"
+            )
             refusal = _Refusals.not_carried(asked, net, act)
             if not active.ended:
                 if active.refusal is None:
@@ -12196,8 +12206,8 @@ class EncapsulatedNets:
             return
         refusal = _Refusals.held_by_body(
             net, act, "other",
-            why="what the control does meanwhile would be found as the body's own change. Press it again once "
-                "the firing has landed.",
+            why="what the control does meanwhile would be found as the transition function's own change. Press it "
+                "again once the firing has landed.",
         )
         EncapsulatedNets.note(net, refusal)
         raise refusal
@@ -12295,7 +12305,7 @@ class EncapsulatedNets:
         have been: ``HeldByFiringError`` for knobs that differ."""
         if not _KnobRecords.same_controls(hold.controls, EncapsulatedNets.record(hold.net)):
             return _Refusals.held_by_body(
-                hold.net, "a change by a body to its parameters' values, stepping rules or keywords",
+                hold.net, "a change by a transition function to its parameters' values, stepping rules or keywords",
             )
         return None
 
@@ -12928,9 +12938,9 @@ class NestedNets:
         bare = [PassingOn.bare(token) for token in tokens]
         if firing is None and any(isinstance(token, PassOn) for token in tokens):
             raise ValueError(
-                f"a put of a PassOn at {_place_words(place_name)}: a body passes a token its firing took into a "
-                f"port of a net it took with its token, where the put lands with the firing; anywhere else it puts "
-                f"a new token"
+                f"a put of a PassOn at {_place_words(place_name)}: a transition function passes a token its firing "
+                f"took into a port of a net it took with its token, where the put lands with the firing; anywhere "
+                f"else it puts a new token"
             )
         for token in bare:
             NetCheck.ensure_resident_token_type_matches_place_type(token, place)
@@ -13042,8 +13052,8 @@ class NestedNets:
         EncapsulatedNets.ensure_tokens(inner, place_name, "a replacement")
         if CarriedWrites.recording(inner) is not None:
             refusal = ValueError(
-                f"a replacement at {_place_words(place_name)} by a body: a body changes a token of a net it took by "
-                f"taking it and putting a new one, which land with its firing"
+                f"a replacement at {_place_words(place_name)} by a transition function: a transition function "
+                f"changes a token of a net it took by taking it and putting a new one, which land with its firing"
             )
             EncapsulatedNets.note(inner, refusal)
             raise refusal
@@ -13408,7 +13418,7 @@ class NetCheck:
                 )
             if arc is None and name not in params:
                 fixed = (
-                    "; a keyword the transition fixes for its body is not handed to a guard"
+                    "; a keyword the transition fixes for its transition function is not handed to a guard"
                     if name in (transition.kwargs or {}) else ""
                 )
                 raise ValueError(
@@ -13696,13 +13706,13 @@ class NetCheck:
         function = placement.call
         said = f"the placement function of transition {transition.name!r}, {placement.function!r},"
         handed = (
-            "a placement function is handed what the body returned and nothing else, as its one "
-            "argument, by position: have the body return what the routing needs"
+            "a placement function is handed what the transition function returned and nothing else, as its one "
+            "argument, by position: have the transition function return what the routing needs"
         )
         if AsyncFunctions.is_async(function) or AsyncFunctions.is_async_generator(function):
             raise TypeError(
                 f"{said} is async: a placement function answers at once, and an async function cannot "
-                f"answer it. Await what the routing needs in the body, and have the body return it"
+                f"answer it. Await what the routing needs in the transition function, and have that return it"
             )
         try:
             parameters = list(inspect.signature(function).parameters.values())
@@ -13719,7 +13729,9 @@ class NetCheck:
         if first.kind in how:
             raise TypeError(f"{said} has the argument {first.name!r}, which {how[first.kind]}; {handed}")
         if others:
-            raise TypeError(f"{said} asks for {others[0].name!r} as well as what the body returned; {handed}")
+            raise TypeError(
+                f"{said} asks for {others[0].name!r} as well as what the transition function returned; {handed}"
+            )
 
     @staticmethod
     def ensure_transition_function_gives_no_placement(transition: Transition) -> None:
@@ -13731,13 +13743,14 @@ class NetCheck:
         if annotation is None or Placement not in NetCheck._return_arms(annotation):
             return
         raise TypeError(
-            f"transition {transition.name!r}: its body's return annotation, {TypeNames.of(annotation)}, shows a "
-            f"Placement, which only a placement function gives. "
+            f"transition {transition.name!r}: its transition function's return annotation, "
+            f"{TypeNames.of(annotation)}, shows a Placement, which only a placement function gives. "
             + (
-                "Have the body return what the placement function needs, and the function answer the Placement"
+                "Have the transition function return what the placement function needs, and the placement function "
+                "answer the Placement"
                 if transition.placement_function is not None
-                else "Declare placement_function=f on the transition, handed what the body returns, or return "
-                "Results(arc=value, ...) or a value by type"
+                else "Declare placement_function=f on the transition, handed what the transition function returns, "
+                "or return Results(arc=value, ...) or a value by type"
             )
         )
 
@@ -13755,9 +13768,9 @@ class NetCheck:
         if parameter is None or parameter.kind in (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD):
             return
         raise TypeError(
-            f"inhibitor arc {arc.name!r} from {_place_words(arc.place)} to transition {transition.name!r}: the body "
-            f"has an argument {arc.name!r}, but an inhibitor arc hands the body nothing and its name is no "
-            f"argument. Name the arc otherwise, or take or read the place for a token"
+            f"inhibitor arc {arc.name!r} from {_place_words(arc.place)} to transition {transition.name!r}: the "
+            f"transition function has an argument {arc.name!r}, but an inhibitor arc hands it nothing and its name "
+            f"is no argument. Name the arc otherwise, or take or read the place for a token"
         )
 
     @staticmethod
@@ -13785,14 +13798,14 @@ class NetCheck:
         parameter = next((each for each in parameters if each.name == name), None)
         if parameter is None:
             raise TypeError(
-                f"{said}: {hands} under the name {name!r}, but the body has no argument {name!r}. Give the body "
-                f"that argument, name the {what} as one of its arguments, or have the body accept any keyword with "
-                f"**kwargs"
+                f"{said}: {hands} under the name {name!r}, but the transition function has no argument {name!r}. "
+                f"Give the function that argument, name the {what} as one of its arguments, or have the function "
+                f"accept any keyword with **kwargs"
             )
         if parameter.kind is inspect.Parameter.POSITIONAL_ONLY:
             raise TypeError(
-                f"{said}: the body's argument {name!r} is positional-only, but {hands} by keyword. Make the "
-                f"argument one given by keyword, or wrap the function in one whose argument is"
+                f"{said}: the transition function's argument {name!r} is positional-only, but {hands} by keyword. "
+                f"Make the argument one given by keyword, or wrap the function in one whose argument is"
             )
 
     @staticmethod
@@ -13802,7 +13815,7 @@ class NetCheck:
         NetCheck._ensure_received(
             transition, arc.name,
             f"input arc {arc.name!r} from {_place_words(arc.place)} to transition {transition.name!r}",
-            "the arc hands the body its tokens", "arc",
+            "the arc hands the transition function its tokens", "arc",
         )
 
     @staticmethod
@@ -13812,7 +13825,7 @@ class NetCheck:
         for name in transition.kwargs or ():
             NetCheck._ensure_received(
                 transition, name, f"the constant {name!r} of transition {transition.name!r}",
-                "the transition hands the body the constant", "constant",
+                "the transition hands its transition function the constant", "constant",
             )
 
     @staticmethod
@@ -13835,19 +13848,19 @@ class NetCheck:
                 inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD,
             ):
                 continue
-            said = f"transition {transition.name!r}: the body's argument {parameter.name!r}"
+            said = f"transition {transition.name!r}: the transition function's argument {parameter.name!r}"
             if parameter.kind is inspect.Parameter.POSITIONAL_ONLY:
                 raise TypeError(
-                    f"{said} is positional-only and has no default, so nothing supplies it: a body is handed "
-                    f"everything by keyword. Make the argument one given by keyword, or give it a default"
+                    f"{said} is positional-only and has no default, so nothing supplies it: a transition function "
+                    f"is handed everything by keyword. Make the argument one given by keyword, or give it a default"
                 )
             if parameter.name not in supplied:
                 raise TypeError(
-                    f"{said} has no default, and nothing supplies it: a body is handed, by keyword, the tokens of "
-                    f"each input arc that takes or reads, under the arc's name, the transition's constants, the "
-                    f"net's parameters it names and its firing as {FIRING_ARGUMENT!r}. Take or read a place under "
-                    f"the name {parameter.name!r}, declare a constant or a net parameter of that name, or give the "
-                    f"argument a default"
+                    f"{said} has no default, and nothing supplies it: a transition function is handed, by keyword, "
+                    f"the tokens of each input arc that takes or reads, under the arc's name, the transition's "
+                    f"constants, the net's parameters it names and its firing as {FIRING_ARGUMENT!r}. Take or read "
+                    f"a place under the name {parameter.name!r}, declare a constant or a net parameter of that name, "
+                    f"or give the argument a default"
                 )
 
     @staticmethod
@@ -13875,7 +13888,7 @@ class NetCheck:
             )
             raise TypeError(
                 f"{said}: argument {arc.name!r} must be annotated list[{_spelt(place.type)}], since the arc is "
-                f"declared to hand the body {handed}; it has {given}."
+                f"declared to hand the transition function {handed}; it has {given}."
             )
         if argument_type is None:
             return
@@ -13885,12 +13898,13 @@ class NetCheck:
         if every:
             raise TypeError(
                 f"{said}: argument {arc.name!r} is annotated {_spelt(argument_type)}, a list of the place's tokens, "
-                f"but the arc declares no list_of, so it hands the body one token. Declare list_of=n for a list "
-                f"of n tokens or list_of=\"all\" for every token, or annotate the argument {_spelt(place.type)}."
+                f"but the arc declares no list_of, so it hands the transition function one token. Declare list_of=n "
+                f"for a list of n tokens or list_of=\"all\" for every token, or annotate the argument "
+                f"{_spelt(place.type)}."
             )
         raise TypeError(
             f"{said}: argument {arc.name!r} must be annotated {_spelt(place.type)}, the place's type, since the "
-            f"arc hands the body one token; it has {_spelt(argument_type)}."
+            f"arc hands the transition function one token; it has {_spelt(argument_type)}."
         )
 
     @staticmethod
@@ -13937,10 +13951,10 @@ class NetCheck:
             for arc, place in places:
                 if NetCheck.least_along(arc, transition.inputs, batch=transition.batch) >= 1 and not NetCheck.admits_none(place.type):
                     raise TypeError(
-                        f"transition {transition.name!r}: its body's return annotation is None, but output arc "
-                        f"{arc.name!r} to {_named(arc.place)} must carry a token, {Arcs.count_words(arc)} for each "
-                        f"firing, and its place's type, {_spelt(place.type)}, does not admit None, so every firing "
-                        f"would fail as it lands. Annotate the body's return with what it gives, or declare "
+                        f"transition {transition.name!r}: its transition function's return annotation is None, but "
+                        f"output arc {arc.name!r} to {_named(arc.place)} must carry a token, {Arcs.count_words(arc)} "
+                        f"for each firing, and its place's type, {_spelt(place.type)}, does not admit None, so every "
+                        f"firing would fail as it lands. Annotate the function's return with what it gives, or declare "
                         f"{NetCheck._declared_from_no_token(arc)} on the arc if a firing may give no token along it"
                     )
         return_type = CompareTypes.passed_on_as_tokens(hints.get("return"))
@@ -14430,10 +14444,10 @@ class NetCheck:
             raise TypeError(
                 f"transition {transition.name!r}: output arc {arc.name!r} to {_named(arc.place)} must carry a "
                 f"token, {Arcs.count_words(arc)} for each firing, and its place's type, {_spelt(place.type)}, admits "
-                f"None, so a None its body returns is that token; the body has no return annotation, and without "
-                f"one a forgotten return could not be told from a None token. Annotate the body's return: "
-                f"Optional[T] where None is the token, T where the body never gives None, or Results to give its "
-                f"tokens by arc name"
+                f"None, so a None its transition function returns is that token; the function has no return "
+                f"annotation, and without one a forgotten return could not be told from a None token. Annotate the "
+                f"function's return: Optional[T] where None is the token, T where the function never gives None, or "
+                f"Results to give its tokens by arc name"
             )
 
     @staticmethod
@@ -14544,9 +14558,9 @@ class NetCheck:
         if transition is not None:
             said = f"transition {transition!r}: {said}"
         raise TypeError(
-            f"{said} is an arc of a batch firing that does its transition {times} times, and the body gave a value "
-            f"of type {type(token).__name__} along it; a batch firing gives a list along every output arc, the "
-            f"tokens of all its times, [] for none (Transition.batch)"
+            f"{said} is an arc of a batch firing that does its transition {times} times, and the transition "
+            f"function gave a value of type {type(token).__name__} along it; a batch firing gives a list along every "
+            f"output arc, the tokens of all its times, [] for none (Transition.batch)"
         )
 
     @staticmethod
@@ -14568,15 +14582,15 @@ class NetCheck:
                 NetCheck.ensure_not_a_result_form(bare, place.name)
                 if not CompareTypes.between_value_and_type(bare, place.type):
                     gave = (
-                        f"the body gave a list whose element at {position}, of type {type(bare).__name__}, is no "
-                        f"{spelt}"
+                        f"the transition function gave a list whose element at {position}, of type "
+                        f"{type(bare).__name__}, is no {spelt}"
                     )
                     break
             else:
                 return
         else:
             NetCheck.ensure_not_a_result_form(token, place.name)
-            gave = f"the body gave a value of type {type(token).__name__}"
+            gave = f"the transition function gave a value of type {type(token).__name__}"
         named = Arcs.counted_by(arc)
         here = f", {len(taken[named])} here" if named is not None and named in taken else ""
         said = f"output arc {arc.name!r} to {_named(arc.place)}"
@@ -14615,8 +14629,8 @@ class NetCheck:
             how = f"put no more than {most} there, or declare a higher most on the reach"
         raise ValueError(
             f"transition {transition!r}: input arc {arc.name!r} reaches {_place_words(entry.place)} of net "
-            f"{EncapsulatedNets.label(net)!r} with {Arcs.count_words(entry)}{here} for each net taken, and the body "
-            f"put {put} there: {how} (Arcs.reach)"
+            f"{EncapsulatedNets.label(net)!r} with {Arcs.count_words(entry)}{here} for each net taken, and the "
+            f"transition function put {put} there: {how} (Arcs.reach)"
         )
 
     @staticmethod
@@ -14638,8 +14652,8 @@ class NetCheck:
             how = f"remove no more than {most} there, or declare a higher removes_at_most on the reach"
         raise ValueError(
             f"transition {transition!r}: input arc {arc.name!r} reaches {_place_words(entry.place)} of net "
-            f"{EncapsulatedNets.label(net)!r} removing {Arcs.removal_words(entry)} for each net taken, and the body "
-            f"removed {removed} there: {how} (Arcs.reach)"
+            f"{EncapsulatedNets.label(net)!r} removing {Arcs.removal_words(entry)} for each net taken, and the "
+            f"transition function removed {removed} there: {how} (Arcs.reach)"
         )
 
     @staticmethod
@@ -14659,17 +14673,19 @@ class NetCheck:
         )
         if taken_by is None:
             raise ValueError(
-                f"{said} passing on the tokens of input arc {entry.passes_on!r}, but the body put a new token there: "
-                f"put PassOn(token) of a token that arc took, or declare no passes_on on the reach for new tokens"
+                f"{said} passing on the tokens of input arc {entry.passes_on!r}, but the transition function put a "
+                f"new token there: put PassOn(token) of a token that arc took, or declare no passes_on on the reach "
+                f"for new tokens"
             )
         if entry.passes_on is None:
             raise ValueError(
-                f"{said} without passing on, but the body passed on there a token input arc {taken_by!r} took: "
-                f"declare passes_on={taken_by!r} on the reach (Arcs.reach), or put a new token"
+                f"{said} without passing on, but the transition function passed on there a token input arc "
+                f"{taken_by!r} took: declare passes_on={taken_by!r} on the reach (Arcs.reach), or put a new token"
             )
         raise ValueError(
-            f"{said} passing on the tokens of input arc {entry.passes_on!r}, but the body passed on there a token "
-            f"input arc {taken_by!r} took: a token is passed on only into a place whose reach declares its input arc"
+            f"{said} passing on the tokens of input arc {entry.passes_on!r}, but the transition function passed on "
+            f"there a token input arc {taken_by!r} took: a token is passed on only into a place whose reach "
+            f"declares its input arc"
         )
 
     @staticmethod
@@ -14900,8 +14916,8 @@ class NetCheck:
         ``CompareTypes.between_value_and_type`` fits them to no type."""
         if isinstance(token, Results):
             raise TypeError(
-                f"{token!r} offered to {_place_words(place)} as a token: a Results gives a body's result by output "
-                f"arc name, and is never a token"
+                f"{token!r} offered to {_place_words(place)} as a token: a Results gives a transition function's "
+                f"result by output arc name, and is never a token"
             )
         if isinstance(token, Placement):
             raise TypeError(
@@ -16374,8 +16390,8 @@ class PassingOn:
         name = kind.__qualname__
         return (
             f"a {name} is neither frozen nor has an == other than object's, so the engine cannot tell whether "
-            f"the body changed its copy, and a change would be lost. Define __eq__ on {name}, make it frozen (a "
-            f"frozen dataclass or pydantic model whose fields are frozen), or put its data in a Shared field"
+            f"the transition function changed its copy, and a change would be lost. Define __eq__ on {name}, make it "
+            f"frozen (a frozen dataclass or pydantic model whose fields are frozen), or put its data in a Shared field"
         )
 
     @staticmethod
@@ -16423,8 +16439,8 @@ class PassingOn:
                     f"PassOn of {passed.token!r} a second time: a token taken once is passed on once, along one arc"
                 )
             raise ValueError(
-                f"PassOn of {passed.token!r}, which this firing did not take: a body passes on only an object it "
-                f"was handed for a token it took, never one it read or made"
+                f"PassOn of {passed.token!r}, which this firing did not take: a transition function passes on only an "
+                f"object it was handed for a token it took, never one it read or made"
             )
         name, index = free[0]
         PassingOn.ensure_unchanged(passed.token, taken[name][index])
@@ -16458,8 +16474,8 @@ class PassingOn:
             ) from error
         if not same:
             raise ValueError(
-                f"PassOn of a {type(kept).__name__} the body changed: {PassingOn.words(handed)}, taken as "
-                f"{PassingOn.words(kept)}; a changed token is a new one, returned without PassOn"
+                f"PassOn of a {type(kept).__name__} the transition function changed: {PassingOn.words(handed)}, "
+                f"taken as {PassingOn.words(kept)}; a changed token is a new one, returned without PassOn"
             )
 
     @staticmethod
@@ -16482,9 +16498,9 @@ class PassingOn:
         now = NestedNets.of(handed) if NestedNets.holds_nets(handed) else {}
         if now.keys() != before.keys() or any(now[name] is not net for name, net in before.items()):
             raise ValueError(
-                f"PassOn of {NestedNets.summary(kept)}, whose copy carries another net than the token taken: a body "
-                f"cannot put another net in a token it passes on. A token that carries another net is a new one, "
-                f"returned without PassOn"
+                f"PassOn of {NestedNets.summary(kept)}, whose copy carries another net than the token taken: a "
+                f"transition function cannot put another net in a token it passes on. A token that carries another "
+                f"net is a new one, returned without PassOn"
             )
 
     @staticmethod
@@ -16692,9 +16708,9 @@ class CarriedWrites:
         where = f"{_place_words(place_name)} of net {EncapsulatedNets.label(net)!r}"
         if not entry.states_a_put() and entry.states_a_removal():
             refusal = ValueError(
-                f"{act} is refused: input arc {hold.arc!r} reaches {where} with what the body removes and no put, "
-                f"so the body puts nothing there. Put nothing there, or declare what it puts on the reach as well, "
-                f"Arcs.reach({entry.place!r}, count=n, ...)"
+                f"{act} is refused: input arc {hold.arc!r} reaches {where} with what the transition function removes "
+                f"and no put, so the function puts nothing there. Put nothing there, or declare what it puts on the "
+                f"reach as well, Arcs.reach({entry.place!r}, count=n, ...)"
             )
         elif most is None:
             if place.capacity is None:
@@ -16712,8 +16728,8 @@ class CarriedWrites:
             here = "" if named is None else f", {most} here"
             refusal = ValueError(
                 f"{act} is refused: input arc {hold.arc!r} reaches {where} with {Arcs.count_words(entry)}{here}, "
-                f"and the body would put {before + adding} there. Put no more, or declare a higher most on the "
-                f"reach (Arcs.reach)"
+                f"and the transition function would put {before + adding} there. Put no more, or declare a higher "
+                f"most on the reach (Arcs.reach)"
             )
         EncapsulatedNets.note(net, refusal)
         raise refusal
@@ -16735,8 +16751,8 @@ class CarriedWrites:
         where = f"{_place_words(place_name)} of net {EncapsulatedNets.label(net)!r}"
         if not entry.states_a_removal():
             refusal = ValueError(
-                f"{act} is refused: input arc {hold.arc!r} reaches {where} with no removal, so the body removes "
-                f"nothing there. Remove nothing there, or declare what it removes on the reach, "
+                f"{act} is refused: input arc {hold.arc!r} reaches {where} with no removal, so the transition "
+                f"function removes nothing there. Remove nothing there, or declare what it removes on the reach, "
                 f"Arcs.reach({entry.place!r}, ..., removes=n), or removes_at_least and removes_at_most"
             )
         else:
@@ -16746,8 +16762,8 @@ class CarriedWrites:
                 return
             refusal = ValueError(
                 f"{act} is refused: input arc {hold.arc!r} reaches {where} removing {Arcs.removal_words(entry)}, "
-                f"and the body would remove {before + removing} there. Remove no more, or declare a higher "
-                f"removes_at_most on the reach (Arcs.reach)"
+                f"and the transition function would remove {before + removing} there. Remove no more, or declare a "
+                f"higher removes_at_most on the reach (Arcs.reach)"
             )
         EncapsulatedNets.note(net, refusal)
         raise refusal
@@ -16784,9 +16800,9 @@ class CarriedWrites:
         }
         if any(token_id in removed for token_id in ids):
             refusal = ValueError(
-                f"a removal at {_place_words(place_name)} of a token this body removed already: a body does not "
-                f"see its own writes, which land with its firing, so the place still shows the token. Remove "
-                f"every token it needs from a place at once"
+                f"a removal at {_place_words(place_name)} of a token this transition function removed already: a "
+                f"transition function does not see its own writes, which land with its firing, so the place still "
+                f"shows the token. Remove every token it needs from a place at once"
             )
             EncapsulatedNets.note(net, refusal)
             raise refusal
@@ -16837,8 +16853,8 @@ class CarriedWrites:
             if write.removed:
                 if any(token_id not in place._token_ids for token_id in write.removed):
                     raise ValueError(
-                        f"a token the body removed from {_place_words(write.place)} is no longer there, so its "
-                        f"removal cannot land"
+                        f"a token the transition function removed from {_place_words(write.place)} is no longer "
+                        f"there, so its removal cannot land"
                     )
                 removed[id(write.net), write.place] = removed.get((id(write.net), write.place), 0) + len(write.removed)
                 plan.append((write, place, []))
@@ -16873,14 +16889,15 @@ class CarriedWrites:
             # The room the firing holds there is its own, until it lets it go as it lands (``PlaceLimits``).
             own = sum(out + coming for held, out, coming in firing_ids.holds if held is place)
             PlaceLimits.ensure_write(
-                place, key, max(change, 0), max(-change, 0), f"the body's writes into {_place_words(key)}, landing",
+                place, key, max(change, 0), max(-change, 0),
+                f"the transition function's writes into {_place_words(key)}, landing",
                 keeps=False, own=own,
             )
             present = len(place._tokens)
             if place.minimum and change < 0 and present + change < place.minimum:
                 raise BelowMinimumError(
-                    f"landing the body's writes into net {EncapsulatedNets.label(written)!r}", key, place.minimum,
-                    present, present + change, why=_BODY_MINIMUM_WHY,
+                    f"landing the transition function's writes into net {EncapsulatedNets.label(written)!r}", key,
+                    place.minimum, present, present + change, why=_BODY_MINIMUM_WHY,
                 )
         return plan
 
@@ -16918,8 +16935,8 @@ class CarriedWrites:
                 if id(net) not in ours:
                     raise ValueError(
                         f"a token that carries a net, {NestedNets.summary(token)}, lands with a net that rests in a "
-                        f"place, net {EncapsulatedNets.label(net)!r}: a new token carries a net the body built, or the "
-                        f"net of a token its firing took"
+                        f"place, net {EncapsulatedNets.label(net)!r}: a new token carries a net the transition "
+                        f"function built, or the net of a token its firing took"
                     )
 
     @staticmethod
@@ -17070,8 +17087,8 @@ class ResultsByArc:
             hidden = AsyncFunctions.hidden(returned)
             if hidden is not None:
                 return _Refused(
-                    f"the body of transition {transition.name!r} returned {hidden}. Give the transition the async "
-                    f"function itself, which runs as a task of the event loop"
+                    f"the transition function of transition {transition.name!r} returned {hidden}. Give the "
+                    f"transition the async function itself, which runs as a task of the event loop"
                 )
         placement = transition.placement_function
         if placement is None:
@@ -17096,12 +17113,12 @@ class ResultsByArc:
         remedy = (
             "Return what the placement function needs, and have it answer the Placement"
             if transition.placement_function is not None
-            else "Declare placement_function=f on the transition, handed what the body returns, or return "
-            "Results(arc=value, ...) or a value by type"
+            else "Declare placement_function=f on the transition, handed what the transition function returns, "
+            "or return Results(arc=value, ...) or a value by type"
         )
         return (
-            f"the body of transition {transition.name!r} returned a Placement, which only a placement function "
-            f"gives. {remedy}"
+            f"the transition function of transition {transition.name!r} returned a Placement, which only a "
+            f"placement function gives. {remedy}"
         )
 
     @staticmethod
@@ -17162,9 +17179,9 @@ class ResultsByArc:
             else "annotate the return to admit None, Optional[T], where None is the token"
         )
         raise TypeError(
-            f"the body of transition {transition.name!r} returned None against its own return annotation, "
-            f"{TypeNames.of(annotation)}, which does not admit None; a body that reaches no return statement "
-            f"returns None too. Return what the annotation says, or {remedy}"
+            f"the transition function of transition {transition.name!r} returned None against its own return "
+            f"annotation, {TypeNames.of(annotation)}, which does not admit None; a function that reaches no return "
+            f"statement returns None too. Return what the annotation says, or {remedy}"
         )
 
     @staticmethod
@@ -18148,7 +18165,7 @@ class NetOperations:
             nets_lent = EncapsulatedNets.nets_lent(lent)
         except Exception as error:
             NetOperations._note_not_launched(
-                error, transition.name, "asking the tokens it hands its body which nets they carry",
+                error, transition.name, "asking the tokens it hands its transition function which nets they carry",
             )
             raise
 
@@ -18996,7 +19013,7 @@ class NetOperations:
         it. The program then lands with ``catch_up`` on the net the firing is in, or
         ``wait``, ``fire`` or ``step``. For a program that waits on other things as
         well, requests from outside say, as the protocol runner does."""
-        EncapsulatedNets.ensure_may_read(net, "waiting for a body of it to return")
+        EncapsulatedNets.ensure_may_read(net, "waiting for a transition function of it to return")
         from petritype.core.firings import Launching
         return await Launching.until_returned(net)
 

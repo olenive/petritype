@@ -211,8 +211,8 @@ def test_a_change_to_a_net_of_its_tree_is_refused_and_fails_the_firing(act: str,
     [refusal] = tree.met
     assert isinstance(refusal, ReadOnlyError), f"{act} on the {target} was not refused"
     label = tree.nets()[target].template
-    assert (refusal.asked, refusal.net) == ("the body of transition 'Meddle'", label)
-    assert f"on net {label!r} is refused: the body of transition 'Meddle' asked for it" in str(refusal)
+    assert (refusal.asked, refusal.net) == ("the transition function of transition 'Meddle'", label)
+    assert f"on net {label!r} is refused: the transition function of transition 'Meddle' asked for it" in str(refusal)
     assert not outcome.landed and outcome.kind == "transition_function"
     assert outcome.error is not None and outcome.error.__cause__ is refusal, "the firing fails, though the body caught it"
     assert tree.state() == before, "nothing changed, the body's token back in its place"
@@ -380,6 +380,6 @@ def test_a_body_of_a_net_a_body_runs_changes_no_net_of_that_bodys_tree(kind: str
     assert not scribbled.landed and scribbled.kind == "transition_function"
     refusal = scribbled.error.__cause__
     assert isinstance(refusal, ReadOnlyError)
-    assert (refusal.asked, refusal.net, refusal.act) == ("the body of transition 'Scribble'", "World", "a put at place 'Spare'")
+    assert (refusal.asked, refusal.net, refusal.act) == ("the transition function of transition 'Scribble'", "World", "a put at place 'Spare'")
     after = tree.state()
     assert after["world"] == before["world"] and after["sibling"] == before["sibling"]

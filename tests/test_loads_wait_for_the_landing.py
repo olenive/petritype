@@ -92,7 +92,7 @@ def test_a_body_is_refused_a_load_of_its_own_net():
     net: list[Net] = []
 
     def reload(a: int) -> int:
-        with pytest.raises(ReadOnlyError, match="the body of transition 'Reload' asked for it"):
+        with pytest.raises(ReadOnlyError, match="the transition function of transition 'Reload' asked for it"):
             net[0].import_marking({"In": [], "Out": [99]})
         return a
 

@@ -1177,8 +1177,8 @@ class TestABodysWrites:
         error = fails(net)
         assert len(caught) == 1
         assert (
-            "a put into place 'Bays' is refused: input arc 'garage_net' reaches place 'Bays' of net 'Garage' with "
-            "0..1, and the body would put 2 there"
+            "a put into place 'Bays' is refused: input arc 'garage_net' reaches place 'Bays' of net 'Garage' with 0..1, "
+            "and the transition function would put 2 there"
         ) in str(caught[0])
         assert error.__cause__ is caught[0], "the refusal, caught by the body, fails its firing"
         assert garage.place("Bays").tokens == [0], "nothing lands"
@@ -1224,9 +1224,9 @@ class TestABodysWrites:
         assert taken == [[1, 2]], "the take was not refused"
         assert isinstance(error.__cause__, BelowMinimumError)
         assert str(error.__cause__) == (
-            "landing the body's writes into net 'Garage' is refused: place 'Bays' keeps 1, and it would be left with 0 "
-            "of the 2 present. A body's removal is checked against the minimum as its firing lands, so a body that "
-            "removes puts others there before it returns"
+            "landing the transition function's writes into net 'Garage' is refused: place 'Bays' keeps 1, and it would "
+            "be left with 0 of the 2 present. A transition function's removal is checked against the minimum as its "
+            "firing lands, so a function that removes puts others there before it returns"
         )
         assert garage.place("Bays").tokens == [1, 2]
 

@@ -142,7 +142,7 @@ def test_the_name_firing_is_kept_for_the_firing(where):
     def body(firing: int) -> int:
         return firing
 
-    with pytest.raises(ValidationError, match="'firing', which is the argument by which a body asks for its firing"):
+    with pytest.raises(ValidationError, match="'firing', which is the argument by which a transition function asks for its firing"):
         if where == "an input arc":
             Transition("Work", body, inputs=[Arcs.take("firing", "In")])
         elif where == "a constant":

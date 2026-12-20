@@ -187,7 +187,7 @@ class TestAFiringThatRunsOutOfTime:
             asyncio.run(fire_and_land(net))
         cause = raised.value.__cause__
         assert isinstance(cause, TimedOutError) and not cause.abandoned and cause.begun
-        assert str(cause).endswith(": its body was cancelled")
+        assert str(cause).endswith(": its transition function was cancelled")
         assert cancelled == [7]
         assert AbandonedFunctions.of(net) == ()
         assert [event.kind for event in net.drain_events() if isinstance(event, Failed)] == ["timed_out"]
@@ -260,7 +260,7 @@ class TestAFiringThatRunsOutOfTime:
 
         asyncio.run(go())
         assert len(refused) == 1 and isinstance(refused[0], ReadOnlyError)
-        assert "a body whose firing has ended" in str(refused[0])
+        assert "a transition function whose firing has ended" in str(refused[0])
         assert box.place("Port").tokens == [] and net.place("Done").tokens == []
         assert net.place("Boxes").tokens == [box]
 

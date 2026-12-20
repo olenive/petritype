@@ -198,14 +198,14 @@ READS: dict[str, tuple[Callable[[Net], Any], str]] = {
     "NetOperations.firings_in_flight": (lambda net: NetOperations.firings_in_flight(net), "reading the firings in flight"),
     "NetOperations.in_flight_summary": (lambda net: NetOperations.in_flight_summary(net), "reading the firings in flight"),
     "Firable.in_flight": (lambda net: Firable.in_flight(net), "reading the firings in flight"),
-    "ThreadCapacities.in_flight_of": (lambda net: ThreadCapacities.in_flight_of(net), "reading its bodies on threads"),
+    "ThreadCapacities.in_flight_of": (lambda net: ThreadCapacities.in_flight_of(net), "reading the functions it has running on threads"),
     "ThreadCapacities.of_net": (lambda net: ThreadCapacities.of_net(net), "reading its capacity in threads"),
     "AbandonedFunctions.of": (lambda net: AbandonedFunctions.of(net), "reading its abandoned functions"),
     "AbandonedFunctions.in_tree": (
         lambda net: AbandonedFunctions.in_tree(net), "reading the abandoned functions of its tree",
     ),
     "NetOperations.until_returned": (
-        lambda net: first_step(NetOperations.until_returned(net)), "waiting for a body of it to return",
+        lambda net: first_step(NetOperations.until_returned(net)), "waiting for a transition function of it to return",
     ),
     # holders
     "NetOperations.net_held_by": (lambda net: NetOperations.net_held_by(net), "reading who holds it"),
@@ -258,8 +258,8 @@ def refused_alike(outcome: FiringOutcome, tree: Tree, before: dict, target: str,
     [refusal] = tree.met
     assert isinstance(refusal, NotCarriedError), f"{act} on the {target} was not refused"
     label = tree.nets()[target].template
-    assert (refusal.asked, refusal.net, refusal.act) == ("the body of transition 'Peek'", label, act)
-    assert str(refusal).startswith(f"{act} of net {label!r} is refused: the body of transition 'Peek' asked for it")
+    assert (refusal.asked, refusal.net, refusal.act) == ("the transition function of transition 'Peek'", label, act)
+    assert str(refusal).startswith(f"{act} of net {label!r} is refused: the transition function of transition 'Peek' asked for it")
     assert "its tokens through its arcs, its parameters by name and its firing by `firing`" in str(refusal)
     assert not outcome.landed and outcome.kind == "transition_function"
     assert outcome.error is not None and outcome.error.__cause__ is refusal, "the firing fails, though the body caught it"
@@ -450,8 +450,8 @@ def test_a_body_of_a_net_a_body_runs_reads_no_net_of_that_bodys_tree(kind: str):
     [scribbled] = inner
     assert not scribbled.landed and scribbled.kind == "transition_function"
     assert [(refusal.asked, refusal.net, refusal.act) for refusal in met] == [
-        ("the body of transition 'Scribble'", "World", "reading the marking"),
-        ("the body of transition 'Scribble'", "Scribbling", "reading place 'In'"),
+        ("the transition function of transition 'Scribble'", "World", "reading the marking"),
+        ("the transition function of transition 'Scribble'", "Scribbling", "reading place 'In'"),
     ]
     assert scribbled.error is not None and scribbled.error.__cause__ is met[0], "the first refusal, though caught"
 
@@ -611,5 +611,5 @@ def test_an_abandoned_function_reads_no_net_of_its_tree_and_reads_a_net_of_anoth
     cancelled.set()
     assert finished.wait(10)
     refusal, spare = found
-    assert isinstance(refusal, NotCarriedError) and (refusal.asked, refusal.net) == ("a body whose firing has ended", "Garage")
+    assert isinstance(refusal, NotCarriedError) and (refusal.asked, refusal.net) == ("a transition function whose firing has ended", "Garage")
     assert spare == [7]

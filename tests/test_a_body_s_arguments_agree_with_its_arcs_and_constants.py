@@ -23,15 +23,15 @@ from petritype import Arcs, FiringInfo, NetOperations, Place, Transition, Transi
 from firing_helpers import fire_and_land
 
 ARGUMENT_REFUSED = (
-    "transition 'Pack': the body's argument 'label' has no default, and nothing supplies it: a body is handed, by "
-    "keyword, the tokens of each input arc that takes or reads, under the arc's name, the transition's constants, "
-    "the net's parameters it names and its firing as 'firing'. Take or read a place under the name 'label', declare "
-    "a constant or a net parameter of that name, or give the argument a default"
+    "transition 'Pack': the transition function's argument 'label' has no default, and nothing supplies it: a "
+    "transition function is handed, by keyword, the tokens of each input arc that takes or reads, under the arc's name, "
+    "the transition's constants, the net's parameters it names and its firing as 'firing'. Take or read a place under "
+    "the name 'label', declare a constant or a net parameter of that name, or give the argument a default"
 )
 ARC_REFUSED = (
-    "input arc 'label' from place 'Labels' to transition 'Pack': the arc hands the body its tokens under the name "
-    "'label', but the body has no argument 'label'. Give the body that argument, name the arc as one of its "
-    "arguments, or have the body accept any keyword with **kwargs"
+    "input arc 'label' from place 'Labels' to transition 'Pack': the arc hands the transition function its tokens under "
+    "the name 'label', but the transition function has no argument 'label'. Give the function that argument, name the "
+    "arc as one of its arguments, or have the function accept any keyword with **kwargs"
 )
 
 PARCEL = Arcs.take("parcel", "Parcels")
@@ -87,9 +87,9 @@ class TestWhatIsRefused:
             return parcel
 
         with pytest.raises(TypeError, match=re.escape(
-            "input arc 'parcel' from place 'Parcels' to transition 'Pack': the body's argument 'parcel' is "
-            "positional-only, but the arc hands the body its tokens by keyword. Make the argument one given by "
-            "keyword, or wrap the function in one whose argument is"
+            "input arc 'parcel' from place 'Parcels' to transition 'Pack': the transition function's argument 'parcel' "
+            "is positional-only, but the arc hands the transition function its tokens by keyword. Make the argument one "
+            "given by keyword, or wrap the function in one whose argument is"
         )):
             packing(body, [PARCEL, LABEL])
 
@@ -98,22 +98,23 @@ class TestWhatIsRefused:
             return parcel
 
         with pytest.raises(TypeError, match=re.escape(
-            "transition 'Pack': the body's argument 'label' is positional-only and has no default, so nothing "
-            "supplies it: a body is handed everything by keyword. Make the argument one given by keyword, or give "
-            "it a default"
+            "transition 'Pack': the transition function's argument 'label' is positional-only and has no default, so "
+            "nothing supplies it: a transition function is handed everything by keyword. Make the argument one given by "
+            "keyword, or give it a default"
         )):
             packing(body, [PARCEL])
 
     def test_an_argument_an_inhibitor_arc_is_named_as_keeps_the_inhibitor_arcs_words(self):
-        with pytest.raises(TypeError, match="inhibitor arc 'label' from place 'Labels' to transition 'Pack': the body "
-                                            "has an argument 'label', but an inhibitor arc hands the body nothing"):
+        with pytest.raises(TypeError, match="inhibitor arc 'label' from place 'Labels' to transition 'Pack': the "
+                                            "transition function has an argument 'label', but an inhibitor arc hands "
+                                            "it nothing and its name is no argument"):
             packing(pack, [PARCEL, Arcs.inhibit("label", "Labels")])
 
     def test_a_constant_no_argument_receives(self):
         with pytest.raises(TypeError, match=re.escape(
-            "the constant 'label' of transition 'Pack': the transition hands the body the constant under the name "
-            "'label', but the body has no argument 'label'. Give the body that argument, name the constant as one "
-            "of its arguments, or have the body accept any keyword with **kwargs"
+            "the constant 'label' of transition 'Pack': the transition hands its transition function the constant under "
+            "the name 'label', but the transition function has no argument 'label'. Give the function that argument, "
+            "name the constant as one of its arguments, or have the function accept any keyword with **kwargs"
         )):
             packing(pack_parcel, [PARCEL], kwargs={"label": "fragile"})
 
@@ -122,9 +123,9 @@ class TestWhatIsRefused:
             return parcel
 
         with pytest.raises(TypeError, match=re.escape(
-            "the constant 'label' of transition 'Pack': the body's argument 'label' is positional-only, but the "
-            "transition hands the body the constant by keyword. Make the argument one given by keyword, or wrap the "
-            "function in one whose argument is"
+            "the constant 'label' of transition 'Pack': the transition function's argument 'label' is positional-only, "
+            "but the transition hands its transition function the constant by keyword. Make the argument one given by "
+            "keyword, or wrap the function in one whose argument is"
         )):
             packing(body, [PARCEL], kwargs={"label": "fragile"})
 
@@ -133,8 +134,8 @@ class TestWhatIsRefused:
         ``fire`` as the arc's token and the constant were merged, the firing left in
         flight with its token taken."""
         with pytest.raises(ValueError, match=re.escape(
-            "input arc 'label' of transition 'Pack' is named as its constant 'label' is; the body takes one argument "
-            "by that name. Name the arc or the constant otherwise"
+            "input arc 'label' of transition 'Pack' is named as its constant 'label' is; the transition function takes "
+            "one argument by that name. Name the arc or the constant otherwise"
         )):
             packing(pack, [PARCEL, LABEL], kwargs={"label": "fragile"})
 
@@ -143,8 +144,8 @@ class TestWhatIsRefused:
             return parcel
 
         with pytest.raises(ValueError, match=re.escape(
-            "input arc 'label' of transition 'Pack' is named as its constant 'label' is; the body takes one argument "
-            "by that name. Name the arc or the constant otherwise"
+            "input arc 'label' of transition 'Pack' is named as its constant 'label' is; the transition function takes "
+            "one argument by that name. Name the arc or the constant otherwise"
         )):
             packing(body, [PARCEL, Arcs.inhibit("label", "Labels")], kwargs={"label": "fragile"})
 
@@ -152,8 +153,8 @@ class TestWhatIsRefused:
         """Before, the net built and the constant was handed, the parameter never
         reaching the body."""
         with pytest.raises(ValueError, match=re.escape(
-            "the constant 'label' of transition 'Pack' is named as the net parameter 'label' is; the body takes one "
-            "argument by that name. Name the constant or the parameter otherwise"
+            "the constant 'label' of transition 'Pack' is named as the net parameter 'label' is; the transition "
+            "function takes one argument by that name. Name the constant or the parameter otherwise"
         )):
             packing(pack, [PARCEL], params={"label": "by air"}, kwargs={"label": "fragile"})
 
@@ -232,8 +233,8 @@ class TestTheFormsOfAFunction:
 
     def test_a_partial_that_fixes_an_argument_by_position_receives_no_arc_by_its_name(self):
         with pytest.raises(TypeError, match=re.escape(
-            "input arc 'parcel' from place 'Parcels' to transition 'Pack': the arc hands the body its tokens under "
-            "the name 'parcel', but the body has no argument 'parcel'"
+            "input arc 'parcel' from place 'Parcels' to transition 'Pack': the arc hands the transition function its "
+            "tokens under the name 'parcel', but the transition function has no argument 'parcel'"
         )):
             packing(functools.partial(pack, "crate"), [PARCEL, LABEL])
 
@@ -245,8 +246,8 @@ class TestTheFormsOfAFunction:
         with pytest.raises(TypeError, match=re.escape(ARGUMENT_REFUSED)):
             packing(Packer(), [PARCEL])
         with pytest.raises(TypeError, match=re.escape(
-            "input arc 'self' from place 'Parcels' to transition 'Pack': the arc hands the body its tokens under the "
-            "name 'self', but the body has no argument 'self'"
+            "input arc 'self' from place 'Parcels' to transition 'Pack': the arc hands the transition function its "
+            "tokens under the name 'self', but the transition function has no argument 'self'"
         )):
             packing(Packer(), [PARCEL, LABEL, Arcs.take("self", "Parcels")])
         assert packed(packing(Packer(), [PARCEL, LABEL])) == ["box fragile"]
