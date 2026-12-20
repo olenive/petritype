@@ -391,7 +391,8 @@ def test_a_firing_ended_before_its_thread_called_the_function_is_told_as_one_end
         [failed] = [event for event in not_called["until the return"] if isinstance(event, Failed)]
         assert (failed.kind, failed.abandoned) == (kind, True)
         assert not_called["abandoned"] == [("Work", first, kind)]
-        assert not_called["summary"].abandoned == 1 and not_called["threads in use"][1:] == ({}, False)
+        assert not_called["summary"].abandoned == 1
+        assert not_called["threads in use"][1:] == ({1: 1}, False), "its share is held until its return is told"
         assert [holder.firing for holder in not_called["tool held by"]] == [first], "the tool is kept"
         assert all(each.startswith("FunctionStillRunningError: ") for each in not_called["refused"])
         assert [type(event).__name__ for event in not_called["after"]][:2] == ["FunctionReturned", "Launched"]

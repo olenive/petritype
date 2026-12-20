@@ -282,8 +282,9 @@ ascending `per_thread`, `count` the calls on threads of transition functions
 whose transitions declare that `per_thread`, above 0, counted over the loaded
 net and every net inside it; `[]` when none counts. A call counts from its
 firing's `launched`, or its try's `try_launched`, to its `landed`, `failed`
-or `try_failed`, however early its function returned, so `in_use` changes
-only with those lines. Every net's state shows it.
+or `try_failed`, however early its function returned, and an abandoned one
+(§6.3) on to its `function_returned`, so `in_use` changes only with those
+lines. Every net's state shows it.
 
 ### 5.1 Topology
 

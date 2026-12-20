@@ -225,10 +225,12 @@ async def test_a_reset_does_not_lift_the_refusal(runner):
                      "generation": 1}
     [refused] = await runner.send("fire")
     assert refused["error"]["code"] == "function_still_running"
+    assert state["result"]["capacity"]["in_use"] == [[1, 1]], "it holds its thread in the net built next"
     GATE.set()
     lines = await runner.returned()
-    assert [line["method"] for line in lines] == ["function_returned"]
+    assert [line["method"] for line in lines] == ["function_returned", "enabled"]
     assert lines[0]["params"]["generation"] == 1, "the firing was of the generation the reset replaced"
+    assert lines[1]["params"]["capacity"]["in_use"] == [], "its thread given back as its return is told"
     lines = await runner.send("fire", {"transition": "Note", "wait": True})
     assert lines[-1]["result"]["firings"][0]["firing"] == 2
 

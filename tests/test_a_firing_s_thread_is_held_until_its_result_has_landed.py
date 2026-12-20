@@ -24,12 +24,16 @@ from typing import Optional
 import pytest
 
 from petritype import (
+    AbandonedFunctions,
     Arcs,
     Clock,
     ExecutionMode,
+    Failed,
     Firable,
+    FunctionStillRunningError,
     Landed,
     Launched,
+    ManualTime,
     Net,
     NetOperations,
     Place,
@@ -37,6 +41,7 @@ from petritype import (
     Runner,
     SubnetPlace,
     ThreadCapacities,
+    Timings,
     Transition,
     TryFailed,
     TryLaunched,
@@ -342,6 +347,146 @@ async def test_a_run_launches_a_due_try_in_the_round_that_landed_what_held_its_t
     summary = await asyncio.wait_for(Runner.run(ctx), 5)
     assert summary.quiesced and again.outcome is not None and again.outcome.landed
     assert marks[:2] == [(True, False), (False, True)], "the try launched in the first round, once Own landed"
+
+
+# --- an abandoned function -----------------------------------------------------------------------
+
+
+def abandoning(kind: str, source: ManualTime) -> tuple[Clock, dict]:
+    """The clock of the net around, read from ``source``, and what ``Work`` declares, so
+    that its firing ends as ``kind`` says: past a real-time limit of 5 s, past a
+    deadline 5 s after its launch, or cancelled."""
+    if kind == "deadline_passed":
+        return Clock.simulated(NINE, source=source), {"net_time_deadline": Timings.after(datetime.timedelta(seconds=5))}
+    return Clock.real(source), {"real_time_limit": 5}
+
+
+async def ended(kind: str, outer: Net, inner: Net, source: ManualTime) -> None:
+    """End the firing in flight in ``inner``, in ``outer``'s tree, as ``kind`` says,
+    its function still running."""
+    if kind == "timed_out":
+        source.move_on(datetime.timedelta(seconds=6))
+        await NetOperations.catch_up(inner)
+    elif kind == "deadline_passed":
+        NetOperations.advance(outer, by=datetime.timedelta(seconds=5))
+        await NetOperations.catch_up(inner)
+    else:
+        await NetOperations.cancel_in_flight(outer)
+
+
+@pytest.mark.parametrize("where", ["own", "token"])
+@pytest.mark.parametrize("kind", ["timed_out", "deadline_passed", "cancelled"])
+@pytest.mark.asyncio
+async def test_an_abandoned_function_holds_its_thread_until_its_return_is_told(kind, where):
+    """With one thread, ``Work``'s firing ends with its function still running,
+    abandoned, in the net around or in a net in a token. The function holds the thread
+    after its firing failed: ``Own`` reads waiting for a thread, and a fire or a step of
+    the net is refused while the function runs; once it has returned, and until a call
+    tells its return, it holds the thread still. Then ``Own`` launches."""
+    source = ManualTime(NINE)
+    began, gate = threading.Event(), threading.Event()
+
+    def slow(x: int) -> int:
+        began.set()
+        if not gate.wait(5):
+            raise TimeoutError("the gate never opened")
+        return x
+
+    clock, settings = abandoning(kind, source)
+    work = [
+        Place("In", int, [1]), Place("Out", int),
+        Transition("Work", slow, inputs=[Arcs.take("x", "In")], outputs=[Arcs.output("y", "Out")], **settings),
+    ]
+    own = [
+        Place("Jobs", int, [5]), Place("Done", int),
+        Transition("Own", double, inputs=[Arcs.take("x", "Jobs")], outputs=[Arcs.output("y", "Done")]),
+    ]
+    if where == "own":
+        outer = inner = construct([*work, *own], exposed=True, clock=clock, record_events=True)
+    else:
+        inner = construct(work, exposed=True, record_events=True)
+        outer = construct([Place("Desks", Net, [inner], nested=True), *own], exposed=True, clock=clock)
+    firing = await NetOperations.fire(inner, "Work", threads=1)
+    assert firing is not None and await asyncio.to_thread(began.wait, 5)
+    await ended(kind, outer, inner, source)
+    assert firing.outcome is not None and firing.outcome.kind == kind
+    [failed] = [event for event in inner.drain_events() if isinstance(event, Failed)]
+    assert failed.abandoned, "its function runs on, abandoned"
+    for returned in (False, True):
+        capacity = ThreadCapacities.of_net(outer, 1)
+        assert capacity.in_flight == {1: 1}, "it holds the thread"
+        assert ThreadCapacities.waiting(outer, capacity) == ["Own"] and Firable.of_net(outer)["Own"].firable
+        assert AbandonedFunctions.in_tree(outer, sweep=False), "its return not told"
+        if not returned:
+            with pytest.raises(FunctionStillRunningError):
+                await NetOperations.fire(outer, "Own", threads=1)
+            with pytest.raises(FunctionStillRunningError):
+                await NetOperations.step(outer, threads=1)
+            gate.set()
+            await NetOperations.until_returned(outer)
+    assert outer.place("Jobs").tokens == [5], "nothing launched"
+    await NetOperations.catch_up(outer)
+    assert not AbandonedFunctions.in_tree(outer, sweep=False) and counted(outer) == {}, "told, the thread is free"
+    launched = await NetOperations.fire(outer, "Own", threads=1, wait=True)
+    assert launched is not None and launched.outcome is not None and launched.outcome.landed
+
+
+@pytest.mark.asyncio
+async def test_the_runner_tells_an_abandoned_function_s_thread_held_until_its_function_returned():
+    """With one thread, ``Slow`` runs out of time, its function abandoned: ``failed``
+    tells no capacity given back, the state still has the thread in use and ``Other``
+    waiting for it. A fire of ``Other`` is refused, the function still running. Its
+    ``function_returned`` is followed by the thread given back, and ``Other`` waits no
+    more."""
+    source = ManualTime(NINE)
+    began, gate = threading.Event(), threading.Event()
+
+    def slow(x: int) -> int:
+        began.set()
+        if not gate.wait(5):
+            raise TimeoutError("the gate never opened")
+        return x
+
+    @petri_net(name="slow-and-other")
+    def slow_and_other():
+        return construct([
+            Place("Jobs", int, [1]), Place("Others", int, [2]), Place("Done", int),
+            Transition("Slow", slow, inputs=[Arcs.take("x", "Jobs")], outputs=[Arcs.output("y", "Done")],
+                       real_time_limit=5),
+            Transition("Other", double, inputs=[Arcs.take("x", "Others")], outputs=[Arcs.output("y", "Done")]),
+        ])
+
+    h = Harness(slow_and_other, real_time=source)
+    told = await h.loaded("slow-and-other", threads=1)
+    lines = await h.send("fire", {"transition": "Slow"}, land=False)
+    assert waiting(lines, "Other") == [True]
+    told += lines
+    wake = h.pending.pop(0)
+    assert await asyncio.to_thread(began.wait, 5), "Slow's function never began"
+    source.move_on(datetime.timedelta(seconds=6))
+    lines = await h._follow(await h.owner.completed(await wake.coroutine), False)
+    [failed] = [line["params"] for line in lines if line.get("method") == "failed"]
+    assert (failed["kind"], failed["abandoned"]) == ("timed_out", True)
+    assert capacities(lines) == [], "no thread given back"
+    told += lines
+    state = result(await h.send("get_state", {}, land=False))
+    assert state["capacity"] == {"threads": 1, "in_use": [[1, 1]]}
+    assert state["transitions"]["Other"]["waiting_for_thread"] is True
+    assert [entry["transition"] for entry in state["abandoned"]] == ["Slow"]
+    refused = await h.send("fire", {"transition": "Other"}, land=False)
+    assert refused[-1]["error"]["code"] == "function_still_running"
+    gate.set()
+    lines = await h.returned()
+    assert [line.get("method") for line in lines][:2] == ["function_returned", "enabled"]
+    assert lines[1]["params"]["capacity"] == {"threads": 1, "in_use": []}
+    assert lines[1]["params"]["transitions"]["Other"]["waiting_for_thread"] is False
+    told += lines
+    lines = await h.send("fire", {"transition": "Other", "wait": True})
+    assert [entry["status"] for entry in result(lines)["firings"]] == ["landed"]
+    told += lines
+    assert all(
+        sum(count / per_thread for per_thread, count in each["in_use"]) <= each["threads"] for each in capacities(told)
+    )
 
 
 # --- the runner -----------------------------------------------------------------------------------

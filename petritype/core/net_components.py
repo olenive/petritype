@@ -5972,9 +5972,11 @@ class _Running:
     An async one's task keeps the readings taken as it ended (``ended``), and the
     cancellation that ended it (``cancellation``)."""
 
-    __slots__ = ("lock", "begun", "returned", "abandoned", "wakers", "task", "on_thread", "ended", "cancellation")
+    __slots__ = (
+        "lock", "begun", "returned", "abandoned", "wakers", "task", "on_thread", "per_thread", "ended", "cancellation",
+    )
 
-    def __init__(self, on_thread: bool = True) -> None:
+    def __init__(self, on_thread: bool = True, per_thread: int = 1) -> None:
         self.lock = threading.Lock()
         # ``None`` until decided: ``True`` once the function is called, ``False`` once its firing ended or ran
         # out of time first.
@@ -5988,6 +5990,8 @@ class _Running:
         # The task an async transition function runs as; ``None`` for one on a thread.
         self.task: Optional[asyncio.Future] = None
         self.on_thread = on_thread
+        # Its transition's ``per_thread``: the share of a thread a call on one counts, abandoned too (``ThreadCapacities``).
+        self.per_thread = per_thread
         # For an async function, the real time passed (``RealTimeLimits.elapsed``) and its net's clock's reading
         # as it, and its placement function, returned or raised, taken in its task (``Flights._call_async``):
         # what its end is judged by, however much later its task's done callback runs.
@@ -6128,9 +6132,11 @@ class ThreadCapacities:
     the net, whoever launched them: each call of a transition function on a thread, in
     the net and in every net inside it, uses ``1 / per_thread`` of it (``share``,
     ``in_flight_of``) from the launch of its try until the net records how that try
-    ended: its firing landed or failed, or its try failed. So the count changes only at
-    a launch, a landing, a failure and a try's failure, never at the instant a function
-    happens to return; between its return and the call that lands it, a firing holds
+    ended: its firing landed or failed, or its try failed; and a function abandoned as
+    its firing or its try ended, until its return is told (``FunctionReturned``). So the
+    count changes only at a launch, a landing, a failure, a try's failure and an
+    abandoned function's told return, never at the instant a function happens to
+    return; between its return and the call that lands it, or tells it, a call holds
     its share. An inline and an async transition
     function use none. A firing launches only when its transition function can start
     now (``fits``): one whose function needs a thread only while the capacity in use
@@ -6256,14 +6262,22 @@ class ThreadCapacities:
         value, whoever launched them. A call counts from the launch of its try until
         the net records how that try ended (``Flights.let_go``, ``Flights._try_failed``):
         its firing landed or failed, or its try failed. One whose function has returned
-        counts until then."""
+        counts until then. One abandoned as its firing, or its try, ended counts until
+        its return is told (``AbandonedFunctions._sweep``): the net's own abandoned
+        functions, one carried over to it as its own included (``of``); one carried over
+        from a net inside the net it replaced, which is forgotten untold, counts in no
+        net (``AbandonedFunctions._carry_over``)."""
         EncapsulatedNets.ensure_may_read(net, "reading the functions it has running on threads")
         total: dict[int, int] = {}
-        for current in KeptAnswers.with_flights(net):
+        for current in KeptAnswers.with_flights(net, abandoned=True):
             for flight in current._live.values():
                 if flight.counted:
                     per_thread = flight.transition.per_thread
                     total[per_thread] = total.get(per_thread, 0) + 1
+            for record in current._abandoned:
+                running = record._running
+                if not record.told and running is not None and running.on_thread:
+                    total[running.per_thread] = total.get(running.per_thread, 0) + 1
         return total
 
     @staticmethod
@@ -6506,7 +6520,8 @@ class AbandonedFunctions:
     def _sweep(net: "Net") -> None:
         """Record ``FunctionReturned`` for each of the net's abandoned functions that has
         returned (``_has_returned``), in the order they were abandoned, and forget them:
-        the tokens its firing was handed are free (``HeldTokens._let_go_abandoned``). One
+        the tokens its firing was handed are free (``HeldTokens._let_go_abandoned``), and
+        so is its share of the capacity in threads (``ThreadCapacities.in_flight_of``). One
         carried over from a net inside the net this one replaced (``_carry_over``) is
         forgotten untold."""
         if net._elsewhere and any(AbandonedFunctions._has_returned(record) for record in net._elsewhere):

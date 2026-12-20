@@ -390,7 +390,9 @@ async def test_reset_cancels_each_firing_in_flight_and_the_new_net_waits_for_its
     """Rule 12: ``failed``, kind ``cancelled``, with ``put_back``, before ``reloaded``; the
     transition function still runs, an abandoned function of the net built next, which
     launches nothing until it returns, its ``abandoned`` entry and its
-    ``function_returned`` carrying the generation it was of."""
+    ``function_returned`` carrying the generation it was of. It holds its thread until
+    its return is told: the capacity in use stays across the reset, in the new net's
+    state, and is told given back after its ``function_returned``."""
     gate = Gate()
     h = Harness(lane(gate))
     await h.loaded("lane")
@@ -400,13 +402,14 @@ async def test_reset_cancels_each_firing_in_flight_and_the_new_net_waits_for_its
     assert methods(lines) == ["failed", "enabled", "reloaded", "result"]
     assert lines[0] == note("failed", 2, firing=1, transition="Slow", kind="cancelled",
                             error=lines[0]["params"]["error"], put_back=[back("x", "In", "1")], abandoned=True)
-    assert lines[1]["params"]["capacity"] == capacity()
+    assert "capacity" not in lines[1]["params"], "the abandoned function holds its thread"
     assert lines[2:] == [
         note("reloaded", 2, generation=2, reason="reset"),
         {"id": "3", "result": {"status": "reset", "generation": 2, "marking_version": 2}},
     ]
     assert await h.land() == [], "the cancelled firing's wait ends, of an earlier generation, telling nothing"
     state = result(await h.send("get_state"))
+    assert state["capacity"] == capacity((1, 1))
     [entry] = state["abandoned"]
     assert entry == {"firing": 1, "transition": "Slow", "kind": "cancelled", "launched_at": entry["launched_at"],
                      "generation": 1}
@@ -414,7 +417,10 @@ async def test_reset_cancels_each_firing_in_flight_and_the_new_net_waits_for_its
     assert line["error"]["code"] == "function_still_running"
     gate.open.set()
     lines = await h.returned()
-    assert lines[0] == note("function_returned", 3, firing=1, transition="Slow", generation=1)
+    assert lines == [
+        note("function_returned", 3, firing=1, transition="Slow", generation=1),
+        note("enabled", 3, transitions={}, capacity=capacity()),
+    ]
     assert result(await h.send("get_state"))["abandoned"] == []
     assert fired(await h.send("fire", {"wait": True}))["status"] == "landed", "the new net launches again"
 

@@ -966,6 +966,8 @@ class Owner:
         outer.last_enabled = self._enablings(outer)
         outer.last_waiting = self._waiting_for_thread(outer, outer.last_enabled)
         outer.last_held_back = self._held_back(outer, outer.last_enabled)
+        # What is in use as the net is built: a function abandoned in the net it replaced counts until its return is told.
+        self._loaded.last_in_use = self._in_use()
         # The inner nets the factory seeded, and every subnet, are known from the
         # load: their baselines too.
         self._know_new()

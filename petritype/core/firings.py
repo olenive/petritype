@@ -601,7 +601,7 @@ class Flights:
                 Flights._end_and_raise(flight, came[1])
             return
         kwargs = NetOperations._handed(transition, flight.arguments, net.params, firing_ids)
-        running = _Running(on_thread=not AsyncFunctions.is_async(transition.function))
+        running = _Running(on_thread=not AsyncFunctions.is_async(transition.function), per_thread=transition.per_thread)
         firing_ids.running = running
         Flights._look_again(net)
         active = _ACTIVE_FIRING_IDS.set(firing_ids)
@@ -1451,7 +1451,8 @@ class Flights:
     def let_go(flight: _Flight) -> None:
         """What a firing held until it ended: its place among the net's firings in
         flight, the tokens it read, the thread its transition function would have run
-        on, and its share of the net's capacity in threads."""
+        on, and its share of the net's capacity in threads, which a function abandoned
+        on a thread keeps until its return is told (``ThreadCapacities.in_flight_of``)."""
         net = flight.net
         Flights._out_of_flight(flight)
         HeldTokens._let_go(net, flight.firing_ids)
