@@ -4086,8 +4086,10 @@ class Net(BaseModel):
     # a fresh list. Kept in memory only: neither saved, copied nor pickled.
     _runs: list = PrivateAttr(default_factory=list)
     # Of the tree whose outermost net this is (``ThreadCapacities.of_net``): the cap stated by
-    # the last call that launched in it, and whether the system refused a thread while a call
-    # in it counted, until a call's share is given back there. Kept in memory only.
+    # the last call that launched in it, cleared as the net comes to rest in a place of another
+    # net (``Containment._note``), so that a net taken out of its tree has none stated; and
+    # whether the system refused a thread while a call in it counted, until a call's share is
+    # given back there. Kept in memory only.
     _threads: Optional[int] = PrivateAttr(default=None)
     _thread_refused: bool = PrivateAttr(default=False)
     # This net's version, raised at every change of its own (``NetEvents.changed``), and
@@ -6144,7 +6146,8 @@ class ThreadCapacities:
     ``threads=``), which is in force in the whole tree until another is stated; a call
     that states none, a ``catch_up``, a ``wait`` and a run whose ``threads`` is left out
     included, judges by the one in force, and 16 (``available``) is in force where none
-    was ever stated in the tree. What is in use is a fact about the tree, whoever launched them: each call of a
+    was ever stated in the tree: a net taken out of its tree with its token forms a tree
+    of its own, in which none has been stated. What is in use is a fact about the tree, whoever launched them: each call of a
     transition function on a thread, in the outermost net and in every net inside it,
     uses ``1 / per_thread`` of it (``share``, ``in_flight_of``) from the launch of its
     try until the net records how that try ended: its firing landed or failed, or its
@@ -10419,6 +10422,7 @@ class Containment:
         for token in tokens:
             for inner in Containment.carried(token):
                 inner._inside = inside
+                inner._threads = None  # the tree's limit is in force: none is carried in, and so none out
                 NetClocks._give(inner, net._clock)
                 if net._check and not inner._check:
                     KeptAnswers.check(inner, True)
@@ -10435,6 +10439,7 @@ class Containment:
         for place in net.places:
             if isinstance(place, SubnetPlace):
                 place.subnet._inside = (net.net_id, place.name)
+                place.subnet._threads = None
                 NetClocks._give(place.subnet, net._clock)
             elif place.nested:
                 Containment._note(net, place, place.tokens)
