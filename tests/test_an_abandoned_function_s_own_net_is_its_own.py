@@ -211,3 +211,47 @@ def test_every_change_it_asks_of_its_tree_is_still_refused_and_nothing_reaches_i
     [back] = net.place("Garages").tokens
     assert back.place("Bay").tokens == ["Old car"] and abandoned.garage.drain_events() == []
     assert net.params["lane"] == 1
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="open: a put moves a net its tree holds into a net it built, so it counts as of another tree; "
+    "whether such a move is refused needs a decision",
+)
+def test_a_net_of_its_tree_put_into_a_net_it_built_stays_of_its_tree():
+    """Abandoned as its firing was cancelled, ``Park`` puts the garage it was handed, back
+    in ``Garages``, into a net it built, then puts a car into the garage's bay. The garage
+    is still of the tree it was fired in, so the change must be refused, and nothing
+    reaches the tree."""
+    gate, began, answers = threading.Event(), threading.Event(), {}
+    held = garage()
+
+    def park(garage: Net) -> PassOn[Net]:
+        began.set()
+        assert gate.wait(5), "the test never opened the gate"
+        built = NetOperations.build([Place("Racks", Net, nested=True)], exposed=True, template="Racks")
+        NestedNets.put(built, "Racks", [garage])
+        try:
+            NestedNets.put(garage, "Bay", ["car"])
+        except ReadOnlyError as refusal:
+            answers["put"] = refusal
+        return PassOn(garage)
+
+    net = NetOperations.build([
+        Place("Garages", Net, [held], nested=True),
+        Transition("Park", park, inputs=[Arcs.take("garage", "Garages", reaches=REACH)],
+                   outputs=[Arcs.output("back", "Garages", passes_on="garage")]),
+    ], template="Lot")
+
+    async def go() -> None:
+        assert await NetOperations.fire(net, "Park") is not None
+        assert await asyncio.to_thread(began.wait, 5), "Park never began"
+        await NetOperations.cancel_in_flight(net)
+        gate.set()
+        [record] = list(net._abandoned)
+        assert await asyncio.to_thread(record.returned.wait, 5)
+        await NetOperations.catch_up(net)
+
+    asyncio.run(go())
+    assert held.place("Bay").tokens == ["Old car"], "nothing reaches the tree"
+    assert isinstance(answers.get("put"), ReadOnlyError)
