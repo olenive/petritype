@@ -633,8 +633,8 @@ once per generation and lays it out.
 
 - `switched_on`: the on/off switch set by `switch_on` and `switch_off`. Not
   whether the transition can fire now.
-- `enabled`: switched on, fewer firings in flight than its
-  `auto_concurrency`, fewer than each inhibitor arc's
+- `enabled`: switched on, fewer firings reserved, in flight or between tries
+  than its `auto_concurrency`, fewer than each inhibitor arc's
   count in its place (§5.1), and a binding exists: a choice of tokens for
   every other input arc that the arcs' filters and the guard accept. Both
   runners search for it the same way: arcs in declaration order, but for
@@ -1021,7 +1021,9 @@ request when it arrives.
   instant, the instant a transition that reads external state is to be asked
   again (`rechecked every`, §5.1), and the run's `until`. On a clock that
   stands still those come only by `advance`, and no timer is set; nor is one
-  for a net not running.
+  for a net not running, but at the next try or the deadline of a firing
+  between tries, which wakes it on a clock that moves, running or not (Tries,
+  below).
 - **The clock.** `advance {to}` moves the loaded net's simulated clock to the
   instant `to`, `advance {by}` by `by` seconds, a number, 0 or more, and
   `advance {}` to the next time anything is due in its tree; it answers the
