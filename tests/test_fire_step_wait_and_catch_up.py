@@ -26,6 +26,7 @@ from petritype import (
     Extend,
     Firable,
     FiringInfo,
+    FunctionStillRunningError,
     FiringCounts,
     Firing,
     FiringOutcome,
@@ -453,7 +454,7 @@ class TestTheThreadLimit:
         assert not ThreadLimits.of_net(net).refused, "asked again once a firing landed"
 
     @pytest.mark.asyncio
-    async def test_a_thread_refused_in_a_tree_holds_the_tree_back_until_a_share_anywhere_in_it_is_given_back(
+    async def test_a_thread_refused_in_a_tree_holds_the_tree_back_until_a_try_on_a_thread_anywhere_in_it_ends(
         self, monkeypatch,
     ):
         """Rule 15: the system refuses ``Own`` a thread while ``Work``, in the subnet,
@@ -486,7 +487,8 @@ class TestTheThreadLimit:
         monkeypatch.undo()
         assert str(waits.value) == (
             "firing 'Own' by name is refused: transition 'Own' waits for a thread, since the system refused a thread "
-            "while a transition function in the net's tree runs on one; it may launch once a call's share is given back"
+            "while a transition function in the net's tree runs on one; it may launch once the tree next records how "
+            "a try on a thread ended"
         )
         assert readings(outer, inner) == (True, True)
         gate.open.set()
@@ -509,6 +511,50 @@ class TestTheThreadLimit:
         assert readings(outer, inner) == (False, False)
         work = await NetOperations.fire(inner, "Work", threads=8, wait=True)
         assert work is not None and work.outcome is not None and work.outcome.landed
+
+    @pytest.mark.asyncio
+    async def test_a_thread_refused_is_asked_for_again_as_an_abandoned_firing_fails_before_its_share_comes_back(
+        self, monkeypatch,
+    ):
+        """Rule 15: the system refuses ``Own`` a thread while ``Work`` counts. Cancelled,
+        ``Work`` fails and its function, still running, is abandoned: the net has
+        recorded how its try ended, so the refusal is lifted then, though its share
+        counts on until its return is told. The refusal says so, and a fire of ``Own``
+        is no longer refused for want of a thread, but for the abandoned function, as
+        every launch in its tree is until it returns."""
+        gate = Gate()
+        net = construct([
+            Place("Jobs", int, [1]), Place("Others", int, [2]), Place("Done", int),
+            Transition("Work", gate.function, inputs=[Arcs.take("x", "Jobs")], outputs=[Arcs.output("y", "Done")]),
+            Transition("Own", double, inputs=[Arcs.take("x", "Others")], outputs=[Arcs.output("y", "Done")]),
+        ])
+
+        def refused(thread):
+            raise RuntimeError("can't start new thread")
+
+        work = await NetOperations.fire(net, "Work", threads=8)
+        assert work is not None and await asyncio.to_thread(gate.started.wait, 5)
+        monkeypatch.setattr(threading.Thread, "start", refused)
+        with pytest.raises(WaitingForThreadError) as waits:
+            await NetOperations.fire(net, "Own", threads=8)
+        monkeypatch.undo()
+        assert str(waits.value).endswith("; it may launch once the tree next records how a try on a thread ended")
+        assert ThreadLimits.of_net(net).refused
+        try:
+            assert await NetOperations.cancel_in_flight(net) == [work]
+            assert work.outcome is not None and work.outcome.kind == "cancelled"
+            limit = ThreadLimits.of_net(net)
+            assert not limit.refused, "lifted as the net recorded how Work's try ended"
+            assert ThreadLimits.in_use(limit) == 1, "Work's share counts on until its return is told"
+            with pytest.raises(FunctionStillRunningError):
+                await NetOperations.fire(net, "Own", threads=8)
+        finally:
+            gate.open.set()
+        assert await asyncio.to_thread(gate.returned.wait, 5)
+        await NetOperations.catch_up(net)
+        assert ThreadLimits.in_use(ThreadLimits.of_net(net)) == 0, "its share given back as its return is told"
+        own = await NetOperations.fire(net, "Own", threads=8, wait=True)
+        assert own is not None and own.outcome is not None and own.outcome.landed
 
     @pytest.mark.asyncio
     async def test_a_step_that_launched_something_keeps_it_when_no_thread_can_be_had(self, monkeypatch):

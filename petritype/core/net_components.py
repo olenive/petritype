@@ -756,7 +756,8 @@ class WaitingForThreadError(PetritypeError, RuntimeError):
     its share would take the threads in use in its tree over the thread limit
     (``ThreadLimits``), or when the system refused a thread while a transition
     function in the tree was on one. Nothing changed; asked again once a call's share
-    is given back, it may launch.
+    is given back, or, after a refusal, once the tree next records how a try on a
+    thread ended, it may launch.
 
     Attributes:
         transition: The transition named.
@@ -771,13 +772,13 @@ class WaitingForThreadError(PetritypeError, RuntimeError):
         self.limit = limit
         self.in_use = in_use
         said = f"{in_use.numerator}" if in_use.denominator == 1 else f"{in_use.numerator}/{in_use.denominator}"
-        how = (
-            "the system refused a thread while a transition function in the net's tree runs on one"
-            if refused else f"{said} of the thread limit of {limit} is in use"
+        how, when = (
+            ("the system refused a thread while a transition function in the net's tree runs on one",
+             "the tree next records how a try on a thread ended")
+            if refused else (f"{said} of the thread limit of {limit} is in use", "a call's share is given back")
         )
         super().__init__(
-            f"{act} is refused: transition {transition!r} waits for a thread, since {how}; it may launch once a "
-            f"call's share is given back"
+            f"{act} is refused: transition {transition!r} waits for a thread, since {how}; it may launch once {when}"
         )
 
 
@@ -4155,7 +4156,7 @@ class Net(BaseModel):
     _runs: list = PrivateAttr(default_factory=list)
     # Of the tree whose outermost net this is (``ThreadLimits.of_net``): the thread limit last
     # stated in it (``ThreadLimits._state``), and whether the system refused a thread while a call in
-    # it counted, until a call's share is given back there; both cleared as the net comes to rest
+    # it counted, until a net of it next records how a try on a thread ended; both cleared as the net comes to rest
     # in a place of another net (``Containment._note``), so that a net taken out of its tree has
     # neither. Kept in memory only.
     _threads: Optional[int] = PrivateAttr(default=None)
@@ -6212,7 +6213,9 @@ class ThreadLimit:
     the limit at each ``per_thread`` value, so that the threads in use are an exact
     fraction (``ThreadLimits.in_use``); and ``refused``, set when the system refused a
     thread while a call counted, which holds back every transition function that needs
-    one until a call's share is given back. The call counts each launch it makes as it
+    one until a net of the tree next records how a try on a thread ended: its firing
+    landed or failed, or the try failed, which for an abandoned function comes before
+    its share is given back. The call counts each launch it makes as it
     makes it (``ThreadLimits.took``), and reads the count from the tree again after it
     has landed a firing or told an abandoned function's return
     (``ThreadLimits._recount``). ``RunContext.thread_limit`` while a run goes, read
@@ -6260,8 +6263,8 @@ class ThreadLimits:
     but for the limit waits for a thread: it stays firable with its tokens in their
     places, holds lower transitions back and is not offered to the selector
     (``Firable.offer``); named by a ``fire``, it is refused (``WaitingForThreadError``).
-    A thread the system refuses while a call counts is a wait too, until a firing ends
-    or a try fails (``make_sure``); with none counting it is
+    A thread the system refuses while a call counts is a wait too, until a net of the
+    tree next records how a try on a thread ended (``make_sure``); with none counting it is
     ``ThreadUnavailableError``. In standard Python only one thread runs Python code at a
     time, whatever the limit: threads overlap transition functions that wait, such as
     on the network or a sleep."""
@@ -6345,8 +6348,8 @@ class ThreadLimits:
         """Whether ``transition``'s transition function can start now as far as
         ``thread_limit`` goes: one on no thread always; one on a thread while the
         threads in use plus its share are no more than the limit and no thread has been
-        refused since a call's share was last given back. Always with no thread limit
-        (``None``)."""
+        refused since the tree last recorded how a try on a thread ended. Always with
+        no thread limit (``None``)."""
         if thread_limit is None or not ThreadLimits.needs_one(transition):
             return True
         if thread_limit.refused:
@@ -6404,8 +6407,8 @@ class ThreadLimits:
         them: ``limit``, or the thread limit in force in the tree, the last a call stated
         there, kept by its outermost net (16 where none was ever stated, ``available``);
         the count of the outermost net (``in_flight_of``), every call in the tree; and
-        whether the system refused a thread in the tree since a call's share was last
-        given back there (``_refused``). So a call on a net inside another, a scope's
+        whether the system refused a thread in the tree since a net of it last recorded
+        how a try on a thread ended (``_refused``). So a call on a net inside another, a scope's
         included, counts the calls of the nets around it too, and every net of a tree
         reads the one count. A value: launches made with it count
         in it (``took``) and in the net, and ``_recount`` reads the tree's count into it
@@ -6442,9 +6445,10 @@ class ThreadLimits:
     @staticmethod
     def _refused(net: "Net", refused: bool) -> None:
         """Keep whether the system refused a thread in the tree ``net`` is in since a
-        call's share was last given back there (``of_net``): set where a launch in any of
-        its nets is refused one while a call counts, and cleared where a call's share is
-        given back in any of them."""
+        net of it last recorded how a try on a thread ended (``of_net``): set where a
+        launch in any of its nets is refused one while a call counts, and cleared where
+        any of them records how such a try ended (``Flights.let_go``,
+        ``Flights._try_failed``)."""
         Containment.outermost(net)._thread_refused = refused
 
     @staticmethod
@@ -20247,7 +20251,8 @@ class NetOperations:
         clock that stands still while its next try is not due, and on either clock while
         its try, due, is held by its transition switched off or by a net held still. A
         try due that waits for a thread is waited for, on either clock, until a call's
-        share is given back anywhere in the tree, which the wait lands; at the latest
+        share is given back anywhere in the tree, or, where the system refused a
+        thread, a try on a thread there ends, which the wait lands; at the latest
         the function that holds the thread reaches its real-time limit and is
         abandoned, and a try held by an abandoned function ends the wait with
         ``FunctionStillRunningError``, or, where every such function's transition is
