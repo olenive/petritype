@@ -1618,11 +1618,10 @@ async def _cancel_and_cleanup(
     launched it, in the order a round lands them (``_started_in_tree``), and an inner
     firing whose transition function had returned (``later``): an async transition
     function's task is cancelled and
-    given one turn of the loop to stop (``Flights.stop``), its firing then cancelled
-    whatever it came to as it stopped, as ``NetOperations.cancel_in_flight`` cancels
-    it; each other firing fails as cancelled, or of the kind of the failure it had
-    come to first, the limit for a function that ended past it, with what it took put
-    back (``Flights.drop``),
+    given one turn of the loop to stop (``Flights.stop``). Each firing fails as
+    cancelled, or, where its function had come to a failure before the cancel was
+    asked, of that failure's kind, the limit for a function that ended past it, with
+    what it took put back, whichever call lands it (``Flights.ask_cancel``, ``drop``),
     its function abandoned if it has not returned (``AbandonedFunctions``), the firings
     ended one change for the timed transitions (``TimedTransitions.event``), each
     inside gathered into the outer net's log. The abandoned functions are named in a
@@ -1631,8 +1630,8 @@ async def _cancel_and_cleanup(
     net = ctx.net
     flights = _started_in_tree(net, later)
     for flight in [*flights, *later]:
-        flight.cancelling = True  # whoever lands it while its task stops
-    stopped = await Flights.stop(flights)
+        Flights.ask_cancel(flight, keeps_first=True)  # whoever lands it while its task stops ends it so
+    await Flights.stop(flights)
     abandoned: list[str] = []
     observers_raised: list[Exception] = []
     with TimedTransitions.event():  # the firings it cancels, one change
@@ -1642,7 +1641,7 @@ async def _cancel_and_cleanup(
             if flight.done is None:
                 AbandonedFunctions._let_go(flight.net, flight.transition.name, flight.firing_ids)
             try:
-                Flights.drop(flight, cancelled=flight in stopped)  # counted as it fails (``_counted``)
+                Flights.end_cancelled(flight)  # counted as it fails (``_counted``)
             except Exception as error:  # an observer told of the failure raised it, the firing ended
                 observers_raised.append(error)
             finally:

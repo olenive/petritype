@@ -289,8 +289,10 @@ class _Flight:
     its reservation or launch, whether it is reserved, waiting for its launch
     (``Flights._launch_reserved``), or between tries (``Retries``), as a firing
     reserved is, ``firing_ids.next_try_ms`` set; whether a cancel of it was asked for
-    or declared (``drop``, ``cancel``): its failure as cancelled then ends no run;
-    whether what it came to is its last failure whatever tries remain (``last``):
+    or declared (``drop``, ``cancel``): its failure as cancelled then ends no run; how
+    a cancel asked of it ends it, whichever call lands it (``cancel``,
+    ``Flights.ask_cancel``); whether what it came to is its last failure whatever
+    tries remain (``last``):
     a deadline passed or a wait that failed while it was between tries; the
     failure its function came to as the firing was failed for time, told after that
     (``later``, ``_end_overdue``); and, while it is between tries, the try it last
@@ -316,6 +318,7 @@ class _Flight:
     last: bool = False
     later: Optional[LaterFailure] = None
     tried: Optional[_FailedTry] = None
+    cancel: Optional[tuple[bool, bool]] = None
 
     @property
     def cancelling(self) -> bool:
@@ -823,15 +826,19 @@ class Flights:
         one first found (``_overdue``): a transition function on a thread that has not
         returned is abandoned (``AbandonedFunctions``); an async one is cancelled and
         given one turn of the loop to stop, and abandoned if it has not. And a firing
-        whose async transition function's loop has closed is cancelled. Each lands,
-        failed, with what has returned, in the order launched (``land_returned``)."""
+        whose async transition function's loop has closed is cancelled. A firing whose
+        cancel was asked ends at its limit as that cancel ends it (``end_cancelled``).
+        Each lands, failed, with what has returned, in the order launched
+        (``land_returned``)."""
         AbandonedFunctions.notice(net)
         for flight in list(net._live.values()):
             Flights._check_loop(flight)
             if flight.done is not None or not flight.started:
                 continue
             kind = Flights._overdue(flight)
-            if kind is not None:
+            if kind is not None and flight.cancel is not None:
+                Flights.end_cancelled(flight)  # its cancel was asked first, and ends it
+            elif kind is not None:
                 await Flights._end_overdue(flight, kind)
 
     @staticmethod
@@ -944,7 +951,9 @@ class Flights:
 
     @staticmethod
     def land(flight: _Flight) -> Firing:
-        """Land a firing whose transition function has come to something: its outputs
+        """Land a firing whose transition function has come to something: one whose
+        cancel was asked ends as that cancel ends it, whoever lands it
+        (``end_cancelled``). Otherwise its outputs
         deposited and ``Landed`` recorded (``deposit_and_record``), or, when it raised,
         ended past its limit, was cancelled, did what the rule on encapsulated nets
         refuses or its result cannot be placed, its tokens put back and ``Failed``
@@ -963,6 +972,8 @@ class Flights:
         it leaves the net's firings in flight, and its outcome is set on its handle,
         which is handed back. An observer that raises as it is told is raised once the
         landing is whole (``NetEvents.one_change``)."""
+        if flight.cancel is not None:
+            return Flights.end_cancelled(flight)
         with NetEvents.one_change():
             return Flights._land(flight)
 
@@ -1238,13 +1249,14 @@ class Flights:
         whose wait failed when a parameter changed fails with its error, and so does one a
         copy of whose tokens raises as its try launches (``_launch_try``). An inline try lands
         here, and one that fails with its next due at once is tried again in the same call.
+        A firing whose cancel was asked is passed over (``_waiting_for_a_try``).
         Hands back the tries launched whose transition functions run on; when ``ended`` is
         given, appends every firing that ended here, in order. What an observer attached with
         ``stop_on_failure`` raised as a try's launch was told is raised once that launch is
         whole, an inline try landed, and no other try launches."""
         launched: list[_Flight] = []
         while True:
-            between = Flights.between_tries(net)
+            between = Flights._waiting_for_a_try(net)
             if not between:
                 return launched
             reading = ClockStates.reading(net._clock)
@@ -1259,7 +1271,7 @@ class Flights:
                         ended.append(handle)
             due = sorted(
                 (
-                    (at, flight.handle.id, flight) for flight in Flights.between_tries(net)
+                    (at, flight.handle.id, flight) for flight in Flights._waiting_for_a_try(net)
                     if (at := Retries.due_at(net, flight)) is not None and at <= reading
                 ),
                 key=lambda entry: (entry[0], entry[1]),
@@ -1311,6 +1323,12 @@ class Flights:
                     raise observer_error
             if not again:
                 return launched
+
+    @staticmethod
+    def _waiting_for_a_try(net: Net) -> list[_Flight]:
+        """The firings of ``net`` between tries that wait for their next try: one whose
+        cancel was asked launches none, and ends as that cancel ends it (``ask_cancel``)."""
+        return [flight for flight in Flights.between_tries(net) if flight.cancel is None]
 
     @staticmethod
     def _held(net: Net) -> bool:
@@ -1505,6 +1523,31 @@ class Flights:
         flight.firing_ids.next_try_at = None
         object.__setattr__(flight.handle, "_tries", flight.firing_ids.try_number)
         object.__setattr__(flight.handle, "_flight", None)
+
+    @staticmethod
+    def ask_cancel(flight: _Flight, *, keeps_first: bool = False) -> None:
+        """A cancel of ``flight`` is asked: from now its function is refused every
+        change to a net (``cancelling``), and whichever call lands it ends it as the
+        cancel does (``land``, ``end_cancelled``), kept on it (``cancel``): as cancelled
+        whatever its function comes to, a failure of its own told after the cancel; or,
+        ``keeps_first``, a run's cancel, which lands nothing first, by the failure its
+        function had come to before the cancel was asked, which came first. The library
+        stops an async function's task that has not ended (``stop``): its cancellation is
+        then no failure of the function's own."""
+        task, running = flight.task, flight.firing_ids.running
+        # Under the lock its function's return takes (``_returned``), so that it came to something before or after.
+        with running.lock if running is not None else nullcontext():
+            before = flight.done is not None or (task is not None and task.done())
+            flight.firing_ids.cancelling = True
+        flight.cancel = (not (keeps_first and before), task is not None and not task.done())
+
+    @staticmethod
+    def end_cancelled(flight: _Flight) -> Firing:
+        """End ``flight``, whose cancel was asked, as that cancel ends it
+        (``ask_cancel``, ``drop``)."""
+        assert flight.cancel is not None
+        cancelled, stopped = flight.cancel
+        return Flights.drop(flight, cancelled=cancelled, stopped=stopped)
 
     @staticmethod
     def drop(
@@ -1815,7 +1858,8 @@ class Flights:
     @staticmethod
     async def function_ended(flight: _Flight) -> None:
         """Wait, without landing, until the transition function of ``flight`` has come to
-        something, failing it at its real-time limit or its net-time deadline; at once for
+        something, failing it at its real-time limit or its net-time deadline, or there
+        ending it as its cancel does where one was asked (``end_cancelled``); at once for
         a reserved firing, on which no wait waits. A cancellation of the wait drops the
         firing as cancelled (``drop``) and goes on."""
         try:
@@ -1824,6 +1868,9 @@ class Flights:
                 if flight.done is not None:
                     break
                 kind = Flights._overdue(flight)
+                if kind is not None and flight.cancel is not None:
+                    Flights.end_cancelled(flight)  # its cancel was asked first, and ends it
+                    break
                 if kind is not None:
                     await Flights._end_overdue(flight, kind)
                     break
@@ -1960,36 +2007,35 @@ class Flights:
         async transition function's task is cancelled and given one turn of the loop to
         stop; one that has not returned is abandoned (``AbandonedFunctions``); its tokens
         go back and ``Failed`` is recorded (``drop``), of kind ``"cancelled"`` whatever the
-        function came to meanwhile, a failure of its told after the cancel and the cancel
-        error's cause and, for an async one that raised as it stopped, logged at warning
-        level, with its traceback (``_log_stopped``). A task that ended before the cancel
-        reached it, cancelled by the program or by its function, is told after the cancel
-        in its own words, as any failure of its is. Hands back the handles of those it
-        ended."""
+        function came to meanwhile, whichever call lands it (``ask_cancel``), a failure of
+        its told after the cancel and the cancel error's cause and, for an async one that
+        raised as it stopped, logged at warning level, with its traceback
+        (``_log_stopped``). A task that ended before the cancel reached it, cancelled by the
+        program or by its function, is told after the cancel in its own words, as any
+        failure of its is. Hands back the handles of those it ended."""
         pending = [flight for flight in flights if flight.handle.outcome is None]
         for flight in pending:
-            flight.cancelling = True  # whoever lands it while its task stops
-        stopped = await Flights.stop(pending)
+            Flights.ask_cancel(flight)  # whoever lands it while its task stops ends it so
+        await Flights.stop(pending)
         ended: list[Firing] = []
         for flight in pending:
             if flight.handle.outcome is not None:
                 continue
             # A task that ended before the cancel reached it, cancelled by the program or by itself, keeps its
             # words, told after the cancel.
-            ended.append(Flights.drop(flight, cancelled=True, stopped=flight in stopped))
+            ended.append(Flights.end_cancelled(flight))
         return ended
 
     @staticmethod
-    async def stop(flights: Sequence[_Flight]) -> list[_Flight]:
+    async def stop(flights: Sequence[_Flight]) -> None:
         """Cancel the task of each of ``flights`` whose async transition function still
         runs, for a cancel of its firing, and give them one turn of the loop to stop: what
         each of ``flights`` whose task is done came to is kept (``_task_ended``), a task
         that ended before the cancel and whose own call to say so has not yet come
         included, so that its firing is not taken for one that runs on; and what a
         function raised other than its cancellation as it stopped is logged at warning
-        level, with its traceback (``_log_stopped``). Hands back those whose task it
-        cancelled: their firings are cancelled whatever they came to, a failure of
-        their function's told after the cancel (``drop``)."""
+        level, with its traceback (``_log_stopped``). How each firing then ends was
+        settled as its cancel was asked (``ask_cancel``)."""
         stopping = [flight for flight in flights if flight.task is not None and not flight.task.done()]
         tasks = [flight.task for flight in stopping if flight.task is not None]
         for task in tasks:
@@ -2004,7 +2050,6 @@ class Flights:
             raised = None if done is None or done[0] else Flights._function_failed(flight, done[1])
             if raised is not None:
                 Flights._log_stopped(flight, raised.error, "cancelled")
-        return stopping
 
 
 class Launching:

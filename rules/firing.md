@@ -182,7 +182,11 @@ Drawn: `10 per thread` in the transition's box, where not 1.
     what has returned and fails what is out of time, then fails every
     other firing reserved, between tries or in flight as cancelled; a
     function still running on a thread is abandoned, and an async one
-    stopped (rule 18).
+    stopped (rule 18). Cancelling a run lands nothing first: a firing
+    whose function had failed fails with that failure. Once a firing's
+    cancel is asked, whichever call lands it ends it as the cancel would
+    and launches no try of it: its result refused, its tokens back, and
+    its function's own failure told after the cancel.
 
 ## Tries
 
