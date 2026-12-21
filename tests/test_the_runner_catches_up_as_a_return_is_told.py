@@ -92,4 +92,4 @@ async def test_a_try_due_inside_launches_as_the_return_that_held_it_is_told():
     assert "try_launched" in nested_methods(lines), "the try launches as the return is told"
     assert "landed" in nested_methods(lines), "its second call charged"
     state = result(await h.send("get_state", {}, land=False))
-    assert (state["capacity"]["in_use"], state["abandoned"]) == ([], [])
+    assert (state["threads"]["in_use"], state["abandoned"]) == ([], [])

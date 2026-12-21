@@ -35,7 +35,7 @@ from petritype.runtime import ControlSpec, SetTokens  # noqa: E402
 pytestmark = pytest.mark.asyncio
 
 NOW = datetime(2026, 10, 9, 9, 0, 0, tzinfo=timezone.utc)
-# The capacity in threads a net is loaded with where a line tells it.
+# The thread limit a net is loaded with where a line tells it.
 THREADS = 4
 
 
@@ -127,10 +127,10 @@ def held_line(marking_version, *holders, places=None):
     return {"method": "held", "params": {**params, "marking_version": marking_version, "running": False}}
 
 
-def capacity(*in_use):
-    """An ``enabled``'s ``capacity``: the cap and what is in use, as ``(per_thread,
-    count)`` pairs."""
-    return {"threads": THREADS, "in_use": [list(pair) for pair in in_use]}
+def thread_limit(*in_use):
+    """An ``enabled``'s ``threads``: the thread limit and the threads in use, as
+    ``(per_thread, count)`` pairs."""
+    return {"limit": THREADS, "in_use": [list(pair) for pair in in_use]}
 
 
 # --- a small nested net with a slow outer transition function ---------------------------------
@@ -221,7 +221,7 @@ class TestReadsWhileHeld:
             "the box taken, its counter is told who holds it, on its own stream"
         )
         assert lines[2]["params"]["transitions"] == told(Fill=0), "Fill, in flight, is not enabled"
-        assert "capacity" not in lines[2]["params"], "an async transition function uses no thread"
+        assert "threads" not in lines[2]["params"], "an async transition function uses no thread"
         assert result(lines)["firings"] == [{"firing": 1, "transition": "Fill"}], "answered at launch"
         # The box the transition function took: its counter is read at once by nested_id, as
         # it stood at the launch, naming the firing that holds it; a path through it names
@@ -267,7 +267,7 @@ class TestReadsWhileHeld:
         lines = await harness.send("fire", land=False)
         assert methods(lines) == ["nested", "enabled", "nested"], "no answer until the inner firing lands"
         assert [lines[0]["params"]["event"]["method"], lines[2]["params"]["event"]["method"]] == ["launched", "enabled"]
-        assert lines[1]["params"]["transitions"] == {} and lines[1]["params"]["capacity"] == capacity((1, 1)), (
+        assert lines[1]["params"]["transitions"] == {} and lines[1]["params"]["threads"] == thread_limit((1, 1)), (
             "the loaded net's enabled tells the thread the inner transition function uses, before the inner net's"
         )
         assert lines[2]["params"]["event"]["params"]["transitions"] == told(Up=0), "Up, in flight, is not enabled"
@@ -283,7 +283,7 @@ class TestReadsWhileHeld:
         assert lines[0]["method"] == "nested" and lines[0]["params"]["event"]["method"] == "landed"
         produced = lines[0]["params"]["event"]["params"]["produced"]
         assert lines[1:] == [
-            {"method": "enabled", "params": {"transitions": {}, "capacity": capacity(), "marking_version": 0,
+            {"method": "enabled", "params": {"transitions": {}, "threads": thread_limit(), "marking_version": 0,
                                              "running": False}},
             {"id": "3", "result": {"firings": [{
                 "firing": 1, "transition": "Up", "path": path, "nested_id": nested_id, "status": "landed",

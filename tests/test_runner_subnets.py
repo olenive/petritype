@@ -40,7 +40,7 @@ pytestmark = pytest.mark.asyncio
 NOW = datetime(2026, 11, 21, 9, 0, 0, tzinfo=timezone.utc)
 L1, L2 = [{"place": "Level 1"}], [{"place": "Level 2"}]
 construct = NetOperations.build
-# The capacity in threads every net is loaded with.
+# The thread limit every net is loaded with.
 THREADS = 4
 # The gate the transition functions of this file's nets wait at on their threads: open, but
 # while a test holds a transition function in flight (``held_fire``), so that it cannot
@@ -941,8 +941,8 @@ class TestTwoViews:
         assert sequence(lines) == [
             "nested:launched", "enabled", "nested:enabled", "nested:landed", "enabled", "nested:enabled", "result",
         ]
-        assert [(params["transitions"], params["capacity"]) for params in outer(lines, "enabled")] == [
-            ({}, {"threads": THREADS, "in_use": [[1, 1]]}), ({}, {"threads": THREADS, "in_use": []}),
+        assert [(params["transitions"], params["threads"]) for params in outer(lines, "enabled")] == [
+            ({}, {"limit": THREADS, "in_use": [[1, 1]]}), ({}, {"limit": THREADS, "in_use": []}),
         ], "the world tells only the thread the level's transition function holds"
 
     async def test_after_a_change_of_a_port_both_nets_enabled_sets_are_compared_the_outer_first(self):
@@ -975,10 +975,10 @@ class TestTwoViews:
         lines = await h.send("fire", {"wait": True})
         assert fired(lines)["transition"] == "Enter"
         assert sequence(lines) == ["launched", "enabled", "landed", "enabled", "nested:enabled", "result"]
-        assert [(params["transitions"], params["capacity"]) for params in outer(lines, "enabled")] == [
+        assert [(params["transitions"], params["threads"]) for params in outer(lines, "enabled")] == [
             ({"Enter": {"enabling_degree": 0, "waiting_for_free_token": False, "firable": False,
-                        "waiting_for_thread": False}}, {"threads": THREADS, "in_use": [[1, 1]]}),
-            ({}, {"threads": THREADS, "in_use": []}),
+                        "waiting_for_thread": False}}, {"limit": THREADS, "in_use": [[1, 1]]}),
+            ({}, {"limit": THREADS, "in_use": []}),
         ]
         lines = await h.send("inject", {"place": "Lobby", "path": L2, "token": {"name": "Di", "xp": 0, "fought": False}})
         assert sequence(lines) == ["nested:added", "nested:enabled", "result"], "the world's set did not change"

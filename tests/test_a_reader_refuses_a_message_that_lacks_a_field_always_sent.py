@@ -36,8 +36,8 @@ def entry() -> dict:
     return {"enabling_degree": 1, "waiting_for_free_token": False, "firable": True, "waiting_for_thread": False}
 
 
-def capacity() -> dict:
-    return {"threads": 4, "in_use": [[1, 2], [10, 3]]}
+def thread_limit() -> dict:
+    return {"limit": 4, "in_use": [[1, 2], [10, 3]]}
 
 
 def firing() -> dict:
@@ -63,7 +63,7 @@ def clock_changed() -> dict:
 def state() -> dict:
     return {"protocol_version": 4, "runtime": "rust", "net": "parcels", "generation": 1, "marking_version": 4,
             "running": False, "clock": clock(), "topology": topology(), "transitions": {"Sort": transition_state()},
-            "marking": {"places": {}}, "progress": progress(), "abandoned": [], "capacity": capacity()}
+            "marking": {"places": {}}, "progress": progress(), "abandoned": [], "threads": thread_limit()}
 
 
 def describe() -> dict:
@@ -139,14 +139,14 @@ ALWAYS_SENT = {
     ),
     "an enabled entry": (wire.EnablingEntry, entry, ["enabling_degree", "waiting_for_free_token", "firable",
                                                      "waiting_for_thread"]),
-    "a capacity": (wire.Capacity, capacity, ["threads", "in_use"]),
+    "a thread limit": (wire.ThreadLimit, thread_limit, ["limit", "in_use"]),
     "a firing in an answer": (wire.FiringEntry, firing, ["firing", "transition"]),
     "a fire's answer": (wire.LaunchResult, launch_result, ["firings", "marking_version", "running"]),
     "an enabled message": (wire.Enabled, enabled, ["marking_version", "running", "transitions"]),
     "a progress": (wire.Progress, progress, ["counts", "last_landed", "last_progress_at"]),
     "a state": (
         wire.State, state, ["protocol_version", "runtime", "net", "generation", "marking_version", "running",
-                            "clock", "topology", "transitions", "marking", "progress", "abandoned", "capacity"],
+                            "clock", "topology", "transitions", "marking", "progress", "abandoned", "threads"],
     ),
     "a state's clock": (wire.ClockReading, clock, ["kind", "now"]),
     "a clock message": (wire.ClockChanged, clock_changed, ["now", "rate", "marking_version", "running"]),
@@ -249,7 +249,7 @@ OPTIONAL = [
     (wire.Heartbeat, lambda: {**heartbeat(), "longest": longest()}, "longest"),
     (wire.Longest, lambda: {**longest(), "path": [{"place": "Hold"}], "nested_id": "3"}, "path"),
     (wire.Longest, lambda: {**longest(), "path": [{"place": "Hold"}], "nested_id": "3"}, "nested_id"),
-    (wire.Enabled, enabled, "capacity"),
+    (wire.Enabled, enabled, "threads"),
     (wire.ClockReading, lambda: {"kind": "real", "now": "2026-12-12T09:00:00.000Z"}, "rate"),
     (wire.FiringEntry, lambda: {**firing(), "status": "failed", "kind": "transition_function", "error": "boom"}, "status"),
     (wire.FiringEntry, lambda: {**firing(), "status": "landed", "produced": []}, "produced"),

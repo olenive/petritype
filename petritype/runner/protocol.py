@@ -351,8 +351,8 @@ class TopologyTransition(Tolerant):
     the event loop (``"async"``), ``real_time_limit``, the seconds of real time a firing
     may take, ``waits_for_launch``, whether a firing chosen is reserved until a launch,
     ``auto_concurrency``, the most of its firings in flight at once, ``per_thread``, how
-    many calls of its transition function are counted for each thread of a run's
-    capacity, each running on a thread of its own, and ``priority``, a number or the
+    many calls of its transition function count as one thread against the thread
+    limit, each running on a thread of its own, and ``priority``, a number or the
     name of its priority function, are on every transition, and a topology read without
     one is refused. ``reads_external_state`` is on a transition so marked: ``{}``, with
     ``recheck_every`` in seconds and ``what`` when stated.
@@ -953,13 +953,14 @@ class AbandonedFiring(Wire):
     generation: Optional[int] = None
 
 
-class Capacity(Wire):
-    """The loaded net's capacity in threads (§5): ``threads``, the cap ``load`` set, and
-    ``in_use``, ``[per_thread, count]`` pairs in ascending ``per_thread``, ``count``
-    the calls on threads of transition functions whose transitions declare that
-    ``per_thread``, above 0, counted over the loaded net and every net inside it."""
+class ThreadLimit(Wire):
+    """The loaded net's ``threads`` (§5): ``limit``, the thread limit ``load`` set, and
+    ``in_use``, the threads in use, ``[per_thread, count]`` pairs in ascending
+    ``per_thread``, ``count`` the calls on threads of transition functions whose
+    transitions declare that ``per_thread``, above 0, counted over the loaded net and
+    every net inside it."""
 
-    threads: int
+    limit: int
     in_use: list[tuple[int, int]]
 
 
@@ -1021,7 +1022,7 @@ class Waiting(Wire):
 class State(Wire):
     """``get_state``; ``path``, ``nested_id`` and ``template`` for an inner net (§12.3),
     and ``held_by`` for one a firing holds. ``abandoned`` lists the net's own firings
-    whose abandoned functions have not been told returned; ``capacity`` is the loaded
+    whose abandoned functions have not been told returned; ``threads`` is the loaded
     net's; ``waiting``, a reading, what the net waits for, absent where nothing does."""
 
     protocol_version: int
@@ -1036,7 +1037,7 @@ class State(Wire):
     marking: Marking
     progress: Progress
     abandoned: list[AbandonedFiring]
-    capacity: Capacity
+    threads: ThreadLimit
     path: Optional[list[PathStep]] = None
     nested_id: Optional[str] = None
     template: Optional[str] = None
@@ -1496,12 +1497,12 @@ class EnablingEntry(Wire):
 
 class Enabled(Notification):
     """The transitions whose entry changed since the last one told, in declaration
-    order, and the loaded net's ``capacity`` when what is in use changed (§7.2)."""
+    order, and the loaded net's ``threads`` when the threads in use changed (§7.2)."""
 
     method: ClassVar[str] = "enabled"
 
     transitions: dict[str, EnablingEntry]
-    capacity: Optional[Capacity] = None
+    threads: Optional[ThreadLimit] = None
 
 
 class ClockChanged(Notification):

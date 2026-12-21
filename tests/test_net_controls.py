@@ -113,7 +113,7 @@ async def send_all(owner, requests):
     return out_lines
 
 
-# The capacity in threads every net here is loaded with.
+# The thread limit every net here is loaded with.
 THREADS = 4
 
 
@@ -480,7 +480,7 @@ class TestPress:
         assert lines[1]["params"] == {
             "transitions": {"Move": {"enabling_degree": 0, "waiting_for_free_token": False, "firable": False,
                                      "waiting_for_thread": False}},
-            "capacity": {"threads": THREADS, "in_use": [[1, 1]]}, "marking_version": 1, "running": False,
+            "threads": {"limit": THREADS, "in_use": [[1, 1]]}, "marking_version": 1, "running": False,
         }
         assert lines[0]["params"]["firing"] == lines[3]["params"]["firing"] == 1
         assert lines[2] == {"id": "1", "result": {
@@ -489,7 +489,7 @@ class TestPress:
         }}, "no status: a transition function on a thread lands after the answer"
         assert lines[3]["params"]["produced"] == [{"arc": "out", "place": "Out", "id": "2", "label": "2"}]
         assert lines[4]["params"] == {
-            "transitions": {}, "capacity": {"threads": THREADS, "in_use": []}, "marking_version": 2, "running": False,
+            "transitions": {}, "threads": {"limit": THREADS, "in_use": []}, "marking_version": 2, "running": False,
         }
         (state,) = await send_all(owner, [("get_state", None)])
         once = {"reserved": 1, "launched": 1, "landed": 1, "failed": 0}

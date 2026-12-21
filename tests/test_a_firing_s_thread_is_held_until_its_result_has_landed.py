@@ -427,7 +427,7 @@ async def test_an_abandoned_function_holds_its_thread_until_its_return_is_told(k
 @pytest.mark.asyncio
 async def test_the_runner_tells_an_abandoned_function_s_thread_held_until_its_function_returned():
     """With one thread, ``Slow`` runs out of time, its function abandoned: ``failed``
-    tells no capacity given back, the state still has the thread in use and ``Other``
+    tells no thread given back, the state still has the thread in use and ``Other``
     waiting for it. A fire of ``Other`` is refused, the function still running. Its
     ``function_returned`` is followed by the thread given back, and ``Other`` waits no
     more."""
@@ -460,10 +460,10 @@ async def test_the_runner_tells_an_abandoned_function_s_thread_held_until_its_fu
     lines = await h._follow(await h.owner.completed(await wake.coroutine), False)
     [failed] = [line["params"] for line in lines if line.get("method") == "failed"]
     assert (failed["kind"], failed["abandoned"]) == ("timed_out", True)
-    assert capacities(lines) == [], "no thread given back"
+    assert thread_limits(lines) == [], "no thread given back"
     told += lines
     state = result(await h.send("get_state", {}, land=False))
-    assert state["capacity"] == {"threads": 1, "in_use": [[1, 1]]}
+    assert state["threads"] == {"limit": 1, "in_use": [[1, 1]]}
     assert state["transitions"]["Other"]["waiting_for_thread"] is True
     assert [entry["transition"] for entry in state["abandoned"]] == ["Slow"]
     refused = await h.send("fire", {"transition": "Other"}, land=False)
@@ -471,14 +471,14 @@ async def test_the_runner_tells_an_abandoned_function_s_thread_held_until_its_fu
     gate.set()
     lines = await h.returned()
     assert [line.get("method") for line in lines][:2] == ["function_returned", "enabled"]
-    assert lines[1]["params"]["capacity"] == {"threads": 1, "in_use": []}
+    assert lines[1]["params"]["threads"] == {"limit": 1, "in_use": []}
     assert lines[1]["params"]["transitions"]["Other"]["waiting_for_thread"] is False
     told += lines
     lines = await h.send("fire", {"transition": "Other", "wait": True})
     assert [entry["status"] for entry in result(lines)["firings"]] == ["landed"]
     told += lines
     assert all(
-        sum(count / per_thread for per_thread, count in each["in_use"]) <= each["threads"] for each in capacities(told)
+        sum(count / per_thread for per_thread, count in each["in_use"]) <= each["limit"] for each in thread_limits(told)
     )
 
 
@@ -508,16 +508,16 @@ def the_runner_s_net(gate: threading.Event):
     return room_and_jobs
 
 
-def capacities(lines: list) -> list[dict]:
-    """Every capacity the lines tell, an ``enabled``'s and a state's."""
+def thread_limits(lines: list) -> list[dict]:
+    """Every ``threads`` the lines tell, an ``enabled``'s and a state's."""
     found = []
     for line in lines:
         params = line.get("params") or {}
         for each in (params, (params.get("notification") or {}).get("params") or {}):
-            if "capacity" in each and each["capacity"] is not None:
-                found.append(each["capacity"])
-        if "result" in line and isinstance(line["result"], dict) and "capacity" in line["result"]:
-            found.append(line["result"]["capacity"])
+            if "threads" in each and each["threads"] is not None:
+                found.append(each["threads"])
+        if "result" in line and isinstance(line["result"], dict) and "threads" in line["result"]:
+            found.append(line["result"]["threads"])
     return found
 
 
@@ -533,7 +533,7 @@ def waiting(lines: list, transition: str) -> list[bool]:
 async def test_the_runner_tells_the_library_s_count_and_a_fire_lands_what_holds_the_thread_first():
     """With one thread, ``Slow`` in the subnet launches and returns, and its landing
     waits on the runner's wake. ``Own``, injected for, is told waiting for a thread;
-    ``in_use`` stays at the cap, as the state says too. A fire of ``Own`` lands ``Slow``
+    ``in_use`` stays at the limit, as the state says too. A fire of ``Own`` lands ``Slow``
     first, its ``landed`` told before ``Own``'s ``launched``, and ``Own`` launches on
     the thread it gave back."""
     gate = threading.Event()
@@ -550,7 +550,7 @@ async def test_the_runner_tells_the_library_s_count_and_a_fire_lands_what_holds_
     assert waiting(lines, "Own") == [True]
     told += lines
     state = await h.send("get_state", {}, land=False)
-    assert result(state)["capacity"] == {"threads": 1, "in_use": [[1, 1]]}
+    assert result(state)["threads"] == {"limit": 1, "in_use": [[1, 1]]}
     assert result(state)["transitions"]["Own"]["waiting_for_thread"] is True
     told += state
     lines = await h.send("fire", {"transition": "Own", "wait": True}, land=False)
@@ -563,18 +563,18 @@ async def test_the_runner_tells_the_library_s_count_and_a_fire_lands_what_holds_
     lines = await h._follow(await h.owner.completed(landing), True)
     assert [entry["status"] for entry in result(lines)["firings"]] == ["landed"]
     told += lines
-    told_capacities = capacities(told)
-    assert told_capacities and all(
-        sum(count / per_thread for per_thread, count in each["in_use"]) <= each["threads"] for each in told_capacities
-    ), told_capacities
-    assert {"threads": 1, "in_use": [[1, 1]]} in told_capacities and told_capacities[-1]["in_use"] == []
+    told_limits = thread_limits(told)
+    assert told_limits and all(
+        sum(count / per_thread for per_thread, count in each["in_use"]) <= each["limit"] for each in told_limits
+    ), told_limits
+    assert {"limit": 1, "in_use": [[1, 1]]} in told_limits and told_limits[-1]["in_use"] == []
 
 
 @pytest.mark.asyncio
 async def test_the_runner_tells_a_landing_before_a_launch_its_thread_waited_for():
     """``Own``'s call has returned and its landing waits on the runner's wake: a fire of
     it again lands the first, its ``landed`` told before the second's ``launched``, and
-    the capacity told never goes above the cap."""
+    the threads in use told never go above the limit."""
     gate = threading.Event()
 
     def held(x: int) -> int:
@@ -603,5 +603,5 @@ async def test_the_runner_tells_a_landing_before_a_launch_its_thread_waited_for(
     assert methods[:2] == ["landed", "launched"], lines
     told += lines
     assert all(
-        sum(count / per_thread for per_thread, count in each["in_use"]) <= each["threads"] for each in capacities(told)
+        sum(count / per_thread for per_thread, count in each["in_use"]) <= each["limit"] for each in thread_limits(told)
     )

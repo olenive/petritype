@@ -30,7 +30,7 @@ from petritype import (
 )
 from tests.test_a_firing_s_thread_is_held_until_its_result_has_landed import (
     Gates,
-    capacities,
+    thread_limits,
     counted,
     double,
 )
@@ -234,7 +234,7 @@ async def test_a_try_inside_waits_at_the_runner_s_wake_for_a_thread_of_the_tree(
     assert "try_launched" not in nested_methods(lines), "the try waits for the tree's one thread"
     told += lines
     state = await h.send("get_state", {}, land=False)
-    assert result(state)["capacity"] == {"threads": 1, "in_use": [[1, 1]]}
+    assert result(state)["threads"] == {"limit": 1, "in_use": [[1, 1]]}
     told += state
 
     gates.open[5].set()
@@ -249,10 +249,10 @@ async def test_a_try_inside_waits_at_the_runner_s_wake_for_a_thread_of_the_tree(
     lines = await h._follow(await h.owner.completed(await h.pending.pop(0).coroutine), True)
     assert "landed" in nested_methods(lines), "its second call charged"
     told += lines
-    told_capacities = capacities(told)
-    assert told_capacities and all(
-        sum(count / per_thread for per_thread, count in each["in_use"]) <= each["threads"] for each in told_capacities
-    ), told_capacities
+    told_limits = thread_limits(told)
+    assert told_limits and all(
+        sum(count / per_thread for per_thread, count in each["in_use"]) <= each["limit"] for each in told_limits
+    ), told_limits
 
 
 def two_desks(gates: Gates):
@@ -307,13 +307,13 @@ async def test_the_runner_s_wake_lands_in_every_net_before_it_launches_a_try_due
     assert "try_launched" in [line.get("method") for line in lines], "the try takes the thread Work gave back"
     told += lines
     state = await h.send("get_state", {}, land=False)
-    assert result(state)["capacity"] == {"threads": 2, "in_use": [[1, 2]]}, "Slow and the try"
+    assert result(state)["threads"] == {"limit": 2, "in_use": [[1, 2]]}, "Slow and the try"
     told += state
     gates.open[7].set()
     while h.pending:
         told += await h._follow(await h.owner.completed(await h.pending.pop(0).coroutine), False)
-    assert result(await h.send("get_state", {}, land=False))["capacity"]["in_use"] == []
-    told_capacities = capacities(told)
-    assert told_capacities and all(
-        sum(count / per_thread for per_thread, count in each["in_use"]) <= each["threads"] for each in told_capacities
-    ), told_capacities
+    assert result(await h.send("get_state", {}, land=False))["threads"]["in_use"] == []
+    told_limits = thread_limits(told)
+    assert told_limits and all(
+        sum(count / per_thread for per_thread, count in each["in_use"]) <= each["limit"] for each in told_limits
+    ), told_limits

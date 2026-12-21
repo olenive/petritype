@@ -10,7 +10,7 @@ keeps its state as a fresh ``get_state`` gives it. A net deeper inside a held ne
 names no holder. A read at a port changes the port place for the net across it.
 ``enabled`` reaches every net whose transitions' entries changed: a net around one
 that fired, and a net a firing holds. In a net inside, waiting for a thread is a
-reading: the loaded net's ``capacity`` tells what is in use, and the net's next
+reading: the loaded net's ``threads`` tells what is in use, and the net's next
 ``enabled``, sent for another cause, carries its waiting as it stands then.
 """
 
@@ -37,7 +37,7 @@ TOLD = (
     "priority_failed", "enabled_since", "due", "timing_failed",
 )
 # Members of a state that are readings of the whole tree, told by the loaded net (§4).
-READINGS = ("clock", "capacity", "running")
+READINGS = ("clock", "threads", "running")
 
 
 def inside(lines, nested_id):
@@ -521,7 +521,7 @@ def workshop_and_clock() -> Net:
     ], exposed=True)
 
 
-async def test_a_change_of_the_capacity_alone_sends_no_net_inside_an_enabled():
+async def test_a_change_of_the_threads_in_use_alone_sends_no_net_inside_an_enabled():
     GATE.clear()
     harness = Harness(workshop_and_clock)
     await harness.loaded("workshop-and-clock", threads=1)
@@ -534,9 +534,9 @@ async def test_a_change_of_the_capacity_alone_sends_no_net_inside_an_enabled():
                          "waiting_for_thread": waiting}}
 
     lines = await harness.send("fire", {"transition": "Work"}, land=False)
-    assert inside(lines, clock) == [], "the clock's net is told nothing: only the capacity in use moved"
+    assert inside(lines, clock) == [], "the clock's net is told nothing: only the threads in use moved"
     [told] = [line["params"] for line in lines if line.get("method") == "enabled"]
-    assert told["capacity"] == {"threads": 1, "in_use": [[1, 1]]}, "the loaded net tells what is in use"
+    assert told["threads"] == {"limit": 1, "in_use": [[1, 1]]}, "the loaded net tells what is in use"
     assert result(await harness.send("get_state", {"nested_id": clock}))["transitions"]["Tick"][
         "waiting_for_thread"
     ] is True, "the state reads it as it stands"

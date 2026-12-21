@@ -549,7 +549,7 @@ async def test_a_launch_in_a_net_held_still_is_net_held_naming_the_net_around_as
     assert NetOperations.firings_in_flight(inside) == () and inside.place("Done").tokens == ["j"]
 
 
-async def test_a_launch_in_a_net_inside_is_judged_by_the_capacity_of_the_loaded_nets_tree():
+async def test_a_launch_in_a_net_inside_is_judged_by_the_thread_limit_of_the_loaded_nets_tree():
     gate = threading.Event()
 
     def work(job: str) -> str:

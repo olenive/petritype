@@ -328,12 +328,12 @@ class TestAFailureAtLanding:
                         "Make": {"enabling_degree": 0, "waiting_for_free_token": False, "firable": False,
                                  "waiting_for_thread": False},
                     }
-                    assert lines[1]["params"]["capacity"] == {"threads": 4, "in_use": [[1, 1]]}
+                    assert lines[1]["params"]["threads"] == {"limit": 4, "in_use": [[1, 1]]}
                     assert lines[3]["params"]["transitions"] == {
                         "Make": {"enabling_degree": 1, "waiting_for_free_token": False, "firable": True,
                                  "waiting_for_thread": False},
                     }
-                    assert lines[3]["params"]["capacity"] == {"threads": 4, "in_use": []}
+                    assert lines[3]["params"]["threads"] == {"limit": 4, "in_use": []}
                     failed = lines[2]["params"]
                     assert failed["firing"] == lines[0]["params"]["firing"] == 1 and failed["kind"] == "result"
                     assert failed["put_back"] == [{"arc": "n", "place": "P", "id": "2"}]

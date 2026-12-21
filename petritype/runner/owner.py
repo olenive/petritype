@@ -1377,7 +1377,7 @@ class Owner:
                 )
                 for found in AbandonedFunctions.of(record.net)
             ],
-            capacity=wire.Capacity(threads=self._loaded.threads, in_use=self._in_use()),
+            threads=wire.ThreadLimit(limit=self._loaded.threads, in_use=self._in_use()),
             template=record.net.template if not record.is_outer else None,
             held_by=self._held_by(record),
             # A reading of the same reading: the transition states began it in the net asked.
@@ -2868,8 +2868,8 @@ class Owner:
         """The inner nets whose ``enabled`` a batch may change, found by what changed
         them (§7.2): each net it touched, with its events, a port's change across or a
         ``held`` line, given with its path, shallower first; and each net around one of
-        those, whose transitions may read what is inside. A change of the capacity in
-        use alone reaches no net inside: the loaded net's ``capacity`` tells it, and a
+        those, whose transitions may read what is inside. A change of the threads in
+        use alone reaches no net inside: the loaded net's ``threads`` tells it, and a
         net's ``waiting_for_thread`` is right as of its last ``enabled`` (§4). Shallower
         nets first, so a net's ``enabled`` precedes those of the nets inside it; among
         nets of one depth, the touched ones first."""
@@ -3233,7 +3233,7 @@ class Owner:
         has been enabled, when it is due or whether its timing failed, changed since
         the last one told, or the baseline (§7.2): those
         transitions alone, in declaration order; and, for the loaded net, the
-        ``capacity`` when what is in use changed since the last one told, then
+        ``threads`` when the threads in use changed since the last one told, then
         ``transitions`` perhaps ``{}``."""
         now = self._enablings(record)
         waiting = self._waiting_for_thread(record, now)
@@ -3259,15 +3259,15 @@ class Owner:
             )
         }
         record.last_enabled, record.last_waiting, record.last_held_back = now, waiting, held_back
-        capacity: Optional[wire.Capacity] = None
+        threads: Optional[wire.ThreadLimit] = None
         if record.is_outer:
             in_use = self._in_use()
             if in_use != self._loaded.last_in_use:
                 self._loaded.last_in_use = in_use
-                capacity = wire.Capacity(threads=self._loaded.threads, in_use=in_use)
-        if changed or capacity is not None:
+                threads = wire.ThreadLimit(limit=self._loaded.threads, in_use=in_use)
+        if changed or threads is not None:
             self._emit(record, wire.Enabled(
-                transitions=changed, capacity=capacity,
+                transitions=changed, threads=threads,
                 marking_version=record.marking_version, running=self._loaded.running,
             ), out)
 

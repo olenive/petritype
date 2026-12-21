@@ -142,7 +142,7 @@ without parsing `message`:
 | `not_due` | a `fire` or press of a timed transition enabled and not yet due, the `message` naming it, its net and the instant it is due (§6.3) |
 | `outranked` | a `fire` or press of a transition a transition of higher priority holds back (§5.2) |
 | `tokens_being_read`, `carrier_busy` | a `fire` or press of a transition that waits for a free token: one a firing reads, or one carrying a net with a firing in flight, or reserved to an arc that does not pass on every token it takes or cancel what is reserved (§5.2); `tokens_being_read` also a press's command that removes or replaces a token a firing reads, and `carrier_busy` one that would send away a token whose net has a firing reserved or in flight, at any depth (§6.6) |
-| `waiting_for_thread` | a `fire` or press of a transition whose transition function does not fit the capacity in threads (§6.3) |
+| `waiting_for_thread` | a `fire` or press of a transition whose transition function does not fit the thread limit (§6.3) |
 | `thread_unavailable` | the system refused a thread, nothing being in flight (§6.3) |
 | `no_spawner` | a launch of an async transition function that no executor takes: the runtime was handed none, or its executor refused the task; nothing was taken (§6.3) |
 | `wait_would_block` | a request that would wait for an async transition function whose executor runs tasks only on the runtime's own thread, a `fire`, `step` or `launch` with `wait` among them; nothing changes (§6.3) |
@@ -196,15 +196,15 @@ response.
 - **Readings** move no version. A state shows four kinds: what is worked
   out from the net and its surroundings, every entry of a transition that
   `enabled` tells (§5.2), told by `enabled`; what belongs to the whole tree
-  and every net's state shows, the clock and `next_due`, the capacity in
-  threads and `running`, told by the loaded net's `clock` and `enabled` and
-  by the `running` every line carries; what a token that carries nets
+  and every net's state shows, the clock and `next_due`, `threads` and
+  `running`, told by the loaded net's `clock` and `enabled` and by the
+  `running` every line carries; what a token that carries nets
   shows of them, its `label`, its `keys` and the counts of `nets[]` and
   `subnet`, right as of the token's own last line, which a reader that wants
   fresh reads again; and what the net waits for, `waiting` (§5), worked out
   from the net and the nets inside it as the state is read, and told
   otherwise only by an `execution_stopped` or an `idle` (§7.2). In a net inside, `waiting_for_thread` is
-  right as of that net's last `enabled`; the loaded net's `capacity` always
+  right as of that net's last `enabled`; the loaded net's `threads` always
   tells what is in use, from which a reader works out which firable
   transitions wait (§5.2).
 - **`running`** (boolean) says whether the net process is executing on its
@@ -258,7 +258,7 @@ response.
     "last_progress_at": "2026-12-08T09:59:58.120Z"
   },
   "abandoned": [{"firing": 5, "transition": "Weigh", "kind": "timed_out", "launched_at": "2026-12-08T09:54:00.000Z"}],
-  "capacity": {"threads": 4, "in_use": [[1, 1]]}
+  "threads": {"limit": 4, "in_use": [[1, 1]]}
 }
 ```
 
@@ -301,11 +301,12 @@ launched_at, generation?}`: `kind`, why the firing failed, `"timed_out"`,
 `"deadline_passed"` or `"cancelled"`; `launched_at`, when it launched, written as every time is;
 `generation` for a firing of an earlier generation (§6.3). It is empty
 otherwise. The state of a net that a firing holds through a token carrying
-it directly carries `held_by` (§12.3). `capacity` is the loaded net's capacity in threads (§6.3):
-`threads`, the cap `load` set, and `in_use`, `[per_thread, count]` pairs in
-ascending `per_thread`, `count` the calls on threads of transition functions
-whose transitions declare that `per_thread`, above 0, counted over the loaded
-net and every net inside it; `[]` when none counts. A call counts from its
+it directly carries `held_by` (§12.3). `threads` is the loaded net's
+(§6.3): `limit`, the thread limit `load` set, and `in_use`, the threads in
+use, `[per_thread, count]` pairs in ascending `per_thread`, `count` the calls
+on threads of transition functions whose transitions declare that
+`per_thread`, above 0, counted over the loaded net and every net inside it;
+`[]` when none counts. A call counts from its
 firing's `launched`, or its try's `try_launched`, to its `landed`, `failed`
 or `try_failed`, however early its function returned, and an abandoned one
 (§6.3) on to its `function_returned`, so `in_use` changes only with those
@@ -337,8 +338,7 @@ once per generation and lays it out.
   when it declares one, and `minimum?`, how many tokens a token leaving it
   must leave behind, present exactly when it declares one above 0, both whole
   numbers fixed with the definition (a port listed in its subnet place's
-  `ports` carries them too; a reader refuses a capacity of 0; the state's
-  `capacity` is the threads', §5);
+  `ports` carries them too; a reader refuses a capacity of 0);
   `keys?`, the keys the place derives from its tokens, each
   `{name, kind}`, in declaration order, present only when the place
   declares keys (§13.1); `style?`, how a viewer draws the place, present
@@ -374,7 +374,7 @@ once per generation and lays it out.
   `auto_concurrency`, the most of its firings that may be in flight at once, a
   whole number, at least 1, 1 by default: above 1 no order is promised between
   them, and two may read one token; `per_thread`, how many calls of its
-  transition function are counted for each thread of a run's capacity, each
+  transition function count as one thread against the thread limit, each
   running on a thread of its own, a whole number, at least 1, 1 by default and
   always 1 for a function on no thread; and `priority`, a finite number, `0.0` by default, or
   the name of its priority function as a string (§5.2). All six on every
@@ -673,10 +673,10 @@ once per generation and lays it out.
   as the state is written: on a clock that moves a transition comes due with no
   event and no notification, so a reader that holds `due` knows from when.
 - `waiting_for_thread`: firable, its tokens free, and its transition
-  function does not fit the capacity in threads (§5, §6.3), so nothing
-  launches it until a call stops counting. In a net inside it is a reading (§4): `enabled` tells it when the
-  net's entries change for another cause, not when only the capacity in use
-  does.
+  function does not fit the thread limit (§5, §6.3), so nothing launches
+  it until a call stops counting. In a net inside it is a reading (§4):
+  `enabled` tells it when the net's entries change for another cause, not
+  when only the threads in use do.
 - `reserved`: its firings reserved and not launched (§6.3), in the order
   reserved, `[]` when none: each `{firing, reserved_at, due_at?, tokens,
   room_reserved?, left_behind?, times?}`, shaped as an `in_flight` entry. A
@@ -887,7 +887,7 @@ subnet place `place` (§12.7).
 ### 6.2 `load`
 
 `{net, params, threads, clock}` names a net from `describe`, its factory
-parameters as a JSON object, its capacity in threads (§6.3), a whole number of
+parameters as a JSON object, its thread limit (§6.3), a whole number of
 1 or more, 16 when left out, and the clock it and every net inside it go
 by: `{"kind": "real"}`, following the time of day, or
 `{"kind": "simulated", "start": "<instant>", "rate"?: <number>}`, starting at
@@ -921,7 +921,7 @@ request when it arrives.
   net's choice. **`step {wait?}`** launches a maximal step of the loaded
   net's own transitions: those firable as it starts, at the priority level
   fixed then, chosen in turn by the selector, each as often as its
-  auto-concurrency, its tokens and the capacity in threads allow. Nothing in
+  auto-concurrency, its tokens and the thread limit allow. Nothing in
   the nets inside launches.
 - **Both answer at launch**: `{"firings": [F, ...], "marking_version",
   "running"}`, F being `{"firing": 7, "transition": "Sort"}` with `path` and
@@ -991,7 +991,7 @@ request when it arrives.
   selector, or a copy of a token, raised before any launch. An unnamed `fire`
   and a `step` are refused only for what stops the whole net. A refusal
   changes nothing.
-- **The capacity in threads.** `load` states the loaded net's `threads`
+- **The thread limit.** `load` states the loaded net's `threads`
   (§6.2), kept by `reset`. The calls of transition functions on threads in
   the net and in every net inside it, whoever launched them, never use more:
   each uses `1 / per_thread` of a thread (§5.1) while it counts (§5), and an
@@ -1000,7 +1000,7 @@ request when it arrives.
   net's choice pass over it, a named `fire` is refused. Every launch anywhere
   in the tree is judged against it, a try due included: `fire`, `step`,
   `launch`, `cancel`, a press, a wake and a run; the launch of an async
-  function changes no `capacity`. Each of these first lands what has
+  function changes no `threads`. Each of these first lands what has
   returned anywhere in the tree, from the loaded net down, its `landed` or
   `failed` told before its own lines, so no thread a result already back
   holds refuses a launch. Each transition function runs as its
@@ -1158,7 +1158,7 @@ request when it arrives.
   it, whatever net of the tree the call is on: the earliest due in the tree
   first, then from the loaded net down, then the lower id, before anything
   new, told `try_launched`; it waits, due, while its transition is switched
-  off, while it does not fit the capacity, and while an abandoned function
+  off, while it does not fit the thread limit, and while an abandoned function
   runs in the tree, launching as the runner tells that function's
   `function_returned`.
   A `launch` naming it is `not_reserved`, and one naming its transition passes
@@ -1428,7 +1428,7 @@ holds a token there, are changes of the port place, told so.
 | method | params | meaning |
 |---|---|---|
 | `reloaded` | `{generation, reason: "load" \| "reset" \| "resync"}` | the marking was replaced wholesale; refetch state. `resync` is a runtime's way of saying "something changed that I cannot describe as events". |
-| `enabled` | `{transitions: {name: {enabling_degree, waiting_for_free_token, firable, waiting_for_thread, outranked_by?, held_back?, priority_failed?, enabled_since?, due?, timing_failed?}}, capacity?}` | after a batch of changes, a `launched` included, for each net at any depth any of whose transitions' entries (§5.2) differs from the last one sent: those transitions, in declaration order; and, in the loaded net's, `capacity`, the one in threads (§5), when what is in use differs from the last one sent, `transitions` then perhaps `{}`; nothing when nothing differs. One no longer enabled is sent with 0 and `false` throughout. The nets are found by what changed them: a net the batch changed, a net around one, and a net a firing holds or let go; a net's before those of the nets inside it. A change of the capacity in use alone is told by the loaded net's `capacity`, not to the nets inside (§4) |
+| `enabled` | `{transitions: {name: {enabling_degree, waiting_for_free_token, firable, waiting_for_thread, outranked_by?, held_back?, priority_failed?, enabled_since?, due?, timing_failed?}}, threads?}` | after a batch of changes, a `launched` included, for each net at any depth any of whose transitions' entries (§5.2) differs from the last one sent: those transitions, in declaration order; and, in the loaded net's, `threads` (§5), when the threads in use differ from the last ones sent, `transitions` then perhaps `{}`; nothing when nothing differs. One no longer enabled is sent with 0 and `false` throughout. The nets are found by what changed them: a net the batch changed, a net around one, and a net a firing holds or let go; a net's before those of the nets inside it. A change of the threads in use alone is told by the loaded net's `threads`, not to the nets inside (§4) |
 | `clock` | `{now, rate, next_due?}` | after an `advance` or a `set_clock_rate` that was done, a run's advance among them: the loaded net's clock, its reading, rate and `next_due` (§5), so that every viewer follows (§6.3) |
 | `idle` | `{idle_since, next_due?, waiting?}` | a `"24/7"` net found nothing to fire; once per idle spell; `next_due` while anything is due in its tree, `waiting` what it waits for (§5), where it waits |
 | `execution_stopped` | `{reason, error_type?, message?, next_due?, waiting?}` | the net stopped running on its own: `reason` `"transition_failed"`, `"waiting"`, with `waiting` (§5) and, where that is the clock, `next_due`, `"no_enabled_transitions"`, nothing waiting, or `"until_reached"` (§6.3) |
@@ -1582,7 +1582,7 @@ enforces that by its own means (§13.4).
   stood on 2026-10-03 (`petritype_server/worker/net_ipc.py` and
   `net_runner.py`); its differences from version 1 are tabulated in the
   server's design doc.
-- Version 4 differs from version 3 in six points: a topology's transition
+- Version 4 differs from version 3 in seven points: a topology's transition
   carries `runs`, `"thread"`, `"inline"` or `"async"`, in place of `inline`,
   so that a reader can tell an async transition function, which runs as a task of the
   runtime's executor and uses no thread (§5.1, §6.3), and no message carries
@@ -1593,7 +1593,9 @@ enforces that by its own means (§13.4).
   carry `error` (§7.1); and the stop reasons `waiting_for_launch` and
   `waiting_for_clock` are one, `"waiting"`, which carries `waiting`, what the
   net waits for, so that `no_enabled_transitions` means that nothing does;
-  `idle` and a state carry `waiting` too (§5, §6.3, §7.2). A reader of version 4
+  `idle` and a state carry `waiting` too (§5, §6.3, §7.2); and a state's and
+  `enabled`'s `capacity`, `{threads, in_use}`, is `threads`, `{limit, in_use}`,
+  so that capacity means a place's alone (§5, §7.2). A reader of version 4
   does not read version 3.
 - Version 3 differs from version 2 in these points. Most are names, each
   now the Petri net literature's term or plain words:
@@ -1864,7 +1866,7 @@ against the runner binary.
                                          "marking_version": "<version>", "running": false}},
        {"method": "enabled", "params": {"transitions": {"Sort": {"enabling_degree": 0, "waiting_for_free_token": false,
                                                                  "firable": false, "waiting_for_thread": false}},
-                                        "capacity": {"threads": 4, "in_use": [[1, 1]]},
+                                        "threads": {"limit": 4, "in_use": [[1, 1]]},
                                         "marking_version": "<version>", "running": false}},
        {"method": "landed", "params": {"firing": 1, "transition": "Sort",
                                        "produced": [{"arc": "parcel", "place": "Sorting", "id": "<id:r1>", "label": "<label>"}],
@@ -1873,7 +1875,7 @@ against the runner binary.
                                                                  "firable": true, "waiting_for_thread": false},
                                                         "Stage": {"enabling_degree": 1, "waiting_for_free_token": false,
                                                                   "firable": true, "waiting_for_thread": false}},
-                                        "capacity": {"threads": 4, "in_use": []},
+                                        "threads": {"limit": 4, "in_use": []},
                                         "marking_version": "<version>", "running": false}},
        {"id": "3", "result": {"firings": [{"firing": 1, "transition": "Sort", "status": "landed",
                                            "produced": [{"arc": "parcel", "place": "Sorting", "id": "<id:r1>",
@@ -1966,7 +1968,7 @@ in modules of their own.
 | `levels` | Py `examples/subnet_places/levels.py`; Rs `petritype/examples/levels/net.rs` | `09` | subnet places: arcs into and out of ports, two levels from one template with different parameters, ports named by their pair, writes refused at an encapsulated net, a run |
 | `stepping-rules` | Py `tests/protocol_nets/stepping_rules.py`; Rs `nets.rs` | `10` | the four stepping rules over two levels of nets; registered templates |
 | `groups` | Py `tests/protocol_nets/groups.py`; Rs `nets.rs` | `11` | groups in a net and in its subnet |
-| `workshop` | Py `tests/protocol_nets/workshop.py`; Rs `nets.rs` | `12` | failed firings that put their tokens back, one at a subnet's port; a result that cannot be placed; a firing that runs out of its real-time limit, read from a source of real time of the net's own that the function moves once begun, its function abandoned, a step refused while it runs and its return, and a cracked pot's that raises once abandoned, its return with an `error`; a `per_thread` of 10; an exposed net; an `inject` by path; a `"24/7"` run that a host's `cancel` of its reservation leaves running and the host's `launch` that fails stops; `Ship`, an async transition function (`runs` `"async"`), launched with no change of `capacity` and landing, and, for a lost pot, stopped at its real-time limit by the call that notices, its `failed` with no `abandoned` |
+| `workshop` | Py `tests/protocol_nets/workshop.py`; Rs `nets.rs` | `12` | failed firings that put their tokens back, one at a subnet's port; a result that cannot be placed; a firing that runs out of its real-time limit, read from a source of real time of the net's own that the function moves once begun, its function abandoned, a step refused while it runs and its return, and a cracked pot's that raises once abandoned, its return with an `error`; a `per_thread` of 10; an exposed net; an `inject` by path; a `"24/7"` run that a host's `cancel` of its reservation leaves running and the host's `launch` that fails stops; `Ship`, an async transition function (`runs` `"async"`), launched with no change of `threads` and landing, and, for a lost pot, stopped at its real-time limit by the call that notices, its `failed` with no `abandoned` |
 | `cellar` | Py `tests/protocol_nets/cellar.py`; Rs `nets.rs` | `13` | a subnet's port seen from outside, by its pair in firings, reads, `query`, `distinct` and `inject`, through the subnet's connection filter; a reservation reading a port's token, its holder seen from the subnet, whose version moves at each of the reservation's lines |
 | `harbour` | Py `tests/protocol_nets/harbour.py`; Rs `nets.rs` | `14` | a subnet inside a net a token carries: its path through the token, read and stepped, moving with the token and ending with it; a deep step reserving in the subnet, launched by `nested_id`; after a `reset`, the reservation moving with the ship and cancelled by `Scrap`, which declares `cancels_reserved`, told `failed` before its `landed` |
 | `odd-names` | Py `tests/protocol_nets/odd_names.py`; Rs `nets.rs` | `15` | names holding a slash, a hash, a space and a double quote, wherever a name goes |

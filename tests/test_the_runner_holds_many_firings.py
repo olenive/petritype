@@ -1,7 +1,7 @@
 """The protocol runner and its firings in flight: ``fire`` and ``step``
 answer at launch, the runner holds any number of firings in flight and handles each
-request when it arrives with one wake for every firing in flight, the capacity in
-threads is ``load``'s, a ``reset`` or ``load`` lands what has returned and cancels the
+request when it arrives with one wake for every firing in flight, the thread limit
+is ``load``'s, a ``reset`` or ``load`` lands what has returned and cancels the
 rest, and a started net goes one transition at a time beside whatever else is in
 flight (PROTOCOL.md §6.3).
 
@@ -15,9 +15,10 @@ import threading
 import pytest
 
 from petritype import Arcs, Guards, Net, NetOperations, Place, SubnetPlace, Transition, petri_net
+from petritype.runner import protocol as wire
 from tests.test_a_run_has_a_thread_limit import MACHINES, a_machine_of
 from tests.test_runner_owner import (
-    MS, THREADS, WHEN, Harness, assert_lines, back, capacity, fired, made, methods, note, result, took, told,
+    MS, THREADS, WHEN, Harness, assert_lines, back, fired, made, methods, note, result, thread_limit, took, told,
 )
 
 pytestmark = pytest.mark.asyncio
@@ -80,7 +81,7 @@ async def test_a_fire_is_answered_at_launch_and_its_landing_follows_the_answer()
     await h.loaded("lane")
     assert_lines([
         note("launched", 1, firing=1, transition="Slow", launched_at=WHEN, tokens=[took("x", "In", "1")]),
-        note("enabled", 1, transitions=told(Slow=0), capacity=capacity((1, 1))),
+        note("enabled", 1, transitions=told(Slow=0), threads=thread_limit((1, 1))),
         {"id": "2", "result": {"firings": [{"firing": 1, "transition": "Slow"}], "marking_version": 1,
                                "running": False}},
     ], await h.send("fire", land=False))
@@ -88,7 +89,7 @@ async def test_a_fire_is_answered_at_launch_and_its_landing_follows_the_answer()
     gate.open.set()
     assert_lines([
         note("landed", 2, firing=1, transition="Slow", produced=[made("y", "Out", "2", "10")], duration_ms=MS),
-        note("enabled", 2, transitions={}, capacity=capacity()),
+        note("enabled", 2, transitions={}, threads=thread_limit()),
     ], await h.land())
 
 
@@ -127,7 +128,7 @@ async def test_a_step_launches_a_maximal_step_and_tells_each_inline_landing_befo
     assert [(entry["firing"], entry["transition"], entry["status"]) for entry in entries(lines, "2")] == [
         (1, "Twice", "landed"), (2, "Twice", "landed"), (3, "Once", "landed"),
     ]
-    assert lines[6]["params"]["transitions"] == told(Twice=0, Once=0) and "capacity" not in lines[6]["params"]
+    assert lines[6]["params"]["transitions"] == told(Twice=0, Once=0) and "threads" not in lines[6]["params"]
     assert result(await h.send("step")) == {"firings": [], "marking_version": 6, "running": False}
 
 
@@ -171,7 +172,7 @@ async def test_an_unnamed_fire_whose_turn_falls_inside_is_answered_after_that_fi
     hold_id = result(await h.send("get_state"))["marking"]["places"]["Hold"]["subnet"]["nested_id"]
     lines = await h.send("fire", land=False)
     assert [line["method"] for line in lines] == ["nested", "enabled", "nested"], "launched and enabled, no answer"
-    assert lines[1]["params"]["capacity"] == capacity((1, 1)) and lines[1]["params"]["transitions"] == {}
+    assert lines[1]["params"]["threads"] == thread_limit((1, 1)) and lines[1]["params"]["transitions"] == {}
     beat = h.owner.beat
     assert beat is not None and beat.in_flight == 1 and beat.longest is not None
     assert (beat.longest.transition, beat.longest.nested_id) == ("Stack", hold_id)
@@ -266,7 +267,7 @@ async def test_fire_takes_a_transition_and_wait_and_nothing_else_of_another_kind
     assert line["error"] == {"code": "invalid_params", "message": said}
 
 
-# --- the capacity in threads ---------------------------------------------------------------
+# --- the thread limit ----------------------------------------------------------------------
 
 
 @pytest.mark.parametrize("threads", [0, -1, 1.5, True, "4", [4]])
@@ -278,15 +279,37 @@ async def test_load_takes_a_whole_number_of_threads_and_refuses_anything_else(th
 
 
 @MACHINES
-async def test_load_sets_the_capacity_reset_keeps_it_and_the_state_shows_it(monkeypatch, processors):
+async def test_load_sets_the_thread_limit_reset_keeps_it_and_the_state_shows_it(monkeypatch, processors):
     a_machine_of(monkeypatch, processors)
     h = Harness(lane(Gate()))
     await h.loaded("lane", threads=3)
-    assert result(await h.send("get_state"))["capacity"] == {"threads": 3, "in_use": []}
+    assert result(await h.send("get_state"))["threads"] == {"limit": 3, "in_use": []}
     await h.send("reset")
-    assert result(await h.send("get_state"))["capacity"] == {"threads": 3, "in_use": []}
+    assert result(await h.send("get_state"))["threads"] == {"limit": 3, "in_use": []}
     await h.send("load", {"net": "lane"})
-    assert result(await h.send("get_state"))["capacity"] == {"threads": 16, "in_use": []}, "left out, 16"
+    assert result(await h.send("get_state"))["threads"] == {"limit": 16, "in_use": []}, "left out, 16"
+
+
+async def test_a_state_and_an_enabled_carry_threads_with_its_limit_and_no_capacity():
+    """The loaded net's thread limit and threads in use travel as ``threads``,
+    ``{"limit": n, "in_use": [...]}``, in a state and in an ``enabled`` where what is
+    in use moved, and the reader reads them so; no message carries ``capacity`` for
+    them (§5, §7.2)."""
+    gate = Gate()
+    h = Harness(lane(gate))
+    await h.loaded("lane", threads=2)
+    state = result(await h.send("get_state"))
+    assert state["threads"] == {"limit": 2, "in_use": []} and "capacity" not in state
+    assert wire.State.model_validate(state).threads == wire.ThreadLimit(limit=2, in_use=[])
+    lines = await h.send("fire", {"transition": "Slow"}, land=False)
+    [enabled] = [line["params"] for line in lines if line.get("method") == "enabled"]
+    assert enabled["threads"] == {"limit": 2, "in_use": [[1, 1]]} and "capacity" not in enabled
+    assert wire.Enabled.model_validate(enabled).threads == wire.ThreadLimit(limit=2, in_use=[(1, 1)])
+    await gate.is_entered()
+    gate.open.set()
+    lines = await h.land()
+    [enabled] = [line["params"] for line in lines if line.get("method") == "enabled"]
+    assert enabled["threads"] == {"limit": 2, "in_use": []}
 
 
 async def test_a_transition_whose_transition_function_does_not_fit_waits_for_a_thread_and_is_told_so():
@@ -301,10 +324,10 @@ async def test_a_transition_whose_transition_function_does_not_fit_waits_for_a_t
     assert lines[1] == note("enabled", 1, transitions={
         "Slow": {"enabling_degree": 0, "waiting_for_free_token": False, "firable": False, "waiting_for_thread": False},
         "Quick": {"enabling_degree": 1, "waiting_for_free_token": False, "firable": True, "waiting_for_thread": True},
-    }, capacity=capacity((1, 1), threads=1))
+    }, threads=thread_limit((1, 1), limit=1))
     state = result(await h.send("get_state"))
     assert state["transitions"]["Quick"]["waiting_for_thread"] is True
-    assert state["capacity"] == {"threads": 1, "in_use": [[1, 1]]}
+    assert state["threads"] == {"limit": 1, "in_use": [[1, 1]]}
     assert result(await h.send("fire"))["firings"] == [], "the choice passes over Quick"
     assert result(await h.send("step"))["firings"] == []
     [line] = await h.send("fire", {"transition": "Quick"})
@@ -330,7 +353,7 @@ async def test_what_is_in_use_is_told_by_per_thread_in_ascending_order():
     h = Harness(shares)
     await h.loaded("shares")
     lines = await h.send("step", land=False)
-    assert lines[2]["params"]["capacity"] == capacity((1, 1), (10, 1))
+    assert lines[2]["params"]["threads"] == thread_limit((1, 1), (10, 1))
     await gate.is_entered()
     await other.is_entered()
     gate.open.set()
@@ -391,7 +414,7 @@ async def test_reset_cancels_each_firing_in_flight_and_the_new_net_waits_for_its
     transition function still runs, an abandoned function of the net built next, which
     launches nothing until it returns, its ``abandoned`` entry and its
     ``function_returned`` carrying the generation it was of. It holds its thread until
-    its return is told: the capacity in use stays across the reset, in the new net's
+    its return is told: the threads in use stay across the reset, in the new net's
     state, and is told given back after its ``function_returned``."""
     gate = Gate()
     h = Harness(lane(gate))
@@ -402,14 +425,14 @@ async def test_reset_cancels_each_firing_in_flight_and_the_new_net_waits_for_its
     assert methods(lines) == ["failed", "enabled", "reloaded", "result"]
     assert lines[0] == note("failed", 2, firing=1, transition="Slow", kind="cancelled",
                             error=lines[0]["params"]["error"], put_back=[back("x", "In", "1")], abandoned=True)
-    assert "capacity" not in lines[1]["params"], "the abandoned function holds its thread"
+    assert "threads" not in lines[1]["params"], "the abandoned function holds its thread"
     assert lines[2:] == [
         note("reloaded", 2, generation=2, reason="reset"),
         {"id": "3", "result": {"status": "reset", "generation": 2, "marking_version": 2}},
     ]
     assert await h.land() == [], "the cancelled firing's wait ends, of an earlier generation, telling nothing"
     state = result(await h.send("get_state"))
-    assert state["capacity"] == capacity((1, 1))
+    assert state["threads"] == thread_limit((1, 1))
     [entry] = state["abandoned"]
     assert entry == {"firing": 1, "transition": "Slow", "kind": "cancelled", "launched_at": entry["launched_at"],
                      "generation": 1}
@@ -419,7 +442,7 @@ async def test_reset_cancels_each_firing_in_flight_and_the_new_net_waits_for_its
     lines = await h.returned()
     assert lines == [
         note("function_returned", 3, firing=1, transition="Slow", generation=1),
-        note("enabled", 3, transitions={}, capacity=capacity()),
+        note("enabled", 3, transitions={}, threads=thread_limit()),
     ]
     assert result(await h.send("get_state"))["abandoned"] == []
     assert fired(await h.send("fire", {"wait": True}))["status"] == "landed", "the new net launches again"

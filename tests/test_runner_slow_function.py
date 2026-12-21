@@ -4,7 +4,7 @@ on the ``slow-function`` net (``tests/protocol_nets/slow_function.py``).
 It pins the firing told at both its moments (PROTOCOL.md §6.3, §7.1). A ``fire``
 is answered at launch: the runner writes ``launched``, so the
 token ``Work`` takes leaves ``In`` on the wire at once, then ``enabled`` without
-``Work``, which is in flight, and with the capacity in use, then the answer; while
+``Work``, which is in flight, and with the threads in use, then the answer; while
 its function sleeps the wire carries heartbeats naming ``Work``, and a ``get_state``
 is answered from the marking as it stands; when the function returns the runner lands
 it, woken by the return, and writes ``landed`` and ``enabled`` with ``Work`` back.
@@ -59,7 +59,7 @@ def test_a_python_transition_function_is_launched_at_once_and_landed_when_it_ret
         assert enabled["params"]["transitions"] == {"Work": {
             "enabling_degree": 0, "waiting_for_free_token": False, "firable": False, "waiting_for_thread": False,
         }}
-        assert enabled["params"]["capacity"] == {"threads": 4, "in_use": [[1, 1]]}
+        assert enabled["params"]["threads"] == {"limit": 4, "in_use": [[1, 1]]}
         assert enabled["params"]["marking_version"] == launched["params"]["marking_version"]
         lines = runner.until(lambda line: line.get("id") == fire_id)
         answered_at = time.monotonic() - sent
@@ -98,7 +98,7 @@ def test_a_python_transition_function_is_launched_at_once_and_landed_when_it_ret
         assert enabled["params"]["transitions"] == {"Work": {
             "enabling_degree": 1, "waiting_for_free_token": False, "firable": True, "waiting_for_thread": False,
         }}
-        assert enabled["params"]["capacity"] == {"threads": 4, "in_use": []}
+        assert enabled["params"]["threads"] == {"limit": 4, "in_use": []}
         assert enabled["params"]["marking_version"] == landed["params"]["marking_version"]
 
         print(

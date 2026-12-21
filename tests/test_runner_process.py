@@ -178,7 +178,7 @@ def test_a_session_answers_in_order_with_notifications_first(spawn):
     fire = runner.request("fire", {"wait": True})
     assert kinds(fire)[-1] == "result"
     # The firing at both its moments, each followed by the enabled it changed:
-    # Greet with degree 0 while it is in flight, 1 once it lands, and the capacity
+    # Greet with degree 0 while it is in flight, 1 once it lands, and the threads
     # in use. Nothing else comes between them but heartbeats.
     pieces = [line for line in fire[:-1] if line.get("method") != "heartbeat"]
     assert kinds(pieces) == ["launched", "enabled", "landed", "enabled"]
@@ -189,8 +189,8 @@ def test_a_session_answers_in_order_with_notifications_first(spawn):
         {"Greet": {"enabling_degree": 1, "waiting_for_free_token": False, "firable": True,
                    "waiting_for_thread": False}},
     )
-    assert (pieces[1]["params"]["capacity"], pieces[3]["params"]["capacity"]) == (
-        {"threads": 4, "in_use": [[1, 1]]}, {"threads": 4, "in_use": []},
+    assert (pieces[1]["params"]["threads"], pieces[3]["params"]["threads"]) == (
+        {"limit": 4, "in_use": [[1, 1]]}, {"limit": 4, "in_use": []},
     )
     assert launched["transition"] == landed["transition"] == "Greet"
     assert launched["firing"] == landed["firing"] == 1
