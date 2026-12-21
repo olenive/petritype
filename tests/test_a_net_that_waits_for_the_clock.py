@@ -15,10 +15,11 @@ import pytest
 
 from petritype import (
     Arcs, Clock, DueFirstError, ExecutionMode, Extend, ExternalState, FreeTokenWaiting, Guards, LaunchWaiting,
-    ManualTime, Net, NetOperations, Place, RunContext, Runner, Timings, Transition, Waiting,
+    ManualTime, Net, NetOperations, Place, RunContext, Runner, Timings, Transition, Waiting, petri_net,
 )
 from petritype import runtime
-from petritype.core.waiting import Waits
+from petritype.runner.owner import Owner
+from tests.test_runner_owner import Harness
 
 UTC = datetime.timezone.utc
 NINE = datetime.datetime(2026, 12, 12, 9, 0, tzinfo=UTC)
@@ -346,10 +347,13 @@ def test_a_run_about_to_sleep_asks_no_external_state_again_so_it_sleeps_on_its_r
     asyncio.run(go())
 
 
-def sky_watch(sky: list, clock: Clock) -> Net:
+def sky_watch(sky: list, clock: Clock, asked: Optional[list] = None) -> Net:
     """``Look`` takes ``Sky``'s token once the sky is clear, asked again at every choice
-    and reading, and rechecked every 30 seconds."""
+    and reading, and rechecked every 30 seconds, noting each ask in ``asked`` when
+    given."""
     def clear(x: int) -> bool:
+        if asked is not None:
+            asked.append(x)
         return bool(sky)
 
     return NetOperations.build([
@@ -362,92 +366,133 @@ def sky_watch(sky: list, clock: Clock) -> Net:
 
 @pytest.mark.parametrize("rate", [0, 1], ids=["a clock that stands still", "a clock that moves"])
 @pytest.mark.parametrize("mode", MODES)
-def test_a_run_about_to_end_that_finds_something_can_launch_goes_on_at_once(mode, rate, monkeypatch):
-    """The sky clears as the run works out why it ends, which asks ``Look`` again: the
-    answer lets it launch, and the run launches it rather than end."""
+def test_a_run_about_to_end_asks_no_external_state_again_so_it_ends_on_its_rounds_answer(mode, rate, monkeypatch):
+    """The sky clears as the run begins to work out why it ends. Nothing asks ``Look``
+    again before it ends, so the last answer is its round's, which let nothing
+    launch: it ends, and the next run, a new piece of work, asks again and launches
+    (until 2026-12-21 the run asked again as it ended, and went on at once to launch)."""
     sky: list[str] = []
-    net = sky_watch(sky, Clock.simulated(NINE, rate=rate, source=ManualTime(NINE)))
-    why = Waits.at_rest
+    asked: list[int] = []
+    net = sky_watch(sky, Clock.simulated(NINE, rate=rate, source=ManualTime(NINE)), asked)
+    rest = runtime._at_rest
+    at_rest: list[int] = []
 
-    def clearing(*arguments, **keywords):
+    async def resting(*arguments, **keywords):
         sky.append("clear")
-        return why(*arguments, **keywords)
+        at_rest.append(len(asked))
+        return await rest(*arguments, **keywords)
 
-    monkeypatch.setattr(Waits, "at_rest", staticmethod(clearing))
+    monkeypatch.setattr(runtime, "_at_rest", resting)
     summary = asyncio.run(Runner.run(RunContext(net, mode=mode)))
-    assert net.place_named("Seen").tokens == [1] and summary.counts.launched == 1, "it went on and launched"
-    assert summary.quiesced and NetOperations.now(net) == NINE
+    assert (summary.quiesced, summary.waiting, summary.counts.launched) == (True, None, 0)
+    assert asked == [1] and at_rest == [1], "asked once, in the round, and not again as the run worked out its end"
+    assert net.place_named("Seen").tokens == [] and NetOperations.now(net) == NINE
+    summary = asyncio.run(Runner.run(RunContext(net, mode=mode)))
+    assert net.place_named("Seen").tokens == [1] and summary.counts.launched == 1, "asked again by the next run"
 
 
-def clearing_as_it_goes_on(monkeypatch, sky: list[str], went: list[bool], door: Optional[list[str]] = None) -> None:
-    """The sky clears, and the door opens for good, as the run works out whether it goes
-    on (``runtime._goes_on``), and the sky clouds over again once it has: what each answer
-    is is noted in ``went``."""
-    goes_on = runtime._goes_on
+def changing_as_it_ends(monkeypatch, *outside: list[str]) -> None:
+    """The sky clears, and the door opens, each a list given in ``outside``, as the run
+    begins to work out why it ends (``runtime._at_rest``)."""
+    rest = runtime._at_rest
 
-    def clearing(ctx):
-        sky.append("clear")
-        if door is not None:
-            door.append("open")
-        try:
-            went.append(goes_on(ctx))
-            return went[-1]
-        finally:
-            sky.clear()
+    async def changing(*arguments, **keywords):
+        for each in outside:
+            each.append("now")
+        return await rest(*arguments, **keywords)
 
-    monkeypatch.setattr(runtime, "_goes_on", clearing)
+    monkeypatch.setattr(runtime, "_at_rest", changing)
 
 
+@pytest.mark.parametrize("stepping", ["inner_first", "take_turns", "outer_first"])
 @pytest.mark.parametrize("mode", MODES)
-def test_a_run_that_goes_on_for_what_can_launch_does_not_spin_when_its_round_launches_nothing(mode, monkeypatch):
-    """``Look`` can launch by the answer the run is given as it works out whether it ends,
-    and the sky clouds over again before its next round, which launches nothing: the run
-    goes on once, launches nothing, and ends (since 2026-12-14 with no transition function
-    in flight, which a run now waits for, where one in a net it does not step held the one
-    thread)."""
+def test_a_run_about_to_end_asks_no_external_state_again_in_a_net_inside_its_round_entered(
+    mode, stepping, monkeypatch,
+):
+    """``Look`` is in a net inside, which the run's round enters by its stepping rule.
+    The sky clears as the run works out why it ends: it ends on its round's answer,
+    launching nothing, and ``Look`` is asked once (until 2026-12-21 it was asked again
+    as the run ended, and the run went on at once to launch it)."""
     asked: list[int] = []
     sky: list[str] = []
-    went: list[bool] = []
-    outer = NetOperations.build([
+    inner = NetOperations.build([
         Place("Sky", int, [1]), Place("Seen", int),
         Transition("Look", same, guard=Guards.function(lambda x: asked.append(x) is None and bool(sky), name="clear"),
-                   inputs=[Arcs.take("x", "Sky")], outputs=[Arcs.output("y", "Seen")],
+                   inputs=[Arcs.take("x", "Sky")], outputs=[Arcs.output("y", "Seen")], inline=True,
                    reads_external_state=ExternalState(what="the sky")),
-    ], clock=Clock.simulated(NINE))
-    clearing_as_it_goes_on(monkeypatch, sky, went)
-    summary = asyncio.run(asyncio.wait_for(Runner.run(RunContext(outer, mode=mode)), 5))
-    assert summary.counts.launched == 0 and outer.place_named("Seen").tokens == []
-    assert went == [True, False], "once, not a spin"
-    assert len(asked) < 20
+    ])
+    outer = NetOperations.build([Place("Units", Net, [inner], nested=True, stepping=stepping)],
+                                clock=Clock.simulated(NINE))
+    changing_as_it_ends(monkeypatch, sky)
+    summary = asyncio.run(Runner.run(RunContext(outer, mode=mode)))
+    assert (summary.quiesced, summary.waiting, summary.counts.launched) == (True, None, 0)
+    assert asked == [1] and inner.place_named("Seen").tokens == []
 
 
 @pytest.mark.parametrize("mode", MODES)
-def test_a_run_that_goes_on_for_what_can_launch_does_not_go_on_again_after_a_round_that_only_reserved(
-    mode, monkeypatch,
-):
-    """As the run first works out why it ends, the sky clears, so that ``Look`` can
-    launch, and the door opens; the sky clouds over again before its next round. That
-    round only reserves ``Hold``, which reads the door and waits for its launch: it
-    launches, lands and fails nothing, so the run ends there rather than go on a second
-    time (since 2026-12-14 with no transition function in flight, where one in a net it
-    does not step held the one thread)."""
+def test_a_run_about_to_end_asks_no_guard_again_so_it_reserves_nothing_its_round_refused(mode, monkeypatch):
+    """As the run works out why it ends the sky clears, so that ``Look`` could launch,
+    and the door opens, so that ``Hold``, which reads the door and waits for its launch,
+    could be reserved. The run ends on its round's answers: it reserves and launches
+    nothing, waits for nothing, and asks each guard once (until 2026-12-21 it asked
+    both again as it ended, and went on at once to reserve ``Hold``)."""
     sky: list[str] = []
     door: list[str] = []
-    went: list[bool] = []
+    asked: list[str] = []
     outer = NetOperations.build([
         Place("Sky", int, [1]), Place("Seen", int), Place("Door", int, [1]), Place("Out", int),
-        Transition("Look", same, guard=Guards.function(lambda x: bool(sky), name="clear"),
+        Transition("Look", same, guard=Guards.function(lambda x: asked.append("sky") is None and bool(sky), name="clear"),
                    inputs=[Arcs.take("x", "Sky")], outputs=[Arcs.output("y", "Seen")],
                    reads_external_state=ExternalState(what="the sky")),
-        Transition("Hold", same, guard=Guards.function(lambda x: bool(door), name="open"),
+        Transition("Hold", same, guard=Guards.function(lambda x: asked.append("door") is None and bool(door), name="open"),
                    inputs=[Arcs.take("x", "Door")], outputs=[Arcs.output("y", "Out")],
                    waits_for_launch=True, reads_external_state=ExternalState(what="the door")),
     ], clock=Clock.simulated(NINE))
-    clearing_as_it_goes_on(monkeypatch, sky, went, door)
-    summary = asyncio.run(asyncio.wait_for(Runner.run(RunContext(outer, mode=mode)), 5))
-    assert (summary.counts.reserved, summary.counts.launched) == (1, 0)
-    assert went == [True, False], "it went on once, and not again after the round that only reserved"
-    assert isinstance(summary.waiting, LaunchWaiting) and summary.waiting.transition == "Hold"
+    changing_as_it_ends(monkeypatch, sky, door)
+    summary = asyncio.run(Runner.run(RunContext(outer, mode=mode)))
+    assert (summary.counts.reserved, summary.counts.launched) == (0, 0)
+    assert (summary.quiesced, summary.waiting) == (True, None)
+    assert asked == ["sky", "door"], "each asked once, in the round"
+
+
+def test_the_runners_run_about_to_stop_asks_no_external_state_again_in_a_net_inside_its_turn_entered(monkeypatch):
+    """The runner's run stops on its turn's answers as the library's run ends on its
+    round's: ``Look``, in a net inside that the turn entered, is asked once, though the
+    sky clears as the run works out why it stops (until 2026-12-21 the runner asked the
+    nets inside again there)."""
+    asked: list[int] = []
+    sky: list[str] = []
+
+    @petri_net(name="units")
+    def units() -> Net:
+        inner = NetOperations.build([
+            Place("Sky", int, [1]), Place("Seen", int),
+            Transition("Look", same, guard=Guards.function(lambda x: asked.append(x) is None and bool(sky),
+                                                           name="clear"),
+                       inputs=[Arcs.take("x", "Sky")], outputs=[Arcs.output("y", "Seen")], inline=True,
+                       reads_external_state=ExternalState(what="the sky")),
+        ])
+        return NetOperations.build([Place("Units", Net, [inner], nested=True)], clock=Clock.simulated(NINE),
+                                   exposed=True)
+
+    rest = Owner._at_rest
+
+    def changing(owner, *arguments, **keywords):
+        sky.append("clear")
+        return rest(owner, *arguments, **keywords)
+
+    async def go() -> list:
+        runner = Harness(units)
+        await runner.loaded("units")
+        asked.clear()
+        monkeypatch.setattr(Owner, "_at_rest", changing)
+        return await runner.send("start")
+
+    lines = asyncio.run(go())
+    assert [line["params"]["reason"] for line in lines if line.get("method") == "execution_stopped"] == [
+        "no_enabled_transitions",
+    ]
+    assert asked == [1], "asked once, in the turn"
 
 
 # --- E5: until -------------------------------------------------------------------------------
@@ -576,6 +621,36 @@ def test_until_on_a_clock_that_moves_ends_a_busy_run_after_one_round_at_it_as_a_
     summary = asyncio.run(Runner.run(RunContext(net, mode=mode), stop_after_n_firings=10, until=at(25)))
     assert (summary.counts.launched, summary.quiesced, summary.waiting) == (4, False, None)
     assert NetOperations.now(net) == at(40)
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_until_on_a_clock_that_moves_ends_on_its_last_rounds_answers(mode, monkeypatch):
+    """The sky clears as the run lands what is in flight after its last round, the one
+    that began at ``until``. Nothing asks ``Look`` again before the run ends, so it ends
+    at rest on that round's answer, ``Look`` asked once in each round (until 2026-12-21
+    the run asked again there, and ended as a limit ends it)."""
+    sky: list[str] = []
+    asked: list[int] = []
+    source = ManualTime(NINE)
+    net = sky_watch(sky, Clock.simulated(NINE, rate=1, source=source), asked)
+    land_all = runtime._land_all
+
+    async def clearing(*arguments, **keywords):
+        sky.append("clear")
+        return await land_all(*arguments, **keywords)
+
+    monkeypatch.setattr(runtime, "_land_all", clearing)
+
+    async def go():
+        run = asyncio.ensure_future(Runner.run(RunContext(net, mode=mode), until=at(10)))
+        await turns()
+        assert asked == [1] and not run.done(), "asleep until 09:00:10"
+        source.move_on(10 * SECOND)
+        return await run
+
+    summary = asyncio.run(go())
+    assert (summary.quiesced, summary.waiting, summary.counts.launched) == (True, None, 0)
+    assert asked == [1, 1], "asked once in each round, and not again as the run ended"
 
 
 def test_until_on_a_clock_that_stands_still_ends_waiting_for_the_clock_at_what_is_due_in_a_net_no_step_enters():

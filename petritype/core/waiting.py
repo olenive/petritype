@@ -7,7 +7,7 @@ reads the kind, the instant and the names from fields and never from the sentenc
 """
 
 import datetime
-from typing import Annotated, Callable, Literal, Optional, Union
+from typing import Annotated, Callable, Iterable, Literal, Optional, Union
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -182,12 +182,12 @@ class Waits:
 
     @staticmethod
     def now(
-        net: Net, begun: bool = False, name: Callable[[Net], str] = _Refusals.library_name,
+        net: Net, begun: Iterable[Net] = (), name: Callable[[Net], str] = _Refusals.library_name,
     ) -> Optional[Waiting]:
         """``NetOperations.waiting``: ``None`` where something can launch
         (``can_launch``), else the first kind that holds (``first``). One reading of
-        the tree: each net in it begins one (``KeptAnswers.begin``), ``net`` itself
-        unless ``begun``, a caller having begun it already."""
+        the tree (``begin``), but for the nets in ``begun``, whose reading a caller
+        began already."""
         Waits.begin(net, begun)
         if Waits.can_launch(net):
             return None
@@ -195,25 +195,27 @@ class Waits:
 
     @staticmethod
     def at_rest(
-        net: Net, maps: Optional[tuple[dict, dict, dict]] = None, stuck: Optional[_Next] = None, begun: bool = False,
-        name: Callable[[Net], str] = _Refusals.library_name,
+        net: Net, maps: Optional[tuple[dict, dict, dict]] = None, stuck: Optional[_Next] = None,
+        begun: Iterable[Net] = (), name: Callable[[Net], str] = _Refusals.library_name,
     ) -> Optional[Waiting]:
         """What a run that ends with nothing to launch and nothing in flight in its tree
-        waits for (``first``), one reading of the tree begun first, so that a
-        transition that reads external state is asked again, of ``net`` itself unless
-        ``begun``, the choice that launched nothing having begun it; ``stuck``,
-        something due on a clock that stands still that a run given an instant could
-        not bring about (``KeptAnswers.due``), is the clock's answer then. ``maps`` are
-        the net's (``NetOperations.maps``), when the caller has them."""
+        waits for (``first``), in the piece of work of the round that launched nothing:
+        ``begun`` are the nets whose choice that round began, whose answers stand, and
+        every other net of the tree begins a reading (``begin``). ``stuck``, something
+        due on a clock that stands still that a run given an instant could not bring
+        about (``KeptAnswers.due``), is the clock's answer then. ``maps`` are the net's
+        (``NetOperations.maps``), when the caller has them."""
         Waits.begin(net, begun)
         return Waits.first(net, maps, stuck, name)
 
     @staticmethod
-    def begin(net: Net, begun: bool) -> None:
-        """Begin a reading of ``net``, unless ``begun``, and of every net inside it, at
-        any depth (``KeptAnswers._every``)."""
+    def begin(net: Net, begun: Iterable[Net] = ()) -> None:
+        """Begin a reading of ``net`` and of every net inside it, at any depth
+        (``KeptAnswers._every``), but those in ``begun``, whose reading or choice a
+        caller began already, so that it asks them nothing again."""
+        skip = {id(each) for each in begun}
         for each in KeptAnswers._every(net):
-            if each is not net or not begun:
+            if id(each) not in skip:
                 KeptAnswers.begin(each)
 
     @staticmethod

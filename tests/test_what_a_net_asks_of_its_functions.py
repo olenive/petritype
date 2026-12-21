@@ -10,11 +10,10 @@ A piece of work ends where a firing's transition function runs, which changes th
 net, and, for a transition that reads external state, where the program's next call
 begins: the same question after either is a new one. No act repeats a call of its
 piece of work with the same arguments, but for a transition that reads external
-state in two cases: one marked ``+`` is asked in a new piece of work that the calls
-recorded cannot tell apart (``JUSTIFIED``), and one marked ``*`` is a known shortfall
-(``SHORTFALLS``). ``DIFFERENT_TOKENS`` says why a function asked of several tokens is
-rightly asked so. Nothing waits: every transition function is inline and the clock
-stands still."""
+state asked in a new piece of work that the calls recorded cannot tell apart, marked
+``+`` (``JUSTIFIED``). ``DIFFERENT_TOKENS`` says why a function asked of several
+tokens is rightly asked so. Nothing waits: every transition function is inline and
+the clock stands still."""
 
 import functools
 from datetime import datetime, timedelta, timezone
@@ -248,7 +247,7 @@ def repeats_marked(calls: list[str], declared: bool) -> str:
     return " ".join(said)
 
 
-# What each act asks, by situation: ``*`` a known shortfall, ``+`` a justified repeat.
+# What each act asks, by situation: ``+`` a justified repeat.
 ASKED: dict[str, dict[str, str]] = {
     "can_launch": {
         "build": "key(1) key(2)",
@@ -299,7 +298,7 @@ ASKED: dict[str, dict[str, str]] = {
         "listing": "filter(1) guard(1) filter(2) guard(2) | filter(1) guard(1) filter(2) guard(2) | | filter(1) guard(1) filter(2) guard(2)",
         "fire": "filter(1) guard(1) filter(2) guard(2)",
         "step": "filter(1) guard(1) filter(2) guard(2)",
-        "run": "filter(1) guard(1) filter(2) guard(2) filter(1)* guard(1)* filter(2)* guard(2)* filter(1)* guard(1)* filter(2)* guard(2)*",
+        "run": "filter(1) guard(1) filter(2) guard(2)",
         "runner_load": "key(1) key(2) filter(1) guard(1) filter(2) guard(2)",
         "runner_state": "filter(1) guard(1) filter(2) guard(2)",
         "runner_step": "filter(1) guard(1) filter(2) guard(2)",
@@ -321,7 +320,7 @@ ASKED: dict[str, dict[str, str]] = {
         "listing": "filter(1) guard(1) filter(2) guard(2) priority(2) | filter(1) guard(1) filter(2) guard(2) priority(2) | | filter(1) guard(1) filter(2) guard(2) priority(2)",
         "fire": "filter(1) guard(1) filter(2) guard(2) priority(2)",
         "step": "filter(1) guard(1) filter(2) guard(2) priority(2)",
-        "run": "filter(1) guard(1) filter(2) guard(2) priority(2) filter(1)* guard(1)* filter(2)* guard(2)* priority(2)* filter(1)* guard(1)* filter(2)* guard(2)* priority(2)*",
+        "run": "filter(1) guard(1) filter(2) guard(2) priority(2)",
         "runner_load": "key(1) key(2) filter(1) guard(1) filter(2) guard(2) priority(2)",
         "runner_state": "filter(1) guard(1) filter(2) guard(2) priority(2)",
         "runner_step": "filter(1) guard(1) filter(2) guard(2) priority(2)",
@@ -384,14 +383,6 @@ ASKED: dict[str, dict[str, str]] = {
     },
 }
 
-# Why each situation marked ``*`` asks twice: a run asks afresh in the round that
-# launches nothing, in its check before it ends and for what it waits for, so that
-# it goes on at once where the second answer lets something launch.
-SHORTFALLS = {
-    "guard_says_no_declared": "a run's last round, its check before it ends and what it waits for each ask afresh",
-    "token_in_use_declared": "a run's last round, its check before it ends and what it waits for each ask afresh",
-}
-
 # Why each situation marked ``+`` asks twice: only a transition that reads external state does.
 JUSTIFIED = {
     "can_launch_declared": "the runner tells the state after a landing, and the run's next round is a new choice",
@@ -414,28 +405,28 @@ DIFFERENT_TOKENS = {
 @pytest.mark.parametrize("name", SITUATIONS)
 async def test_an_act_asks_what_is_recorded(name: str, act: str):
     declared = name.endswith("_declared")
-    assert repeats_marked(await asked_by(act, name), declared) == ASKED[name][act].replace("*", "~").replace("+", "~")
+    assert repeats_marked(await asked_by(act, name), declared) == ASKED[name][act].replace("+", "~")
 
 
 @pytest.mark.parametrize("act", ACTS)
 @pytest.mark.parametrize("name", SITUATIONS)
 async def test_no_act_repeats_a_call_with_the_same_arguments_in_one_piece_of_work(name: str, act: str):
     """The general check, on what the act asks now and not on what is recorded: no
-    function is called twice with the same arguments in one piece of work. The two
-    exceptions are named, each with its reason, and are of a transition that reads
-    external state alone: a new piece of work that the calls recorded cannot tell
-    apart (``JUSTIFIED``), and a run as it ends (``SHORTFALLS``)."""
+    function is called twice with the same arguments in one piece of work. The one
+    exception, of a transition that reads external state alone, is a new piece of
+    work that the calls recorded cannot tell apart (``JUSTIFIED``), named with its
+    reason. A run's last round, its check before it ends and what it says it waits for
+    are one piece of work."""
     declared = name.endswith("_declared")
     repeated = [call for call in repeats_marked(await asked_by(act, name), declared).split() if call.endswith("~")]
-    excepted = (name in JUSTIFIED and "+" in ASKED[name][act]) or (name in SHORTFALLS and act == "run")
-    assert not repeated or (declared and excepted), repeated
+    assert not repeated or (declared and name in JUSTIFIED and "+" in ASKED[name][act]), repeated
 
 
 async def test_every_repeat_recorded_has_its_reason():
-    marked = {mark: {name for name, acts in ASKED.items() if any(mark in line for line in acts.values())} for mark in "*+"}
-    assert marked["*"] == set(SHORTFALLS) and marked["+"] == set(JUSTIFIED)
-    assert all(name.endswith("_declared") for name in (*SHORTFALLS, *JUSTIFIED)), "only external state is asked again"
-    assert all("*" not in line for acts in ASKED.values() for act, line in acts.items() if act != "run")
+    marked = {name for name, acts in ASKED.items() if any("+" in line for line in acts.values())}
+    assert marked == set(JUSTIFIED)
+    assert all(name.endswith("_declared") for name in JUSTIFIED), "only external state is asked again"
+    assert all("*" not in line and "~" not in line for acts in ASKED.values() for line in acts.values())
     assert set(ASKED) == set(SITUATIONS) and all(set(acts) == set(ACTS) for acts in ASKED.values())
 
 

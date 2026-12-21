@@ -1392,7 +1392,7 @@ class Owner:
             template=record.net.template if not record.is_outer else None,
             held_by=self._held_by(record),
             # A reading of the same reading: the transition states began it in the net asked.
-            waiting=self._waiting(record, Waits.now(record.net, begun=True, name=self._net_named)),
+            waiting=self._waiting(record, Waits.now(record.net, begun=(record.net,), name=self._net_named)),
         )
         out.lines.append(Lines.result(request_id, self._stamp(record, state)))
 
@@ -2291,6 +2291,7 @@ class Owner:
             self._stopped("until_reached", out)
             return
         net = loaded.outer.net
+        begun: list[Net] = []  # the nets whose choice the turn begins, whose answers its rest reads
         try:
             await NetOperations.catch_up(net)
             if loaded.failures:
@@ -2303,7 +2304,7 @@ class Owner:
                 if at_until:
                     self._stopped("until_reached", out)
                 return
-            handle = await Launching.fire(net, None, run_inside=False)
+            handle = await Launching.fire(net, None, run_inside=False, begun=begun)
         except Exception as error:
             self._flush(out)
             loaded.running = False
@@ -2319,7 +2320,7 @@ class Owner:
             if at_until:  # nothing more fires: what is in flight lands after the stop
                 self._stopped("until_reached", out)
             elif not loaded.flying:  # a landing may let something fire
-                self._at_rest(out)
+                self._at_rest(out, begun)
             return
         loaded.idle = False
         loaded.until_turn = at_until
@@ -2337,10 +2338,12 @@ class Owner:
         loaded.turn_due = True
         out.launches.append(Launch(_turn(self.generation)))
 
-    def _at_rest(self, out: Outgoing) -> None:
+    def _at_rest(self, out: Outgoing, begun: list[Net]) -> None:
         """A running net with nothing to fire and nothing in flight (§6.3), as the
-        library's run at rest. Given ``until``, on a clock that stands still it
-        advances the clock to the next instant anything is due at or before ``until``
+        library's run at rest, on the answers of the turn that found nothing to fire:
+        that turn began the choices of the nets in ``begun``, which are asked nothing
+        again. Given ``until``, on a clock that stands still it advances the clock to
+        the next instant anything is due at or before ``until``
         and takes its next turn, each advance told by ``clock`` first, and with
         nothing more due by then advances it to ``until`` and stops,
         ``"until_reached"``; on a clock that moves it waits for the timer
@@ -2374,8 +2377,7 @@ class Owner:
             stuck = found  # due by ``until`` and not brought about by the run: it ends where the clock got to
         if not still and Waits.clock(net) is not None:
             return  # as the library's run sleeps, asking nothing again
-        # The turn that launched nothing began the reading of the loaded net.
-        found_waiting = Waits.at_rest(net, stuck=stuck, begun=True, name=self._net_named)
+        found_waiting = Waits.at_rest(net, stuck=stuck, begun=begun, name=self._net_named)
         waiting = self._waiting(loaded.outer, found_waiting)
         if loaded.entry.mode == CONTINUOUS_MODE:
             if not loaded.idle:

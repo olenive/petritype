@@ -9478,10 +9478,13 @@ class KeptAnswers:
     # --- reading what is kept ---
 
     @staticmethod
-    def begin(net: Net) -> None:
+    def begin(net: Net, begun: Optional[list[Net]] = None) -> None:
         """A choice or a reading of ``net`` begins: a transition that reads external
-        state is asked again from here on."""
+        state is asked again from here on. ``net`` is noted in ``begun`` where given,
+        the nets a run's round began, whose answers its end reads (``Waits.begin``)."""
         net._epoch += 1
+        if begun is not None:
+            begun.append(net)
 
     @staticmethod
     def answer(
@@ -13829,11 +13832,13 @@ class NestedNets:
         return NestedNets._can_fire(net, reserving=True)
 
     @staticmethod
-    def _can_fire(net: Net, reserving: bool) -> bool:
+    def _can_fire(net: Net, reserving: bool, begin: bool = True) -> bool:
         """``can_fire``. Without ``reserving``, a transition that waits for its launch
         is passed over, since its firing would be reserved and not launched: the
-        question a run's fuse asks."""
-        KeptAnswers.begin(net)
+        question a run's fuse asks. Without ``begin``, read in a reading a caller
+        began (``Waits.begin``)."""
+        if begin:
+            KeptAnswers.begin(net)
         maps = NetOperations.maps(net)
         held: Optional[Mapping[int, AbstractSet[int]]] = None
         for transition in net.transitions:
@@ -13861,14 +13866,19 @@ class NestedNets:
         return NestedNets._any_enabled(net, part, reserving=True)
 
     @staticmethod
-    def _any_enabled(net: Net, part: Optional[Literal["ahead", "behind"]], reserving: bool) -> bool:
+    def _any_enabled(
+        net: Net, part: Optional[Literal["ahead", "behind"]], reserving: bool, begin: bool = True,
+    ) -> bool:
         """``any_enabled``. Without ``reserving``, a transition that waits for its
         launch is passed over at every depth (``_can_fire``): the question a run's
-        fuse asks."""
+        fuse asks. Without ``begin``, read in readings a caller began."""
         members = NestedNets.members(net) if part is None else NestedNets.turns(net, part)
         return any(
             not KeptAnswers.quiet(member.net)
-            and (NestedNets._can_fire(member.net, reserving) or NestedNets._any_enabled(member.net, None, reserving))
+            and (
+                NestedNets._can_fire(member.net, reserving, begin)
+                or NestedNets._any_enabled(member.net, None, reserving, begin)
+            )
             for member in members
         )
 

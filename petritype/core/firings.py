@@ -2343,6 +2343,7 @@ class Launching:
         later: Optional[list[_Flight]] = None,
         before_launch: Optional[Callable[[Transition], None]] = None,
         run_inside: bool = True,
+        begun: Optional[list[Net]] = None,
     ) -> Optional[_Flight | Firing]:
         """One deep step of ``net``, the old one-at-a-time step: the turns ahead of its
         own (its inner-first places, then the ring after its cursor), its own selector's
@@ -2358,21 +2359,22 @@ class Launching:
         the flight handed back. A transition whose transition function does not fit the
         thread limit waits for a thread, not offered; a thread the system refuses with a
         transition function of the net on a thread is the same, the choice made again
-        with the cursors put back. ``None`` when nothing could launch."""
+        with the cursors put back. ``None`` when nothing could launch. Each net whose
+        choice it begins is noted in ``begun`` where given (``KeptAnswers.begin``)."""
         NestedNets.drain(net)
         since = net._gen
         deep = NestedNets.any_nested(net)
         if deep:
             found = await Launching.turn(net, "ahead", thread_limit, land=land, later=later,
-                                         before_launch=before_launch, run_inside=run_inside)
+                                         before_launch=before_launch, run_inside=run_inside, begun=begun)
             if found is not None:
                 return found
-        own = Launching.own_choice(net, thread_limit, before_launch=before_launch)
+        own = Launching.own_choice(net, thread_limit, before_launch=before_launch, begun=begun)
         if own is not None:
             return own
         if deep:
             found = await Launching.turn(net, "behind", thread_limit, land=land, later=later,
-                                         before_launch=before_launch, run_inside=run_inside)
+                                         before_launch=before_launch, run_inside=run_inside, begun=begun)
             if found is not None:
                 return found
         KeptAnswers.settle(net, since)
@@ -2384,14 +2386,16 @@ class Launching:
         thread_limit: ThreadLimit,
         *,
         before_launch: Optional[Callable[[Transition], None]] = None,
+        begun: Optional[list[Net]] = None,
     ) -> Optional[_Flight]:
         """The net's own turn: its selector's choice among the transitions it offers,
         launched with its transition function started, its ring's cursor moved to it;
-        ``None`` when it offers nothing. A net held still makes no choice."""
+        ``None`` when it offers nothing. A net held still makes no choice. ``net`` is
+        noted in ``begun`` as its choice begins (``KeptAnswers.begin``)."""
         if Firable.holding_it(net) is not None:
             return None
         maps = NetOperations.maps(net)
-        KeptAnswers.begin(net)
+        KeptAnswers.begin(net, begun)
         while True:
             offer = Firable._offer(net, maps, thread_limit=thread_limit)
             Firable._hold(net, offer)
@@ -2426,6 +2430,7 @@ class Launching:
         later: Optional[list[_Flight]] = None,
         before_launch: Optional[Callable[[Transition], None]] = None,
         run_inside: bool = True,
+        begun: Optional[list[Net]] = None,
     ) -> Optional[Firing]:
         """One firing among the turns of one part of ``net``'s round
         (``NestedNets.turns``): the first member whose deep step launches. Its
@@ -2436,13 +2441,14 @@ class Launching:
         ``net``. A cancellation while the function runs drops the firing as cancelled and
         goes on. So does what no firing catches, which an inline function raises once its
         firing has failed (``Flights._end_and_raise``): the cursor moves and the events
-        are gathered as for a function on a thread that raised the same."""
+        are gathered as for a function on a thread that raised the same. Each net whose
+        choice it begins is noted in ``begun`` where given."""
         for member in NestedNets.turns(net, part):
             if KeptAnswers.quiet(member.net):
                 continue
             try:
                 found = await Launching._member(member, thread_limit, land=land, later=later,
-                                                before_launch=before_launch, run_inside=run_inside)
+                                                before_launch=before_launch, run_inside=run_inside, begun=begun)
             except BaseException as error:
                 if isinstance(error, Exception):
                     raise
@@ -2467,10 +2473,12 @@ class Launching:
         later: Optional[list[_Flight]],
         before_launch: Optional[Callable[[Transition], None]],
         run_inside: bool = True,
+        begun: Optional[list[Net]] = None,
     ) -> Optional[Firing]:
         inner = member.net
         found = await Launching.choice(
             inner, thread_limit, land=land, later=later, before_launch=before_launch, run_inside=run_inside,
+            begun=begun,
         )
         if found is None or isinstance(found, Firing):
             return found
@@ -2509,6 +2517,7 @@ class Launching:
         before_launch: Optional[Callable[[Transition], None]] = None,
         after_launch: Optional[Callable[[_Flight], None]] = None,
         timed_chosen: frozenset[str] = frozenset(),
+        begun: Optional[list[Net]] = None,
     ) -> list[_Flight]:
         """Launch one step of the net, the literature's maximal step, honouring
         priority, the net's selector or tie-break, its switches, auto-concurrency, its
@@ -2539,12 +2548,13 @@ class Launching:
         a transition function of the net is on one is a wait for every member whose
         function needs one, the tie-break's cursor put back; with none on a thread it is
         ``ThreadUnavailableError``, raised unless the step launched something already,
-        which it keeps and hands back. A net held still makes no step."""
+        which it keeps and hands back. A net held still makes no step. ``net`` is noted
+        in ``begun`` as its step begins (``KeptAnswers.begin``)."""
         if Firable.holding_it(net) is not None:
             return []
         maps = NetOperations.maps(net)
         transitions = net.transitions
-        KeptAnswers.begin(net)
+        KeptAnswers.begin(net, begun)
         offer = Firable._offer(net, maps, thread_limit=thread_limit)
         Firable._hold(net, offer)
         level = offer.level
@@ -2697,11 +2707,12 @@ class Launching:
     @staticmethod
     async def fire(
         net: Net, transition: Optional[str] = None, *, wait: bool = False, threads: Optional[int] = None,
-        run_inside: bool = True,
+        run_inside: bool = True, begun: Optional[list[Net]] = None,
     ) -> Optional[Firing]:
         """``NetOperations.fire``. Without ``run_inside`` (the protocol runner), a turn
         that falls to a net inside is handed back in flight unless its transition
-        function is inline (``choice``)."""
+        function is inline (``choice``). An unnamed fire notes in ``begun`` each net
+        whose choice it begins, where given."""
         act = "a firing" if transition is None else f"firing {transition!r} by name"
         EncapsulatedNets.ensure_not_driven(net, act)
         await Flights.land_tree(net)
@@ -2712,7 +2723,7 @@ class Launching:
         else:
             Launching.none_abandoned(net, act, thread_limit)
             Launching.held(net, act)
-            found = await Launching.choice(net, thread_limit, land=True, run_inside=run_inside)
+            found = await Launching.choice(net, thread_limit, land=True, run_inside=run_inside, begun=begun)
             if found is None:
                 return None
             if isinstance(found, Firing):
