@@ -7,7 +7,7 @@ reads the kind, the instant and the names from fields and never from the sentenc
 """
 
 import datetime
-from typing import Annotated, Literal, Optional, Union
+from typing import Annotated, Callable, Literal, Optional, Union
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -15,7 +15,7 @@ from petritype.core.clock import ClockStates
 from petritype.core.events import PathStep, PlaceKey, Port
 from petritype.core.net_components import (
     Containment, Firable, FiringTokenIds, HeldTokens, KeptAnswers, Net, NestedNets, NetOperations,
-    NetTimeDeadlines, Retries, TimedTransitions, _InUse, _Next,
+    NetTimeDeadlines, Retries, TimedTransitions, _InUse, _Next, _Refusals,
 )
 
 
@@ -188,10 +188,15 @@ class Waits:
     Each says where it is, from the net asked down, and its words end so, innermost
     first: ``" (in the net 'cabin' of token 1 of place 'Depot')"``, ``" (in the net
     of token 1 of place 'Tills')"`` for a token that is itself a net, ``" (in the net
-    of the subnet place 'Desk')"``."""
+    of the subnet place 'Desk')"``. A net the words name otherwise, one a token in use
+    carries or one across a port, is named by ``name``: as the library's messages name
+    it, ``net 'Cabin'`` or ``net '#7'``, unless a caller names nets otherwise (the
+    protocol runner, by its nested id)."""
 
     @staticmethod
-    def now(net: Net, begun: bool = False) -> Optional[Waiting]:
+    def now(
+        net: Net, begun: bool = False, name: Callable[[Net], str] = _Refusals.library_name,
+    ) -> Optional[Waiting]:
         """``NetOperations.waiting``: ``None`` where something can launch
         (``can_launch``), else the first kind that holds (``first``). One reading of
         the tree: each net in it begins one (``KeptAnswers.begin``), ``net`` itself
@@ -199,11 +204,12 @@ class Waits:
         Waits.begin(net, begun)
         if Waits.can_launch(net):
             return None
-        return Waits.first(net)
+        return Waits.first(net, name=name)
 
     @staticmethod
     def at_rest(
         net: Net, maps: Optional[tuple[dict, dict, dict]] = None, stuck: Optional[_Next] = None, begun: bool = False,
+        name: Callable[[Net], str] = _Refusals.library_name,
     ) -> Optional[Waiting]:
         """What a run that ends with nothing to launch and nothing in flight in its tree
         waits for (``first``), one reading of the tree begun first, so that a
@@ -213,7 +219,7 @@ class Waits:
         not bring about (``KeptAnswers.due``), is the clock's answer then. ``maps`` are
         the net's (``NetOperations.maps``), when the caller has them."""
         Waits.begin(net, begun)
-        return Waits.first(net, maps, stuck)
+        return Waits.first(net, maps, stuck, name)
 
     @staticmethod
     def begin(net: Net, begun: bool) -> None:
@@ -226,6 +232,7 @@ class Waits:
     @staticmethod
     def first(
         net: Net, maps: Optional[tuple[dict, dict, dict]] = None, stuck: Optional[_Next] = None,
+        name: Callable[[Net], str] = _Refusals.library_name,
     ) -> Optional[Waiting]:
         """The first kind that holds (``Waits``), in a reading begun already."""
         clock = Waits.clock(net, stuck)
@@ -237,7 +244,7 @@ class Waits:
         switch = Waits.switch(net)
         if switch is not None:
             return switch
-        free, unbound = Waits.tokens(net, maps, ())
+        free, unbound = Waits.tokens(net, maps, (), name)
         if free is not None:
             return free
         if unbound is not None:
@@ -360,6 +367,7 @@ class Waits:
     @staticmethod
     def tokens(
         net: Net, maps: Optional[tuple[dict, dict, dict]], path: tuple[PathStep, ...],
+        name: Callable[[Net], str] = _Refusals.library_name,
     ) -> tuple[Optional[FreeTokenWaiting], Optional[NoBindingWaiting]]:
         """The first transition of ``net``, or of a net its deep step enters, at
         ``path`` from the net asked, kept enabled and unable to launch for a token in
@@ -373,7 +381,7 @@ class Waits:
                 continue
             found = HeldTokens.in_use(net, transition, answer.binding)
             if found is not None:
-                return Waits.free_token(transition.name, path, found), unbound
+                return Waits.free_token(transition.name, path, found, name), unbound
             if unbound is None:
                 unbound = NoBindingWaiting(
                     words=(
@@ -385,20 +393,24 @@ class Waits:
         for member in NestedNets.members(net):
             if KeptAnswers.quiet(member.net):
                 continue
-            inner_free, inner_unbound = Waits.tokens(member.net, None, (*path, member.step))
+            inner_free, inner_unbound = Waits.tokens(member.net, None, (*path, member.step), name)
             if inner_free is not None:
                 return inner_free, None
             unbound = unbound or inner_unbound
         return None, unbound
 
     @staticmethod
-    def free_token(transition: str, path: tuple[PathStep, ...], found: _InUse) -> FreeTokenWaiting:
+    def free_token(
+        transition: str, path: tuple[PathStep, ...], found: _InUse, name: Callable[[Net], str] = _Refusals.library_name,
+    ) -> FreeTokenWaiting:
         """A transition at ``path`` waits for the free token ``found``: the words a
-        refusal to fire it gives, said where, and the same as values."""
+        refusal to fire it gives, each net named by ``name``, said where, and the same
+        as values."""
         assert found.token is not None
         why = found.why[:-1] if found.why.endswith(".") else found.why
+        who = found.who if found.who_of is None else found.who_of(name)
         return FreeTokenWaiting(
-            words=f"transition {transition!r} waits for a free token: {found.who}, and {why}{Waits.where(path)}",
+            words=f"transition {transition!r} waits for a free token: {who}, and {why}{Waits.where(path)}",
             transition=transition, path=path, token=WaitingToken(place=found.place, id=found.token), use=found.use,
             holder=WaitingHolder(
                 firing=found.busy if found.carrier else found.firing, transition=found.holder,

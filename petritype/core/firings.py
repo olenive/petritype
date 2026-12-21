@@ -2141,7 +2141,7 @@ class Launching:
         answer = KeptAnswers.answer(net, transition, maps)
         binding, launchable = answer.binding, answer.launchable
         if binding is None:
-            raise NotEnabledError(transition.name, act, PlaceLimits.why_held_back(net, transition, maps) or "no binding")
+            raise Launching._not_enabled(net, transition, act, maps)
         TimedTransitions.ensure_due(net, transition, act)
         offer = Firable._offer(net, maps, thread_limit=thread_limit)
         outranked = Firable.outranked(net, offer, transition)
@@ -2297,6 +2297,22 @@ class Launching:
         return Launching.cancellation(net, transition, firing, act)
 
     @staticmethod
+    def _not_enabled(net: Net, transition: Transition, act: str, maps: tuple[dict, dict, dict]) -> NotEnabledError:
+        """The refusal of ``act``, a firing of ``transition``, which has no binding:
+        why a place's limit holds it back (``PlaceLimits.why_held_back``), a place of a
+        net a token carries named as a caller names that net (``_Refusals.naming``), or
+        else ``no binding``."""
+        why = PlaceLimits._why(net, transition, maps)
+        if why is None:
+            return NotEnabledError(transition.name, act, "no binding")
+        refusal = NotEnabledError(transition.name, act, PlaceLimits._words(why))
+        if why.net is not None:
+            _Refusals.naming(
+                refusal, lambda name: _Refusals.not_enabled_words(act, transition.name, PlaceLimits._words(why, name)),
+            )
+        return refusal
+
+    @staticmethod
     def _ensure_free(net: Net, transition: Transition, binding: Stage1Binding, act: str) -> None:
         """Refuse a transition that waits for a free token, naming the firing that holds
         it; where no token at its places is in use, a guard or a filter answered
@@ -2305,8 +2321,15 @@ class Launching:
         if found is None:
             raise NotEnabledError(transition.name, act, "no binding")
         if found.carrier:
-            raise CarrierBusyError(transition.name, act, found.holder, found.who, found.why)
-        raise TokensBeingReadError(transition.name, act, found.holder, found.firing, found.who, found.why)
+            refusal: Exception = CarrierBusyError(transition.name, act, found.holder, found.who, found.why)
+        else:
+            refusal = TokensBeingReadError(transition.name, act, found.holder, found.firing, found.who, found.why)
+        who_of = found.who_of
+        if who_of is not None:
+            _Refusals.naming(
+                refusal, lambda name: _Refusals.free_token_words(act, transition.name, who_of(name), found.why),
+            )
+        raise refusal
 
     # --- the net's choice ---
 

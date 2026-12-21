@@ -153,9 +153,9 @@ without parsing `message`:
 | `unsupported` | this runtime cannot do this (for example `set_param` in a runtime without it) |
 | `internal` | anything else; `message` says what |
 
-An error's `message`, and the text of a `failed`, a log entry and an
-`execution_stopped`, are for people. Where they name a net they name it as a
-request addresses it: the loaded net by the name `load` gave it
+An error's `message`, the text of a `failed`, a log entry and an
+`execution_stopped`, and a `waiting`'s `words` (§5) are for people. Where they
+name a net they name it as a request addresses it: the loaded net by the name `load` gave it
 (`net 'controls'`), an inner net by its template and nested id
 (`net 'Cabin' (nested_id 17)`) or by its nested id alone
 (`the net with nested_id 17`), and a net that is not loaded, one a factory

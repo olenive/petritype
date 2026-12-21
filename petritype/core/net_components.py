@@ -1,6 +1,7 @@
 from bisect import bisect_left
 from contextlib import contextmanager, nullcontext
 import contextvars
+import copy
 from copy import deepcopy
 import dataclasses
 from dataclasses import dataclass, field
@@ -15,7 +16,7 @@ from typing import TYPE_CHECKING, AbstractSet, Annotated, Awaitable, Callable, C
 from uuid import UUID
 from pydantic import (
     BaseModel, ConfigDict, Field, GetCoreSchemaHandler, GetPydanticSchema, NonNegativeInt, PrivateAttr, StrictBool, StrictInt,
-    ValidationInfo, field_validator, model_serializer, model_validator,
+    ValidationError, ValidationInfo, field_validator, model_serializer, model_validator,
 )
 from pydantic_core import core_schema
 import asyncio
@@ -613,8 +614,7 @@ class NotEnabledError(PetritypeError, ValueError):
         self.transition = transition
         self.act = act
         self.why = why
-        reason = "" if why is None else f": {why}"
-        super().__init__(f"{act} is refused: transition {transition!r} is not enabled{reason}")
+        super().__init__(_Refusals.not_enabled_words(act, transition, why))
 
 
 class PlaceFullError(PetritypeError, ValueError):
@@ -725,7 +725,7 @@ class TokensBeingReadError(PetritypeError, ValueError):
         self.act = act
         self.holder = holder
         self.firing = firing
-        super().__init__(f"{act} is refused: transition {transition!r} waits for a free token: {who}, and {why}")
+        super().__init__(_Refusals.free_token_words(act, transition, who, why))
 
 
 class CarrierBusyError(PetritypeError, ValueError):
@@ -748,7 +748,7 @@ class CarrierBusyError(PetritypeError, ValueError):
         self.transition = transition
         self.act = act
         self.holder = holder
-        super().__init__(f"{act} is refused: transition {transition!r} waits for a free token: {who}, and {why}")
+        super().__init__(_Refusals.free_token_words(act, transition, who, why))
 
 
 class WaitingForThreadError(PetritypeError, RuntimeError):
@@ -969,10 +969,11 @@ class _Refusals:
     the caller names it. The library names a net ``net`` and its label
     (``EncapsulatedNets.label``). The protocol runner names it as its requests address
     it, through ``words``, from the nets a refusal keeps when the library raises it
-    (``encapsulated_net``, ``undeclared_reach``, ``held_by_firing``, ``read_only``, ``not_carried``), and keeps
-    on the ``Failed`` of a firing it failed and the ``FunctionReturned`` of an abandoned
-    function that raised it (``keep_on``). One sentence serves both, so the two cannot
-    drift apart."""
+    (``encapsulated_net``, ``undeclared_reach``, ``held_by_firing``, ``read_only``, ``not_carried``), or
+    from the words any other error that names a net keeps, its sentence as a function of
+    how a net is named (``naming``), and keeps on the ``Failed`` of a firing it failed
+    and the ``FunctionReturned`` of an abandoned function that raised it (``keep_on``).
+    One sentence serves both, so the two cannot drift apart."""
 
     @staticmethod
     def encapsulated_net(
@@ -1170,11 +1171,60 @@ class _Refusals:
         )
 
     @staticmethod
-    def twin(exception: BaseException) -> Optional[PetritypeError]:
-        """A twin of ``exception``, made anew, when it is a refusal the library raised,
-        so that no traceback of the function that met it is kept; ``None`` for any
-        other error."""
+    def naming[E: BaseException](error: E, words_of: Callable[[Callable[["Net"], str]], str]) -> E:
+        """``error``, whose message names nets as the library names them
+        (``library_name``), keeping ``words_of``, its message as a function of how a
+        net is named, so that a caller names each as it names nets (``words``): a
+        private attribute, as ``keep_on`` keeps one."""
+        error._words_of = words_of  # pyright: ignore[reportAttributeAccessIssue]
+        return error
+
+    @staticmethod
+    def not_enabled_words(act: str, transition: str, why: Optional[str]) -> str:
+        """``NotEnabledError``'s sentence, with ``why`` where one reason is plain."""
+        reason = "" if why is None else f": {why}"
+        return f"{act} is refused: transition {transition!r} is not enabled{reason}"
+
+    @staticmethod
+    def free_token_words(act: str, transition: str, who: str, why: str) -> str:
+        """``TokensBeingReadError``'s and ``CarrierBusyError``'s sentence: ``act``
+        refused, since ``transition`` waits for the free token ``who`` holds, and
+        ``why``."""
+        return f"{act} is refused: transition {transition!r} waits for a free token: {who}, and {why}"
+
+    @staticmethod
+    def named_within(error: BaseException) -> list[tuple[BaseException, Callable[[Callable[["Net"], str]], str]]]:
+        """The errors that keep the words of their nets (``naming``) inside ``error``,
+        a model's ``ValidationError``, as a net's check that refuses it raises them,
+        each with those words; none for any other error."""
+        if not isinstance(error, ValidationError):
+            return []
+        found = []
+        for detail in error.errors():
+            inner = (detail.get("ctx") or {}).get("error")
+            words_of = getattr(inner, "_words_of", None)
+            if isinstance(inner, BaseException) and words_of is not None:
+                found.append((inner, words_of))
+        return found
+
+    @staticmethod
+    def library_name(net: "Net") -> str:
+        """A net as the library's messages name it: ``net`` and its label."""
+        return _Refusals.library_words(EncapsulatedNets.label(net))[0]
+
+    @staticmethod
+    def twin(exception: BaseException) -> Optional[BaseException]:
+        """A twin of ``exception``, made anew, when it is a refusal the library raised
+        or an error that keeps the words of its nets (``naming``), so that no traceback
+        of the function that met it is kept; ``None`` for any other error."""
         if not _Refusals.keeping(exception):
+            if getattr(exception, "_words_of", None) is not None:
+                twin = type(exception).__new__(type(exception))
+                twin.args = exception.args
+                twin.__dict__.update(exception.__dict__)
+                return twin
+            if _Refusals.named_within(exception):
+                return copy.copy(exception)
             return None
         if isinstance(exception, EncapsulatedNetError):
             net, around = exception._nets
@@ -1198,7 +1248,7 @@ class _Refusals:
         return _Refusals.read_only(exception.asked, exception._nets[0], exception.act, exception._why)
 
     @staticmethod
-    def keep_on[E: (Failed, TryFailed, FunctionReturned)](event: E, refusal: Optional[PetritypeError]) -> E:
+    def keep_on[E: (Failed, TryFailed, FunctionReturned)](event: E, refusal: Optional[BaseException]) -> E:
         """``event``, a ``Failed``, a ``TryFailed`` or a ``FunctionReturned``, keeping
         ``refusal``, the ``twin`` of the error it tells, if any: a private attribute, no
         field (``Failed``)."""
@@ -1207,7 +1257,7 @@ class _Refusals:
         return event
 
     @staticmethod
-    def kept_on(event: Union[Failed, TryFailed, FunctionReturned]) -> Optional[PetritypeError]:
+    def kept_on(event: Union[Failed, TryFailed, FunctionReturned]) -> Optional[BaseException]:
         """The refusal ``keep_on`` kept on ``event``, if any."""
         return getattr(event, "_refusal", None)
 
@@ -1345,7 +1395,22 @@ class _Refusals:
         ``act`` for what was refused when given; ``None`` unless ``error`` is a
         refusal the library raised, which keeps its nets. ``name(net, around)``
         gives the net as first named and as named again after that, ``around`` true
-        for the encapsulated net around the one refused."""
+        for the encapsulated net around the one refused. An error that keeps the words
+        of its nets (``naming``) is said with each named so, ``act`` in place of its own
+        where it begins with that."""
+        words_of = getattr(error, "_words_of", None)
+        if words_of is not None:
+            said = words_of(lambda net: name(net, False)[0])
+            own = getattr(error, "act", None)
+            if act is not None and isinstance(own, str) and said.startswith(f"{own} is refused"):
+                said = act + said[len(own):]
+            return said
+        within = _Refusals.named_within(error)
+        if within:
+            said = str(error)
+            for inner, inner_words in within:
+                said = said.replace(str(inner), inner_words(lambda net: name(net, False)[0]))
+            return said
         if isinstance(error, SubnetHeldError) and error._nets:
             return _Refusals.subnet_held_words(
                 error.act if act is None else act, name(error._nets[0], False)[0], error.place, error.transition_name,
@@ -1870,12 +1935,13 @@ def _stepping_changed(place: Any) -> None:
         KeptAnswers.unsettle(owner)
 
 
-def _owned_words(kind: str, place: Any, owner: int) -> str:
-    """Why ``place``, a ``kind`` of the net ``owner`` names, is refused to another net."""
+def _owned_words(kind: str, place: Any, owner: int, name: Optional[Callable[["Net"], str]] = None) -> str:
+    """Why ``place``, a ``kind`` of the net ``owner`` names, is refused to another net,
+    that net named by ``name``, or as the library names one."""
     net = _NETS_BY_ID.get(owner)
-    label = f"#{owner}" if net is None or net.template is None else net.template
+    named = f"net {f'#{owner}'!r}" if net is None else (name or _Refusals.library_name)(net)
     return (
-        f"{kind} {place.name!r} belongs to net {label!r}: a place belongs to one net, so a net is built from "
+        f"{kind} {place.name!r} belongs to {named}: a place belongs to one net, so a net is built from "
         f"places of its own. Build a new place, or a copy of this one (place.model_copy())"
     )
 
@@ -4640,30 +4706,42 @@ class Net(BaseModel):
         for place in values.get("places", ()):
             if isinstance(place, (Place, SubnetPlace)) and place._net is not None:
                 kind = "subnet place" if isinstance(place, SubnetPlace) else "place"
-                raise ValueError(_owned_words(kind, place, place._net))
+                owner = place._net
+
+                def owned(name: Callable[[Net], str], kind: str = kind, place: Any = place, owner: int = owner) -> str:
+                    return _owned_words(kind, place, owner, name)
+
+                raise _Refusals.naming(ValueError(owned(_Refusals.library_name)), owned)
             if isinstance(place, SubnetPlace):
-                outer = Containment.around(place.subnet)
+                subnet, outer = place.subnet, Containment.around(place.subnet)
                 if outer is not None:
-                    raise ValueError(
-                        f"the subnet of subnet place {place.name!r}, net {EncapsulatedNets.label(place.subnet)!r}, "
-                        f"is inside net {EncapsulatedNets.label(outer)!r} already: a net rests in one place. Give "
-                        f"the subnet place a net of its own"
-                    )
-                held = NetClocks.entering_words(place.subnet)
-                if held is not None:
-                    raise ValueError(
-                        f"the subnet of subnet place {place.name!r}, net {EncapsulatedNets.label(place.subnet)!r}, "
-                        f"cannot be built in: {held}"
-                    )
+                    def inside(name: Callable[[Net], str], place: SubnetPlace = place, subnet: Net = subnet,
+                               outer: Net = outer) -> str:
+                        return (
+                            f"the subnet of subnet place {place.name!r}, {name(subnet)}, is inside {name(outer)} "
+                            f"already: a net rests in one place. Give the subnet place a net of its own"
+                        )
+
+                    raise _Refusals.naming(ValueError(inside(_Refusals.library_name)), inside)
+                if NetClocks.entering_words(subnet) is not None:
+                    def entering(name: Callable[[Net], str], place: SubnetPlace = place, subnet: Net = subnet) -> str:
+                        return (
+                            f"the subnet of subnet place {place.name!r}, {name(subnet)}, cannot be built in: "
+                            f"{NetClocks.entering_words(subnet, name)}"
+                        )
+
+                    raise _Refusals.naming(ValueError(entering(_Refusals.library_name)), entering)
             elif isinstance(place, Place) and place.nested:
                 for token in place.tokens:
                     for inner in Containment.carried(token):
-                        held = NetClocks.entering_words(inner)
-                        if held is not None:
-                            raise ValueError(
-                                f"net {EncapsulatedNets.label(inner)!r}, carried by a token of place {place.name!r}, "
-                                f"cannot be built in: {held}"
-                            )
+                        if NetClocks.entering_words(inner) is not None:
+                            def carried(name: Callable[[Net], str], inner: Net = inner, place: Place = place) -> str:
+                                return (
+                                    f"{name(inner)}, carried by a token of place {place.name!r}, cannot be built "
+                                    f"in: {NetClocks.entering_words(inner, name)}"
+                                )
+
+                            raise _Refusals.naming(ValueError(carried(_Refusals.library_name)), carried)
         return values
 
     @model_validator(mode='before')
@@ -6856,8 +6934,9 @@ class _InUse(NamedTuple):
     the holder does (``state``): reads it, keeps it (its abandoned function), or has
     a firing in flight or reserved in the net it carries; ``way``, the way from the
     transition's net down to the net of the firing that holds it, ``None`` for the
-    net around it, across a port; and ``busy``, the id of a carrier's firing in
-    flight or reserved, where one is found."""
+    net around it, across a port; ``busy``, the id of a carrier's firing in
+    flight or reserved, where one is found; and ``who_of``, who as a function of how a
+    net is named (``_Refusals.naming``), ``who`` being it as the library names one."""
 
     who: str
     why: str
@@ -6870,6 +6949,7 @@ class _InUse(NamedTuple):
     state: Literal["reads", "keeps", "in_flight", "reserved"] = "reads"
     way: Optional[tuple[PathStep, ...]] = ()
     busy: Optional[int] = None
+    who_of: Optional[Callable[[Callable[["Net"], str]], str]] = None
 
 
 class HeldTokens:
@@ -7159,10 +7239,10 @@ class HeldTokens:
         return None
 
     @staticmethod
-    def side_words(net: "Net", side: "Net") -> str:
-        """``side`` named for a holder's words, `` of 'Level'``, where it is another
-        net than ``net``, the net across a port; else nothing."""
-        return "" if side is net else f" of {_Refusals.library_words(EncapsulatedNets.label(side))[0]}"
+    def side_words(net: "Net", side: "Net", name: Callable[["Net"], str] = _Refusals.library_name) -> str:
+        """``side`` named by ``name`` for a holder's words, `` of net 'Level'``, where
+        it is another net than ``net``, the net across a port; else nothing."""
+        return "" if side is net else f" of {name(side)}"
 
     @staticmethod
     def holder_words(transition: str, firing_ids: FiringTokenIds, what: str, of: str = "") -> str:
@@ -7200,7 +7280,9 @@ class HeldTokens:
         refusal = _Refusals.held_by_firing(
             net, f"{act} at {_place_words(place)}", "other",
             why=_ABANDONED_TOKEN_WHY if HeldTokens.keeps(firing_ids) else _READ_TOKEN_WHY,
-            who=HeldTokens.holder_words(transition, firing_ids, "a token there", HeldTokens.side_words(net, side)),
+            who=lambda name: HeldTokens.holder_words(
+                transition, firing_ids, "a token there", HeldTokens.side_words(net, side, name),
+            ),
         )
         refusal._token_in_use = True
         EncapsulatedNets.note(net, refusal)
@@ -7271,10 +7353,15 @@ class HeldTokens:
                 why = f"{_HANDED_WHY}. Fire it again once {once}." if handed else (
                     _ABANDONED_TOKEN_WHY if keeps else _TAKER_WHY
                 )
+
+                def reader(name: Callable[[Net], str], holder: str = holder, firing_ids: FiringTokenIds = firing_ids,
+                           side: Net = side) -> str:
+                    return HeldTokens.holder_words(holder, firing_ids, what, HeldTokens.side_words(net, side, name))
+
                 return _InUse(
-                    HeldTokens.holder_words(holder, firing_ids, what, HeldTokens.side_words(net, side)),
-                    why, holder, firing_ids.firing, carrier=False, place=item.arc.place, token=ids[index], use=use,
-                    state="keeps" if keeps else "reads", way=HeldTokens.way_to(net, item.arc.place, side),
+                    reader(_Refusals.library_name), why, holder, firing_ids.firing, carrier=False,
+                    place=item.arc.place, token=ids[index], use=use, state="keeps" if keeps else "reads",
+                    way=HeldTokens.way_to(net, item.arc.place, side), who_of=reader,
                 )
             found = Containment.busy_firing(place.tokens[index], reserved) if place.nested else None
             if found is None:
@@ -7283,10 +7370,6 @@ class HeldTokens:
             token_id = ids[index] if index < len(ids) else None
             into = Containment.way_into(item.arc.place, token_id, Containment.name_in(place.tokens[index], carried))
             below = Containment.way(carried, inner)
-            label = _Refusals.library_words(EncapsulatedNets.label(inner))[0]
-            within = "" if inner is carried else (
-                f", a net inside {_Refusals.library_words(EncapsulatedNets.label(carried))[0]}"
-            )
             stage, until, once = (
                 ("reserved", "until it lands or is cancelled", "that firing has landed or has been cancelled")
                 if is_reserved else ("in flight", "until it lands", "that firing has landed")
@@ -7294,12 +7377,20 @@ class HeldTokens:
             why = f"{_HANDED_WHY}. Fire it again once {once}." if handed else (
                 _RESERVED_WHY if is_reserved else _BUSY_WHY
             )
+
+            def carrying(name: Callable[[Net], str], firing: str = firing, inner: Net = inner, carried: Net = carried,
+                         stage: str = stage, until: str = until) -> str:
+                within = "" if inner is carried else f", a net inside {name(carried)}"
+                return (
+                    f"a firing of transition {firing!r} is {stage} in {name(inner)}{within}, which {what} at "
+                    f"{_place_words(item.arc.place)} carries, {until}"
+                )
+
             return _InUse(
-                f"a firing of transition {firing!r} is {stage} in {label}{within}, which {what} at "
-                f"{_place_words(item.arc.place)} carries, {until}",
-                why, firing, None, carrier=True, place=item.arc.place, token=token_id, use=use,
-                state="reserved" if is_reserved else "in_flight",
+                carrying(_Refusals.library_name), why, firing, None, carrier=True, place=item.arc.place,
+                token=token_id, use=use, state="reserved" if is_reserved else "in_flight",
                 way=None if below is None else (*into, *below), busy=Containment.busy_id(inner, firing, is_reserved),
+                who_of=carrying,
             )
         return None
 
@@ -7482,8 +7573,8 @@ class _Limits:
 class _Bound:
     """The most an arc that takes all may take now (``PlaceLimits._bounds``), and the
     place whose limit sets it, by which limit, and by which arc of the transition
-    (``HeldBack.arc``); ``net`` names the net of a carried place (``CarriedPlace``)
-    as a refusal does, ``None`` for a place of the net's own. ``shared``, for room
+    (``HeldBack.arc``); ``net`` is the net of a carried place (``CarriedPlace``),
+    ``None`` for a place of the net's own. ``shared``, for room
     in a place the arc feeds beside other output arcs, is the room there with what
     the arcs of a number take from it, how many output arcs there follow the arc,
     and what the others carry, so a refusal counts the whole place."""
@@ -7492,7 +7583,7 @@ class _Bound:
     place: Union[PlaceKey, CarriedPlace]
     limit: Literal["minimum", "room"]
     arc: str
-    net: Optional[str] = None
+    net: Optional["Net"] = None
     shared: Optional[tuple[int, int, int]] = None
 
 
@@ -7501,7 +7592,7 @@ class _Why:
     """Why a limit holds a firing back (``PlaceLimits._held_back``): the place, which
     limit, the arc whose limit it is (``HeldBack.arc``), and what it has, the tokens
     present for a minimum and its room for a capacity, beside what the firing would
-    take or needs; ``net`` names the net of a carried place as ``_Bound`` does. For a
+    take or needs; ``net`` is the net of a carried place, as ``_Bound``'s is. For a
     batch firing whose count a limit stopped below its least (``Batches``), what it has
     before the firing and what the whole firing needs at its least."""
 
@@ -7511,7 +7602,7 @@ class _Why:
     keeps: int
     has: int
     needs: int
-    net: Optional[str] = None
+    net: Optional["Net"] = None
 
 
 @dataclass(frozen=True)
@@ -7862,7 +7953,7 @@ class PlaceLimits:
                 found = bounds.get(source.name)
                 if found is None or room < found.most:
                     key = PlaceLimits._carried_key(reaching.arc.place, token_id, name, entry.place)
-                    bounds[source.name] = _Bound(room, key, "room", reaching.arc.name, EncapsulatedNets.label(net))
+                    bounds[source.name] = _Bound(room, key, "room", reaching.arc.name, net)
         return bounds
 
     @staticmethod
@@ -7901,10 +7992,7 @@ class PlaceLimits:
                         key = PlaceLimits._carried_key(reaching.arc.place, token_id, name, entry.place)
                         room = PlaceLimits._room(node)
                         why = (
-                            _Why(
-                                key, "room", reaching.arc.name, node.capacity, max(room, 0), coming,
-                                EncapsulatedNets.label(net),
-                            )
+                            _Why(key, "room", reaching.arc.name, node.capacity, max(room, 0), coming, net)
                             if coming > room else None
                         )
                         found.append((key, node, coming, why))
@@ -8029,17 +8117,17 @@ class PlaceLimits:
         return None
 
     @staticmethod
-    def _words(why: _Why) -> str:
+    def _words(why: _Why, name: Callable[[Net], str] = _Refusals.library_name) -> str:
         """``why`` in words: ``no room in place 'Out': it has room for 1 and the
         firing needs 2``, or ``place 'Stock' keeps 2: 3 are present and the firing
-        would take 2``. A place of a carried net is named with its net:
-        ``no room in place 'Orders In' of net 'Unit': ...``. For a batch firing that a
-        limit stopped below its least, the numbers are the whole firing's at its least
-        (``Batches``)."""
+        would take 2``. A place of a carried net is named with its net, as ``name``
+        names it: ``no room in place 'Orders In' of net 'Unit': ...``. For a batch
+        firing that a limit stopped below its least, the numbers are the whole
+        firing's at its least (``Batches``)."""
         if why.limit == "room":
             where = (
                 _place_words(why.place) if why.net is None or not isinstance(why.place, CarriedPlace)
-                else f"{_place_words(why.place.place)} of net {why.net!r}"
+                else f"{_place_words(why.place.place)} of {name(why.net)}"
             )
             return f"no room in {where}: it has room for {why.has} and the firing needs {why.needs}"
         present = "1 is" if why.has == 1 else f"{why.has} are"
@@ -8165,8 +8253,7 @@ class PlaceLimits:
                         reaching.arc.place, item.place._token_ids[index], short.name, short.entry.place,
                     )
                     return _Why(
-                        key, "room", reaching.arc.name, short.place.capacity or 0, short.room, short.needs,
-                        EncapsulatedNets.label(short.net),
+                        key, "room", reaching.arc.name, short.place.capacity or 0, short.room, short.needs, short.net,
                     )
         # The guard refuses what a limit leaves an arc that takes all, and passes
         # every token its filter accepts.
@@ -10398,17 +10485,17 @@ class NetClocks:
                 NetClocks._refuse(inner, act, found, why, carrier_busy=True)
 
     @staticmethod
-    def entering_words(inner: Net) -> Optional[str]:
-        """Why ``inner`` cannot enter a net built around it, in words, or ``None``: a
-        firing is reserved or in flight in its tree, and a net built goes by a clock
-        of its own, which starts every wait in the nets inside it over. For the
-        build's own check (``Net._places_of_its_own``)."""
+    def entering_words(inner: Net, name: Callable[[Net], str] = _Refusals.library_name) -> Optional[str]:
+        """Why ``inner`` cannot enter a net built around it, in words, a net inside it
+        named by ``name``, or ``None``: a firing is reserved or in flight in its tree,
+        and a net built goes by a clock of its own, which starts every wait in the
+        nets inside it over. For the build's own check (``Net._places_of_its_own``)."""
         found = NetClocks._first_firing(inner)
         if found is None:
             return None
         where, transition, reserved = found
         state = Retries.waiting_words(where, transition) if reserved else "is in flight until it lands"
-        whose = "its" if where is inner else f"net {EncapsulatedNets.label(where)!r}'s, inside it,"
+        whose = "its" if where is inner else f"{name(where)}'s, inside it,"
         return (
             f"a firing of {whose} transition {transition!r} {state}, and the net would go by the clock of the net "
             f"built around it, which starts every wait in its tree over, so a net is built around it between "
@@ -12477,9 +12564,10 @@ class EncapsulatedNets:
             raise refusal
 
     @staticmethod
-    def firing_in_flight(net: Net) -> Optional[tuple[str, bool]]:
+    def firing_in_flight(net: Net) -> Optional[tuple[Callable[[Callable[[Net], str]], str], bool]]:
         """A firing reserved or in flight that a load of the net would land under, in
-        words, and whether it is reserved; or ``None``: one of the net's own; one in a
+        words as a function of how a net is named (``_Refusals.naming``), and whether
+        it is reserved; or ``None``: one of the net's own; one in a
         net inside it, at any depth: of a subnet, which a load fills, or of a net a
         token carries, which a load replaces, so that its firing would land in a net
         in no tree. (A firing of the net around a subnet on one of its ports holds the
@@ -12501,7 +12589,8 @@ class EncapsulatedNets:
 
         found = first(net)
         if found is not None:
-            return f"a firing of its transition {found[0]!r} {state(found[1], net, found[0])}", found[1]
+            words = f"a firing of its transition {found[0]!r} {state(found[1], net, found[0])}"
+            return (lambda _name: words), found[1]
         # Each net to look into, with the subnet place of ``net`` it is inside, if any.
         levels: list[tuple[Optional[str], Net]] = [(None, net)]
         while levels:
@@ -12511,10 +12600,11 @@ class EncapsulatedNets:
                     named = place.name if within is None else within
                     found = first(place.subnet)
                     if found is not None:
-                        return (
-                            f"a firing of transition {found[0]!r} inside subnet place {named!r} {state(found[1], place.subnet, found[0])}",
-                            found[1],
+                        words = (
+                            f"a firing of transition {found[0]!r} inside subnet place {named!r} "
+                            f"{state(found[1], place.subnet, found[0])}"
                         )
+                        return (lambda _name, words=words: words), found[1]
                     levels.append((named, place.subnet))
                 elif place.nested:
                     words = EncapsulatedNets._carried_firing(place, within)
@@ -12523,29 +12613,34 @@ class EncapsulatedNets:
         return None
 
     @staticmethod
-    def _carried_firing(place: Place, within: Optional[str]) -> Optional[tuple[str, bool]]:
+    def _carried_firing(
+        place: Place, within: Optional[str],
+    ) -> Optional[tuple[Callable[[Callable[[Net], str]], str], bool]]:
         """The first firing reserved or in flight in a net a token of ``place``
         carries, at any depth (``NetClocks._first_firing``), in words naming the token
-        and its place, inside the subnet place ``within`` where it is in a subnet, and
-        whether it is reserved; or ``None``. Tokens oldest first."""
+        and its place, inside the subnet place ``within`` where it is in a subnet, as a
+        function of how a net is named, and whether it is reserved; or ``None``.
+        Tokens oldest first."""
         for token_id, token in zip(place._token_ids, place.tokens):
             for carried in Containment.carried(token):
                 found = NetClocks._first_firing(carried)
                 if found is None:
                     continue
                 where, transition, reserved = found
-                label = _Refusals.library_words(EncapsulatedNets.label(where))[0]
-                inside = "" if where is carried else (
-                    f", a net inside {_Refusals.library_words(EncapsulatedNets.label(carried))[0]}"
-                )
                 at = f"place {place.name!r}" + ("" if within is None else f" inside subnet place {within!r}")
                 state = Retries.waiting_words(where, transition) if reserved else "is in flight"
                 until = "" if reserved else ", until it lands"
-                return (
-                    f"a firing of transition {transition!r} {state} in {label}{inside}, which token {token_id} at {at} "
-                    f"carries{until}",
-                    reserved,
-                )
+
+                def words(name: Callable[[Net], str], where: Net = where, carried: Net = carried,
+                          transition: str = transition, state: str = state, until: str = until,
+                          token_id: int = token_id, at: str = at) -> str:
+                    inside = "" if where is carried else f", a net inside {name(carried)}"
+                    return (
+                        f"a firing of transition {transition!r} {state} in {name(where)}{inside}, which token "
+                        f"{token_id} at {at} carries{until}"
+                    )
+
+                return words, reserved
         return None
 
     @staticmethod
@@ -14225,15 +14320,19 @@ class NetCheck:
                     node = PlaceLimits._own_place(net, entry.place)
                     if node is None or node.capacity is None:
                         continue
-                    raise ValueError(
-                        f"a token that carries net {EncapsulatedNets.label(net)!r} arriving in "
-                        f"{_place_words(place.name)} is refused: input arc {arc.name!r} of transition "
-                        f"{transition!r} takes from there and reaches {_place_words(entry.place)} of that net, which "
-                        f"has a capacity of {node.capacity}, and declares no most for it, so a firing could reserve "
-                        f"no room there as it takes the token. Declare a most on the reach, "
-                        f"Arcs.reach({entry.place!r}, at_most=n), or as many as an input arc took, "
-                        f"at_most=Arcs.as_many_as(\"arc\")"
-                    )
+
+                    def arriving(name: Callable[[Net], str], net: Net = net, node: Place = node,
+                                 arc: InputArc = arc, transition: str = transition, entry: Reach = entry) -> str:
+                        return (
+                            f"a token that carries {name(net)} arriving in {_place_words(place.name)} is refused: "
+                            f"input arc {arc.name!r} of transition {transition!r} takes from there and reaches "
+                            f"{_place_words(entry.place)} of that net, which has a capacity of {node.capacity}, and "
+                            f"declares no most for it, so a firing could reserve no room there as it takes the "
+                            f"token. Declare a most on the reach, Arcs.reach({entry.place!r}, at_most=n), or as many "
+                            f"as an input arc took, at_most=Arcs.as_many_as(\"arc\")"
+                        )
+
+                    raise _Refusals.naming(ValueError(arriving(_Refusals.library_name)), arriving)
 
     @staticmethod
     def _arcs_taking_from(place: Place) -> list[tuple[InputArc, str]]:
@@ -15237,11 +15336,14 @@ class NetCheck:
             how = f"put at least {least} there, or declare a lower at_least on the reach, 0 for none"
         else:
             how = f"put no more than {most} there, or declare a higher most on the reach"
-        raise ValueError(
-            f"transition {transition!r}: input arc {arc.name!r} reaches {_place_words(entry.place)} of net "
-            f"{EncapsulatedNets.label(net)!r} with {Arcs.count_words(entry)}{here} for each net taken, and the "
-            f"transition function put {put} there: {how} (Arcs.reach)"
-        )
+        def words(name: Callable[[Net], str]) -> str:
+            return (
+                f"transition {transition!r}: input arc {arc.name!r} reaches {_place_words(entry.place)} of "
+                f"{name(net)} with {Arcs.count_words(entry)}{here} for each net taken, and the transition function "
+                f"put {put} there: {how} (Arcs.reach)"
+            )
+
+        raise _Refusals.naming(ValueError(words(_Refusals.library_name)), words)
 
     @staticmethod
     def ensure_reach_removal_count(entry: Reach, arc: InputArc, net: Net, removed: int, transition: str = "") -> None:
@@ -15260,11 +15362,14 @@ class NetCheck:
             how = f"remove at least {least} there, or declare a lower removes_at_least on the reach, 0 for none"
         else:
             how = f"remove no more than {most} there, or declare a higher removes_at_most on the reach"
-        raise ValueError(
-            f"transition {transition!r}: input arc {arc.name!r} reaches {_place_words(entry.place)} of net "
-            f"{EncapsulatedNets.label(net)!r} removing {Arcs.removal_words(entry)} for each net taken, and the "
-            f"transition function removed {removed} there: {how} (Arcs.reach)"
-        )
+        def words(name: Callable[[Net], str]) -> str:
+            return (
+                f"transition {transition!r}: input arc {arc.name!r} reaches {_place_words(entry.place)} of "
+                f"{name(net)} removing {Arcs.removal_words(entry)} for each net taken, and the transition function "
+                f"removed {removed} there: {how} (Arcs.reach)"
+            )
+
+        raise _Refusals.naming(ValueError(words(_Refusals.library_name)), words)
 
     @staticmethod
     def ensure_passed_on_into(
@@ -15277,26 +15382,31 @@ class NetCheck:
         passes on, as for an output arc (``ensure_passed_on_along``)."""
         if taken_by == entry.passes_on:
             return
-        said = (
-            f"transition {transition!r}: input arc {arc.name!r} reaches {_place_words(entry.place)} of net "
-            f"{EncapsulatedNets.label(net)!r}"
-        )
-        if taken_by is None:
-            raise ValueError(
-                f"{said} passing on the tokens of input arc {entry.passes_on!r}, but the transition function put a "
-                f"new token there: put PassOn(token) of a token that arc took, or declare no passes_on on the reach "
-                f"for new tokens"
+
+        def words(name: Callable[[Net], str]) -> str:
+            said = (
+                f"transition {transition!r}: input arc {arc.name!r} reaches {_place_words(entry.place)} of "
+                f"{name(net)}"
             )
-        if entry.passes_on is None:
-            raise ValueError(
-                f"{said} without passing on, but the transition function passed on there a token input arc "
-                f"{taken_by!r} took: declare passes_on={taken_by!r} on the reach (Arcs.reach), or put a new token"
+            if taken_by is None:
+                return (
+                    f"{said} passing on the tokens of input arc {entry.passes_on!r}, but the transition function "
+                    f"put a new token there: put PassOn(token) of a token that arc took, or declare no passes_on on "
+                    f"the reach for new tokens"
+                )
+            if entry.passes_on is None:
+                return (
+                    f"{said} without passing on, but the transition function passed on there a token input arc "
+                    f"{taken_by!r} took: declare passes_on={taken_by!r} on the reach (Arcs.reach), or put a new "
+                    f"token"
+                )
+            return (
+                f"{said} passing on the tokens of input arc {entry.passes_on!r}, but the transition function passed "
+                f"on there a token input arc {taken_by!r} took: a token is passed on only into a place whose reach "
+                f"declares its input arc"
             )
-        raise ValueError(
-            f"{said} passing on the tokens of input arc {entry.passes_on!r}, but the transition function passed on "
-            f"there a token input arc {taken_by!r} took: a token is passed on only into a place whose reach "
-            f"declares its input arc"
-        )
+
+        raise _Refusals.naming(ValueError(words(_Refusals.library_name)), words)
 
     @staticmethod
     def ensure_passed_on_along(
@@ -17399,32 +17509,41 @@ class CarriedWrites:
         hold, entry = found
         named = Arcs.counted_by(entry)
         most = Arcs.allows(entry, len(firing.taken.get(named, ())) if named is not None else None)[1]
-        where = f"{_place_words(place_name)} of net {EncapsulatedNets.label(net)!r}"
+        def where(name: Callable[[Net], str]) -> str:
+            return f"{_place_words(place_name)} of {name(net)}"
+
         if not entry.states_a_put() and entry.states_a_removal():
-            refusal = ValueError(
-                f"{act} is refused: input arc {hold.arc!r} reaches {where} with what the transition function removes "
-                f"and no put, so the function puts nothing there. Put nothing there, or declare what it puts on the "
-                f"reach as well, Arcs.reach({entry.place!r}, count=n, ...)"
-            )
+            def words(name: Callable[[Net], str]) -> str:
+                return (
+                    f"{act} is refused: input arc {hold.arc!r} reaches {where(name)} with what the transition "
+                    f"function removes and no put, so the function puts nothing there. Put nothing there, or declare "
+                    f"what it puts on the reach as well, Arcs.reach({entry.place!r}, count=n, ...)"
+                )
         elif most is None:
             if place.capacity is None:
                 return
-            refusal = ValueError(
-                f"{act} is refused: {where} has a capacity of {place.capacity}, and input arc {hold.arc!r} reaches "
-                f"it with no most, so its firing reserved no room there. Declare a most on the reach, "
-                f"Arcs.reach({entry.place!r}, at_most=n), or as many as an input arc took, "
-                f"at_most=Arcs.as_many_as(\"arc\")"
-            )
+            capacity = place.capacity
+
+            def words(name: Callable[[Net], str]) -> str:
+                return (
+                    f"{act} is refused: {where(name)} has a capacity of {capacity}, and input arc {hold.arc!r} "
+                    f"reaches it with no most, so its firing reserved no room there. Declare a most on the reach, "
+                    f"Arcs.reach({entry.place!r}, at_most=n), or as many as an input arc took, "
+                    f"at_most=Arcs.as_many_as(\"arc\")"
+                )
         else:
             before = sum(len(write.tokens) for write in firing.writes if write.net is net and write.place == place_name)
             if before + adding <= most:
                 return
             here = "" if named is None else f", {most} here"
-            refusal = ValueError(
-                f"{act} is refused: input arc {hold.arc!r} reaches {where} with {Arcs.count_words(entry)}{here}, "
-                f"and the transition function would put {before + adding} there. Put no more, or declare a higher "
-                f"most on the reach (Arcs.reach)"
-            )
+
+            def words(name: Callable[[Net], str]) -> str:
+                return (
+                    f"{act} is refused: input arc {hold.arc!r} reaches {where(name)} with "
+                    f"{Arcs.count_words(entry)}{here}, and the transition function would put {before + adding} there. "
+                    f"Put no more, or declare a higher most on the reach (Arcs.reach)"
+                )
+        refusal = _Refusals.naming(ValueError(words(_Refusals.library_name)), words)
         EncapsulatedNets.note(net, refusal)
         raise refusal
 
@@ -17442,23 +17561,30 @@ class CarriedWrites:
         if found is None or not removing:
             return
         hold, entry = found
-        where = f"{_place_words(place_name)} of net {EncapsulatedNets.label(net)!r}"
+        def where(name: Callable[[Net], str]) -> str:
+            return f"{_place_words(place_name)} of {name(net)}"
+
         if not entry.states_a_removal():
-            refusal = ValueError(
-                f"{act} is refused: input arc {hold.arc!r} reaches {where} with no removal, so the transition "
-                f"function removes nothing there. Remove nothing there, or declare what it removes on the reach, "
-                f"Arcs.reach({entry.place!r}, ..., removes=n), or removes_at_least and removes_at_most"
-            )
+            def words(name: Callable[[Net], str]) -> str:
+                return (
+                    f"{act} is refused: input arc {hold.arc!r} reaches {where(name)} with no removal, so the "
+                    f"transition function removes nothing there. Remove nothing there, or declare what it removes on "
+                    f"the reach, Arcs.reach({entry.place!r}, ..., removes=n), or removes_at_least and "
+                    f"removes_at_most"
+                )
         else:
             most = Arcs.removals(entry)[1]
             before = sum(len(write.removed) for write in firing.writes if write.net is net and write.place == place_name)
             if most is None or before + removing <= most:
                 return
-            refusal = ValueError(
-                f"{act} is refused: input arc {hold.arc!r} reaches {where} removing {Arcs.removal_words(entry)}, "
-                f"and the transition function would remove {before + removing} there. Remove no more, or declare a "
-                f"higher removes_at_most on the reach (Arcs.reach)"
-            )
+
+            def words(name: Callable[[Net], str]) -> str:
+                return (
+                    f"{act} is refused: input arc {hold.arc!r} reaches {where(name)} removing "
+                    f"{Arcs.removal_words(entry)}, and the transition function would remove {before + removing} "
+                    f"there. Remove no more, or declare a higher removes_at_most on the reach (Arcs.reach)"
+                )
+        refusal = _Refusals.naming(ValueError(words(_Refusals.library_name)), words)
         EncapsulatedNets.note(net, refusal)
         raise refusal
 
@@ -17612,10 +17738,14 @@ class CarriedWrites:
             )
             present = len(place._tokens)
             if place.minimum and change < 0 and present + change < place.minimum:
-                raise BelowMinimumError(
-                    f"landing the transition function's writes into net {EncapsulatedNets.label(written)!r}", key,
-                    place.minimum, present, present + change, why=_WRITES_MINIMUM_WHY,
-                )
+                def below(name: Callable[[Net], str], written: Net = written, key: PlaceKey = key, place: Place = place,
+                          present: int = present, change: int = change) -> BelowMinimumError:
+                    return BelowMinimumError(
+                        f"landing the transition function's writes into {name(written)}", key, place.minimum, present,
+                        present + change, why=_WRITES_MINIMUM_WHY,
+                    )
+
+                raise _Refusals.naming(below(_Refusals.library_name), lambda name: str(below(name)))
         return plan
 
     @staticmethod
@@ -17651,11 +17781,14 @@ class CarriedWrites:
                         for each in Containment.carried(removed)
                     )
                 if id(net) not in ours:
-                    raise ValueError(
-                        f"a token that carries a net, {NestedNets.summary(token)}, lands with a net that rests in a "
-                        f"place, net {EncapsulatedNets.label(net)!r}: a new token carries a net the transition "
-                        f"function built, or the net of a token its firing took"
-                    )
+                    def resting(name: Callable[[Net], str], token: Any = token, net: Net = net) -> str:
+                        return (
+                            f"a token that carries a net, {NestedNets.summary(token)}, lands with a net that rests in "
+                            f"a place, {name(net)}: a new token carries a net the transition function built, or the "
+                            f"net of a token its firing took"
+                        )
+
+                    raise _Refusals.naming(ValueError(resting(_Refusals.library_name)), resting)
 
     @staticmethod
     def _apply(plan: list[tuple[CarriedWrite, Place, list[Any]]], firing_ids: FiringTokenIds) -> None:
@@ -18823,9 +18956,12 @@ class NetOperations:
                 carried = PlaceLimits._carried_holds(limits, binding)
                 why = why or next((short for *_rest, short in carried if short is not None), None)
             if why is not None:
-                raise ValueError(
-                    f"transition {transition.name!r} does not fit its places' limits now: {PlaceLimits._words(why)}"
-                )
+                limited = why
+
+                def unfit(name: Callable[[Net], str]) -> str:
+                    return f"transition {transition.name!r} does not fit its places' limits now: {PlaceLimits._words(limited, name)}"
+
+                raise _Refusals.naming(ValueError(unfit(_Refusals.library_name)), unfit)
 
         input_arc_names_to_tokens: dict[ArgumentName, any] = {}
         lent: list[tuple[Any, InputArc]] = []  # each token whose nets the function is handed, with its arc

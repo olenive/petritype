@@ -1286,6 +1286,10 @@ class Owner:
                 return NetNames.not_loaded(net, around)
         return NetNames.inner(net)
 
+    def _net_named(self, net: Net) -> str:
+        """A net as the runner's text first names it (``_wire_name``)."""
+        return self._wire_name(net, False)[0]
+
     def _said(self, error: BaseException, act: Optional[str] = None) -> str:
         """An error's message as the runner's text gives it: a refusal of the
         library's names each net as ``_wire_name`` does, where the library gives a
@@ -1381,7 +1385,7 @@ class Owner:
             template=record.net.template if not record.is_outer else None,
             held_by=self._held_by(record),
             # A reading of the same reading: the transition states began it in the net asked.
-            waiting=self._waiting(record, Waits.now(record.net, begun=True)),
+            waiting=self._waiting(record, Waits.now(record.net, begun=True, name=self._net_named)),
         )
         out.lines.append(Lines.result(request_id, self._stamp(record, state)))
 
@@ -2376,7 +2380,7 @@ class Owner:
         if not still and Waits.clock(net) is not None:
             return  # as the library's run sleeps, asking nothing again
         # The turn that launched nothing began the reading of the loaded net.
-        found_waiting = Waits.at_rest(net, stuck=stuck, begun=True)
+        found_waiting = Waits.at_rest(net, stuck=stuck, begun=True, name=self._net_named)
         waiting = self._waiting(loaded.outer, found_waiting)
         if loaded.entry.mode == CONTINUOUS_MODE:
             if not loaded.idle:
@@ -2445,7 +2449,7 @@ class Owner:
         except PlaceFullError as error:  # the place's capacity, judged after every other refusal
             raise ProtocolError(ErrorCode.PLACE_FULL, _limit_said(error, f"an inject at {_place_words(key)}")) from error
         except ValueError as error:  # the strict context's own type check
-            raise ProtocolError(ErrorCode.INVALID_TOKEN, str(error)) from error
+            raise ProtocolError(ErrorCode.INVALID_TOKEN, self._said(error)) from error
         events = self._flush(out)
         added = next((
             e for e in _events_in(events, record) if isinstance(e, core_events.Added) and e.place == key
@@ -2605,9 +2609,9 @@ class Owner:
         if isinstance(error, KeyError) and isinstance(command, (Remove, Replace)):
             return ProtocolError(ErrorCode.UNKNOWN_TOKEN, f"{act} is refused: {error.args[0]}")
         if isinstance(error, ValueError) and isinstance(command, SetParam):
-            return ProtocolError(ErrorCode.INVALID_PARAMS, f"{act} is refused: {error}")
+            return ProtocolError(ErrorCode.INVALID_PARAMS, f"{act} is refused: {self._said(error)}")
         if isinstance(error, ValueError) and tokens:
-            return ProtocolError(ErrorCode.INVALID_TOKEN, f"{act} is refused: {error}")
+            return ProtocolError(ErrorCode.INVALID_TOKEN, f"{act} is refused: {self._said(error)}")
         return None
 
     def _nothing(self, request_id: str, reason: str, out: Outgoing) -> None:

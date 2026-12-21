@@ -153,6 +153,7 @@ from petritype.core.net_components import (
     WaitingForThreadError,
     _KeptKeys,
     _Next,
+    _Refusals,
     _RunWatch,
     _Writers,
     _place_words,
@@ -706,10 +707,21 @@ def _transition_named(net: Net, name: str) -> Optional[Transition]:
     return None
 
 
-def _reject(ctx: RunContext, reason: str) -> bool:
-    """Strict mode raises; otherwise drop-and-log. Returns False (command not applied)."""
+def _reject(ctx: RunContext, reason: Union[str, BaseException]) -> bool:
+    """Strict mode raises; otherwise drop-and-log. Returns False (command not applied).
+    ``reason`` is why, in words or as the error that says it, whose words of the nets it
+    names a caller names as it names nets (``_Refusals.naming``)."""
     if ctx.strict:
-        raise ValueError(f"invalid command: {reason}")
+        refused = ValueError(f"invalid command: {reason}")
+        if isinstance(reason, BaseException) and (
+            getattr(reason, "_words_of", None) is not None or _Refusals.named_within(reason)
+        ):
+            def words(name: Callable[[Net], str]) -> str:
+                said = _Refusals.words(reason, lambda net, _around: (name(net), name(net)))
+                return f"invalid command: {reason if said is None else said}"
+
+            _Refusals.naming(refused, words)
+        raise refused
     _log.warning("dropping invalid command: %s", reason)
     return False
 
@@ -1092,10 +1104,10 @@ def _token_place(ctx: RunContext, key: PlaceKey) -> Optional[Place]:
     return place
 
 
-def _token_problem(token: Any, place: Place) -> Optional[str]:
+def _token_problem(token: Any, place: Place) -> Optional[Union[str, BaseException]]:
     """Why ``token`` may not be put into ``place``, as a command's: a ``Results`` or a ``Placement``, a
     token not of the place's type, or, at a nested place, one that holds no net it may
-    hold; ``None`` when it may."""
+    hold, the error that says it (``_reject``); ``None`` when it may."""
     try:
         NetCheck.ensure_not_a_result_form(token, place.name)
     except TypeError as error:
@@ -1106,7 +1118,7 @@ def _token_problem(token: Any, place: Place) -> Optional[str]:
         try:
             NestedNets.ensure_nested_token(token, place)
         except (TypeError, ValueError) as error:
-            return str(error)
+            return error
     return None
 
 
