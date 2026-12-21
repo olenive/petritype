@@ -3344,7 +3344,7 @@ class Transition(PositionalArgsBaseModel):
             finite. Left out, the net's. ``None`` given is refused: no firing is
             unlimited.
         auto_concurrency: Given by keyword alone. The most of its firings that may be
-            in flight at once: a whole number, at least 1, 1 by default
+            reserved, in flight or between tries at once: a whole number, at least 1, 1 by default
             (``EnablingDegrees``). Above 1 no order is promised between its firings,
             and two of them may read one token. Anything else is refused when the
             transition is built.
@@ -15692,8 +15692,8 @@ class NetCheck:
         the net keeps (``KeptAnswers``, ``EnablingDegrees.oldest``): the binding a
         launch would take where there is one, else the one that makes it enabled; the
         maps and the tokens in use are the net's. A transition that can launch is
-        enabled. A transition switched off, or with as many firings
-        in flight as its auto-concurrency, has none."""
+        enabled. A transition switched off, or with as many firings reserved,
+        in flight or between tries as its auto-concurrency, has none."""
         EncapsulatedNets.ensure_may_read(net, "reading the binding of a transition")
         KeptAnswers.begin(net)
         answer = KeptAnswers.answer(net, transition)

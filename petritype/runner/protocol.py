@@ -350,7 +350,8 @@ class TopologyTransition(Tolerant):
     of its own (``"thread"``), on the engine's own thread (``"inline"``) or as a task of
     the event loop (``"async"``), ``real_time_limit``, the seconds of real time a firing
     may take, ``waits_for_launch``, whether a firing chosen is reserved until a launch,
-    ``auto_concurrency``, the most of its firings in flight at once, ``per_thread``, how
+    ``auto_concurrency``, the most of its firings reserved, in flight or between tries
+    at once, ``per_thread``, how
     many calls of its transition function count as one thread against the thread
     limit, each running on a thread of its own, and ``priority``, a number or the
     name of its priority function, are on every transition, and a topology read without

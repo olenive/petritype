@@ -371,7 +371,8 @@ once per generation and lays it out.
   (§6.3); `waits_for_launch`, whether a firing
   chosen for it is reserved and waits for a `launch` (§6.3); `real_time_limit`,
   the seconds of real time one of its firings may take, its own or its net's (§6.3);
-  `auto_concurrency`, the most of its firings that may be in flight at once, a
+  `auto_concurrency`, the most of its firings that may be reserved, in flight
+  or between tries at once, a
   whole number, at least 1, 1 by default: above 1 no order is promised between
   them, and two may read one token; `per_thread`, how many calls of its
   transition function count as one thread against the thread limit, each
@@ -1138,7 +1139,8 @@ request when it arrives.
   runner makes as it returns: `function_returned` (§7.1), then the `enabled` its
   tokens being free brings. A function that raised or panicked once abandoned
   gives it an `error`, worded as a `failed`'s. A change a function asks once its
-  limit has passed, before the net has looked, is refused as one asked once
+  limit or its `deadline_at` has passed, before the net has looked, or once its
+  cancel is asked, is refused as one asked once
   abandoned; such a refusal, which it went on from, is no error, here or on its
   `failed`, nor is the runtime's own stop of an async function. A net counts its
   firings from 1, so an `abandoned` entry and a `function_returned` of an
@@ -1160,7 +1162,8 @@ request when it arrives.
   it, whatever net of the tree the call is on: the earliest due in the tree
   first, then from the loaded net down, then the lower id, before anything
   new, told `try_launched`; it waits, due, while its transition is switched
-  off, while it does not fit the thread limit, and while an abandoned function
+  off, while it does not fit the thread limit, while its net is held still,
+  and while an abandoned function
   runs in the tree, launching as the runner tells that function's
   `function_returned`.
   A `launch` naming it is `not_reserved`, and one naming its transition passes

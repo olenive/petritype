@@ -1924,7 +1924,7 @@ class Owner:
         refused it with its code (``REFUSALS``) and the library's words, ``act`` named as
         what was refused (a press, which the library refuses as a ``fire``), or with
         ``net_function_failed`` for any other error before launch: a guard, a filter, a
-        priority or a selector that failed, or a copy of a token. Nothing launched then;
+        priority, a timing or a selector that failed, or a copy of a token. Nothing launched then;
         what the call landed first is told before the error."""
         try:
             return await call()
