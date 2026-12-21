@@ -4159,13 +4159,16 @@ class Net(BaseModel):
     # copied nor pickled: per transition its answer, absent where marked; what a change
     # reaches, from its structure; what it keeps of itself and the nets inside it, and
     # whether a deep step of it launches nothing, ``None`` until worked out; the count of
-    # its choices and readings; a count moved by every change; whether it checks what it
-    # keeps; and whether a net inside it keeps events for the nets around.
+    # its choices and readings, and what the transitions that read external state
+    # answered in the one under way (``KeptAnswers.asked``); a count moved by every change;
+    # whether it checks what it keeps; and whether a net inside it keeps events for the
+    # nets around.
     _kept: dict = PrivateAttr(default_factory=dict)
     _index: Optional[Any] = PrivateAttr(default=None)
     _tree: Optional[Any] = PrivateAttr(default=None)
     _quiet: Optional[bool] = PrivateAttr(default=None)
     _epoch: int = PrivateAttr(default=0)
+    _asked: Optional[tuple[int, int, dict]] = PrivateAttr(default=None)
     _gen: int = PrivateAttr(default=0)
     _check: bool = PrivateAttr(default=False)
     _lifting_below: bool = PrivateAttr(default=False)
@@ -4370,7 +4373,7 @@ class Net(BaseModel):
                 "_live": {}, "_wakes": [], "_runs": [], "_thread_refused": False, "_lifting": [], "_kept": {},
                 "_index": None,
                 "_limits": None,
-                "_tree": None, "_quiet": None, "_epoch": 0, "_check": False, "_lifting_below": False,
+                "_tree": None, "_quiet": None, "_epoch": 0, "_asked": None, "_check": False, "_lifting_below": False,
                 "_timed": {}, "_timed_marked": set(), "_timed_chosen": set(), "_timed_reasked": set(),
             }
         return state
@@ -8049,28 +8052,40 @@ class PlaceLimits:
         switched off or at its auto-concurrency, where no binding exists even without
         the limits, so that a shortage of tokens holds it back, and where none of its
         arcs touches a limit, which costs no more than a look at the net's plan. The
-        same reason ``why_held_back`` words and a refusal to fire it gives. Asks the
-        guard again. ``UnknownTransitionError`` for a name that is no transition of
-        the net."""
+        same reason ``why_held_back`` words and a refusal to fire it gives. One reading
+        (``KeptAnswers.begin``) where a limit bears. ``UnknownTransitionError`` for a
+        name that is no transition of the net."""
         found = net.transition_named(transition) if isinstance(transition, str) else None
         if found is None:
             raise UnknownTransitionError(transition, "reading why a transition is held back")
-        if PlaceLimits._plan(net, found) is None:
+        return PlaceLimits._held_back_in_reading(net, found, begin=True)
+
+    @staticmethod
+    def _held_back_in_reading(net: Net, transition: Transition, begin: bool = False) -> Optional["HeldBack"]:
+        """``held_back`` in the reading of ``net`` its caller began, whose answers it
+        reads and adds to (``KeptAnswers``), so that a state that tells it with what
+        is enabled and what the net waits for asks each function once; or, with
+        ``begin``, in one it begins where a limit bears."""
+        if PlaceLimits._plan(net, transition) is None:
             return None
-        if found.name in net.switched_off or EnablingDegrees.room(net, found) <= 0:
+        if transition.name in net.switched_off or EnablingDegrees.room(net, transition) <= 0:
             return None
+        if begin:
+            KeptAnswers.begin(net)
         maps = NetOperations.maps(net)
-        if EnablingDegrees.of(net, found, maps).enabled:
+        if KeptAnswers.degree(net, transition, maps)[0].enabled:
             return None
-        why = PlaceLimits._why(net, found, maps)
+        why = PlaceLimits._why(net, transition, maps)
         return None if why is None else HeldBack(limit=why.limit, arc=why.arc, place=why.place)
 
     @staticmethod
     def why_held_back(net: Net, transition: Transition, maps: tuple[dict, dict, dict]) -> Optional[str]:
         """Why a limit holds ``transition`` back now, in words (``_words``), or
         ``None`` when none does: with no binding even without the limits the shortage
-        of tokens is what holds it back, told as it was. Asks the guard again.
-        ``held_back`` gives the same reason as a value."""
+        of tokens is what holds it back, told as it was. Searches again without the
+        limits, in the reading under way: a transition that reads external state is
+        not asked again of the same tokens (``KeptAnswers.asked``). ``held_back``
+        gives the same reason as a value."""
         why = PlaceLimits._why(net, transition, maps)
         return None if why is None else PlaceLimits._words(why)
 
@@ -8401,14 +8416,15 @@ class EnablingDegrees:
             return binding, True
         if not EnablingDegrees._may_be_in_use(transition, place_nodes, held):
             return None, False
-        return NetOperations.bind_stage_1(
-            transition=transition,
-            transition_names_to_incoming_arcs=incoming,
-            place_names_to_nodes=place_nodes,
-            transition_names_to_read_arcs=read,
-            net_params=net.params,
-            net=net,
-        ), False
+        with KeptAnswers.asked_again(net):
+            return NetOperations.bind_stage_1(
+                transition=transition,
+                transition_names_to_incoming_arcs=incoming,
+                place_names_to_nodes=place_nodes,
+                transition_names_to_read_arcs=read,
+                net_params=net.params,
+                net=net,
+            ), False
 
     @staticmethod
     def with_binding(
@@ -8526,10 +8542,11 @@ class Batches:
                 return found, True
         if not EnablingDegrees._may_be_in_use(transition, place_nodes, held):
             return None, False
-        first = NetOperations.bind_stage_1(transition, incoming, place_nodes, read, net.params, net=net)
-        if first is None:
-            return None, False
-        found = Batches._extend(net, transition, maps, first, None)[0]
+        with KeptAnswers.asked_again(net):
+            first = NetOperations.bind_stage_1(transition, incoming, place_nodes, read, net.params, net=net)
+            if first is None:
+                return None, False
+            found = Batches._extend(net, transition, maps, first, None)[0]
         return (found, False) if found.times >= least else (None, False)
 
     @staticmethod
@@ -9082,7 +9099,9 @@ class KeptAnswers:
     tokens they are handed and the parameters they name, unless the transition
     carries ``reads_external_state``; a key function depends only on its token. A
     transition so marked is asked again at every choice and every reading, its answer
-    kept within one alone. A function that raises leaves its transition marked, so it
+    kept within one alone, and its guard and filters asked there once of the same
+    tokens (``asked``), but by the search for whether it is enabled after the search for
+    its launch found none (``asked_again``). A function that raises leaves its transition marked, so it
     is asked again, and raises again, at the next need. The hold, the thread limit and
     the threads in use, the refusal while an abandoned function runs and the selector
     are read at each choice, never kept. ``NetOperations.check_kept_answers`` makes a net
@@ -9271,6 +9290,7 @@ class KeptAnswers:
         net._tree = None
         net._quiet = None
         net._epoch = 0
+        net._asked = None
         net._check = False
 
     # --- reading what is kept ---
@@ -9280,6 +9300,41 @@ class KeptAnswers:
         """A choice or a reading of ``net`` begins: a transition that reads external
         state is asked again from here on."""
         net._epoch += 1
+
+    @staticmethod
+    def asked(net: Net, transition: Transition) -> Optional[dict]:
+        """What the guard and the filters of ``transition``, which reads external
+        state, answered in the choice or reading of ``net`` under way, by what each was
+        handed (``_Asks``), so that each is asked once there of the same tokens: the
+        searches for its launch, its enabling degree and what a place's limit holds it
+        back by share them. Begun empty with each choice or reading and each change.
+        ``None`` for a transition that does not read external state, whose functions
+        answer the same of the same tokens whenever asked."""
+        if transition.reads_external_state is None:
+            return None
+        found = net._asked
+        if found is None or found[0] != net._epoch or found[1] != net._gen:
+            found = net._asked = (net._epoch, net._gen, {})
+        return found[2]
+
+    @staticmethod
+    @contextmanager
+    def asked_again(net: Net) -> Iterator[None]:
+        """Within it a transition that reads external state is asked again of the
+        tokens the reading under way asked it of (``asked``), and what it answers then
+        is what the reading keeps: the search for whether a transition is enabled, made
+        after the search for its launch found none where a token it could use may be in
+        use (``EnablingDegrees._oldest``), so that a guard or a filter that answers
+        otherwise the second time is told (``Waits``, ``no_binding``)."""
+        before = net._asked
+        net._asked = (net._epoch, net._gen, {})
+        try:
+            yield
+        finally:
+            again = net._asked
+            if before is not None and again is not None and before[:2] == again[:2]:
+                before[2].update(again[2])
+                net._asked = before
 
     @staticmethod
     def answer(
@@ -14211,21 +14266,20 @@ class NetCheck:
         return arc.does != "inhibit" and (arc.list_of != "all" or arc.at_least > 0)
 
     @staticmethod
-    def inhibits(arc: InputArc, place: Place, params: Mapping[str, Any]) -> bool:
+    def inhibits(arc: InputArc, place: Place, params: Mapping[str, Any], answers: Optional[dict] = None) -> bool:
         """Whether an inhibitor arc holds its transition back now: its place holds
         ``count`` tokens or more that its filter accepts. Every token in the place
         is counted, those a firing of the transition would take or read among
         them, since the arc is asked of the marking before the firing; a token out
-        with a firing in flight is not in its place."""
+        with a firing in flight is not in its place. ``answers`` keeps the filter's
+        answers (``_Asks``)."""
         threshold = Arcs.weight(arc)
         assert threshold != "all", "an inhibitor arc's count is a number"
         if arc.filter is None:
             return len(place.tokens) >= threshold
-        from petritype.core.keys import Filtering, Keys  # the module imports this one
-
         found = 0
-        for index, token in enumerate(place.tokens):
-            if Filtering.keeps(arc.filter, place, token, params, Keys.kept_at(place, index, token)):
+        for index in range(len(place._tokens)):
+            if _Asks.keeps(answers, arc.filter, place, index, params):
                 found += 1
                 if found >= threshold:
                     return True
@@ -15858,33 +15912,82 @@ class Stage1Binding:
     times: int = 1
 
 
+class _Asks:
+    """A guard and a filter asked in a search for a binding (``Bindings``), each
+    answer kept in ``answers`` where given (``KeptAnswers.asked``): the answers a
+    transition that reads external state gave in the reading under way, by what each
+    was handed, so that the searches of one reading, for a launch, its enabling degree
+    and what a place's limit holds back, ask each once of the same tokens. Without
+    ``answers`` each is asked as it is. An error is not kept: it is raised again."""
+
+    @staticmethod
+    def keeps(
+        answers: Optional[dict], filter: Filter, place: Place, index: int, params: Mapping[str, Any],
+    ) -> bool:
+        """Whether ``filter`` keeps the token at ``index`` of ``place``
+        (``Filtering.keeps``)."""
+        from petritype.core.keys import Filtering, Keys  # the module imports this one
+
+        key = ("filter", id(filter), id(place), index)
+        found = answers.get(key) if answers is not None else None
+        if found is None:
+            token = place._tokens[index]
+            found = Filtering.keeps(filter, place, token, params, Keys.kept_at(place, index, token))
+            if answers is not None:
+                answers[key] = found
+        return found
+
+    @staticmethod
+    def choose(answers: Optional[dict], filter: Filter, place: Place, free: list[int], where: str) -> tuple[int, ...]:
+        """The positions in ``free``, indices of ``place``, of the tokens a filter over
+        all returns (``Filtering.choose``)."""
+        from petritype.core.keys import Filtering  # the module imports this one
+
+        key = ("over", id(filter), id(place), tuple(free))
+        found = answers.get(key) if answers is not None else None
+        if found is None:
+            found = tuple(Filtering.choose(filter, [place._tokens[index] for index in free], where))
+            if answers is not None:
+                answers[key] = found
+        return found
+
+    @staticmethod
+    def passes(answers: Optional[dict], key: tuple, ask: Callable[[], bool]) -> bool:
+        """What a guard answers, ``ask``, handed what ``key`` names."""
+        found = answers.get(key) if answers is not None else None
+        if found is None:
+            found = ask()
+            if answers is not None:
+                answers[key] = found
+        return found
+
+
 class _Accepted:
     """The tokens of one arc's place that its filter accepts, by index, oldest
     first, found only as far as they are asked for: the first candidate costs what
-    finding it costs, and each token is asked of the filter once in a search."""
+    finding it costs, and each token is asked of the filter once in a search, and once
+    in a reading where ``answers`` keeps them (``_Asks``)."""
 
-    __slots__ = ("place", "filter", "params", "found", "scanned")
+    __slots__ = ("place", "filter", "params", "found", "scanned", "answers")
 
-    def __init__(self, arc: InputArc, place: Place, params: Mapping[str, Any]) -> None:
+    def __init__(
+        self, arc: InputArc, place: Place, params: Mapping[str, Any], answers: Optional[dict] = None,
+    ) -> None:
         self.place = place
         self.filter = arc.filter
         self.params = params
         self.found: list[int] = []
         self.scanned = 0
+        self.answers = answers
 
     def at(self, position: int) -> Optional[int]:
         """The index of the ``position``-th token the filter accepts, or ``None``
         when fewer are accepted."""
-        from petritype.core.keys import Filtering, Keys  # the module imports this one
-
         tokens = self.place._tokens
         while len(self.found) <= position and self.scanned < len(tokens):
             index = self.scanned
             self.scanned += 1
-            token = tokens[index]
-            if self.filter is None or Filtering.keeps(
-                self.filter, self.place, token, self.params, Keys.kept_at(self.place, index, token),
-            ):
+            if self.filter is None or _Asks.keeps(self.answers, self.filter, self.place, index, self.params):
                 self.found.append(index)
         return self.found[position] if position < len(self.found) else None
 
@@ -16022,10 +16125,11 @@ class _Node:
         room: Optional[_ReachRoom] = None,
         only: Optional[AbstractSet[int]] = None,
         whole: bool = False,
+        answers: Optional[dict] = None,
     ) -> None:
         self.arc = arc
         self.place = place
-        self.accepted = _Accepted(arc, place, params)
+        self.accepted = _Accepted(arc, place, params, answers)
         self.sharers: tuple[int, ...] = ()
         self.transition = transition
         self.source: Optional[int] = None
@@ -16104,8 +16208,6 @@ class _Node:
                 )
             )
         elif filter.over is not None:
-            from petritype.core.keys import Filtering  # the module imports this one
-
             free = [
                 index for index in range(len(self.place._tokens))
                 if index not in taken and (gone is None or index not in gone)
@@ -16118,9 +16220,8 @@ class _Node:
                     self.blocking = tuple(in_use)
                     return
                 free = [index for index in free if index not in in_use]
-            chosen = Filtering.choose(
-                filter, [self.place._tokens[index] for index in free],
-                f"input arc {arc.name!r} of transition {self.transition!r}",
+            chosen = _Asks.choose(
+                self.accepted.answers, filter, self.place, free, f"input arc {arc.name!r} of transition {self.transition!r}",
             )
             every = tuple(free[position] for position in chosen)
         else:
@@ -16309,12 +16410,14 @@ class Bindings:
         left: Optional[dict[str, int]] = None,
         removing: Sequence[_Reaching] = (),
         only: Optional[Mapping[str, AbstractSet[int]]] = None,
+        answers: Optional[dict] = None,
     ) -> Optional[dict[ArgumentName, Sequence[int]]]:
         """The indices each input arc of ``transition`` that is no inhibitor arc is
         given, by its name, or ``None`` when there is no binding. ``held`` is the
         ids of the tokens firings in flight read, and ``aside`` the indices of those
         set aside, by the ``id`` of their place; ``only`` the tokens an arc may
-        choose among, by its name, where it is given them (``_Node``).
+        choose among, by its name, where it is given them (``_Node``); ``answers`` the
+        answers its guard and filters gave in the reading under way (``_Asks``).
 
         With ``limits`` the binding fits the places' limits (``PlaceLimits``): an arc
         that takes all takes no more than its ``bounds`` allow, the oldest first,
@@ -16351,10 +16454,10 @@ class Bindings:
         if limits is not None and any(reaching.follows for reaching in limits.reaching):
             return Bindings._search_following(
                 transition, place_names_to_nodes, params, held, aside, limits, reserved, bounds, left, rooms, only,
-                fits,
+                fits, answers,
             )
         return Bindings._search(
-            transition, place_names_to_nodes, params, held, aside, bounds, left, rooms, only, fits,
+            transition, place_names_to_nodes, params, held, aside, bounds, left, rooms, only, fits, answers,
         )
 
     @staticmethod
@@ -16371,6 +16474,7 @@ class Bindings:
         rooms: Mapping[str, _ReachRoom],
         given: Optional[Mapping[str, AbstractSet[int]]] = None,
         fits: Optional[Callable[[Mapping[str, Sequence[int]]], bool]] = None,
+        answers: Optional[dict] = None,
     ) -> Optional[dict[ArgumentName, Sequence[int]]]:
         """``_search`` where a reach entry's number follows an arc that takes all:
         each reaching arc that has such an entry, which takes one token, is given
@@ -16387,7 +16491,7 @@ class Bindings:
                 if left is not None:
                     left.clear()
                 found = Bindings._search(
-                    transition, place_names_to_nodes, params, held, aside, now, left, rooms, only, fits,
+                    transition, place_names_to_nodes, params, held, aside, now, left, rooms, only, fits, answers,
                 )
                 if found is not None and bounds is not None:
                     bounds.update(now)
@@ -16423,6 +16527,7 @@ class Bindings:
         rooms: Optional[Mapping[str, _ReachRoom]] = None,
         only: Optional[Mapping[str, AbstractSet[int]]] = None,
         fits: Optional[Callable[[Mapping[str, Sequence[int]]], bool]] = None,
+        answers: Optional[dict] = None,
     ) -> Optional[dict[ArgumentName, Sequence[int]]]:
         """``search`` with ``fits``, the places' limits as a question of the whole
         choice, where given; ``rooms`` the reaching arcs' ``_ReachRoom`` and
@@ -16437,7 +16542,7 @@ class Bindings:
         arcs = [arc for arc in transition.inputs if arc.does != "inhibit"]
         if guard is None and len({arc.place for arc in arcs}) == len(arcs):
             alone = Bindings._each_first(
-                transition, arcs, place_names_to_nodes, params, held, aside, bounds, left, rooms, only,
+                transition, arcs, place_names_to_nodes, params, held, aside, bounds, left, rooms, only, answers,
             )
             return Bindings._fitting(alone, fits, left)
         whole: frozenset[str] = frozenset()  # ``PassingOn.whole``, worked out where an arc needs it
@@ -16452,6 +16557,7 @@ class Bindings:
                 rooms.get(arc.name) if rooms else None,
                 only.get(arc.name) if only else None,
                 arc.name in whole,
+                answers,
             )
             for arc in arcs
         ]
@@ -16489,7 +16595,7 @@ class Bindings:
                 join(asked)
 
         for part, asked in designers:
-            if not asked and not Bindings._passes(transition, part, {}, nodes, params):
+            if not asked and not Bindings._passes(transition, part, {}, nodes, params, answers):
                 return None
         groups: dict[int, list[int]] = {}
         for position in range(len(nodes)):
@@ -16530,7 +16636,7 @@ class Bindings:
                     group[max(local[position] for position in asked)].checks.append(
                         (part, tuple(local[position] for position in asked)),
                     )
-            found = Bindings._search_group(transition, group, params)
+            found = Bindings._search_group(transition, group, params, answers)
             if found is None:
                 return None
             for node, indices in zip(group, found):
@@ -16584,6 +16690,7 @@ class Bindings:
         left: Optional[dict[str, int]] = None,
         rooms: Optional[Mapping[str, _ReachRoom]] = None,
         only: Optional[Mapping[str, AbstractSet[int]]] = None,
+        answers: Optional[dict] = None,
     ) -> Optional[dict[ArgumentName, Sequence[int]]]:
         """The binding of arcs on places of their own with no guard: each arc's
         first candidate, which is what the search would choose, found without its
@@ -16592,9 +16699,7 @@ class Bindings:
         (``aside``), whose candidates pass over them, an arc that takes all whose
         take a limit holds back (``bounds``), which takes the oldest it may, and an
         arc whose reach looks at its tokens' nets (``rooms``) or that is given one
-        tokens (``only``)."""
-        from petritype.core.keys import Filtering, Keys  # the module imports this one
-
+        tokens (``only``). ``answers`` keeps the filters' answers (``_Asks``)."""
         chosen: dict[ArgumentName, Sequence[int]] = {}
         whole: Optional[frozenset[str]] = None  # ``PassingOn.whole``, worked out where an arc needs it
         for arc in arcs:
@@ -16612,7 +16717,7 @@ class Bindings:
                     whole = PassingOn.whole(transition)
                 node = _Node(
                     arc, place, params, transition.name, held, aside, None if bound is None else bound.most, room, one,
-                    whole is not None and arc.name in whole,
+                    whole is not None and arc.name in whole, answers,
                 )
                 first = next(node.candidates(frozenset(), None), None)
                 if first is None:
@@ -16626,7 +16731,9 @@ class Bindings:
                 if filter is None:
                     every: Sequence[int] = _EveryIndex(len(place._tokens))
                 else:
-                    every = next(_Node(arc, place, params, transition.name).candidates(frozenset(), None), ())
+                    every = next(
+                        _Node(arc, place, params, transition.name, answers=answers).candidates(frozenset(), None), (),
+                    )
                 if len(every) < arc.at_least:
                     return None
             elif filter is None:
@@ -16635,8 +16742,8 @@ class Bindings:
                 every = tuple(range(number))
             else:
                 found = []
-                for index, token in enumerate(place._tokens):
-                    if Filtering.keeps(filter, place, token, params, Keys.kept_at(place, index, token)):
+                for index in range(len(place._tokens)):
+                    if _Asks.keeps(answers, filter, place, index, params):
                         found.append(index)
                         if len(found) == number:
                             break
@@ -16649,26 +16756,39 @@ class Bindings:
     @staticmethod
     def _passes(
         transition: Transition, part: Guard, chosen: dict[int, Sequence[int]], group: list[_Node], params: Mapping[str, Any],
+        answers: Optional[dict] = None,
     ) -> bool:
         """Whether the designer's guard ``part`` passes the choice ``chosen`` of the
         arcs of ``group``, by position: it is handed each arc it names, and each
-        parameter as it stands, asked as a question (``Questions``)."""
+        parameter as it stands, asked as a question (``Questions``), its answer kept
+        in ``answers`` where given (``_Asks``)."""
         by_name = {node.arc.name: at for at, node in enumerate(group)}
-        handed = {}
-        for name in part.asks:
-            at = by_name.get(name)
-            handed[name] = group[at].handed(chosen[at]) if at is not None else params[name]
-        if part.call is None:
+        call = part.call
+        if call is None:
             raise ValueError(f"guard {part.function!r} is a standard guard, with no function of a designer's")
-        return bool(Questions.ask("guard", transition.name, part.call, **handed))
+
+        def ask() -> bool:
+            handed = {}
+            for name in part.asks:
+                at = by_name.get(name)
+                handed[name] = group[at].handed(chosen[at]) if at is not None else params[name]
+            return bool(Questions.ask("guard", transition.name, call, **handed))
+
+        if answers is None:
+            return ask()
+        named = tuple((name, tuple(chosen[by_name[name]])) for name in part.asks if name in by_name)
+        return _Asks.passes(answers, ("guard", id(part), named), ask)
 
     @staticmethod
-    def _search_group(transition: Transition, group: list[_Node], params: Mapping[str, Any]) -> Optional[list[Sequence[int]]]:
+    def _search_group(
+        transition: Transition, group: list[_Node], params: Mapping[str, Any], answers: Optional[dict] = None,
+    ) -> Optional[list[Sequence[int]]]:
         """The first choice for the arcs of ``group``, in order, or ``None``. With
         arcs of a number that have no filter, no guard and no pairing, and pass over
         the same tokens, each arc's first candidate; otherwise the search, going
         back to the latest earlier arc that bears on the one that found no
-        candidate, or that the limits refused (``_Node.fits``)."""
+        candidate, or that the limits refused (``_Node.fits``). ``answers`` keeps the
+        guards' answers (``_Asks``)."""
         first_node = group[0]
         alike = (len(group) == 1 and not first_node.checks and first_node.fits is None) or all(
             node.accepted.filter is None and node.source is None and not node.checks and node.fits is None
@@ -16716,7 +16836,10 @@ class Bindings:
                 had = True
                 chosen[at] = candidate
                 refused = next(
-                    (asked for part, asked in node.checks if not Bindings._passes(transition, part, chosen, group, params)),
+                    (
+                        asked for part, asked in node.checks
+                        if not Bindings._passes(transition, part, chosen, group, params, answers)
+                    ),
                     None,
                 )
                 if refused is not None:
@@ -18581,13 +18704,18 @@ class NetOperations:
         among, by its name, as a batch firing's later times read what its first read
         (``Batches``); ``inhibitors=False`` leaves the inhibitor arcs unasked, as a
         batch firing's later times do, judged once at its first time.
+
+        With ``net``, a transition that reads external state is asked once in a
+        reading of the same tokens (``KeptAnswers.asked``): its guard and filters
+        answer each search of the reading as they answered the first.
         """
         incoming_arcs: tuple[InputArc, ...] = transition_names_to_incoming_arcs.get(transition.name, tuple())
         read_arcs: tuple[InputArc, ...] = (transition_names_to_read_arcs or {}).get(transition.name, ())
         params = net_params if net_params is not None else {}
+        answers = KeptAnswers.asked(net, transition) if net is not None else None
 
         for arc in transition.inputs if inhibitors else ():
-            if arc.does == "inhibit" and NetCheck.inhibits(arc, place_names_to_nodes[arc.place], params):
+            if arc.does == "inhibit" and NetCheck.inhibits(arc, place_names_to_nodes[arc.place], params, answers):
                 return None
 
         plan = (
@@ -18598,7 +18726,9 @@ class NetOperations:
         if limits is None:
             # Without the limits a token whose nets lack the tokens to remove is still passed over.
             removing = plan.reaching if plan is not None else ()
-            chosen = Bindings.search(transition, place_names_to_nodes, params, held, aside, removing=removing, only=only)
+            chosen = Bindings.search(
+                transition, place_names_to_nodes, params, held, aside, removing=removing, only=only, answers=answers,
+            )
             left_behind: tuple[LeftBehind, ...] = ()
         else:
             bounds = PlaceLimits._bounds(limits, aside, reserved)
@@ -18606,6 +18736,7 @@ class NetOperations:
             # ``bounds`` gains the bound a carried place set on the binding found (``_search_following``).
             chosen = Bindings.search(
                 transition, place_names_to_nodes, params, held, aside, limits, reserved, bounds, left, only=only,
+                answers=answers,
             )
             left_behind = tuple(
                 LeftBehind(arc.name, left[arc.name], bounds[arc.name].place, bounds[arc.name].limit)

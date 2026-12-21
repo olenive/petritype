@@ -1841,14 +1841,15 @@ class Owner:
         """Why a place's limit alone holds each transition of ``record`` that is not
         enabled back (``PlaceLimits.held_back``), by name, those it holds back alone:
         a transition none of whose arcs touches a limit costs a look at its net's
-        plan. A guard or a filter that raises shows nothing, as it shows the
-        transition not enabled (``_enablings``)."""
+        plan. Read in the reading ``standings`` began (``_enablings``), so that a
+        state is one reading. A guard or a filter that raises shows nothing, as it
+        shows the transition not enabled."""
         found: dict[str, wire.HeldBack] = {}
-        for name, standing in standings.items():
+        for transition, (name, standing) in zip(record.net.transitions, standings.items()):
             if standing.enabling.enabled:
                 continue
             try:
-                why = PlaceLimits.held_back(record.net, name)
+                why = PlaceLimits._held_back_in_reading(record.net, transition)
             except Exception:  # a guard or a filter that raises; the step that meets it answers it
                 continue
             if why is None:
