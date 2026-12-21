@@ -13832,12 +13832,17 @@ class NestedNets:
         return NestedNets._can_fire(net, reserving=True)
 
     @staticmethod
-    def _can_fire(net: Net, reserving: bool, begin: bool = True, begun: Optional[list[Net]] = None) -> bool:
+    def _can_fire(
+        net: Net, reserving: bool, begin: bool = True, begun: Optional[list[Net]] = None, launchable: bool = False,
+    ) -> bool:
         """``can_fire``. Without ``reserving``, a transition that waits for its launch
         is passed over, since its firing would be reserved and not launched: the
         question a run's fuse asks. Without ``begin``, read in a reading a caller
         began (``Waits.begin``). The reading it begins is noted in ``begun`` where
-        given, for the choice after it to go on with (``Launching.own_choice``)."""
+        given, for the choice after it to go on with (``Launching.own_choice``). With
+        ``launchable``, a transition that waits for a free token is passed over too,
+        since nothing launches it until a token is free: the question a run at its
+        ``until`` asks before it ends at rest."""
         if begin:
             KeptAnswers.begin(net, begun)
         maps = NetOperations.maps(net)
@@ -13848,7 +13853,8 @@ class NestedNets:
             kept = net._kept.get(transition.name)
             if held is None and (kept is None or not KeptAnswers._holds(net, kept)):
                 held = HeldTokens.by_place(net, maps[0])
-            if KeptAnswers.answer(net, transition, maps, held).binding is not None:
+            answer = KeptAnswers.answer(net, transition, maps, held)
+            if answer.binding is not None and (answer.launchable or not launchable):
                 if transition.timing is not None and not TimedTransitions.due_now(net, transition):
                     continue  # waits out its delay
                 return True
@@ -13869,18 +13875,19 @@ class NestedNets:
     @staticmethod
     def _any_enabled(
         net: Net, part: Optional[Literal["ahead", "behind"]], reserving: bool, begin: bool = True,
-        begun: Optional[list[Net]] = None,
+        begun: Optional[list[Net]] = None, launchable: bool = False,
     ) -> bool:
         """``any_enabled``. Without ``reserving``, a transition that waits for its
         launch is passed over at every depth (``_can_fire``): the question a run's
         fuse asks. Without ``begin``, read in readings a caller began. Each reading it
-        begins is noted in ``begun`` where given."""
+        begins is noted in ``begun`` where given. With ``launchable``, a transition
+        that waits for a free token is passed over at every depth too."""
         members = NestedNets.members(net) if part is None else NestedNets.turns(net, part)
         return any(
             not KeptAnswers.quiet(member.net)
             and (
-                NestedNets._can_fire(member.net, reserving, begin, begun)
-                or NestedNets._any_enabled(member.net, None, reserving, begin, begun)
+                NestedNets._can_fire(member.net, reserving, begin, begun, launchable)
+                or NestedNets._any_enabled(member.net, None, reserving, begin, begun, launchable)
             )
             for member in members
         )

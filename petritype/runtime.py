@@ -1920,17 +1920,17 @@ async def _at_until(
     """How a run on a clock that moves ends once the round that began at ``until``
     (``_until_reached``) is done: what is in flight in its tree lands, or runs out of
     time (``_land_all``); then the run is at rest (``Waits.first``) where nothing can
-    launch and its firing limit is not spent (``capped``), and else ends as a limit
-    ends it, ``False`` with no reason. It ends on the round's answers: the nets whose
-    choice the round began (``begun``) are asked nothing again, but where a landing
-    changed what they read."""
+    launch, a transition that waits for a free token included, and its firing limit is
+    not spent (``capped``), and else ends as a limit ends it, ``False`` with no
+    reason. It ends on the round's answers: the nets whose choice the round began
+    (``begun``) are asked nothing again, but where a landing changed what they read."""
     await _land_all(ctx, later)
     net = ctx.net
     if capped:
         return False, None
     Waits.begin(net, begun)
-    if NestedNets._can_fire(net, reserving=True, begin=False) \
-            or NestedNets._any_enabled(net, None, reserving=True, begin=False):
+    if NestedNets._can_fire(net, reserving=True, begin=False, launchable=True) \
+            or NestedNets._any_enabled(net, None, reserving=True, begin=False, launchable=True):
         return False, None
     waiting = Waits.first(net, maps)
     return waiting is None, waiting

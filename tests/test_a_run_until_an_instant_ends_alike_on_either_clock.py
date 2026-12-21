@@ -18,8 +18,8 @@ from typing import Any, Optional
 import pytest
 
 from petritype import (
-    Arcs, Clock, DeadlinePassedError, ExecutionMode, Guards, Landed, ManualTime, Net, NetOperations, Place, RunContext, Runner,
-    SubnetPlace, TimedOutError, Timings, Transition, TransitionFailedError, petri_net,
+    Arcs, Clock, Counts, DeadlinePassedError, ExecutionMode, Guards, Landed, ManualTime, Net, NetOperations, Place,
+    RunContext, Runner, SubnetPlace, TimedOutError, Timings, Transition, TransitionFailedError, petri_net,
 )
 from petritype.core.net_components import NestedNets
 from tests.test_runner_owner import Harness, result
@@ -557,3 +557,50 @@ def test_a_concurrent_run_lands_what_is_in_flight_after_its_round_at_until_then_
     summary = asyncio.run(go())
     assert tokens(net, "Out") == [7, 8] and summary.counts.landed == 2
     assert (summary.quiesced, summary.waiting) == (True, None)
+
+
+def checked_order() -> Net:
+    """``Till``: ``Check``, which waits for its launch, reads the order in ``Orders``,
+    and ``Charge`` takes it into ``Paid``. Once ``Check`` is reserved, ``Charge`` is
+    enabled and waits for a free token, and nothing more can launch until ``Check`` is
+    launched from outside."""
+
+    def check(order: int) -> None:
+        return None
+
+    def charge(order: int) -> int:
+        return order
+
+    return NetOperations.build([
+        Place("Orders", int, [7]), Place("Paid", int),
+        Transition("Check", check, inputs=[Arcs.read("order", "Orders")], inline=True, waits_for_launch=True),
+        Transition("Charge", charge, inputs=[Arcs.take("order", "Orders")], outputs=[Arcs.output("paid", "Paid")],
+                   inline=True),
+    ], exposed=True)
+
+
+@pytest.mark.parametrize("where", WHERE)
+@pytest.mark.parametrize("mode", MODES)
+def test_a_run_until_an_instant_ends_at_rest_where_a_transition_waits_only_for_a_free_token(
+    mode: ExecutionMode, where: str,
+):
+    """``Check`` is reserved and reads the order, so ``Charge`` waits for a free token
+    and nothing more can launch: a run until the clock's reading ends at rest on either
+    clock, waiting for ``Check``'s launch, the order where it was (``rules/time.md`` 20,
+    21; ``rules/firing.md`` 4, 9; ``rules/enabling.md`` 8, 15). On a clock that moves the
+    run counted ``Charge`` as able to launch and ended as a limit ends it."""
+
+    async def go(moving: bool) -> Any:
+        inner = checked_order()
+        outer = placed(inner, where, clock_of(moving, ManualTime(NINE)))
+        reserved = await NetOperations.fire(inner, "Check")
+        assert reserved is not None and reserved.reserved
+        summary = await Runner.run(RunContext(outer, mode=mode), until=NINE)
+        assert tokens(inner, "Orders") == [7] and tokens(inner, "Paid") == [], "nothing launched"
+        assert summary.counts == Counts()
+        return summary
+
+    still, moves = asyncio.run(go(False)), asyncio.run(go(True))
+    assert still.quiesced is False and still.waiting is not None
+    assert (still.waiting.kind, still.waiting.transition, still.waiting.firing) == ("launch", "Check", 1)
+    assert (moves.quiesced, moves.waiting) == (still.quiesced, still.waiting)
