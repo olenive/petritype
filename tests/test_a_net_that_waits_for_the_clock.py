@@ -435,7 +435,8 @@ def test_a_run_about_to_end_asks_no_guard_again_so_it_reserves_nothing_its_round
     and the door opens, so that ``Hold``, which reads the door and waits for its launch,
     could be reserved. The run ends on its round's answers: it reserves and launches
     nothing, waits for nothing, and asks each guard once (until 2026-12-21 it asked
-    both again as it ended, and went on at once to reserve ``Hold``)."""
+    both again as it ended, and went on at once to launch ``Look`` and reserve
+    ``Hold``)."""
     sky: list[str] = []
     door: list[str] = []
     asked: list[str] = []
