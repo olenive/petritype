@@ -219,8 +219,8 @@ Drawn: `10 per thread` in the transition's box, where not 1.
     15), and while nothing may launch in its net (rule 19,
     `nets-inside-nets.md` 5 and 21). A wait for the firing's end, and a
     fire that waits for it, wait through its tries on a clock that moves;
-    on one that stands still they answer with it between tries, but for a
-    try held by an abandoned function (rule 19).
+    on one that stands still they answer with it between tries, unless its
+    try is due and waits for a thread or an abandoned function (rule 19).
 28. A transition may declare that a failure switches it off. A firing of
     it that fails, a cancel excepted, then switches it off in the same
     change, once the failure is told; that failure counts as failed but

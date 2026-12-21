@@ -82,11 +82,12 @@ def tries_launched(net: Net) -> list[int]:
 @pytest.mark.asyncio
 async def test_a_try_due_inside_launches_only_within_the_tree_s_capacity(where):
     """With one thread, held by ``Own`` in the outermost net, the next try of ``Charge``
-    comes due in a net inside. Every call that launches the tries due there, a catch-up
-    and a wait on that net, an unnamed fire, a step, a launch and a cancel on it, judges
-    the try against the tree's count and leaves it waiting, between tries, the count at
-    the one call. A catch-up of a net around lands nothing inside: the library has no
-    deep catch-up. Once ``Own`` has landed, a catch-up on the net inside launches it."""
+    comes due in a net inside. Every call that launches the tries due there and does
+    not wait, a catch-up, an unnamed fire, a step, a launch and a cancel on that net,
+    judges the try against the tree's count and leaves it waiting, between tries, the
+    count at the one call. A catch-up of a net around launches no try inside. Once
+    ``Own`` has returned, a catch-up on the net inside lands it and launches the try on
+    the thread it gave back."""
     gates = Gates(1, 5, fails=(1,))
     gates.open[1].set()
     inner = till(gates)
@@ -109,8 +110,6 @@ async def test_a_try_due_inside_launches_only_within_the_tree_s_capacity(where):
 
     assert await NetOperations.catch_up(inner) == []
     waits()
-    assert await NetOperations.wait(inner, [charge]) == [None], "between tries, its try held"
-    waits()
     assert await NetOperations.fire(inner, threads=1) is None
     waits()
     assert await NetOperations.step(inner, threads=1) == []
@@ -129,8 +128,9 @@ async def test_a_try_due_inside_launches_only_within_the_tree_s_capacity(where):
 
     gates.open[5].set()
     await NetOperations.until_returned(outer)
-    assert await NetOperations.catch_up(outer) == [own] and counted(outer) == {}
-    await NetOperations.catch_up(inner)
+    assert own.outcome is None and counted(outer) == {1: 1}, "returned, not landed"
+    assert await NetOperations.catch_up(inner) == []
+    assert own.outcome is not None and own.outcome.landed, "the catch-up inside landed Own"
     assert tries_launched(inner) == [charge.id] and counted(outer) == {1: 1}, "the try takes the thread Own gave back"
     [outcome] = await NetOperations.wait(inner, [charge])
     assert outcome is not None and outcome.landed and inner.place("Paid").tokens == [10]

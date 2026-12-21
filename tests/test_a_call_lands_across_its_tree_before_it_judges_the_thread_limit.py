@@ -12,7 +12,7 @@ and by a runner's wake the test holds; no test waits by time."""
 
 import asyncio
 import datetime
-from typing import Optional
+from typing import Any, Optional
 
 import pytest
 
@@ -50,13 +50,13 @@ WHERE = pytest.mark.parametrize("where", ["subnet", "token", "two levels down"])
 RETURNED_IN = pytest.mark.parametrize("returned_in", ["inside", "outermost"])
 
 
-def inner_net(gates: Gates, retry: tuple[int, ...] = ()) -> Net:
-    """``In -(Work)-> Out``, ``Work`` on a thread at ``gates``; ``Hold``, on a thread,
-    which waits for its launch, from ``Held``; and ``Again``, on a thread at ``gates``,
-    of two tries, from ``Retry``."""
+def inner_net(gates: Gates, retry: tuple[int, ...] = (), **work: Any) -> Net:
+    """``In -(Work)-> Out``, ``Work`` on a thread at ``gates``, declaring ``work``;
+    ``Hold``, on a thread, which waits for its launch, from ``Held``; and ``Again``, on a
+    thread at ``gates``, of two tries, from ``Retry``."""
     return construct([
         Place("In", int, [1]), Place("Out", int), Place("Held", int, [3]), Place("Retry", int, list(retry)),
-        Transition("Work", gates.function, inputs=[Arcs.take("x", "In")], outputs=[Arcs.output("y", "Out")]),
+        Transition("Work", gates.function, inputs=[Arcs.take("x", "In")], outputs=[Arcs.output("y", "Out")], **work),
         Transition("Hold", double, inputs=[Arcs.take("x", "Held")], outputs=[Arcs.output("y", "Out")],
                    waits_for_launch=True),
         Transition("Again", gates.function, inputs=[Arcs.take("x", "Retry")], outputs=[Arcs.output("y", "Out")],
@@ -64,12 +64,14 @@ def inner_net(gates: Gates, retry: tuple[int, ...] = ()) -> Net:
     ], exposed=True, record_events=True)
 
 
-def around(where: str, inner: Net, gates: Gates, retry: tuple[int, ...] = ()) -> Net:
-    """The outermost net of ``inner``'s tree, on a clock that stands still: ``Own``, on
-    a thread at ``gates``, from ``Jobs``; ``Booked``, on a thread, which waits for its
-    launch, from ``Bookings``; ``Again``, on a thread at ``gates``, of two tries, from
-    ``Retry``; and ``inner`` in a subnet place, in a token, or in a subnet place of a
-    net in a token."""
+def around(
+    where: str, inner: Net, gates: Gates, retry: tuple[int, ...] = (), clock: Optional[Clock] = None, **own: Any,
+) -> Net:
+    """The outermost net of ``inner``'s tree, on ``clock``, else one that stands still:
+    ``Own``, on a thread at ``gates``, from ``Jobs``, declaring ``own``; ``Booked``, on a
+    thread, which waits for its launch, from ``Bookings``; ``Again``, on a thread at
+    ``gates``, of two tries, from ``Retry``; and ``inner`` in a subnet place, in a
+    token, or in a subnet place of a net in a token."""
     holds: Place | SubnetPlace
     if where == "subnet":
         holds = SubnetPlace("Room", inner)
@@ -79,12 +81,12 @@ def around(where: str, inner: Net, gates: Gates, retry: tuple[int, ...] = ()) ->
         holds = Place("Desks", Net, [construct([SubnetPlace("Room", inner)], exposed=True)], nested=True)
     return construct([
         holds, Place("Jobs", int, [5]), Place("Done", int), Place("Bookings", int, [7]), Place("Retry", int, list(retry)),
-        Transition("Own", gates.function, inputs=[Arcs.take("x", "Jobs")], outputs=[Arcs.output("y", "Done")]),
+        Transition("Own", gates.function, inputs=[Arcs.take("x", "Jobs")], outputs=[Arcs.output("y", "Done")], **own),
         Transition("Booked", double, inputs=[Arcs.take("x", "Bookings")], outputs=[Arcs.output("y", "Done")],
                    waits_for_launch=True),
         Transition("Again", gates.function, inputs=[Arcs.take("x", "Retry")], outputs=[Arcs.output("y", "Done")],
                    tries=2),
-    ], exposed=True, record_events=True, clock=Clock.simulated(NINE))
+    ], exposed=True, record_events=True, clock=clock if clock is not None else Clock.simulated(NINE))
 
 
 def moments(outer: Net) -> list[tuple[str, str]]:

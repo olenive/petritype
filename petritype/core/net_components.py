@@ -19551,7 +19551,16 @@ class NetOperations:
         that has ended already answers at once. Each must be one ``fire`` or ``step`` of
         ``net`` handed back. A firing reserved is not waited for: it stays reserved and
         its place in the list holds ``None``, its outcome as its handle says it
-        (``Firing.outcome``)."""
+        (``Firing.outcome``). A firing between tries is waited for through its tries,
+        but its place holds ``None`` where nothing the wait waits for can end: on a
+        clock that stands still while its next try is not due, and on either clock while
+        its try, due, is held by its transition switched off or by a net held still. A
+        try due that waits for a thread is waited for, on either clock, until a call's
+        share is given back anywhere in the tree, which the wait lands; at the latest
+        the function that holds the thread reaches its real-time limit and is
+        abandoned, and a try held by an abandoned function ends the wait with
+        ``FunctionStillRunningError``, or, where every such function's transition is
+        switched off when it fails, is waited for until each returns."""
         from petritype.core.firings import Launching
         return await Launching.wait(net, firings)
 

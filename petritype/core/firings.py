@@ -1278,12 +1278,7 @@ class Flights:
                     pending.append(entry)
             if not pending:
                 return launched
-            if (
-                AbandonedFunctions.in_tree(net)
-                or Firable.holding_it(net) is not None
-                or EncapsulatedNets.held_at_a_port(net) is not None
-                or HeldTokens.held_still(net) is not None
-            ):
+            if Flights._held(net):
                 return launched
             if capacity is None:
                 capacity = ThreadCapacities.of_net(net)
@@ -1316,6 +1311,18 @@ class Flights:
                     raise observer_error
             if not again:
                 return launched
+
+    @staticmethod
+    def _held(net: Net) -> bool:
+        """Whether nothing may launch in ``net`` now, a try due included
+        (``launch_due``): a function abandoned in its tree runs (rule 19), or the net is
+        held still, at a port, by a carrier's firing, or for a waiting transition."""
+        return bool(
+            AbandonedFunctions.in_tree(net)
+            or Firable.holding_it(net) is not None
+            or EncapsulatedNets.held_at_a_port(net) is not None
+            or HeldTokens.held_still(net) is not None
+        )
 
     @staticmethod
     def _failure_of(
@@ -1744,10 +1751,13 @@ class Flights:
         tries is waited for until its next try is due, launched and ended, on a clock
         that moves; on a clock that stands still, which only an advance moves, the wait
         ends with it between tries, as it does while its try is held up and nothing it
-        waits for can end. A try due that a function abandoned in the tree holds up
-        ends the wait with ``FunctionStillRunningError``, or, where each such function's
-        transition is switched off when it fails, is waited for until they have
-        returned (``Retries.ensure_run_may_launch``)."""
+        waits for can end. A try due that waits only for a thread (``_waits_for_thread``),
+        on either clock, is waited for until a share is given back: the wait wakes as
+        a firing in flight anywhere in the tree comes to something, or at the earliest
+        of their limits, and lands it at its next look. A try due that a function
+        abandoned in the tree holds up ends the wait with ``FunctionStillRunningError``,
+        or, where each such function's transition is switched off when it fails, is
+        waited for until they have returned (``Retries.ensure_run_may_launch``)."""
         while True:
             await Flights.land_tree(net)
             Flights.launch_due(net)
@@ -1777,13 +1787,30 @@ class Flights:
                 if ahead:
                     timers.append(asyncio.ensure_future(ClockStates.until_reading(net._clock, min(ahead))))
             also = [asyncio.ensure_future(AbandonedFunctions._until_one_returns(waited))] if waited else []
-            if not flying and not timers and not also:
+            watched = list(net._live.values())
+            # A try due that waits for a thread waits for what holds one, anywhere in the tree: a firing in
+            # flight, since an abandoned function is ``waited``. With none, nothing could give a thread back.
+            thread = not waited and any(Flights._waits_for_thread(net, flight) for flight in held)
+            if thread:
+                watched = [flight for each in Flights.tree(Containment.outermost(net)) for flight in each._live.values()]
+                thread = any(flight.started for flight in watched)
+            if not flying and not timers and not also and not thread:
                 return
             try:
-                await Flights.until_any_returns(list(net._live.values()), [*timers, *also])
+                await Flights.until_any_returns(watched, [*timers, *also])
             finally:
                 for each in (*timers, *also):
                     each.cancel()
+
+    @staticmethod
+    def _waits_for_thread(net: Net, flight: _Flight) -> bool:
+        """Whether the try of ``flight``, due, its transition switched on
+        (``Retries.due_at``), waits for a thread alone: nothing holds ``net``
+        (``_held``), and its transition function does not fit the thread limit of the
+        tree ``net`` is in (``ThreadCapacities.of_net``), as ``launch_due`` found it."""
+        return not Flights._held(net) and not ThreadCapacities.fits_function(
+            ThreadCapacities.of_net(net), flight.transition,
+        )
 
     @staticmethod
     async def function_ended(flight: _Flight) -> None:
