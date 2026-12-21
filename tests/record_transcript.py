@@ -487,9 +487,7 @@ def record(scenario: dict, settle: float = SETTLE_SECONDS) -> dict:
         if rest:
             raise SystemExit(f"lines after the last request: {rest}")
     finally:
-        if process.process.poll() is None:
-            process.process.kill()
-            process.process.wait()
+        process.end()
     return {"net": net, "params": scenario.get("params", {}), "exchanges": exchanges}
 
 

@@ -854,8 +854,11 @@ class Process:
         )
         self.lines: queue.Queue = queue.Queue()
         self.stderr = bytearray()
-        threading.Thread(target=self._read_stdout, daemon=True).start()
-        threading.Thread(target=self._read_stderr, daemon=True).start()
+        self.readers = [
+            threading.Thread(target=self._read_stdout, daemon=True), threading.Thread(target=self._read_stderr, daemon=True),
+        ]
+        for reader in self.readers:
+            reader.start()
 
     def _read_stdout(self):
         for raw in iter(self.process.stdout.readline, b""):
@@ -890,20 +893,35 @@ class Process:
         return lines
 
     def close(self) -> list[dict]:
-        """Close stdin and return whatever else the process wrote."""
+        """Close stdin and return whatever else the process wrote, once it has ended
+        (``end``)."""
         self.process.stdin.close()
         rest = []
         while (line := self.next_line()) is not None:
             rest.append(line)
         self.process.wait(timeout=PROCESS_TIMEOUT)
+        self.end()
         return rest
 
+    def end(self) -> None:
+        """Kill the process if it still runs, and once it has ended and its readers have
+        read its output to the end, close the three pipes, so that none is left open."""
+        if self.process.poll() is None:
+            self.process.kill()
+        self.process.wait(timeout=PROCESS_TIMEOUT)
+        for reader in self.readers:
+            reader.join()
+        for pipe in (self.process.stdin, self.process.stdout, self.process.stderr):
+            pipe.close()
 
+
+@pytest.mark.filterwarnings("error")
 @pytest.mark.parametrize("name", OVER_PIPES)
 def test_a_transcript_over_pipes(name: str):
     """The owner-level replay and the real process agree, on a transcript whose
     firings arrive after the response that set them off, on the nested one, and on
-    the two over the arcs that accept an empty place."""
+    the two over the arcs that accept an empty place. Every warning is an error
+    here, so that a pipe left open fails the case (``Process.end``)."""
     path = ROOT / "tests" / "protocol" / name
     transcript = load_transcript(path)
     runner = Process(transcript["net"])
@@ -918,6 +936,4 @@ def test_a_transcript_over_pipes(name: str):
         assert runner.close() == [], "lines after the last exchange"
         assert runner.process.returncode == 0
     finally:
-        if runner.process.poll() is None:
-            runner.process.kill()
-            runner.process.wait()
+        runner.end()
