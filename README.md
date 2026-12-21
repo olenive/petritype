@@ -452,7 +452,8 @@ In the literature's terms petritype builds *coloured Petri nets*: a token's valu
 
 ## Not built yet
 
-- **Quantitative places**, planned for both libraries: a place that holds a whole or real number in place of a bag of tokens, arcs that move an amount, and a transition's **amounts function**, which gives at its launch the amounts its arcs move.
+- **The binding function**, planned for both libraries: a transition's function that decides what a firing takes, seeing its input and output places, for token places and quantitative places alike.
+- **Quantitative places**, planned for both libraries: a place that holds a whole or real number in place of a bag of tokens, and arcs that each move a fixed amount or one the binding function gives at launch.
 
 ## Installation
 
