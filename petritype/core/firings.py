@@ -2691,10 +2691,7 @@ class Launching:
         tree's outermost net as the one in force in the whole tree until another is
         stated; or, stating none, the one in force, 16 where none was ever stated
         (``ThreadLimits.available``), which it leaves in force."""
-        limit = ThreadLimits.checked_limit(threads) if threads is not None else None
-        if limit is not None:
-            Containment.outermost(net)._threads = limit
-        return ThreadLimits.of_net(net, limit)
+        return ThreadLimits.of_net(net, None if threads is None else ThreadLimits._state(net, threads))
 
     @staticmethod
     async def fire(

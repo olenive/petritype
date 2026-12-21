@@ -4153,8 +4153,8 @@ class Net(BaseModel):
     # that fails in the net or a net inside it (``Flights.watch``); every change assigns
     # a fresh list. Kept in memory only: neither saved, copied nor pickled.
     _runs: list = PrivateAttr(default_factory=list)
-    # Of the tree whose outermost net this is (``ThreadLimits.of_net``): the thread limit stated by
-    # the last call that launched in it, and whether the system refused a thread while a call in
+    # Of the tree whose outermost net this is (``ThreadLimits.of_net``): the thread limit last
+    # stated in it (``ThreadLimits._state``), and whether the system refused a thread while a call in
     # it counted, until a call's share is given back there; both cleared as the net comes to rest
     # in a place of another net (``Containment._note``), so that a net taken out of its tree has
     # neither. Kept in memory only.
@@ -6242,7 +6242,8 @@ class ThreadLimits:
     ``fire``, a ``launch``, a call that launches the tries due and a ``Fire`` command, on
     the outermost net or on any net inside it. A call may state the thread limit, a
     number of threads (``ThreadLimit``, ``RunContext.threads``, ``threads=``), which is
-    in force in the whole tree until another is stated; a call that states none, a
+    in force in the whole tree until another is stated, and ``set`` states one and
+    launches nothing; a call that states none, a
     ``catch_up``, a ``wait`` and a run whose ``threads`` is left out included, judges by
     the one in force, and 16 (``available``) is in force where none was ever stated in
     the tree: a net taken out of its tree with its token forms a tree of its own, in
@@ -6419,6 +6420,27 @@ class ThreadLimits:
         found = ThreadLimit(limit=limit, in_flight=ThreadLimits.in_flight_of(tree), refused=tree._thread_refused)
         found._net = tree
         return found
+
+    @staticmethod
+    def set(net: "Net", limit: int) -> None:
+        """State the thread limit of the tree ``net`` is in, as a launching call's
+        ``threads=`` does, and launch nothing: ``limit`` is checked alike
+        (``checked_limit``) and in force in the whole tree until another is stated,
+        whatever is in use. Refused where a launching call on ``net`` is refused before
+        it states one (``EncapsulatedNets.ensure_not_driven``): asked by a transition
+        function of a net of its tree, or of a net a firing holds. It lands nothing,
+        where a launching call first lands what has returned."""
+        EncapsulatedNets.ensure_not_driven(net, "stating the thread limit")
+        ThreadLimits._state(net, limit)
+
+    @staticmethod
+    def _state(net: "Net", threads: Any) -> int:
+        """Keep ``threads``, checked (``checked_limit``), as the thread limit in force
+        in the tree ``net`` is in, on its outermost net (``of_net``), and hand it
+        back: what ``set`` and a launching call that states one both do."""
+        limit = ThreadLimits.checked_limit(threads)
+        Containment.outermost(net)._threads = limit
+        return limit
 
     @staticmethod
     def _refused(net: "Net", refused: bool) -> None:

@@ -67,6 +67,7 @@ The protocol becomes version 4, and a reader of version 4 does not read version 
 - **The error codes `no_spawner` and `wait_would_block` are new**, for a runtime whose host hands it its executor; the Python runner never sends them (PROTOCOL.md §3, §6.3).
 - **A state is one reading**: a transition that reads external state is asked once a reading or a choice, `held_back` and `waiting` included.
 - **A command the runtime rejects keeps the error it was rejected for as its cause.**
+- **`ThreadLimits.set(net, limit)` states the thread limit and launches nothing**, checked and refused as a launching call's `threads=` is. The runner states `load`'s `threads` with it as it builds the net, at a `reset` too, so the limit is in force before anything launches.
 
 ### Fixes
 

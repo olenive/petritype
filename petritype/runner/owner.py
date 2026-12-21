@@ -16,8 +16,9 @@ The owner launches with the library's calls: ``fire`` naming a transition, ``ste
 and ``launch``, which launches a firing reserved (``NetOperations``), and, for
 ``fire`` naming none and each turn of a run, the net's choice with a turn inside a
 net within handed back in flight (``Launching.fire`` with ``run_inside`` off), so
-that no request waits while a transition function inside runs. Each holds the
-net's thread limit, ``load``'s ``threads``. It holds any number of firings
+that no request waits while a transition function inside runs. Each states no
+thread limit and is judged by the one in force in the net's tree, which ``load``
+states as it builds the net (``ThreadLimits.set``). It holds any number of firings
 in flight. While any is in flight it hands the caller one wake, a ``Launch`` in
 ``Outgoing.launches``: a coroutine that waits, changing nothing, until a call on the
 loaded net has something to land (``NetOperations.until_returned``), and resolves to a
@@ -548,8 +549,8 @@ class _Loaded:
     inner: dict[int, _NetRecord] = field(default_factory=dict)
     # The controls of this generation, ``{name: ControlSpec}`` (the entry's, resolved at the build).
     controls: dict = field(default_factory=dict)
-    # The thread limit every launch is judged by (``load``'s ``threads``).
-    threads: int = 1
+    # The thread limit ``load`` stated, which a ``reset`` states again; ``None`` where it stated none.
+    threads: Optional[int] = None
     # The clock ``load`` chose, which a ``reset`` makes again as it was loaded.
     clock: Clock = field(default_factory=Clock.real)
     running: bool = False
@@ -867,9 +868,10 @@ class Owner:
 
     async def _load(self, request_id: str, params: dict, out: Outgoing) -> None:
         """``load {net, params?, threads?, clock?}``: ``threads``, the thread limit every
-        launch on the net is judged by, a whole number of 1 or more, 16 when left
-        out; ``clock``, the clock the net and every net inside it go by, real when
-        left out (§6.2, ``_clock``)."""
+        launch on the net is judged by, a whole number of 1 or more, stated as the net
+        is built (``_build``), 16 being in force when it is left out; ``clock``, the
+        clock the net and every net inside it go by, real when left out (§6.2,
+        ``_clock``)."""
         if "net" not in params and any(key in params for key in ("module", "function", "factory_params")):
             module = _string(params, "module")
             function = _string(params, "function")
@@ -902,10 +904,13 @@ class Owner:
         }))
 
     async def _build(
-        self, entry: NetEntry, raw: dict, kwargs: dict, reason: str, threads: int, clock: Clock, out: Outgoing,
+        self, entry: NetEntry, raw: dict, kwargs: dict, reason: str, threads: Optional[int], clock: Clock,
+        out: Outgoing,
     ) -> None:
         """Run the factory and install its net as the next generation, going by a
-        clock made afresh from ``clock`` (``NetOperations.set_clock``), writing
+        clock made afresh from ``clock`` (``NetOperations.set_clock``), with ``threads``
+        stated as the thread limit of its tree where given (``ThreadLimits.set``), so
+        that it is in force before anything launches, writing
         ``reloaded``, every firing in flight in the net it replaces cancelled first
         (``_cancel_in_flight``). On failure raise ``load_failed``, or
         ``invalid_params`` where the factory's net has a firing reserved or in flight,
@@ -931,6 +936,8 @@ class Owner:
         except Exception as error:
             raise ProtocolError(ErrorCode.LOAD_FAILED, f"{type(error).__name__}: {self._said(error)}") from error
         try:
+            if threads is not None:
+                ThreadLimits.set(net, threads)
             outer = self._new_net(net, self.marking_version)
             # What the entry declares beside the net: its controls and place styles (§5.1).
             controls = NetEntries.controls(entry)
@@ -1381,7 +1388,7 @@ class Owner:
                 )
                 for found in AbandonedFunctions.of(record.net)
             ],
-            threads=wire.ThreadLimit(limit=self._loaded.threads, in_use=self._in_use()),
+            threads=self._threads_told(self._in_use()),
             template=record.net.template if not record.is_outer else None,
             held_by=self._held_by(record),
             # A reading of the same reading: the transition states began it in the net asked.
@@ -1887,11 +1894,15 @@ class Owner:
 
     def _thread_limit_now(self) -> ThreadLimit:
         """The loaded net's thread limit and threads in use as the wire tells them: the
-        limit ``load`` set, and the library's count over it and every net inside it
-        (``ThreadLimits.of_net``), which changes only at moments the lines tell, a
-        launch, a landing, a failure and a try's failure."""
-        loaded = self._loaded
-        return ThreadLimits.of_net(loaded.outer.net, loaded.threads)
+        limit in force in its tree, which ``load`` stated, and the library's count over
+        it and every net inside it (``ThreadLimits.of_net``), which changes only at
+        moments the lines tell, a launch, a landing, a failure and a try's failure."""
+        return ThreadLimits.of_net(self._loaded.outer.net)
+
+    def _threads_told(self, in_use: list[tuple[int, int]]) -> wire.ThreadLimit:
+        """``threads`` as a state and an ``enabled`` carry it (§5): the limit in force
+        in the loaded net's tree, with ``in_use`` (``_in_use``)."""
+        return wire.ThreadLimit(limit=self._thread_limit_now().limit, in_use=in_use)
 
     def _in_use(self) -> list[tuple[int, int]]:
         """The threads in use, ``(per_thread, count)`` pairs in ascending ``per_thread``,
@@ -1949,16 +1960,11 @@ class Owner:
         (``_answer``)."""
         name = _optional_string(params, "transition")
         wait = _flag(params, "wait")
-        loaded = self._loaded
-        net, threads = loaded.outer.net, loaded.threads
+        net = self._loaded.outer.net
         if name is not None:
-            handle = await self._launching(
-                f"firing {name!r} by name", lambda: NetOperations.fire(net, name, threads=threads), out,
-            )
+            handle = await self._launching(f"firing {name!r} by name", lambda: NetOperations.fire(net, name), out)
         else:
-            handle = await self._launching(
-                "a firing", lambda: Launching.fire(net, None, threads=threads, run_inside=False), out,
-            )
+            handle = await self._launching("a firing", lambda: Launching.fire(net, None, run_inside=False), out)
         self._flush(out)
         self._answer(request_id, [handle] if handle is not None else [], wait, out)
 
@@ -1966,9 +1972,8 @@ class Owner:
         """``step {wait?}`` (§6.3): a maximal step of the loaded net's own transitions
         (``NetOperations.step``), answered at launch (``_answer``)."""
         wait = _flag(params, "wait")
-        loaded = self._loaded
-        net, threads = loaded.outer.net, loaded.threads
-        handles = await self._launching("a step", lambda: NetOperations.step(net, threads=threads), out)
+        net = self._loaded.outer.net
+        handles = await self._launching("a step", lambda: NetOperations.step(net), out)
         self._flush(out)
         self._answer(request_id, handles, wait, out)
 
@@ -2000,10 +2005,8 @@ class Owner:
             raise ProtocolError(ErrorCode.INVALID_PARAMS, str(error)) from error
         wait = _flag(params, "wait")
         record = self._target(params)
-        threads = self._loaded.threads
         handle = await self._launching(
-            Launching.act(name, firing),
-            lambda: Launching.launch(record.net, name, firing=firing, value=value, threads=threads), out,
+            Launching.act(name, firing), lambda: Launching.launch(record.net, name, firing=firing, value=value), out,
         )
         self._flush(out)
         self._answer(request_id, [handle], wait, out, record)
@@ -2308,7 +2311,7 @@ class Owner:
                 if at_until:
                     self._stopped("until_reached", out)
                 return
-            handle = await Launching.fire(net, None, threads=loaded.threads, run_inside=False)
+            handle = await Launching.fire(net, None, run_inside=False)
         except Exception as error:
             self._flush(out)
             loaded.running = False
@@ -2501,12 +2504,11 @@ class Owner:
         if not isinstance(command, get_args(Command)):
             raise ProtocolError(ErrorCode.INTERNAL, f"control {name!r} gave {command!r}, which is no command")
         if isinstance(command, (Fire, LaunchCommand, Cancel)):
-            threads = loaded.threads
             if isinstance(command, Fire):
                 transition = command.transition
 
                 def call() -> Awaitable[Optional[Firing]]:
-                    return NetOperations.fire(outer.net, transition, threads=threads)
+                    return NetOperations.fire(outer.net, transition)
             elif isinstance(command, Cancel):
                 cancel = command
 
@@ -2516,9 +2518,7 @@ class Owner:
                 launch = command
 
                 def call() -> Awaitable[Optional[Firing]]:
-                    return NetOperations.launch(
-                        outer.net, launch.transition, firing=launch.firing, value=launch.value, threads=threads,
-                    )
+                    return NetOperations.launch(outer.net, launch.transition, firing=launch.firing, value=launch.value)
             handle = await self._launching(f"a press of {name!r}", call, out)
             self._flush(out)
             key, entry = self._firing_entry(handle)
@@ -3269,7 +3269,7 @@ class Owner:
             in_use = self._in_use()
             if in_use != self._loaded.last_in_use:
                 self._loaded.last_in_use = in_use
-                threads = wire.ThreadLimit(limit=self._loaded.threads, in_use=in_use)
+                threads = self._threads_told(in_use)
         if changed or threads is not None:
             self._emit(record, wire.Enabled(
                 transitions=changed, threads=threads,
@@ -3922,13 +3922,13 @@ def _flag(params: dict, key: str) -> bool:
     return value
 
 
-def _threads(params: dict) -> int:
-    """``load``'s ``threads``, the thread limit: a whole number of 1 or more,
-    16 when left out (``ThreadLimits.available``); anything else is
-    ``invalid_params``."""
+def _threads(params: dict) -> Optional[int]:
+    """``load``'s ``threads``, the thread limit to state: a whole number of 1 or more,
+    or ``None`` when left out, which states none, so that 16 is in force
+    (``ThreadLimits.available``); anything else is ``invalid_params``."""
     value = params.get("threads")
     if value is None:
-        return ThreadLimits.available()
+        return None
     if isinstance(value, bool) or not isinstance(value, int) or value < 1:
         raise ProtocolError(
             ErrorCode.INVALID_PARAMS,

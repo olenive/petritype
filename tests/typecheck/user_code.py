@@ -912,6 +912,8 @@ async def drive() -> RunSummary:
         print(thread_limit.limit, thread_limit.in_flight, in_use, ThreadLimits.waiting(ctx.net, thread_limit))
     tree: ThreadLimit = ThreadLimits.of_net(ctx.net, limit=ThreadLimits.checked_limit(4))
     print(tree.limit, tree.in_flight, tree.refused, ThreadLimits.fits(tree, ctx.net.transitions[0]))
+    nothing_launched: None = ThreadLimits.set(ctx.net, 4)  # states the limit as ``threads=4`` does
+    print(nothing_launched)
     stated: Optional[int] = RunContext(net=scaler()).threads  # None: the thread limit in force in the tree
     limit: int = (stated if stated is not None else 0) + ThreadLimits.available()
     inbox.put_nowait(Extend("Input", [4]))
