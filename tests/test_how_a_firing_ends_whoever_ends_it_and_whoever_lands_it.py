@@ -13,7 +13,8 @@ can occur, the decided rules hold:
 What ends ``Park``: it lands; its function raises; its try fails with a try remaining,
 the next landing; its real-time limit or its net-time deadline is reached, the function
 moving the clock past it itself; a cancel of what is in flight; a run's cancel; a run's
-stop. ``Park`` runs on a thread, as a task or inline. At the moment its end comes, its
+cancel once the function has passed its real-time limit or its deadline, which no call
+has noticed; a run's stop. ``Park`` runs on a thread, as a task or inline. At the moment its end comes, its
 function returns, raises, writes into the garage it took, reads it, changes a net it
 built, or keeps running, to do all three once the end has been noticed. Who lands or
 notices it: the call that launched it, a catch-up of its net, a catch-up of a net
@@ -47,16 +48,26 @@ NINE = datetime.datetime(2026, 12, 21, 9, tzinfo=datetime.timezone.utc)
 CANCELLED = "CancelledError: the firing was cancelled before it landed"
 BROKE = "Broke: the car broke"
 
-ENDS = ["lands", "raises", "tries_again", "real_time_limit", "deadline", "cancel", "run_cancelled", "run_stopped"]
+ENDS = [
+    "lands", "raises", "tries_again", "real_time_limit", "deadline", "cancel", "run_cancelled",
+    "real_time_limit_then_run_cancelled", "deadline_then_run_cancelled", "run_stopped",
+]
 RUNS = ["thread", "async", "inline"]
 DOES = ["returns", "raises", "writes", "reads", "changes_own", "keeps_running"]
 WHO = ["the call", "a catch-up of its net", "a catch-up of a net inside", "a sequential run", "a concurrent run",
        "the runner's wake"]
 
 BY_ITS_FUNCTION = {"lands", "raises", "tries_again", "run_stopped"}  # a run's stop ends nothing from outside
-FROM_OUTSIDE = {"real_time_limit", "deadline", "cancel", "run_cancelled"}
+# A run's cancel once the function has passed its limit, unnoticed: the limit came first.
+PAST_THEN_CANCELLED = {"real_time_limit_then_run_cancelled", "deadline_then_run_cancelled"}
+FROM_OUTSIDE = {"real_time_limit", "deadline", "cancel", "run_cancelled", *PAST_THEN_CANCELLED}
+CANCELS = {"cancel", "run_cancelled", *PAST_THEN_CANCELLED}
+RUN_CANCELS = {"run_cancelled", *PAST_THEN_CANCELLED}
+PASSES_A_LIMIT = {"real_time_limit", "deadline", *PAST_THEN_CANCELLED}
+DEADLINES = {"deadline", "deadline_then_run_cancelled"}
 KIND = {"real_time_limit": "timed_out", "deadline": "deadline_passed", "cancel": "cancelled",
-        "run_cancelled": "cancelled"}
+        "run_cancelled": "cancelled", "real_time_limit_then_run_cancelled": "timed_out",
+        "deadline_then_run_cancelled": "deadline_passed"}
 RUNS_A_RUN = {"a sequential run", "a concurrent run"}
 CATCH_UPS = {"a catch-up of its net", "a catch-up of a net inside"}
 
@@ -67,19 +78,23 @@ class Broke(Exception):
 
 def cannot_occur(end: str, runs: str, does: str, who: str) -> Optional[str]:
     """Why the combination cannot occur, or ``None`` where it can."""
-    if runs == "inline" and end in {"cancel", "run_cancelled", "run_stopped"}:
+    if runs == "inline" and end in {*CANCELS, "run_stopped"}:
         return "an inline function runs within the call that launches it: no cancel or stop comes while it runs"
     if runs == "inline" and who != "the call":
         return "an inline firing has landed, failed or gone between tries before the call that launched it answers"
     if does == "keeps_running" and (end not in FROM_OUTSIDE or runs == "inline"):
         return "only an end from outside leaves a function running, and an inline one cannot be cut off"
+    if end in PAST_THEN_CANCELLED and runs == "thread" and does != "keeps_running":
+        return "a function on a thread still running as the run's cancel finds its limit passed is abandoned there"
+    if end in PAST_THEN_CANCELLED and who in CATCH_UPS:
+        return "the run's cancel finds the limit passed and fails the firing by it first: no other call lands it"
     if end == "lands" and does == "raises":
         return "a function that raises does not land"
     if end in {"raises", "tries_again"} and does == "returns":
         return "a function that returns fails no firing and no try"
-    if who == "the runner's wake" and end in {"cancel", "run_cancelled"}:
+    if who == "the runner's wake" and end in CANCELS:
         return "the runner cancels only as it resets or loads, one request at a time: its wake never comes inside that"
-    if who == "the call" and end in {"run_cancelled", "run_stopped"}:
+    if who == "the call" and end in {*RUN_CANCELS, "run_stopped"}:
         return "the call is the run, crossed by its mode"
     return None
 
@@ -123,6 +138,7 @@ class Yard:
         self.source = ManualTime(NINE)
         self.begun, self.gate, self.past, self.returned, self.released = (threading.Event() for _ in range(5))
         self.answers: dict[str, Optional[BaseException]] = {}
+        self.notes: list[str] = []  # the notes on what a cancelled run ended with
         self.calls = 0
         self.shelves: list[Net] = []
         self.events: list[Any] = []
@@ -134,16 +150,16 @@ class Yard:
     def build(self) -> Net:
         end, runs = self.case.end, self.case.runs
         limits: dict[str, Any] = {"real_time_limit": 5}
-        if end == "deadline":
+        if end in DEADLINES:
             limits = {"real_time_limit": 600, "net_time_deadline": Timings.after(datetime.timedelta(minutes=1))}
         if end == "tries_again":
             limits["tries"] = 2
             limits["wait_between_tries"] = Timings.after(datetime.timedelta(0))
-        clock = Clock.simulated(NINE, rate=1, source=self.source) if end == "deadline" else Clock.real(self.source)
+        clock = Clock.simulated(NINE, rate=1, source=self.source) if end in DEADLINES else Clock.real(self.source)
         lot = NetOperations.build([Place("Gate", str, port=True)], exposed=True, template="Lot")
         return NetOperations.build([
             Place("Garages", Net, [self.garage], nested=True), Place("Parked", Net, nested=True), Place("Done", str),
-            Place("Cars", str, ["idle"] if end in {"cancel", "run_cancelled"} else []), SubnetPlace("Lot", lot),
+            Place("Cars", str, ["idle"] if end in CANCELS else []), SubnetPlace("Lot", lot),
             Transition(
                 "Park", self.park_async if runs == "async" else self.park,
                 inputs=[Arcs.take("garage", "Garages", reaches=[Arcs.reach("Bay", at_most="any")])],
@@ -188,7 +204,7 @@ class Yard:
         return self.result(garage)
 
     def pass_the_limit(self) -> None:
-        if self.case.end in {"real_time_limit", "deadline"}:
+        if self.case.end in PASSES_A_LIMIT:
             self.source.move_on(datetime.timedelta(minutes=2))
             self.past.set()
 
@@ -214,7 +230,10 @@ class Yard:
         if self.begin():
             return self.result(garage)
         self.loop_events["begun"].set()
-        if self.case.end in {"cancel", "run_cancelled"}:
+        if self.case.end in PAST_THEN_CANCELLED:
+            await self.loop_events["gate"].wait()
+            self.pass_the_limit()
+        if self.case.end in CANCELS:
             try:
                 await asyncio.Event().wait()
             except asyncio.CancelledError:
@@ -277,6 +296,10 @@ class Yard:
         elif self.case.runs == "thread":
             assert await asyncio.to_thread(self.begun.wait, 5), "Park never began"
 
+    async def until_past(self) -> None:
+        """Until ``Park``'s function has moved the clock past its limit."""
+        assert await asyncio.to_thread(self.past.wait, 5), "Park never passed its limit"
+
     async def until_returned(self) -> None:
         """Until ``Park``'s function, on a thread or as a task, has come to something."""
         assert await asyncio.to_thread(self.returned.wait, 5), "Park never returned"
@@ -303,6 +326,8 @@ def patched(yard: Yard, monkeypatch: pytest.MonkeyPatch) -> None:
 
     async def run_waits(*args: Any, **kwargs: Any) -> None:
         yard.loop_events["run waits"].set()
+        if yard.case.end in PAST_THEN_CANCELLED:
+            await asyncio.Event().wait()  # the run looks no more: its cancel is the first call to find the limit
         if yard.case.end == "run_stopped" and yard.case.who in CATCH_UPS:
             await yard.loop_events["landed"].wait()  # so that the catch-up, not the run, lands it
         await waits(*args, **kwargs)
@@ -371,7 +396,7 @@ async def drive(yard: Yard, monkeypatch: pytest.MonkeyPatch) -> Optional[BaseExc
 
     monkeypatch.setattr(Flights, "land", staticmethod(landing))
     mode = ExecutionMode.SEQUENTIAL if case.who == "a sequential run" else ExecutionMode.CONCURRENT
-    if case.end in {"cancel", "run_cancelled"}:
+    if case.end in CANCELS:
         in_the_turn(yard, monkeypatch, lander)
         assert await NetOperations.fire(net, "Idle") is not None
     launching: Optional[asyncio.Future] = None
@@ -387,7 +412,7 @@ async def drive(yard: Yard, monkeypatch: pytest.MonkeyPatch) -> Optional[BaseExc
             NetOperations.switch_off(net, name)
     run: Optional[asyncio.Future] = None
     stop = asyncio.Event()
-    if case.who in RUNS_A_RUN or case.end in {"run_cancelled", "run_stopped"}:
+    if case.who in RUNS_A_RUN or case.end in {*RUN_CANCELS, "run_stopped"}:
         context = RunContext(net=net, mode=mode, stop=stop)
         run = asyncio.ensure_future(
             Runner.run_indefinitely(context) if case.end == "run_stopped" else Runner.run(context),
@@ -396,10 +421,15 @@ async def drive(yard: Yard, monkeypatch: pytest.MonkeyPatch) -> Optional[BaseExc
 
     if case.end == "cancel":
         await NetOperations.cancel_in_flight(net)
-    elif case.end == "run_cancelled":
+    elif case.end in RUN_CANCELS:
         assert run is not None
+        if case.end in PAST_THEN_CANCELLED:
+            await yard.open_the_gate()
+            await yard.until_past()
         run.cancel()
-        assert isinstance(await ended(run), asyncio.CancelledError)
+        cancelled = await ended(run)
+        assert isinstance(cancelled, asyncio.CancelledError)
+        yard.notes = getattr(cancelled, "__notes__", [])
         run = None
     elif case.end == "run_stopped":
         stop.set()
@@ -419,6 +449,9 @@ async def drive(yard: Yard, monkeypatch: pytest.MonkeyPatch) -> Optional[BaseExc
         [record] = list(net._abandoned)
         assert await asyncio.to_thread(record.returned.wait, 5)
     await NetOperations.catch_up(net)  # tells a return, and lands nothing more
+    if case.end in RUN_CANCELS:
+        # Checked once the function has been let go on: one that keeps running keeps the loop from closing.
+        assert any("so abandoned: Park" in note for note in yard.notes) == case.abandoned, yard.notes
     return error
 
 
@@ -451,7 +484,7 @@ async def drive_the_runner(yard: Yard, monkeypatch: pytest.MonkeyPatch) -> None:
 
     h = Harness(factory, real_time=yard.source)
     load: dict[str, Any] = {"net": "yard", "params": {}, "threads": 1}
-    if yard.case.end == "deadline":
+    if yard.case.end in DEADLINES:
         load["clock"] = {"kind": "simulated", "start": "2026-12-21T09:00:00Z", "rate": 1}
     lines = await h.send("load", load)
     assert "result" in lines[-1], lines
@@ -513,12 +546,12 @@ def test_a_firing_ends_once_as_what_ended_it_first(end: str, runs: str, does: st
         then = f"; then its transition function failed: {BROKE}"
         if end in FROM_OUTSIDE:
             lead = {
-                "cancel": CANCELLED, "run_cancelled": CANCELLED,
-                "real_time_limit": f"TimedOutError: firing {last.firing} of transition 'Park' ran out of its "
-                                   f"real_time_limit of 5 s",
-                "deadline": f"DeadlinePassedError: firing {last.firing} of transition 'Park' had not landed by its "
-                            f"net-time deadline",
-            }[end]
+                "cancelled": CANCELLED,
+                "timed_out": f"TimedOutError: firing {last.firing} of transition 'Park' ran out of its "
+                             f"real_time_limit of 5 s",
+                "deadline_passed": f"DeadlinePassedError: firing {last.firing} of transition 'Park' had not landed by "
+                                   f"its net-time deadline",
+            }[KIND[end]]
             assert last.error.startswith(lead), last.error
             assert last.error.endswith(then) if does == "raises" else "; then" not in last.error, last.error
         else:
@@ -584,3 +617,128 @@ def expect_answers(yard: Yard, last: Any) -> None:
         if refused:
             assert isinstance(answer, ReadOnlyError)
             assert str(answer) == refusal_words(last.firing, WHY[KIND[case.end]]), answer
+
+
+# --- a run's cancel and what came first ----------------------------------------------------------
+
+
+def a_lot(source: ManualTime, park: Any) -> Net:
+    """``Cars -(Park)-> Parked``, ``Park`` async, its real-time limit 5 s, on a clock
+    that reads ``source``."""
+    return NetOperations.build([
+        Place("Cars", str, ["car"]), Place("Parked", str),
+        Transition("Park", park, inputs=[Arcs.take("car", "Cars")], outputs=[Arcs.output("parked", "Parked")],
+                   real_time_limit=5),
+    ], clock=Clock.real(source))
+
+
+def a_run_that_looks_no_more(monkeypatch: pytest.MonkeyPatch, waits: asyncio.Event) -> None:
+    """A run, once it waits, looks no more until it is cancelled."""
+    async def forever(*_args: Any, **_kwargs: Any) -> None:
+        waits.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(Flights, "until_any_returns_or_starts", staticmethod(forever))
+
+
+@pytest.mark.parametrize("mode", [ExecutionMode.SEQUENTIAL, ExecutionMode.CONCURRENT])
+def test_a_run_s_cancel_lands_nothing_an_async_function_returned_in_time(mode, monkeypatch: pytest.MonkeyPatch):
+    """While the run waits, ``Park`` returns well within its limit, and no call has yet
+    been told, its task's own call to say so held back; then the real time passes its
+    limit, and the run is cancelled. No limit ended the firing, its function having
+    ended in time: it fails as cancelled, its result refused, as a run's cancel lands
+    nothing first."""
+    source = ManualTime(NINE)
+    gate = asyncio.Event()
+
+    async def park(car: str) -> str:
+        await gate.wait()
+        return car
+
+    net = a_lot(source, park)
+    ended_calls = Flights._task_ended
+    held: list[bool] = []
+
+    def held_back(flight: Any, task: Any, running: Any = None) -> None:
+        if running is not None and not held:
+            held.append(True)  # its task's own call; whoever looks next tells it
+            return
+        ended_calls(flight, task, running)
+
+    monkeypatch.setattr(Flights, "_task_ended", staticmethod(held_back))
+    waits = asyncio.Event()
+    a_run_that_looks_no_more(monkeypatch, waits)
+
+    async def go() -> Any:
+        firing = await NetOperations.fire(net, "Park")
+        assert firing is not None
+        NetOperations.switch_off(net, "Park")
+        run = asyncio.ensure_future(Runner.run(RunContext(net, mode=mode)))
+        await waits.wait()
+        task = firing._flight.task if firing._flight is not None else None
+        assert task is not None and not task.done()
+        gate.set()
+        for _ in range(100):
+            await asyncio.sleep(0)
+        assert task.done() and held, "it returned, and no call was told"
+        source.move_on(datetime.timedelta(seconds=10))
+        run.cancel()
+        assert isinstance(await ended(run), asyncio.CancelledError)
+        return firing
+
+    firing = asyncio.run(go())
+    assert firing.outcome is not None and firing.outcome.kind == "cancelled", firing.outcome
+    assert net.place("Parked").tokens == [] and net.place("Cars").tokens == ["car"]
+
+
+def test_a_run_s_cancel_keeps_a_cancel_asked_before_it(monkeypatch: pytest.MonkeyPatch):
+    """``cancel_in_flight`` asks the cancel of ``Park``, which runs on through every
+    cancellation; in its turn the real time passes ``Park``'s limit and the run is
+    cancelled. The cancel came first: the firing fails as cancelled, its function
+    abandoned as cancelled, not by the limit that passed after."""
+    source = ManualTime(NINE)
+    released = asyncio.Event()
+
+    async def park(car: str) -> str:
+        while True:
+            try:
+                await released.wait()
+                return car
+            except asyncio.CancelledError:
+                continue
+
+    net = a_lot(source, park)
+    waits = asyncio.Event()
+    a_run_that_looks_no_more(monkeypatch, waits)
+    stop = Flights.stop
+    turns: list[bool] = []
+
+    async def go() -> Any:
+        firing = await NetOperations.fire(net, "Park")
+        assert firing is not None
+        NetOperations.switch_off(net, "Park")
+        run = asyncio.ensure_future(Runner.run(RunContext(net)))
+        await waits.wait()
+
+        async def stop_then(flights: Any) -> None:
+            await stop(flights)
+            if turns:
+                return
+            turns.append(True)  # the turn of cancel_in_flight, its cancel asked
+            source.move_on(datetime.timedelta(seconds=10))
+            run.cancel()
+            assert isinstance(await ended(run), asyncio.CancelledError)
+
+        monkeypatch.setattr(Flights, "stop", staticmethod(stop_then))
+        await NetOperations.cancel_in_flight(net)
+        assert turns
+        [record] = list(net._abandoned)
+        kind = record.kind
+        released.set()
+        await asyncio.sleep(0)
+        await NetOperations.catch_up(net)
+        return firing, kind
+
+    firing, kind = asyncio.run(go())
+    assert firing.outcome is not None and firing.outcome.kind == "cancelled"
+    assert kind == "cancelled", "abandoned as the cancel asked first, not by the limit that passed after"

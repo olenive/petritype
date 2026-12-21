@@ -1624,9 +1624,11 @@ async def _cancel_and_cleanup(
 ) -> None:
     """Cancel every firing in flight in the net and every net inside it, whoever
     launched it, in the order a round lands them (``_started_in_tree``), and an inner
-    firing whose transition function had returned (``later``): an async transition
-    function's task is cancelled and
-    given one turn of the loop to stop (``Flights.stop``). Each firing fails as
+    firing whose transition function had returned (``later``). A firing whose
+    function runs on past its real-time limit or its deadline, which no call has
+    noticed, fails by that limit first, as a call that looks fails it
+    (``Flights._end_overdue``). Of the others, an async transition function's task is
+    cancelled and given one turn of the loop to stop (``Flights.stop``). Each fails as
     cancelled, or, where its function had come to a failure before the cancel was
     asked, of that failure's kind, the limit for a function that ended past it, with
     what it took put back, whichever call lands it (``Flights.ask_cancel``, ``drop``),
@@ -1636,12 +1638,28 @@ async def _cancel_and_cleanup(
     note on ``ending_with``, the error or cancellation the run ends with. An observer
     that raises when told of a failure does not keep the others from ending."""
     net = ctx.net
+    abandoned: list[str] = []
+    observers_raised: list[Exception] = []
     flights = _started_in_tree(net, later)
+    for flight in flights:
+        # A limit that passed while its function ran on, unnoticed, ended the firing before the cancel was asked:
+        # it fails by that limit, as a call that looks fails it (``Flights.notice``).
+        task = flight.task
+        kind = Flights._overdue(flight) if flight.done is None and (task is None or not task.done()) else None
+        if kind is None or flight.cancel is not None:
+            continue
+        await Flights._end_overdue(flight, kind)
+        try:
+            _land(ctx, flight)
+        except Exception as error:  # an observer told of the failure raised it, the firing ended
+            observers_raised.append(error)
+        running = flight.firing_ids.running
+        if running is not None and running.abandoned is not None:
+            abandoned.append(flight.transition.name)
+    flights = [flight for flight in flights if flight.handle.outcome is None]
     for flight in [*flights, *later]:
         Flights.ask_cancel(flight, keeps_first=True)  # whoever lands it while its task stops ends it so
     await Flights.stop(flights)
-    abandoned: list[str] = []
-    observers_raised: list[Exception] = []
     with TimedTransitions.event():  # the firings it cancels, one change
         for flight in [*flights, *later]:
             if flight.handle.outcome is not None:

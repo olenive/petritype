@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **A run's cancel fails a firing out of time by its limit.** A function that had run past its real-time limit or its deadline, unnoticed, when a run was cancelled was told `cancelled`, though its limit came first. The run's cancel now fails such a firing by that limit first, `timed_out` or `deadline_passed`, its function abandoned as so, as `cancel_in_flight` does; it still lands nothing first.
+
 - **A wait waits for a try that comes due as it looks.** On a clock that moves, a `wait` for a firing between tries, or a `fire`, `step` or `launch` with `wait`, read the clock again after its call had launched the tries due, so a try that came due between the two readings was neither launched nor waited for, and the wait could answer with the firing between tries, `None` in its place. The wait now reads the clock before the tries due launch, and waits for a try that comes due after that.
 
 - **A change that can alter how a program behaves: a net taken out of its tree has no thread limit stated.** A net taken out of a tree with its token, by a take or a firing that put it nowhere, or whose net around was let go of, was judged by the limit last stated on it while it was outermost, before it went into that tree, where one was. It now forms a tree of its own in which none has been stated, judged by 16 until a call on it states one.
