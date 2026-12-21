@@ -60,6 +60,17 @@ The protocol becomes version 4, and a reader of version 4 does not read version 
 
 - **`NetCheck.takes_a_number` and `NetCheck.ensure_one_output_arc_per_place` are removed**; `ensure_output_arcs_may_share_their_places` checks what output arcs on one place may do.
 
+- **Where a transition stands with respect to firing is its `TransitionStatus`**, given for every transition by `TransitionStatuses.of_net(net)` and for one by `TransitionStatuses.of(net, name)`, each in one piece of work, so a designer's function is asked once for it. `of` asks of the other transitions only those whose priority could be above its own. Its new `held_back` says why a place's limit alone holds the transition back. Renamed or removed, with no alias kept:
+
+| 0.7.0 | Now |
+|---|---|
+| `Standing`; `Firable.of_net(net)` | `TransitionStatus`; `TransitionStatuses.of_net(net)` |
+| `EnablingDegrees.of(net, t)`, `NetCheck.transition_is_enabled(t, net, ...)`; `EnablingDegrees.of_net(net)` | `TransitionStatuses.of(net, name).enabling`; each status's `enabling` in the listing |
+| `PlaceLimits.held_back(net, name)` | `TransitionStatuses.of(net, name).held_back` |
+| `NetOperations.outranked_by`, `priority_failed`, `enabled_since`, `due` and `timing_failed`, each `(net, name)` | the field of that name of `TransitionStatuses.of(net, name)` |
+
+A guard or a filter that raises raises from a status, where those five `NetOperations` questions showed the transition not enabled.
+
 ### Other changes
 
 - **Arcs of one transition may share a place.** Any input arcs may, each with tokens of its own, but two reset arcs or two survey arcs on one place; the arcs of a number choose first, then a reset arc, then a survey arc, whatever the order declared, and `same_key` may pair two of them. Output arcs may share a place where each carries something else, at most one of new tokens and one passing on each input arc, and their room there is counted together. 0.7.0 allowed on one place only input arcs that take a number of tokens and inhibitor arcs, and one output arc into a place. The drawing names an arc where another arc of its transition takes, reads or enters at its place (`rules/arcs.md` 10, 21).
@@ -68,7 +79,6 @@ The protocol becomes version 4, and a reader of version 4 does not read version 
 - **The runner names a net as a request addresses it** in what it writes for people: `net 'Worker' (nested_id 9)`, `the net with nested_id 9`, the loaded net by the name `load` gave it, and a net not loaded as `net 'Worker' (not loaded)`, where it gave the library's label (PROTOCOL.md §3). The library's own words are unchanged.
 - **The error codes `no_spawner` and `wait_would_block` are new**, for a runtime whose host hands it its executor; the Python runner never sends them (PROTOCOL.md §3, §6.3).
 - **A state is one reading**: a transition that reads external state is asked once a reading or a choice, `held_back` and `waiting` included.
-- **`Standing.held_back`** says why a place's limit alone holds a transition back, so the listing `Firable.of_net` gives carries everything about a transition from one reading.
 - **A command the runtime rejects keeps the error it was rejected for as its cause.**
 - **`ThreadLimits.set(net, limit)` states the thread limit and launches nothing**, checked and refused as a launching call's `threads=` is. The runner states `load`'s `threads` with it as it builds the net, at a `reset` too, so the limit is in force before anything launches.
 - **The wire's `threads` says while the system refuses a thread**: `refused: true`, sent only while the refusal holds, so a reader works out from `threads` alone which firable transitions wait for a thread. The loaded net's `enabled` tells it as the refusal begins and ends, also after a step, a fire or a named fire's `waiting_for_thread` that told nothing else; `petritype.runner.protocol.ThreadLimit.refused` (PROTOCOL.md §5, §7.2; `rules/firing.md` 15).
