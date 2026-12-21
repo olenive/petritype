@@ -218,31 +218,35 @@ async def test_the_log_tells_the_tries_due_in_the_order_they_launch(called):
 
 
 @pytest.mark.asyncio
-async def test_a_try_that_lets_go_of_a_net_lets_the_try_due_there_launch_in_the_same_call():
-    """``Peek``, in the outermost net, reads the token that carries the net inside, and
-    ``Work`` inside: each fails its first try, and their next tries come due together.
-    Between tries ``Peek`` holds the net inside still. A catch-up launches ``Peek``'s
-    try first, which lands and lets go of the net, then ``Work``'s, the net asked
-    again whether it is held."""
-    calls = Calls(1, 7)
+async def test_the_order_is_judged_afresh_once_a_try_lands_within_the_call():
+    """``WorkA`` and ``WorkB`` inside, and ``Peek`` in the outermost net, which reads
+    the token that carries the net inside: each fails its first try, their next tries
+    due one, three and two seconds on, on a clock that moves. Between tries ``Peek``
+    holds the net inside still, so a catch-up finds ``WorkA``'s try, due first,
+    waiting; ``Peek``'s launches and lands, letting go of the net, and the order is
+    judged afresh: ``WorkA``'s try launches before ``WorkB``'s, in the same call."""
+    calls, source = Calls(1, 7, 8), ManualTime(NINE)
     inner = construct([
-        Place("In", int, [7]), Place("Out", int),
-        Transition("Work", calls.function, inputs=[Arcs.take("x", "In")], outputs=[Arcs.output("y", "Out")],
+        Place("A", int, [7]), Place("B", int, [8]), Place("Out", int),
+        Transition("WorkA", calls.function, inputs=[Arcs.take("x", "A")], outputs=[Arcs.output("y", "Out")],
                    inline=True, tries=2, wait_between_tries=Timings.after(SECOND)),
+        Transition("WorkB", calls.function, inputs=[Arcs.take("x", "B")], outputs=[Arcs.output("y", "Out")],
+                   inline=True, tries=2, wait_between_tries=Timings.after(3 * SECOND)),
     ], exposed=True, record_events=True)
     outer = construct([
         Place("Carriers", Net, [inner], nested=True), Place("Seen", int, [1]), Place("Done", int),
         Transition("Peek", lambda c, x: calls.function(x), inputs=[Arcs.read("c", "Carriers"), Arcs.take("x", "Seen")],
-                   outputs=[Arcs.output("y", "Done")], inline=True, tries=2, wait_between_tries=Timings.after(SECOND)),
-    ], exposed=True, record_events=True, clock=Clock.simulated(NINE))
-    work = await NetOperations.fire(inner, "Work")
-    peek = await NetOperations.fire(outer, "Peek")
-    assert work is not None and work.between_tries and peek is not None and peek.between_tries
-    NetOperations.advance(outer, by=SECOND)
+                   outputs=[Arcs.output("y", "Done")], inline=True, tries=2,
+                   wait_between_tries=Timings.after(2 * SECOND)),
+    ], exposed=True, record_events=True, clock=Clock.simulated(NINE, rate=1, source=source))
+    tries = [await NetOperations.fire(inner, "WorkA"), await NetOperations.fire(inner, "WorkB"),
+             await NetOperations.fire(outer, "Peek")]
+    assert all(each is not None and each.between_tries for each in tries)
+    source.move_on(3 * SECOND)
     calls.order.clear()
     await NetOperations.catch_up(outer)
-    assert calls.order == [1, 7]
-    assert all(each.outcome is not None and each.outcome.landed for each in (peek, work))
+    assert calls.order == [1, 7, 8], "Peek, which lets go of the net, then WorkA, due before WorkB"
+    assert all(each is not None and each.outcome is not None and each.outcome.landed for each in tries)
 
 
 # --- the order across the tree -------------------------------------------------------------------

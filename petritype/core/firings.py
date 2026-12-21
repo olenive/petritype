@@ -1271,9 +1271,10 @@ class Flights:
         launch meanwhile. A firing whose deadline the clock reads fails as past it, in
         every net before any try launches, and one whose wait failed when a parameter
         changed fails with its error, and so does one a copy of whose tokens raises as
-        its try launches (``_launch_try``). An inline try lands here, and one that fails
-        with its next due at once is tried again in the same call, the nets walked
-        afresh. A firing whose cancel was asked is passed over (``_waiting_for_a_try``).
+        its try launches (``_launch_try``). An inline try lands here, and once a try has
+        landed or failed here the nets are walked and the order judged afresh, since what
+        it gave back may let a try before it launch, one of its own due at once included.
+        A firing whose cancel was asked is passed over (``_waiting_for_a_try``).
         ``after`` is called once each firing has ended here or each try has launched,
         an inline one landed: what it raises ends the call, nothing more launched.
         Hands back the tries launched whose transition functions run on; when ``ended``
@@ -1319,10 +1320,10 @@ class Flights:
                     moved(flight)
                 else:
                     pending.append(flight)
-            recounted = again = False
+            recounted = False
             for flight in pending:
                 net = flight.net
-                if Flights._held(net):  # asked afresh: a try launched before may hold its net, at a port say
+                if Flights._held(net):
                     continue
                 if capacity is None:
                     capacity = ThreadCapacities.of_net(net)
@@ -1341,14 +1342,15 @@ class Flights:
                 if flight.handle.outcome is None and Flights._at_once(flight):
                     with NetEvents.after_launch(observer_error):
                         Flights.land(flight)
-                    again = again or flight.firing_ids.next_try_ms is not None
                 elif flight.handle.outcome is None:
                     launched.append(flight)
                 # Else it failed as its try launched, a copy of a token raising.
                 moved(flight)
                 if observer_error is not None:
                     raise observer_error
-            if not again:
+                if not launched or launched[-1] is not flight:
+                    break  # it landed or failed: what it gave back is judged afresh
+            else:
                 return launched
 
     @staticmethod
