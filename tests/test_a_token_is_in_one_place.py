@@ -6,7 +6,8 @@ gives a place a token whose net already rests in a place of any net, that place
 included, or that a firing holds, and one call that gives the same net twice is refused.
 A program moves a net by taking it out of its place first; whoever wants the same data
 in two places puts a copy. A firing moves a net it took on itself: it passes the token
-on, or its function returns a new token that carries the net.
+on, or its function returns a new token that carries the net. A call that takes tokens
+out of a place may give their nets back to that place in the same call.
 
 Python tells a net apart, and refuses each of these with ``ValueError``, a firing's
 landing by failing the firing, nothing changed. It cannot tell
@@ -155,6 +156,42 @@ def test_one_call_that_gives_a_net_twice():
     with pytest.raises(ValueError, match="given twice"):
         NestedNets.put(other, "Racks", [twice, twice])
     assert other.place("Racks").tokens == []
+
+
+# --- a call that takes a token out may give its net back --------------------------------------------------
+
+
+def test_a_settokens_may_give_back_a_net_its_place_held():
+    kept, dropped = crate(), crate()
+    home = store(dropped, kept)
+    command(home, SetTokens("Racks", [kept]))
+    assert home.place("Racks").tokens == [kept]
+
+
+class Box:
+    """A token that carries a net, with a label of its own."""
+
+    def __init__(self, label: str, crate: Net) -> None:
+        self.label, self.crate = label, crate
+
+    def __petritype_nets__(self) -> dict[str, Net]:
+        return {"crate": self.crate}
+
+
+@pytest.mark.parametrize("replace", [
+    NestedNets.replace, lambda net, place, token, new: command(net, Replace(place, token, new)),
+], ids=["NestedNets.replace", "Replace"])
+def test_a_replacement_may_give_back_the_net_of_the_token_it_replaces(replace):
+    held = crate()
+    home = NetOperations.build([
+        Place("Boxes", Box, [Box("first", crate()), Box("old", held)], nested=True, stepping="passive"),
+    ], exposed=True)
+    first, box = home.place("Boxes").token_ids
+    replace(home, "Boxes", box, Box("new", held))
+    assert [(each.label, each.crate is held) for each in home.place("Boxes").tokens] == [("first", False), ("new", True)]
+    assert list(home.place("Boxes").token_ids) == [first, box], "the token keeps its id and its position"
+    with pytest.raises(ValueError, match="rests in a place"):
+        replace(home, "Boxes", first, Box("another", held))
 
 
 # --- how a net moves, and how the same data is in two places ----------------------------------------------

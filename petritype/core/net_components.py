@@ -10982,8 +10982,9 @@ class Containment:
         place included, or a firing holds it (``placed``), or the act gives it twice,
         ``seen`` holding by identity the nets it gave before: a token is in one place,
         and a net is carried by one token alone. ``leaving`` holds by identity the nets
-        of the tokens the act itself takes out of ``place`` first, a ``SetTokens``'s,
-        which may come back. ``act`` is ``None`` for a net being built, which names the
+        of the tokens the act itself takes out of ``place``, every token's for a
+        ``SetTokens``, the replaced token's for a replacement (``_carried_at``): each
+        may come back, once. ``act`` is ``None`` for a net being built, which names the
         place. A place that holds no nets is not looked at, nor the tokens of any
         place: each net given costs a look at its note."""
         if not place.nested:
@@ -10999,6 +11000,16 @@ class Containment:
                     if placed is None:
                         continue
                 Containment._refuse_a_second_place(act, place, token, inner, placed)
+
+    @staticmethod
+    def _carried_at(place: Place, token_id: int) -> AbstractSet[int]:
+        """By identity, the nets the token ``token_id`` of ``place`` carries, which a
+        replacement of it takes out of the place and so may give back
+        (``ensure_one_place``): none for a place that holds no nets, and for a token
+        the place does not hold, one a firing took included."""
+        if not place.nested or token_id not in place._token_ids:
+            return frozenset()
+        return {id(inner) for inner in Containment.carried(place._tokens[place._token_ids.index(token_id)])}
 
     @staticmethod
     def _refuse_a_second_place(
@@ -13953,8 +13964,9 @@ class NestedNets:
         ``put`` refuses one, then the old token as ``remove`` refuses a token whose net
         has a firing reserved or in flight. A transition function does not replace a
         token: it takes the token and puts a new one, which land with its firing. A
-        new token whose net rests in a place, the old token's included, or that a
-        firing holds, or that it carries twice, is refused as ``put`` refuses one."""
+        new token whose net rests in a place or that a firing holds, or that it carries
+        twice, is refused as ``put`` refuses one, but a net the old token carries: a
+        replacement takes the old token out, so the new one may give its net back."""
         place = NestedNets._written_place(inner, place_name, "a replacement")
         EncapsulatedNets.ensure_tokens(inner, place_name, "a replacement")
         if CarriedWrites.recording(inner) is not None:
@@ -13968,7 +13980,7 @@ class NestedNets:
             raise ValueError(f"a replacement by a PassOn at {_place_words(place_name)}: a replacement is a new token")
         NetCheck.ensure_resident_token_type_matches_place_type(token, place)
         act = f"a replacement at {_place_words(place_name)}"
-        Containment.ensure_one_place([token], act, place, set())
+        Containment.ensure_one_place([token], act, place, set(), Containment._carried_at(place, token_id))
         keys = _KeptKeys.landed(place, [token])
         if token_id not in place._token_ids:
             raise KeyError(f"{_place_words(place_name)} holds no token {token_id}")

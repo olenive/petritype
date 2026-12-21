@@ -1,14 +1,15 @@
 """Every way a token comes to rest in a place refuses one that carries a net already in a
-place, the same place included, but for a ``SetTokens``, which takes every token of its
-place out first, or held by a firing, reserved, in flight, of the net
+place, the same place included, or held by a firing, reserved, in flight, of the net
 around at a subnet's port or landing, and one call that gives one net twice: the
 program's put and replacement, the runtime's ``Extend``, ``SetTokens`` and ``Replace``,
 a control's command among them, a net built with it as a token or as the subnet of a
 subnet place, and a firing whose new token carries it. The refusal is a ``ValueError``
 that names the net, where it rests or which firing took it, and what to do, and it
 changes nothing: both nets stay as they were. A net taken out of its place may be put,
-and so may a copy. A put looks at the nets its tokens carry and at nothing else: a net
-the program took out costs it no look at the place it left.
+and so may a copy. A call that takes tokens out of a place may give their nets back to
+it: a ``SetTokens`` those its place held, a replacement the replaced token's own, each
+once. A put looks at the nets its tokens carry and at nothing else: a net the program
+took out costs it no look at the place it left.
 
 ``Crate`` nets go into ``Store`` nets, whose places hold nets and are passive, so
 nothing fires but what a test fires. Functions wait at events the test sets."""
@@ -23,10 +24,10 @@ import pytest
 from pydantic import BaseModel
 
 from petritype import (
-    Arcs, ControlSpec, Extend, Net, NestedNets, NetOperations, PassOn, Place, Port, Remove, Replace, RunContext,
-    Runner, SetTokens, SubnetPlace, Transition, TransitionFailedError, apply_control,
+    Arcs, ControlSpec, Extend, HeldByFiringError, Net, NestedNets, NetOperations, PassOn, Place, Port, Remove,
+    Replace, RunContext, Runner, SetTokens, SubnetPlace, Transition, TransitionFailedError, apply_control,
 )
-from petritype.core.events import Failed
+from petritype.core.events import Failed, Mutated
 from petritype.core.net_components import Containment
 
 WHY = "a token is in one place, and a net is carried by one token alone"
@@ -41,6 +42,16 @@ class Pair(BaseModel):
 
     def __petritype_nets__(self) -> dict[str, Net]:
         return {"left": self.left, "right": self.right}
+
+
+class Box(BaseModel):
+    """A token that carries a net, with a label of its own."""
+
+    label: str
+    net: Net
+
+    def __petritype_nets__(self) -> dict[str, Net]:
+        return {"net": self.net}
 
 
 class Counted:
@@ -143,8 +154,8 @@ class TestEveryWayIn:
         assert marking(target) == before and Containment.outermost(held) is target
 
     def test_a_net_that_rests_in_the_same_place(self, way):
-        """A ``SetTokens`` takes every token of the place out first, so the net comes
-        back, once."""
+        """A ``SetTokens`` takes every token of the place out, so the net comes back,
+        once; a replacement takes out the oldest, which carries another net."""
         act, give = WAYS[way]
         held = crate(1)
         target = store(crate(2), held)
@@ -226,18 +237,161 @@ class TestEveryWayIn:
         assert held in target.place("Racks").tokens and Containment.outermost(held) is target
 
 
+# --- a call that takes tokens out of a place may give their nets back to it ------------------------------
+
+
+def by_a_control(net: Net, command: Any) -> int:
+    """``command`` as a control of ``net`` gives it, pressed and applied under ``strict``."""
+    ctx = RunContext(net=net, inbox=asyncio.Queue(), strict=True)
+    assert apply_control(ctx, ControlSpec("", "button", "Give", lambda _clicked: command), None) is not None
+    return Runner.drain_inbox(ctx)
+
+
+# Each replacement, given the net, the place, the id of the token replaced and the new token.
+REPLACEMENTS: dict[str, Callable[[Net, str, int, Any], Any]] = {
+    "a replacement": lambda net, place, token_id, token: NestedNets.replace(net, place, token_id, token),
+    "a Replace": lambda net, place, token_id, token: drain(net, Replace(place, token_id, token)),
+    "a control's Replace": lambda net, place, token_id, token: by_a_control(net, Replace(place, token_id, token)),
+}
+
+
+def boxes(*held: Net, hold: str = "") -> Net:
+    """``Boxes`` holds a box labelled ``"old"`` around each net, and the net keeps its
+    record of events. With ``hold``, ``"take"`` or ``"read"``, ``Hold`` takes or reads
+    the oldest box, reserved until launched."""
+    arc = {"take": Arcs.take, "read": Arcs.read}.get(hold)
+    transitions = [] if arc is None else [Transition(
+        "Hold", lambda box: None, inputs=[arc("box", "Boxes")], waits_for_launch=True, inline=True,
+    )]
+    return NetOperations.build([
+        Place("Boxes", Box, [Box(label="old", net=net) for net in held], nested=True, stepping="passive"),
+        *transitions,
+    ], exposed=True, template="Boxes", record_events=True)
+
+
+@pytest.mark.parametrize("way", REPLACEMENTS)
+def test_a_replacement_gives_back_the_net_of_the_token_it_replaces(way):
+    """The box around ``held`` is replaced by a new box around it: the net is the same
+    net, in the same place, its token at its old position under its old id, and one
+    ``Mutated`` is told, as for any replacement."""
+    held = crate(2)
+    target = boxes(crate(1), held, crate(3))
+    first, old, last = target.place("Boxes").tokens
+    ids, minted = list(target.place("Boxes").token_ids), target.next_token_id
+    target.drain_events()
+    new = Box(label="new", net=held)
+    REPLACEMENTS[way](target, "Boxes", ids[1], new)
+    now = target.place("Boxes").tokens
+    assert [id(token) for token in now] == [id(first), id(new), id(last)] and now[1].label == "new"
+    assert now[1].net is held and old.net is held and held.place("Items").tokens == [2]
+    assert list(target.place("Boxes").token_ids) == ids and target.next_token_id == minted
+    assert target.drain_events() == [Mutated("Boxes", ids[1])]
+    placed = Containment.placed(held)
+    assert placed is not None and (placed.outer, placed.place, placed.how) == (target, "Boxes", "rests")
+    with pytest.raises(ValueError) as refused:
+        NestedNets.put(store(), "Racks", [held])
+    assert str(refused.value) == rests_words("a put into place 'Racks'", "in place 'Boxes' of net 'Boxes'")
+
+
 @pytest.mark.parametrize("way", ["a replacement", "a Replace"])
-def test_a_replacement_by_a_token_that_carries_the_net_of_the_token_it_replaces(way):
-    """Only a ``SetTokens`` takes its tokens out first: a replacement's new token is
-    given while the old one, which carries the same net, rests in the place."""
-    act, give = WAYS[way]
+def test_a_token_that_is_a_net_may_be_replaced_by_itself(way):
+    _act, give = WAYS[way]
     held = crate(1)
     target = store(held)
     before = marking(target)
+    give(target, held)
+    assert marking(target) == before and Containment.outermost(held) is target
+
+
+@pytest.mark.parametrize("way", REPLACEMENTS)
+def test_a_replacement_gives_back_each_net_of_the_token_it_replaces(way):
+    left, right = crate(1), crate(2)
+    target = store()
+    [pair] = NestedNets.put(target, "Pairs", [Pair(left=left, right=right)])
+    swapped = Pair(left=right, right=left)
+    REPLACEMENTS[way](target, "Pairs", pair, swapped)
+    [now] = target.place("Pairs").tokens
+    assert now is swapped and now.left is right and now.right is left
+    assert list(target.place("Pairs").token_ids) == [pair]
+
+
+@pytest.mark.parametrize("way", REPLACEMENTS)
+@pytest.mark.parametrize("other", ["of another token of that place", "of another place"])
+def test_a_replacement_gives_back_no_net_but_those_of_the_token_it_replaces(way, other):
+    """The new pair carries a net the replaced pair does not, and one it does."""
+    left, right, elsewhere, beside = crate(1), crate(2), crate(3), crate(4)
+    target = store(elsewhere)
+    pair, _other = NestedNets.put(
+        target, "Pairs", [Pair(left=left, right=right), Pair(left=beside, right=crate(5))],
+    )
+    before = marking(target)
+    foreign, where = {
+        "of another token of that place": (beside, "in place 'Pairs' of net 'Store'"),
+        "of another place": (elsewhere, "in place 'Racks' of net 'Store'"),
+    }[other]
     with pytest.raises(ValueError) as refused:
-        give(target, held)
-    assert str(refused.value) == rests_words(act, "in place 'Racks' of net 'Store'")
+        REPLACEMENTS[way](target, "Pairs", pair, Pair(left=foreign, right=right))
+    act = "a replacement" if way == "a replacement" else "a Replace"
+    assert str(refused.value) == rests_words(f"{act} at place 'Pairs'", where).replace(
+        "net: 1", "Pair() ⊂ left: 1, right: 1",
+    )
     assert marking(target) == before
+
+
+@pytest.mark.parametrize("way", REPLACEMENTS)
+def test_a_replacement_gives_back_the_net_of_the_token_it_replaces_once(way):
+    left = crate(1)
+    target = store()
+    [pair] = NestedNets.put(target, "Pairs", [Pair(left=left, right=crate(2))])
+    before = marking(target)
+    with pytest.raises(ValueError, match="enters with a net given twice, net 'Crate'"):
+        REPLACEMENTS[way](target, "Pairs", pair, Pair(left=left, right=left))
+    assert marking(target) == before
+
+
+@pytest.mark.parametrize("way", REPLACEMENTS)
+def test_a_replacement_of_a_token_a_firing_took_does_not_give_its_net_back(way):
+    """``Hold`` has taken the box: its place does not hold it, so nothing is replaced."""
+    held = crate(1)
+    target = boxes(held, hold="take")
+    [box] = target.place("Boxes").token_ids
+    reserved = asyncio.run(NetOperations.fire(target, "Hold"))
+    assert reserved is not None and target.place("Boxes").tokens == []
+    act = "a replacement" if way == "a replacement" else "a Replace"
+    with pytest.raises(ValueError) as refused:
+        REPLACEMENTS[way](target, "Boxes", box, Box(label="new", net=held))
+    assert str(refused.value) == taken_words(f"{act} at place 'Boxes'", reserved.id, "Boxes").replace(
+        "net: 1", "Box(label='new') ⊂ net: 1",
+    )
+    assert target.place("Boxes").tokens == [] and Containment.outermost(held) is target
+
+
+@pytest.mark.parametrize("way", REPLACEMENTS)
+def test_a_replacement_of_a_token_a_firing_reads_is_refused_as_any_replacement_of_it(way):
+    held = crate(1)
+    target = boxes(held, hold="read")
+    [box] = target.place("Boxes").token_ids
+    [old] = target.place("Boxes").tokens
+    assert asyncio.run(NetOperations.fire(target, "Hold")) is not None
+    for new in (Box(label="new", net=held), Box(label="new", net=crate(2))):
+        with pytest.raises(HeldByFiringError, match="reads a token there"):
+            REPLACEMENTS[way](target, "Boxes", box, new)
+        assert target.place("Boxes").tokens[0] is old and old.net is held
+
+
+def test_a_settokens_gives_back_a_net_of_its_place_once():
+    kept, dropped = crate(1), crate(2)
+    target = store(dropped, kept)
+    before = marking(target)
+    with pytest.raises(ValueError) as refused:
+        drain(target, SetTokens("Racks", [kept, kept]))
+    assert str(refused.value) == (
+        "a SetTokens at place 'Racks' is refused: a token that carries a net, net: 1, enters with a net given "
+        f"twice, net 'Crate': {WHY}. Use a copy the second time, NestedNets.duplicate(token)."
+    )
+    assert marking(target) == before
+    drain(target, SetTokens("Racks", [kept]))
+    assert target.place("Racks").tokens == [kept] and Containment.outermost(kept) is target
 
 
 def test_a_firing_puts_a_net_in_one_place_when_one_puts_it_in_another_while_it_runs():
@@ -504,3 +658,13 @@ class TestAPutLooksAtNothingButItsTokens:
         NestedNets.put(right, "Racks", [home[0]])
         assert [token.asked for token in held] == asked and home[0] not in held
         assert right.place("Racks").tokens == [home[0]]
+
+    @pytest.mark.parametrize("way", REPLACEMENTS)
+    def test_a_replacement_that_gives_its_net_back_asks_no_other_token_of_the_place_for_its_nets(self, way):
+        home = [Counted(crate(n)) for n in range(3)]
+        shelf = self.shelf(*home)
+        asked = [token.asked for token in home]
+        new = Counted(home[1].net)
+        REPLACEMENTS[way](shelf, "Racks", shelf.place("Racks").token_ids[1], new)
+        assert [home[0].asked, home[2].asked] == [asked[0], asked[2]]
+        assert shelf.place("Racks").tokens == [home[0], new, home[2]]

@@ -30,7 +30,7 @@ from petritype.core.filters import Filters, Guards  # noqa: E402
 from petritype.core.serialisation import Templates  # noqa: E402
 from petritype.runner.owner import Owner  # noqa: E402
 from petritype.runner.registry import Registry  # noqa: E402
-from petritype.runtime import ControlSpec, SetTokens  # noqa: E402
+from petritype.runtime import ControlSpec, Replace, SetTokens  # noqa: E402
 
 pytestmark = pytest.mark.asyncio
 
@@ -678,6 +678,11 @@ def drop_first_box(_value, net: Net):
     return SetTokens(place="Shelf", tokens=list(shelf[1:])) if shelf else None
 
 
+def relabel_first_box(_value, net: Net):
+    place = net.place_named("Shelf")
+    return Replace("Shelf", place.token_ids[0], Box(label="relabelled", counter=place.tokens[0].counter))
+
+
 class TestInnerNetRecords:
 
     async def test_live_inner_nets_and_subnets_keep_their_versions_while_others_are_destroyed(self):
@@ -831,6 +836,32 @@ class TestInnerNetRecords:
         assert set(harness.owner._loaded.inner) == {b, c}
         assert result(await harness.send("press", {"control": "drop_first"}))["status"] == "pressed"
         assert set(harness.owner._loaded.inner) == {c}
+
+    async def test_a_control_that_replaces_a_box_by_one_around_its_counter_keeps_the_counter(self):
+        """A replacement may give back the net of the token it replaces: the press is
+        done, telling ``mutated``, and the counter is the net it was, under its nested
+        id, its box at its old position under its old id."""
+        @petri_net(name="relabelled-boxes", controls={
+            "relabel_first": ControlSpec(node="Shelf", kind="button", label="Relabel", to_command=relabel_first_box),
+        })
+        def relabelled_boxes() -> Net:
+            return NetOperations.build([Place("Shelf", Box, [seed_box("b", [1]), seed_box("c", [])], nested=True)])
+
+        harness = Harness(relabelled_boxes)
+        await harness.send("load", {"net": "relabelled-boxes"})
+        shelf = harness.owner._loaded.outer.net.place("Shelf")
+        counter = shelf.tokens[0].counter
+        before = result(await harness.send("get_state"))["marking"]["places"]["Shelf"]["tokens"]
+        records = dict(harness.owner._loaded.inner)
+        lines = await harness.send("press", {"control": "relabel_first"})
+        assert methods(lines) == ["mutated", "result"] and lines[0]["params"]["id"] == before[0]["id"]
+        assert result(lines)["status"] == "pressed"
+        after = result(await harness.send("get_state"))["marking"]["places"]["Shelf"]["tokens"]
+        assert '"label":"relabelled"' in after[0]["label"] and '"label":"b"' in before[0]["label"]
+        assert (after[0]["id"], after[0]["nets"]) == (before[0]["id"], before[0]["nets"]) and after[1] == before[1]
+        assert shelf.tokens[0].label == "relabelled" and shelf.tokens[0].counter is counter
+        kept = harness.owner._loaded.inner
+        assert set(kept) == set(records) and all(kept[each] is records[each] for each in records)
 
 
 # --- names that the text form of version 1 could not spell, and two depths ------------------------

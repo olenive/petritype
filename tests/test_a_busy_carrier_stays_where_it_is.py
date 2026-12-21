@@ -91,6 +91,9 @@ WRITES: dict[str, Callable[[Net, int, Net], Any]] = {
     "a Replace": lambda net, token, carried: strictly(net, Replace("Dock", token, empty())),
     "a SetTokens": lambda net, token, carried: strictly(net, SetTokens("Dock", [])),
     "a SetTokens that names the net again": lambda net, token, carried: strictly(net, SetTokens("Dock", [carried])),
+    "a replacement that names the net again": lambda net, token, carried: NestedNets.replace(
+        net, "Dock", token, carried),
+    "a Replace that names the net again": lambda net, token, carried: strictly(net, Replace("Dock", token, carried)),
     "a control's Remove": lambda net, token, carried: strictly(net, by_control(Remove("Dock", token))),
     "a control's Replace": lambda net, token, carried: strictly(net, by_control(Replace("Dock", token, empty()))),
     "a control's SetTokens": lambda net, token, carried: strictly(net, by_control(SetTokens("Dock", []))),
