@@ -9180,7 +9180,9 @@ class _Answer:
     degree once asked; the instant it holds until, if any, on the net's clock in whole
     milliseconds since the Unix epoch (``ClockStates.reading``); and, for a
     transition that reads external state, the choice or reading it was worked out in.
-    ``failure`` is what its priority function raised: such an answer is never kept.
+    ``failure`` is what its priority function raised, and ``raised`` what a guard or
+    a filter did: such an answer holds for the choice or reading it was worked out
+    in alone, whatever its transition declares.
 
     ``notes`` are its working notes, what each of its filters and guards answered as
     it was worked out (``_Asks``): every later stage of the working out, for the
@@ -9197,6 +9199,7 @@ class _Answer:
     failure: Optional[BaseException] = None
     notes: dict = field(default_factory=dict, compare=False, repr=False)
     why: Any = _NOT_ASKED
+    raised: Optional[BaseException] = None
 
 
 @dataclass(frozen=True)
@@ -9280,8 +9283,9 @@ class KeptAnswers:
     tokens they are handed and the parameters they name, unless the transition
     carries ``reads_external_state``; a key function depends only on its token. A
     transition so marked is asked again at every choice and every reading, its answer
-    kept within one alone. A function that raises leaves its transition marked, so it
-    is asked again, and raises again, at the next need. The hold, the thread limit and
+    kept within one alone. What a function raises is kept within one alone too,
+    whatever its transition declares: it is asked again, and raises again, at the
+    next choice or reading. The hold, the thread limit and
     the threads in use, the refusal while an abandoned function runs and the selector
     are read at each choice, never kept. ``NetOperations.check_kept_answers`` makes a net
     check what it keeps against a fresh working out at every use, for tests."""
@@ -9487,16 +9491,25 @@ class KeptAnswers:
         held: Optional[Mapping[int, AbstractSet[int]]] = None,
     ) -> _Answer:
         """What ``transition`` of ``net`` stands at now: the kept answer, or one worked
-        out afresh where it is marked, and kept unless its priority function failed or
-        the net changed meanwhile. A guard or a filter that raises raises here."""
+        out afresh where it is marked, and kept unless the net changed meanwhile. A
+        guard or a filter that raises raises here. What a function raised is kept for
+        the choice or reading under way alone, and raised again there without asking:
+        the next one asks afresh."""
         kept = net._kept.get(transition.name)
         if kept is not None and KeptAnswers._holds(net, kept):
+            if kept.raised is not None:
+                raise kept.raised
             if net._check and kept.epoch is None:
                 KeptAnswers._compare(net, transition, kept, maps)
             return kept
         before = net._gen
-        found = KeptAnswers._work_out(net, transition, maps, held)
-        if found.failure is None and net._gen == before:
+        try:
+            found = KeptAnswers._work_out(net, transition, maps, held)
+        except Exception as error:
+            if net._gen == before:
+                net._kept[transition.name] = _Answer(None, False, None, epoch=net._epoch, raised=error)
+            raise
+        if net._gen == before:
             net._kept[transition.name] = found
         return found
 
@@ -9537,7 +9550,9 @@ class KeptAnswers:
             except Exception as error:
                 failure = error
         if external is None:
-            return _Answer(binding, launchable, priority, failure=failure, notes=notes)
+            # One whose priority function failed holds for this choice or reading alone.
+            epoch = None if failure is None else net._epoch
+            return _Answer(binding, launchable, priority, epoch=epoch, failure=failure, notes=notes)
         until = None
         if seconds is not None and asked_at is not None:
             until = asked_at + ClockStates.ceil_ms(seconds)
@@ -9796,7 +9811,7 @@ class KeptAnswers:
             return False
         for transition in net.transitions:
             kept = net._kept.get(transition.name)
-            if kept is None or kept.binding is not None:
+            if kept is None or kept.binding is not None or kept.raised is not None:
                 return False
         return all(member.net._quiet is True for member in NestedNets.members(net))
 

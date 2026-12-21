@@ -3,7 +3,8 @@
 whether it now says yes, so its transition is not enabled there, holds no lower
 priority back, and gets its next chance at the next piece of work. No net waits on a
 transition none of whose tokens is in use, whether or not it declares that it reads
-external state, and whatever changes the net while it is worked out."""
+external state, and whatever changes the net while it is worked out. What a function
+raises is kept for its piece of work as an answer is."""
 
 import threading
 from typing import Any, Callable
@@ -11,9 +12,10 @@ from typing import Any, Callable
 import pytest
 
 from petritype import (
-    Arcs, Enabling, EnablingDegrees, ExternalState, Firable, Guards, Net, NetOperations, NestedNets, Place,
-    RunContext, Runner, Transition,
+    Arcs, Enabling, EnablingDegrees, ExternalState, Filters, Firable, Guards, Net, NetOperations, NestedNets, Place,
+    Priorities, RunContext, Runner, Transition, petri_net,
 )
+from tests.test_runner_owner import Harness, result
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.counts_calls]
 
@@ -143,3 +145,59 @@ async def test_a_change_between_the_stages_of_a_working_out_leaves_no_net_waitin
     assert NetOperations.waiting(net) is None
     assert Firable.of_net(net)["Grab"].enabling == Enabling(enabled=True, enabling_degree=1)
 
+
+def failing(asked: list[str], fails: str, declared: bool) -> Net:
+    """``T``, whose guard or priority function raises, as ``fails`` says, after its
+    filter passed the token; each records its call."""
+    def fits(token: int) -> bool:
+        asked.append("filter")
+        return True
+
+    def passes(coin: int) -> bool:
+        asked.append("guard")
+        if fails == "guard":
+            raise RuntimeError("the guard fails")
+        return True
+
+    def rank(coin: int) -> float:
+        asked.append("priority")
+        raise RuntimeError("the priority function fails")
+
+    return NetOperations.build([
+        Place("P", int, [1]), Place("Q", int),
+        Transition("T", low, inputs=[Arcs.take("coin", "P", filter=Filters.function(fits))], inline=True,
+                   outputs=[Arcs.output("coin", "Q")], guard=Guards.function(passes, name="passes"),
+                   priority=Priorities.function(rank, name="rank"),
+                   reads_external_state=ExternalState() if declared else None),
+    ], exposed=True)
+
+
+@pytest.mark.parametrize("fails", ["guard", "priority"])
+@pytest.mark.parametrize("declared", [False, True])
+async def test_a_function_that_raises_is_asked_once_in_one_piece_of_work_and_again_in_the_next(declared: bool, fails: str):
+    """A state the runner tells is one piece of work, the listing and what the net waits
+    for: what a function raised there is kept for it and asked afresh for the next."""
+    asked: list[str] = []
+    once = ["filter", "guard"] if fails == "guard" else ["filter", "guard", "priority"]
+
+    @petri_net(name="failing")
+    def factory() -> Net:
+        return failing(asked, fails, declared)
+
+    runner = Harness(factory)
+    await runner.loaded("failing")
+    for _ in range(2):
+        asked.clear()
+        state = result(await runner.send("get_state"))
+        assert asked == once and not state["transitions"]["T"]["firable"]
+    asked.clear()
+    assert "error" in (await runner.send("step"))[-1] and asked == once, "the step meets the error, asked afresh"
+
+
+async def test_a_net_inside_whose_guard_raises_is_not_passed_over_as_at_rest():
+    asked: list[str] = []
+    outer = NetOperations.build([Place("Units", Net, [failing(asked, "guard", False)], nested=True)], exposed=True)
+    for times in (1, 2):
+        with pytest.raises(RuntimeError, match="the guard fails"):
+            await NetOperations.fire(outer)
+        assert asked == ["filter", "guard"] * times
