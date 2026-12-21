@@ -7,8 +7,9 @@ can, and the run then ends. So a firing between tries whose net-time deadline ``
 reaches fails, a try due by ``until`` launches, a timed transition due at ``until``
 fires, and a transition function past its real-time limit fails, whichever clock, in
 the net run, in a subnet and in a net held in a passive place. The protocol runner's
-``start`` with ``until`` does the same (PROTOCOL.md §6.3). No test sleeps: clocks stand
-still or read a source moved by hand, and transition functions wait on gates."""
+``start`` with ``until`` does the same (PROTOCOL.md §6.3). No test sleeps or polls:
+clocks stand still or read a source moved by hand, moved once a run waits on it, and
+transition functions wait on gates."""
 
 import asyncio
 import datetime
@@ -16,6 +17,7 @@ import threading
 from typing import Any, Optional
 
 import pytest
+from pydantic import PrivateAttr
 
 from petritype import (
     Arcs, Clock, Counts, DeadlinePassedError, ExecutionMode, Guards, Landed, ManualTime, Net, NetOperations, Place,
@@ -74,24 +76,33 @@ def placed(inner: Net, where: str, clock: Clock) -> Net:
                                exposed=True)
 
 
+class Listened(ManualTime):
+    """A source of real time moved by hand that says when a wait first listens on it:
+    a run beside the test that sleeps until the clock, or its source, reads an instant."""
+
+    _heard: threading.Event = PrivateAttr(default_factory=threading.Event)
+
+    def _listen(self, wake: Any) -> None:
+        super()._listen(wake)
+        self._heard.set()
+
+    async def until_heard(self) -> None:
+        """Wait until a wait listens on the source."""
+        assert await asyncio.to_thread(self._heard.wait, 5), "nothing waited on the source"
+
+
 def clock_of(moving: bool, source: ManualTime) -> Clock:
     return Clock.simulated(NINE, rate=1 if moving else 0, source=source)
 
 
-async def turns() -> None:
-    """Let a run that goes beside the test take every turn it can."""
-    for _ in range(100):
-        await asyncio.sleep(0)
-
-
-async def run_until(outer: Net, mode: ExecutionMode, source: ManualTime, moving: bool, seconds: int) -> Any:
+async def run_until(outer: Net, mode: ExecutionMode, source: Listened, moving: bool, seconds: int) -> Any:
     """A run until ``seconds`` past nine: on a clock that stands still it moves the clock
-    itself; on one that moves it sleeps, and the source jumps to ``until`` at once."""
+    itself; on one that moves it sleeps, and once it does the source jumps to ``until``."""
     until = NINE + seconds * SECOND
     if not moving:
         return await Runner.run(RunContext(outer, mode=mode), until=until)
     run = asyncio.ensure_future(Runner.run(RunContext(outer, mode=mode), until=until))
-    await turns()
+    await source.until_heard()
     assert not run.done(), "the run sleeps for what is due"
     source.move_on(seconds * SECOND)
     return await asyncio.wait_for(run, 5)
@@ -115,7 +126,7 @@ def test_a_run_until_the_deadline_of_a_firing_between_tries_fails_the_firing_on_
     fails the firing as past its deadline and ends with that failure, where a run on a
     clock that moves ended at ``until`` saying it waits for the clock, or that the net
     quiesced, the firing left between tries."""
-    source = ManualTime(NINE)
+    source = Listened(NINE)
     inner = till(20 * SECOND, net_time_deadline=Timings.after(10 * SECOND))
     outer = placed(inner, where, clock_of(moving, source))
 
@@ -141,7 +152,7 @@ def test_a_run_until_a_try_is_due_launches_and_lands_the_try_on_either_clock(
     """Its next try 10 seconds on: a run until then, or past it, launches it, and it
     lands, where a run on a clock that moves ended saying the net quiesced, the firing
     left between tries with its try due."""
-    source = ManualTime(NINE)
+    source = Listened(NINE)
     inner = till(10 * SECOND)
     outer = placed(inner, where, clock_of(moving, source))
 
@@ -176,7 +187,7 @@ def test_a_run_until_a_timed_transition_is_due_fires_it_on_either_clock(
 ):
     """``Ping`` due 10 seconds on: a run until then, or past it, fires it once, where a
     run on a clock that moves ended without firing it."""
-    source = ManualTime(NINE)
+    source = Listened(NINE)
     clock = clock_of(moving, source)
     inner = pinging()
     outer = placed(inner, where, clock)
@@ -198,7 +209,7 @@ def test_a_transition_function_past_its_real_time_limit_when_until_is_reached_fa
     """``Slow`` runs on a thread past its real-time limit of 5 seconds, real time moved
     20 seconds and past ``until``, 10 seconds on: the run fails it as timed out on
     either clock (it did so before as well)."""
-    source = ManualTime(NINE)
+    source = Listened(NINE)
     gate, entered = threading.Event(), threading.Event()
 
     def slow(x: int) -> int:
@@ -217,7 +228,7 @@ def test_a_transition_function_past_its_real_time_limit_when_until_is_reached_fa
             assert await NetOperations.fire(inner, "Slow") is not None
         run = asyncio.ensure_future(Runner.run(RunContext(outer, mode=mode), until=NINE + 10 * SECOND))
         assert await asyncio.to_thread(entered.wait, 5)
-        await turns()
+        await source.until_heard()  # the run waits for ``Slow``, by its real-time limit at the latest
         assert not run.done()
         source.move_on(20 * SECOND)
         try:
@@ -469,7 +480,7 @@ def test_the_run_makes_one_round_at_until_not_rounds_until_it_comes_to_rest(
     the Rust library does, since rounds until rest would never end a net that can
     always fire: a sequential round fires one of two due, and what its landing enables
     waits for the next call; the run then ends as a limit ends it."""
-    source = ManualTime(NINE)
+    source = Listened(NINE)
     second = Transition(
         "Ding", lambda x: x, inline=True, inputs=[Arcs.take("x", "Dings")], outputs=[Arcs.output("y", "Rung")],
         timing=Timings.after(10 * SECOND),
@@ -520,7 +531,7 @@ def test_a_concurrent_run_lands_what_is_in_flight_after_its_round_at_until_then_
     is waited for and lands before the run ends, which is then at rest, as on a clock
     that stands still. Before, the run ended as a limit ends it, the second still in
     flight, landed only as the run let go."""
-    source = ManualTime(NINE)
+    source = Listened(NINE)
     gates = {7: threading.Event(), 8: threading.Event()}
     begun = threading.Semaphore(0)
 
@@ -549,7 +560,7 @@ def test_a_concurrent_run_lands_what_is_in_flight_after_its_round_at_until_then_
         )
         for _ in range(2):
             assert await asyncio.to_thread(begun.acquire, True, 5)
-        await turns()
+        await source.until_heard()  # the run waits for the two, by their real-time limits at the latest
         source.move_on(10 * SECOND)
         gates[7].set()
         return await asyncio.wait_for(run, 5)
