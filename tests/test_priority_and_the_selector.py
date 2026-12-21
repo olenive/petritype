@@ -778,7 +778,7 @@ class TestHoldingANetStill:
             return chore
 
         outer = construct([
-            Place("Posts", Net, [outer.place("Posts").tokens[0]], nested=True, stepping="passive"),
+            Place("Posts", Net, NestedNets.take(outer, "Posts"), nested=True, stepping="passive"),
             Place("Grabbed", Net, nested=True, stepping="passive"),
             Place("Chores", int, [1]), Place("Pokes", int), Place("Done", int),
             Transition("Grab", lambda post: post, inputs=[Arcs.take("post", "Posts")],

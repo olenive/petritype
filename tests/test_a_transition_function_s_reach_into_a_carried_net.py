@@ -324,8 +324,10 @@ class TestTheChangesATransitionFunctionMakes:
 
     def test_a_place_of_an_exposed_net_that_is_no_port_is_reached_by_naming_it(self):
         the_garage = NetOperations.build([Place("Bays", int)], template="Shed", exposed=True)
-        refused = fire(depot(putting(7), ("Log",), the_garage))
+        first = depot(putting(7), ("Log",), the_garage)
+        refused = fire(first)
         assert isinstance(refused.error.__cause__, UndeclaredReachError) and tokens(the_garage, "Bays") == []
+        assert NestedNets.take(first, "Garages") == [the_garage], "a token is in one place: out of the first depot"
         assert fire(depot(putting(7), ("Bays",), the_garage)).landed and tokens(the_garage, "Bays") == [7]
 
     def test_a_put_beyond_the_most_is_refused_as_it_is_made_counting_earlier_puts(self):

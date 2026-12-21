@@ -959,6 +959,13 @@ def _apply(ctx: RunContext, cmd: Command) -> bool:
     transition function's included, whose token carries a net on another clock with a
     firing reserved or in flight in its tree (``NetClocks.ensure_may_enter``), and that
     function's firing then fails.
+    A token is in one place: an ``Extend``, a ``SetTokens`` or a ``Replace`` whose token
+    carries a net that rests in a place, the place written included, or that a firing
+    holds, or that gives one net twice, is refused with ``ValueError``
+    (``Containment.ensure_one_place``), raised under ``strict``, else dropped and
+    logged; a transition function's lands with its firing, which judges it. A
+    ``SetTokens`` takes every token of its place out first, so it may give again a net
+    one of them carries.
     So are an ``Extend`` or a ``SetTokens`` that would take a place over its capacity
     (``PlaceFullError``) and a ``SetTokens`` that would leave fewer tokens than before
     and fewer than its minimum (``BelowMinimumError``, ``PlaceLimits``), nothing
@@ -1015,12 +1022,18 @@ def _apply(ctx: RunContext, cmd: Command) -> bool:
         act = "an Extend" if isinstance(cmd, Extend) else "a SetTokens"
         if not _tokens_allowed(ctx, cmd, act):
             return False
-        try:
-            NetClocks.ensure_may_enter(net, cmd.tokens, f"{act} at {_place_words(cmd.place)}")
-        except HeldByFiringError as refusal:
-            return _refuse(ctx, refusal)
         # A transition function's write into a net it took with its token lands with its firing.
         firing = CarriedWrites.recording(net)
+        try:
+            if firing is None:
+                # A SetTokens takes every token of its place out first, so a net one of them carries may come back.
+                leaving = {
+                    id(inner) for token in place.tokens for inner in Containment.carried(token)
+                } if isinstance(cmd, SetTokens) and place.nested else frozenset()
+                Containment.ensure_one_place(cmd.tokens, f"{act} at {_place_words(cmd.place)}", place, set(), leaving)
+            NetClocks.ensure_may_enter(net, cmd.tokens, f"{act} at {_place_words(cmd.place)}")
+        except (ValueError, HeldByFiringError) as refusal:
+            return _refuse(ctx, refusal)
         removing = len(place.tokens) if isinstance(cmd, SetTokens) else 0
         if firing is not None:
             try:
@@ -1062,7 +1075,7 @@ def _apply(ctx: RunContext, cmd: Command) -> bool:
             else:
                 if place.tokens:
                     NetEvents.changed(net)
-                _Writers.clear(place)
+                Containment._left(place, _Writers.clear(place))
         TokenIds._put_told(net, cmd.place, place, list(cmd.tokens), keys)
         return True
 
@@ -1201,11 +1214,13 @@ def _replace_now(ctx: RunContext, cmd: Replace) -> bool:
     and its position, telling ``Mutated``, by the refusals ``NestedNets.replace`` gives,
     in its order, the rule on encapsulated nets judged as for ``Extend``: a transition
     function replaces no token (``ValueError``, failing its firing), the new token is
-    checked as an ``Extend``'s is (``_reject``), then a token the place does not hold
-    (``KeyError``), one a firing in flight reads, a net the new token carries with a firing
-    reserved or in flight on another clock, and a net the old token carries with one
-    (``HeldByFiringError``), each raised under ``strict`` and otherwise
-    logged (``_refuse``). Returns True if applied."""
+    checked as an ``Extend``'s is (``_reject``), then a new token whose net rests in a
+    place, the old token's included, or a firing holds, or that carries one net twice
+    (``ValueError``), then a token the place does not hold (``KeyError``), one a firing
+    in flight reads, a net the new token carries with a firing reserved or in flight on
+    another clock, and a net the old token carries with one (``HeldByFiringError``),
+    each raised under ``strict`` and otherwise logged (``_refuse``). Returns True if
+    applied."""
     net = ctx.net
     place = _one_token(ctx, cmd)
     if place is None:
@@ -1229,6 +1244,10 @@ def _replace_now(ctx: RunContext, cmd: Replace) -> bool:
         keys = _KeptKeys.landed(place, [token])
     except (TypeError, ValueError) as error:
         return _reject(ctx, error)
+    try:
+        Containment.ensure_one_place([token], act, place, set())
+    except ValueError as refusal:
+        return _refuse(ctx, refusal)
     if cmd.token not in place._token_ids:
         return _refuse(ctx, _no_token(cmd))
     try:

@@ -1790,8 +1790,10 @@ def counted_posts() -> tuple[Net, Net, asyncio.Event, asyncio.Event]:
     """``posts_and_a_busy_one`` with ``Count``, which surveys the posts, its guard
     passing only when it is handed exactly one."""
     outer, busy, _seen, filing, release = posts_and_a_busy_one()
+    posts = NestedNets.take(outer, "Posts", len(outer.place("Posts").tokens))  # a token is in one place
     outer = NetOperations.build([
-        *(place.model_copy() for place in outer.places),  # a place belongs to one net
+        *(place.model_copy(update={"tokens": posts}) if place.name == "Posts" else place.model_copy()
+          for place in outer.places),  # a place belongs to one net
         Transition("Count", count_posts, guard=Guards.function(one_post),
                    inputs=[Arcs.read("posts", "Posts", list_of="all"), Arcs.take("_g", "G")],
                    outputs=[Arcs.output("out", "Out")]),

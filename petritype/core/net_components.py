@@ -4699,10 +4699,16 @@ class Net(BaseModel):
     def _places_of_its_own(cls, values):
         """A place belongs to one net (``Place._net``): a place, or a subnet place,
         another net was built with is refused, and so is a subnet that rests in
-        another net already. Checked before the net is made, so the other net is
-        left as it was."""
+        another net already, or that a firing holds. A token is in one place: a token
+        whose net rests in a place or that a firing holds is refused, and so is a net
+        given twice, as the subnet of a subnet place or a token's
+        (``Containment.ensure_one_place``); two subnet places given one net are
+        ``check_subnet_places``'s to refuse. Checked before the net is made, so the
+        other net is left as it was."""
         if not isinstance(values, dict):
             return values
+        seen: set[int] = set()  # the nets given so far, as subnets or carried by tokens, by identity
+        subnets: set[int] = set()  # those given as subnets
         for place in values.get("places", ()):
             if isinstance(place, (Place, SubnetPlace)) and place._net is not None:
                 kind = "subnet place" if isinstance(place, SubnetPlace) else "place"
@@ -4723,6 +4729,16 @@ class Net(BaseModel):
                         )
 
                     raise _Refusals.naming(ValueError(inside(_Refusals.library_name)), inside)
+                if id(subnet) in seen and id(subnet) not in subnets:
+                    def twice(name: Callable[[Net], str], place: SubnetPlace = place, subnet: Net = subnet) -> str:
+                        return (
+                            f"the subnet of subnet place {place.name!r}, {name(subnet)}, is given to the net built "
+                            f"twice: a net rests in one place. Give the subnet place a net of its own"
+                        )
+
+                    raise _Refusals.naming(ValueError(twice(_Refusals.library_name)), twice)
+                seen.add(id(subnet))
+                subnets.add(id(subnet))
                 if NetClocks.entering_words(subnet) is not None:
                     def entering(name: Callable[[Net], str], place: SubnetPlace = place, subnet: Net = subnet) -> str:
                         return (
@@ -4732,6 +4748,7 @@ class Net(BaseModel):
 
                     raise _Refusals.naming(ValueError(entering(_Refusals.library_name)), entering)
             elif isinstance(place, Place) and place.nested:
+                Containment.ensure_one_place(place.tokens, None, place, seen)
                 for token in place.tokens:
                     for inner in Containment.carried(token):
                         if NetClocks.entering_words(inner) is not None:
@@ -6467,7 +6484,9 @@ class AbandonedFunctions:
     no call has noticed yet, or a cancel of it is asked, though the cancel waits for an
     async function's turn to stop (``ReadOnlyError``,
     ``EncapsulatedNets.ensure_may_change``). A net it built is its own, since nothing
-    of it reaches the tree.
+    of it reaches the tree, and nothing of the tree moves into it: a token is in one
+    place, so a net of the tree, which a place or its firing holds, is refused there
+    (``Containment.ensure_one_place``).
     The firing keeps every token it was handed in use until the function returns
     (``HeldTokens.keeps``), whether it ran out of time or was
     cancelled.
@@ -10553,6 +10572,28 @@ class NetClocks:
         return state
 
 
+# Why a net that rests in a place, or that a firing holds, enters no place, and one call gives no net twice
+# (``Containment.ensure_one_place``).
+_ONE_PLACE_WHY = "a token is in one place, and a net is carried by one token alone"
+_ONE_PLACE_COPY = "use a copy, NestedNets.duplicate(token)"
+
+
+@dataclass(frozen=True, eq=False)
+class _Placed:
+    """Where a net is that rests in a place or that a firing holds
+    (``Containment.placed``): ``outer``, the net whose place holds it, and ``place``,
+    that place's name; ``how`` it is there, carried by a token resting in the place
+    (``"rests"``), as the subnet of that subnet place (``"subnet"``), or taken from the
+    place with its token by a firing reserved, between tries, in flight or landing
+    (``"taken"``); and ``firing``, the firing that took it, where it is listed. Passive
+    state."""
+
+    outer: "Net"
+    place: str
+    how: Literal["rests", "subnet", "taken"]
+    firing: Optional[FiringTokenIds] = None
+
+
 class Containment:
     """Functions that tell which net a net is inside.
 
@@ -10562,10 +10603,17 @@ class Containment:
     whose place the engine last saw it come to rest in, and the place's name. The
     note is written wherever tokens are given their ids, which is wherever they
     enter a place: when a net is built or copied, and when a firing, a ``put``, a
-    command or a load adds them (``TokenIds``). It is checked against the place
-    before it is believed (``around``), so a net that has left by any route is not
-    taken to be there still. A subnet is fixed with its subnet place, so its note
-    is written once, as the net around it is built."""
+    command or a load adds them (``TokenIds``), and forgotten where the program, a
+    command or a load takes the token out (``_left``). It is checked against the
+    place before it is believed (``around``), so a net that has left by any other
+    route, a firing that consumed its token say, is not taken to be there still. A
+    subnet is fixed with its subnet place, so its note is written once, as the net
+    around it is built.
+
+    A token is in one place, or held by one firing, and a net a token carries is
+    carried by it alone: no way in gives a place a token whose net rests in a place
+    or that a firing holds, and no call gives one net twice (``ensure_one_place``).
+    The note makes that one look for a net no place holds."""
 
     @staticmethod
     def _note(net: Net, place: Place, tokens: Iterable[Any]) -> None:
@@ -10845,6 +10893,145 @@ class Containment:
     def _in_tokens(net: Net, place: Place) -> bool:
         """Whether a token in ``place`` carries the net."""
         return any(any(inner is net for inner in Containment.carried(token)) for token in place.tokens)
+
+    @staticmethod
+    def _left(place: Place, tokens: Iterable[Any]) -> None:
+        """Forget, on each net ``tokens`` carry, that it rests in ``place``, which the
+        program, a command or a load has taken them out of: a net taken out is in no
+        place, and its next way in looks at its note alone (``placed``)."""
+        if not place.nested or place._net is None:
+            return
+        inside = (place._net, place.name)
+        for token in tokens:
+            for inner in Containment.carried(token):
+                if inner._inside == inside:
+                    inner._inside = None
+
+    @staticmethod
+    def placed(net: Net) -> Optional[_Placed]:
+        """Where ``net`` is, if it rests in a place or a firing holds it (``_Placed``):
+        the subnet of a subnet place; carried by a token in a place, the place
+        confirming it; or taken from there with its token by a firing reserved,
+        between tries or in flight (``_taken_by``), or by one landing, out of flight,
+        while it cancels the firings reserved in it (``Net._taken_from``), which an
+        observer may be told of. ``None`` for a net in no
+        place that no firing holds. A net whose token a firing reads rests in its place,
+        and so does one an abandoned function keeps, whose tokens are back. A net whose
+        note names no place, one no place has held or that the program took out
+        (``_left``), costs one look; a note that may be stale is checked against its
+        place, then against the firings of that place's net."""
+        inside = net._inside
+        if inside is None:
+            return None
+        outer = _NETS_BY_ID.get(inside[0])
+        if outer is None or outer is net:
+            return None
+        node = outer.place_named(inside[1])
+        if isinstance(node, SubnetPlace):
+            return _Placed(outer, node.name, "subnet") if node.subnet is net else None
+        if not isinstance(node, Place) or not node.nested:
+            return None
+        if Containment._in_tokens(net, node):
+            return _Placed(outer, node.name, "rests")
+        firing = Containment._taken_by(net, outer)
+        if firing is not None or net._taken_from is not None:
+            return _Placed(outer, node.name, "taken", firing)
+        return None
+
+    @staticmethod
+    def _taken_by(net: Net, outer: Net) -> Optional[FiringTokenIds]:
+        """The firing, reserved, between tries or in flight, that took the token that
+        carries ``net`` from a place of ``outer``: one of ``outer``'s own, or, at a
+        port of ``outer`` as a subnet, one of the net around it
+        (``NetOperations._out_with_firings``); ``None`` where none did."""
+        flights = list(outer._live.values())
+        around = Containment.around(outer)
+        if around is not None and outer._inside is not None and isinstance(
+            around.place_named(outer._inside[1]), SubnetPlace,
+        ):
+            flights += list(around._live.values())
+        for flight in flights:
+            for tokens in flight.firing_ids.taken.values():
+                if any(inner is net for token in tokens for inner in Containment.carried(token)):
+                    return flight.firing_ids
+        return None
+
+    @staticmethod
+    def where_words(placed: _Placed, name: Callable[[Net], str]) -> str:
+        """Where a net is that rests in a place or that a firing holds (``placed``), in
+        words, each net named by ``name``."""
+        if placed.how == "rests":
+            return f"in place {placed.place!r} of {name(placed.outer)}"
+        if placed.how == "subnet":
+            return f"as the subnet of subnet place {placed.place!r} of {name(placed.outer)}"
+        firing = placed.firing
+        if firing is None or firing.firing is None:
+            return f"taken with its token by a firing of {name(placed.outer)}"
+        return (
+            f"taken with its token by firing {firing.firing} of transition {firing.transition!r} of "
+            f"{name(firing.net if firing.net is not None else placed.outer)}"
+        )
+
+    @staticmethod
+    def ensure_one_place(
+        tokens: Iterable[Any], act: Optional[str], place: Place, seen: set[int],
+        leaving: AbstractSet[int] = frozenset(),
+    ) -> None:
+        """Refuse with ``ValueError``, before anything changes, ``act``, which gives
+        ``place`` ``tokens``, where a net one of them carries rests in a place, that
+        place included, or a firing holds it (``placed``), or the act gives it twice,
+        ``seen`` holding by identity the nets it gave before: a token is in one place,
+        and a net is carried by one token alone. ``leaving`` holds by identity the nets
+        of the tokens the act itself takes out of ``place`` first, a ``SetTokens``'s,
+        which may come back. ``act`` is ``None`` for a net being built, which names the
+        place. A place that holds no nets is not looked at, nor the tokens of any
+        place: each net given costs a look at its note."""
+        if not place.nested:
+            return
+        for token in tokens:
+            for inner in Containment.carried(token):
+                placed = None
+                if id(inner) not in seen:
+                    seen.add(id(inner))
+                    if id(inner) in leaving:
+                        continue
+                    placed = Containment.placed(inner)
+                    if placed is None:
+                        continue
+                Containment._refuse_a_second_place(act, place, token, inner, placed)
+
+    @staticmethod
+    def _refuse_a_second_place(
+        act: Optional[str], place: Place, token: Any, inner: Net, placed: Optional[_Placed],
+    ) -> NoReturn:
+        """The ``ValueError`` of ``ensure_one_place``: ``token`` gives ``inner``, which is
+        where ``placed`` says, or, ``None``, which the act gives twice."""
+        summary = NestedNets.summary(token)
+        said = (
+            "a token that carries a net" if act is not None else f"a token of place {place.name!r} that carries a net"
+        )
+
+        def words(name: Callable[[Net], str]) -> str:
+            if placed is None:
+                body = (
+                    f"{said}, {summary}, enters with a net given twice, {name(inner)}: {_ONE_PLACE_WHY}. Use a copy "
+                    f"the second time, NestedNets.duplicate(token)."
+                )
+            else:
+                holds = "that a firing holds" if placed.how == "taken" else "that rests in a place"
+                todo = (
+                    f"Once that firing has ended, take it out of whichever place holds it then, or {_ONE_PLACE_COPY}"
+                    if placed.how == "taken"
+                    else f"A subnet stays in its subnet place: {_ONE_PLACE_COPY}" if placed.how == "subnet"
+                    else f"Take it out of its place first, or {_ONE_PLACE_COPY}"
+                )
+                body = (
+                    f"{said}, {summary}, enters with a net {holds}, {name(inner)}, "
+                    f"{Containment.where_words(placed, name)}: {_ONE_PLACE_WHY}. {todo}."
+                )
+            return body if act is None else f"{act} is refused: {body}"
+
+        raise _Refusals.naming(ValueError(words(_Refusals.library_name)), words)
 
     @staticmethod
     def encapsulated_around(
@@ -11227,27 +11414,34 @@ class TokenIds:
         """Remove the ``count`` oldest tokens of ``place``, the place ``net`` names
         ``key``, and return them. Where the net is observed each is removed and told
         ``Removed`` in turn, oldest first, so that the net is as each event left it
-        (``NetEvents``)."""
+        (``NetEvents``). A net a token carries rests in no place once it is out
+        (``Containment._left``)."""
         if count:
             NetEvents.changed(net)
         if not NetEvents.observed(net):
-            return _Writers.remove_oldest(place, count)
-        taken: list[Any] = []
+            taken = _Writers.remove_oldest(place, count)
+            Containment._left(place, taken)
+            return taken
+        taken = []
         with NetEvents.one_change():
             for _ in range(count):
                 token_id = place._token_ids[0]
-                taken += _Writers.remove_oldest(place, 1)
+                out = _Writers.remove_oldest(place, 1)
+                Containment._left(place, out)
+                taken += out
                 NetEvents.tell(net, Removed(key, token_id))
         return taken
 
     @staticmethod
     def _remove_told(net: Net, key: PlaceKey, place: Place, token_id: int) -> Any:
         """Remove the token ``token_id`` of ``place``, the place ``net`` names ``key``,
-        telling ``Removed``, and return it."""
+        telling ``Removed``, and return it, a net it carries in no place once it is
+        out (``Containment._left``)."""
         index = place._token_ids.index(token_id)
         token = place._tokens[index]
         NetEvents.changed(net)
         _Writers.remove(place, [index])
+        Containment._left(place, [token])
         if NetEvents.observed(net):
             with NetEvents.one_change():
                 NetEvents.tell(net, Removed(key, token_id))
@@ -11259,10 +11453,14 @@ class TokenIds:
     ) -> None:
         """Replace the token ``token_id`` of ``place``, the place ``net`` names
         ``key``, by ``token``, with its ``keys``, keeping its id and its arrival,
-        telling ``Mutated``."""
-        _Writers.replace(place, place._token_ids.index(token_id), token, keys)
+        telling ``Mutated``. A net the old token carries rests in no place once it is
+        out (``Containment._left``)."""
+        index = place._token_ids.index(token_id)
+        old = place._tokens[index]
+        _Writers.replace(place, index, token, keys)
         NetEvents.changed(net)
         if place.nested:
+            Containment._left(place, [old])
             Containment._note(TokenIds.minter(net, key), place, [token])
         if NetEvents.observed(net):
             with NetEvents.one_change():
@@ -12306,7 +12504,8 @@ class EncapsulatedNets:
         engine abandoned (``AbandonedFunctions``) runs on after its firing ran out of
         time, passed its deadline or was cancelled, and what it wrote was to land with
         that firing. A net of another tree, one it built, is its own: nothing of it
-        reaches the tree, since what the function returns is refused. The refusal says
+        reaches the tree, since what the function returns is refused, and no net of the
+        tree is put into it (``Containment.ensure_one_place``). The refusal says
         why (``AbandonedFunctions.abandoned_as``) and follows from what ends the firing:
         it is kept nowhere, and the firing does not tell it. Asked before anything else
         about the act, the place it names included (``NestedNets._written_place``)."""
@@ -13628,7 +13827,13 @@ class NestedNets:
         ids, and a token the firing took is moved in by passing it on, ``PassOn(token)``,
         which nothing else may put. One whose firing only read the token is refused
         (``EncapsulatedNets.ensure_not_read``), and so is a transition function's put
-        into any other net of its own tree (``ReadOnlyError``)."""
+        into any other net of its own tree (``ReadOnlyError``).
+
+        A token is in one place: any other put of a token whose net rests in a place,
+        this one included, or that a firing holds, the function's own firing's included,
+        is refused with ``ValueError``, nothing put, and so is a put that gives one net
+        twice (``Containment.ensure_one_place``). Take the net out first, or put a copy
+        (``duplicate``)."""
         place = NestedNets._written_place(inner, place_name, "a put")
         EncapsulatedNets.ensure_tokens(inner, place_name, "a put")
         firing = CarriedWrites.recording(inner)
@@ -13641,8 +13846,10 @@ class NestedNets:
             )
         for token in bare:
             NetCheck.ensure_resident_token_type_matches_place_type(token, place)
-        keys = _KeptKeys.landed(place, bare)
         act = f"a put into {_place_words(place_name)}"
+        if firing is None:
+            Containment.ensure_one_place(bare, act, place, set())
+        keys = _KeptKeys.landed(place, bare)
         NetClocks.ensure_may_enter(inner, bare, act)
         if firing is not None:
             CarriedWrites.ensure_reached(firing, inner, place_name, place, len(tokens), act)
@@ -13745,7 +13952,9 @@ class NestedNets:
         token_id, value)``. Refused as ``remove`` refuses, and the new token as
         ``put`` refuses one, then the old token as ``remove`` refuses a token whose net
         has a firing reserved or in flight. A transition function does not replace a
-        token: it takes the token and puts a new one, which land with its firing."""
+        token: it takes the token and puts a new one, which land with its firing. A
+        new token whose net rests in a place, the old token's included, or that a
+        firing holds, or that it carries twice, is refused as ``put`` refuses one."""
         place = NestedNets._written_place(inner, place_name, "a replacement")
         EncapsulatedNets.ensure_tokens(inner, place_name, "a replacement")
         if CarriedWrites.recording(inner) is not None:
@@ -13758,11 +13967,12 @@ class NestedNets:
         if isinstance(token, PassOn):
             raise ValueError(f"a replacement by a PassOn at {_place_words(place_name)}: a replacement is a new token")
         NetCheck.ensure_resident_token_type_matches_place_type(token, place)
+        act = f"a replacement at {_place_words(place_name)}"
+        Containment.ensure_one_place([token], act, place, set())
         keys = _KeptKeys.landed(place, [token])
         if token_id not in place._token_ids:
             raise KeyError(f"{_place_words(place_name)} holds no token {token_id}")
         HeldTokens.ensure_free(inner, place_name, [token_id], "a replacement")
-        act = f"a replacement at {_place_words(place_name)}"
         NetClocks.ensure_may_enter(inner, [token], act)
         NetClocks.ensure_may_leave(place, [token_id], act)
         TokenIds._replace_told(inner, place_name, place, token_id, token, keys)
@@ -17754,9 +17964,10 @@ class CarriedWrites:
     ) -> None:
         """``ValueError`` unless every net a landing token carries lands once, and
         is one the transition function built or one a token the firing took, or
-        removed with a write in ``plan``, carries: a net still resting in a place
-        (``Containment.resting``), one a token the firing read carries included,
-        cannot be carried on."""
+        removed with a write in ``plan``, carries: a net still resting in a place, one
+        a token the firing read carries included, and one another firing holds
+        (``Containment.placed``), cannot be carried on. A net no place has held costs
+        one look at its note."""
         landed: set[int] = set()
         ours: Optional[set[int]] = None  # the nets of the tokens the firing took or removed, by identity
         for token in landing:
@@ -17767,7 +17978,7 @@ class CarriedWrites:
                         f"another token of the same firing: a net lands in at most one token or place per firing"
                     )
                 landed.add(id(net))
-                if not Containment.resting(net):
+                if net._inside is None:
                     continue
                 if ours is None:
                     ours = {
@@ -17780,15 +17991,22 @@ class CarriedWrites:
                         for removed, token_id in zip(place.tokens, place._token_ids) if token_id in write.removed
                         for each in Containment.carried(removed)
                     )
-                if id(net) not in ours:
-                    def resting(name: Callable[[Net], str], token: Any = token, net: Net = net) -> str:
-                        return (
-                            f"a token that carries a net, {NestedNets.summary(token)}, lands with a net that rests in "
-                            f"a place, {name(net)}: a new token carries a net the transition function built, or the "
-                            f"net of a token its firing took"
-                        )
+                if id(net) in ours:
+                    continue
+                placed = Containment.placed(net)
+                if placed is None:
+                    continue
 
-                    raise _Refusals.naming(ValueError(resting(_Refusals.library_name)), resting)
+                def elsewhere(name: Callable[[Net], str], token: Any = token, net: Net = net,
+                              placed: _Placed = placed) -> str:
+                    holds = "that a firing holds" if placed.how == "taken" else "that rests in a place"
+                    return (
+                        f"a token that carries a net, {NestedNets.summary(token)}, lands with a net {holds}, "
+                        f"{name(net)}, {Containment.where_words(placed, name)}: a new token carries a net the "
+                        f"transition function built, or the net of a token its firing took"
+                    )
+
+                raise _Refusals.naming(ValueError(elsewhere(_Refusals.library_name)), elsewhere)
 
     @staticmethod
     def _apply(plan: list[tuple[CarriedWrite, Place, list[Any]]], firing_ids: FiringTokenIds) -> None:

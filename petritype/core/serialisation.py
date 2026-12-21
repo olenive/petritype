@@ -57,6 +57,7 @@ from pydantic import BaseModel, TypeAdapter
 
 from petritype.core.events import Resynced
 from petritype.core.net_components import (
+    Containment,
     EncapsulatedNets,
     FiringCounts,
     Net,
@@ -469,7 +470,7 @@ class NetJson:
                 NetJson._apply_load(place.subnet, plan[place.name])
                 continue
             tokens, keys = plan[place.name]
-            _Writers.clear(place)
+            Containment._left(place, _Writers.clear(place))
             TokenIds._append(net, place, tokens, keys=keys)
             if NetEvents.observed(net):
                 NetEvents.tell(net, Resynced(place.name))

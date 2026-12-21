@@ -432,7 +432,7 @@ def test_a_new_token_that_carries_a_net_resting_in_a_place_keeps_the_words_of_th
         Transition("Make", lambda go: resting, inputs=[Arcs.take("go", "Go")], outputs=[Arcs.output("n", "Made")],
                    inline=True),
     ], exposed=True)
-    says(cause(removal_fire(net, "Make")), resting)
+    says(cause(removal_fire(net, "Make")), resting, net)
 
 
 def test_a_carrier_arriving_where_a_reach_declares_no_most_keeps_the_words_of_its_net():
