@@ -1816,12 +1816,13 @@ class Flights:
     async def until_ended(net: Net, flights: Sequence[_Flight]) -> None:
         """Land what has returned in the tree ``net`` is in (and fail what is out of
         time, ``land_tree``), and launch each try that is due in every net of it
-        (``launch_due``), until every one of ``flights`` has
-        ended, a reserved one left out: no wait waits on a reservation. One between
-        tries is waited for until its next try is due, launched and ended, on a clock
-        that moves; on a clock that stands still, which only an advance moves, the wait
-        ends with it between tries, as it does while its try is held up and nothing it
-        waits for can end. A try due that waits only for a thread (``_waits_for_thread``),
+        (``launch_due``), until every one of ``flights`` has ended, a reserved one left
+        out: no wait waits on a reservation. One between tries is waited for until its
+        next try is due, launched and ended, on a clock that moves, read before the tries
+        due launch, so that a try that comes due as the wait looks is waited for; on a
+        clock that stands still, which only an advance moves, the wait ends with it
+        between tries, as it does while its try is held up and nothing it waits for can
+        end. A try due that waits only for a thread (``_waits_for_thread``),
         on either clock, is waited for until a share is given back: the wait wakes as
         a firing in flight anywhere in the tree comes to something, or at the earliest
         of their limits, and lands it at its next look. A try due that a function
@@ -1830,6 +1831,8 @@ class Flights:
         waited for until they have returned (``Retries.ensure_run_may_launch``)."""
         while True:
             await Flights.land_tree(net)
+            # Read before the tries due launch: a try that comes due after it is ahead, and waited for.
+            reading = ClockStates.reading(net._clock)
             Flights.launch_due(net)
             pending = [
                 flight for flight in flights
@@ -1838,7 +1841,6 @@ class Flights:
             if not pending:
                 return
             flying = [flight for flight in pending if not flight.reserved]
-            reading = ClockStates.reading(net._clock)
             held = [
                 flight for flight in pending
                 if flight.reserved and (at := Retries.due_at(net, flight)) is not None and at <= reading
