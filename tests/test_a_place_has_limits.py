@@ -17,9 +17,10 @@ from typing import Any, Optional
 import pytest
 
 from petritype import (
-    Arcs, BelowMinimumError, Extend, Filters, FiringInFlight, Firable, Holding, LeftBehind, Launched, Net, NetJson,
+    Arcs, BelowMinimumError, Extend, Filters, FiringInFlight, Holding, LeftBehind, Launched, Net, NetJson,
     NetOperations, NestedNets, NotEnabledError, PassOn, Place, PlaceFullError, PlaceLimits, Port, Reserved, Results,
     RunContext, Runner, SetTokens, SubnetPlace, TokensBeingReadError, Transition, TransitionFailedError,
+    TransitionStatuses,
 )
 from petritype.core.net_components import EnablingDegrees, KeptAnswers
 
@@ -988,9 +989,9 @@ class TestHeldBack:
             Transition("Urgent", same, priority=5, inputs=[Arcs.take("x", "A")], outputs=[Arcs.output("x", "Full")]),
             Transition("Routine", same, inputs=[Arcs.take("x", "B")], outputs=[Arcs.output("x", "Out")]),
         )
-        standing = Firable.of_net(net)
-        assert not standing["Urgent"].enabling.enabled
-        assert standing["Routine"].firable and standing["Routine"].outranked_by is None
+        statuses = TransitionStatuses.of_net(net)
+        assert not statuses["Urgent"].enabling.enabled
+        assert statuses["Routine"].firable and statuses["Routine"].outranked_by is None
 
     def test_a_timed_transition_held_back_has_no_start_and_its_wait_does_not_run(self):
         import datetime

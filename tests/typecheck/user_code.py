@@ -66,7 +66,6 @@ from petritype import (
     Observation,
     Observer,
     ExecutionMode,
-    Firable,
     OutrankedError,
     Outranker,
     PassOn,
@@ -75,7 +74,6 @@ from petritype import (
     Placements,
     Priorities,
     Selectors,
-    Standing,
     ThreadLimits,
     Timing,
     Timings,
@@ -97,6 +95,8 @@ from petritype import (
     TokensBeingReadError,
     TooManyFiringsError,
     TransitionFailedError,
+    TransitionStatus,
+    TransitionStatuses,
     UndeclaredReachError,
     UnknownTransitionError,
     WaitingForThreadError,
@@ -824,8 +824,8 @@ async def wait_for_the_clock() -> None:
     due: Optional[datetime] = NetOperations.due(net, "Ping")
     next_due: Optional[datetime] = NetOperations.next_due(net)
     failed: bool = NetOperations.timing_failed(net, "Open")
-    standing: Standing = Firable.of_net(net)["Ping"]
-    print(since, due, next_due, failed, standing.enabled_since, standing.due, standing.timing_failed)
+    status: TransitionStatus = TransitionStatuses.of_net(net)["Ping"]
+    print(since, due, next_due, failed, status.enabled_since, status.due, status.timing_failed)
     try:
         await NetOperations.fire(net, "Ping")
     except NotDueError as refusal:
@@ -931,7 +931,7 @@ async def drive() -> RunSummary:
     standing: dict[str, Enabling] = EnablingDegrees.of_net(ctx.net)
     degree: int = standing["Scale"].enabling_degree + EnablingDegrees.room(ctx.net, ctx.net.transitions[0])
     waiting: bool = EnablingDegrees.of(ctx.net, ctx.net.transitions[0]).waiting_for_free_token
-    firable: dict[str, Standing] = Firable.of_net(ctx.net)
+    firable: dict[str, TransitionStatus] = TransitionStatuses.of_net(ctx.net)
     outranked: bool = firable["Scale"].firable and firable["Scale"].priority is not None
     held_back = firable["Scale"].held_back
     limited: Optional[str] = None if held_back is None else f"{held_back.limit} of {held_back.place} by {held_back.arc}"

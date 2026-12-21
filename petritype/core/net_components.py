@@ -8441,18 +8441,19 @@ class Outranker(BaseModel):
     firing: Optional[int] = None
 
 
-class Standing(BaseModel):
-    """Where a transition stands now in its net (``Firable.of_net``): its
-    ``enabling`` (``EnablingDegrees``); its ``priority``, worked out from its oldest
-    binding, ``None`` when it has no binding or its priority function failed;
-    whether it is ``firable``; ``outranked_by``, what holds it back when it is enabled
-    and outranked (``Outranker``); ``priority_failed``, whether its priority
-    function failed; ``held_back``, why a place's limit alone holds it back where it
-    is not enabled (``HeldBack``, ``PlaceLimits.held_back``), ``None`` otherwise; and,
-    for a timed transition that is enabled (``TimedTransitions``), ``enabled_since``,
-    its start, and ``due``, the instant it is due, both on the net's clock and
-    ``None`` otherwise, and ``timing_failed``, whether its timing failed. All of one
-    reading, so each function is asked once for it. A frozen value."""
+class TransitionStatus(BaseModel):
+    """Where a transition stands now in its net with respect to firing
+    (``TransitionStatuses``): its ``enabling`` (``EnablingDegrees``); its
+    ``priority``, worked out from its oldest binding, ``None`` when it has no binding
+    or its priority function failed; whether it is ``firable``; ``outranked_by``,
+    what holds it back when it is enabled and outranked (``Outranker``);
+    ``priority_failed``, whether its priority function failed; ``held_back``, why a
+    place's limit alone holds it back where it is not enabled (``HeldBack``,
+    ``PlaceLimits.held_back``), ``None`` otherwise; and, for a timed transition that
+    is enabled (``TimedTransitions``), ``enabled_since``, its start, and ``due``, the
+    instant it is due, both on the net's clock and ``None`` otherwise, and
+    ``timing_failed``, whether its timing failed. All of one reading, so each
+    function is asked once for it. A frozen value."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -8913,58 +8914,6 @@ class Firable:
         return list(net._flights.values())
 
     @staticmethod
-    def of_net(net: Net, maps: Optional[tuple[dict, dict, dict]] = None, *, tolerant: bool = False) -> dict[str, Standing]:
-        """Where each transition of ``net`` stands now (``Standing``), by name in
-        declared order, read from what the net keeps (``KeptAnswers``). A priority
-        function that fails is left out, its transition marked ``priority_failed``, not
-        firable and holding nothing back in this reading; so is a timing that fails,
-        marked ``timing_failed``, and a timed transition not yet due holds nothing back
-        (``TimedTransitions``). What a place's limit holds a transition back by
-        (``Standing.held_back``) is worked out here, when the listing is read, and kept
-        with its answer (``KeptAnswers.why``). A guard or a filter that raises raises
-        here, or, ``tolerant``, shows its transition not enabled and held back by
-        nothing."""
-        EncapsulatedNets.ensure_may_read(net, "reading where its transitions stand")
-        KeptAnswers.begin(net)
-        TimedTransitions.settled(net)
-        timed = net._timed
-        reading = ClockStates.reading(net._clock) if timed else 0
-        found: dict[str, tuple[Enabling, Optional[float], bool, Optional[_Due]]] = {}
-        counted: dict[str, Optional[float]] = {}
-        held_back: dict[str, Optional[HeldBack]] = {}
-        for transition in net.transitions:
-            name = transition.name
-            try:
-                enabling, answer = KeptAnswers.degree(net, transition, maps)
-                held_back[name] = None if enabling.enabled else PlaceLimits._held_back_in_reading(net, transition)
-            except Exception:
-                if not tolerant:
-                    raise
-                found[name] = (_NOT_ENABLED, None, False, None)
-                counted[name] = held_back[name] = None
-                continue
-            # What was last noted (``TimedTransitions.settled``): what holds now but in
-            # the middle of a change.
-            state = timed.get(name) if transition.timing is not None else None
-            found[name] = (enabling, answer.priority, answer.binding is not None and answer.failure is not None, state)
-            # A timed transition holds nothing back until it is due.
-            due = transition.timing is None or TimedTransitions.is_due(state, reading)
-            counted[name] = answer.priority if due else None
-        level = Firable._level(net, counted.values())
-        return {
-            name: Standing(
-                enabling=enabling, priority=priority,
-                firable=enabling.enabled and counted[name] is not None and counted[name] == level,
-                outranked_by=Firable._outranker(net, counted, level, priority) if enabling.enabled else None,
-                priority_failed=failed, held_back=held_back[name],
-                enabled_since=None if state is None else ClockStates.instant(state.start),
-                due=None if state is None or state.due is None else ClockStates.instant(state.due),
-                timing_failed=state is not None and state.failure is not None,
-            )
-            for name, (enabling, priority, failed, state) in found.items()
-        }
-
-    @staticmethod
     def _outranker(
         net: Net, priorities: Mapping[str, Optional[float]], level: Optional[float], priority: Optional[float],
     ) -> Optional[Outranker]:
@@ -9169,6 +9118,72 @@ class Firable:
                     return name, outer
             inner = outer
         return None
+
+
+class TransitionStatuses:
+    """Functions that give where transitions stand with respect to firing
+    (``TransitionStatus``), each in one piece of work (``KeptAnswers.begin``), so
+    that a designer's function is asked once for it, and a transition that reads
+    external state is asked again in the next."""
+
+    @staticmethod
+    def of_net(net: Net) -> dict[str, TransitionStatus]:
+        """The status of each transition of ``net`` now, by name in declared order,
+        read from what the net keeps (``KeptAnswers``). A priority function that
+        fails is left out, its transition marked ``priority_failed``, not firable and
+        holding nothing back in this piece of work; so is a timing that fails, marked
+        ``timing_failed``, and a timed transition not yet due holds nothing back
+        (``TimedTransitions``). What a place's limit holds a transition back by
+        (``TransitionStatus.held_back``) is worked out here and kept with its answer
+        (``KeptAnswers.why``). A guard or a filter that raises raises here."""
+        EncapsulatedNets.ensure_may_read(net, "reading where its transitions stand")
+        return TransitionStatuses._of_net(net)
+
+    @staticmethod
+    def _of_net(
+        net: Net, maps: Optional[tuple[dict, dict, dict]] = None, *, tolerant: bool = False,
+    ) -> dict[str, TransitionStatus]:
+        """``of_net``, with the net's ``maps`` where the caller has them; ``tolerant``,
+        a guard or a filter that raises shows its transition not enabled and held back
+        by nothing."""
+        KeptAnswers.begin(net)
+        TimedTransitions.settled(net)
+        timed = net._timed
+        reading = ClockStates.reading(net._clock) if timed else 0
+        found: dict[str, tuple[Enabling, Optional[float], bool, Optional[_Due]]] = {}
+        counted: dict[str, Optional[float]] = {}
+        held_back: dict[str, Optional[HeldBack]] = {}
+        for transition in net.transitions:
+            name = transition.name
+            try:
+                enabling, answer = KeptAnswers.degree(net, transition, maps)
+                held_back[name] = None if enabling.enabled else PlaceLimits._held_back_in_reading(net, transition)
+            except Exception:
+                if not tolerant:
+                    raise
+                found[name] = (_NOT_ENABLED, None, False, None)
+                counted[name] = held_back[name] = None
+                continue
+            # What was last noted (``TimedTransitions.settled``): what holds now but in
+            # the middle of a change.
+            state = timed.get(name) if transition.timing is not None else None
+            found[name] = (enabling, answer.priority, answer.binding is not None and answer.failure is not None, state)
+            # A timed transition holds nothing back until it is due.
+            due = transition.timing is None or TimedTransitions.is_due(state, reading)
+            counted[name] = answer.priority if due else None
+        level = Firable._level(net, counted.values())
+        return {
+            name: TransitionStatus(
+                enabling=enabling, priority=priority,
+                firable=enabling.enabled and counted[name] is not None and counted[name] == level,
+                outranked_by=Firable._outranker(net, counted, level, priority) if enabling.enabled else None,
+                priority_failed=failed, held_back=held_back[name],
+                enabled_since=None if state is None else ClockStates.instant(state.start),
+                due=None if state is None or state.due is None else ClockStates.instant(state.due),
+                timing_failed=state is not None and state.failure is not None,
+            )
+            for name, (enabling, priority, failed, state) in found.items()
+        }
 
 
 # No stage has asked yet (``_Answer.why``): ``None`` is an answer.
@@ -10083,7 +10098,7 @@ class TimedTransitions:
     its due instant or later, and no transition of higher priority in its net is
     firable or in flight. One enabled and not yet due holds no lower priority back. A
     timing that fails is treated as a failing priority function is (``Firable``):
-    its transition is not firable, its standing says ``timing_failed``, and a choice
+    its transition is not firable, its status says ``timing_failed``, and a choice
     raises what it raised. Among timed transitions firable together at one priority,
     only those with the earliest due instant are offered beside the untimed ones."""
 
@@ -18786,7 +18801,7 @@ class NetOperations:
         guard or a filter that raises shows its transition not enabled.
         ``UnknownTransitionError`` for a name the net has no transition by."""
         EncapsulatedNets.ensure_may_read(net, "reading what outranks a transition")
-        return NetOperations._standing(net, transition).outranked_by
+        return NetOperations._status(net, transition).outranked_by
 
     @staticmethod
     def priority_failed(net: Net, transition: str) -> bool:
@@ -18795,7 +18810,7 @@ class NetOperations:
         binding: such a transition is not firable and holds nothing back. Read as
         ``outranked_by`` is."""
         EncapsulatedNets.ensure_may_read(net, "reading whether a priority failed")
-        return NetOperations._standing(net, transition).priority_failed
+        return NetOperations._status(net, transition).priority_failed
 
     @staticmethod
     def timing_failed(net: Net, transition: str) -> bool:
@@ -18805,7 +18820,7 @@ class NetOperations:
         transition is not firable and holds nothing back, as one whose priority
         failed. Read as ``outranked_by`` is."""
         EncapsulatedNets.ensure_may_read(net, "reading whether a timing failed")
-        return NetOperations._standing(net, transition).timing_failed
+        return NetOperations._status(net, transition).timing_failed
 
     @staticmethod
     def enabled_since(net: Net, transition: str) -> Optional[datetime.datetime]:
@@ -18814,7 +18829,7 @@ class NetOperations:
         enabled, or last chosen to fire while it stayed enabled; ``None`` for an
         untimed transition and one not enabled. Read as ``outranked_by`` is."""
         EncapsulatedNets.ensure_may_read(net, "reading since when a transition is enabled")
-        return NetOperations._standing(net, transition).enabled_since
+        return NetOperations._status(net, transition).enabled_since
 
     @staticmethod
     def due(net: Net, transition: str) -> Optional[datetime.datetime]:
@@ -18824,7 +18839,7 @@ class NetOperations:
         one whose timing failed. Before the clock reads it, a firing by name is
         refused with ``NotDueError``. Read as ``outranked_by`` is."""
         EncapsulatedNets.ensure_may_read(net, "reading when a transition is due")
-        return NetOperations._standing(net, transition).due
+        return NetOperations._status(net, transition).due
 
     @staticmethod
     def next_due(net: Net) -> Optional[datetime.datetime]:
@@ -18862,10 +18877,10 @@ class NetOperations:
         return Waits.now(net)
 
     @staticmethod
-    def _standing(net: Net, transition: str) -> Standing:
+    def _status(net: Net, transition: str) -> TransitionStatus:
         if net.transition_named(transition) is None:
             raise UnknownTransitionError(transition, f"a reading of {transition!r}")
-        return Firable.of_net(net, tolerant=True)[transition]
+        return TransitionStatuses._of_net(net, tolerant=True)[transition]
 
     @staticmethod
     def switch_on(net: Net, transition: str) -> None:

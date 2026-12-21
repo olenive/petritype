@@ -50,6 +50,7 @@ from petritype import (
     TokensBeingReadError,
     Transition,
     TransitionFailedError,
+    TransitionStatuses,
     UnknownTransitionError,
     WaitingForThreadError,
     apply_control,
@@ -399,7 +400,7 @@ class TestTheThreadLimit:
         first = await NetOperations.fire(net, threads=1)
         assert first is not None and first.transition == "Work"
         assert await NetOperations.fire(net, threads=1) is None, "Work waits for a thread; Note is held back"
-        assert Firable.of_net(net)["Work"].firable and not Firable.of_net(net)["Note"].firable
+        assert TransitionStatuses.of_net(net)["Work"].firable and not TransitionStatuses.of_net(net)["Note"].firable
         with pytest.raises(OutrankedError):
             await NetOperations.fire(net, "Note", threads=1)
         gate.open.set()

@@ -21,8 +21,8 @@ from typing import Any, Optional
 import pytest
 
 from petritype import (
-    Arcs, Clock, Counts, ExecutionMode, ExternalState, Filters, FiringCounts, Firable, Guards, Net, NetOperations,
-    Parameter, Place, Priorities, ReadOnlyError, RunContext, Runner, Timing, Timings, Transition,
+    Arcs, Clock, Counts, ExecutionMode, ExternalState, Filters, FiringCounts, Guards, Net, NetOperations, Parameter,
+    Place, Priorities, ReadOnlyError, RunContext, Runner, Timing, Timings, Transition, TransitionStatuses,
 )
 from petritype.core.net_components import NestedNets, NetParams
 
@@ -114,8 +114,8 @@ def rows(transition: Transition) -> list[str]:
 def test_an_untimed_transition_has_no_start_and_no_due_instant_and_fires_by_name_at_once():
     net = ticking(None)
     assert net.transition_named("Tick").timing is None
-    standing = Firable.of_net(net)["Tick"]
-    assert (standing.firable, standing.enabled_since, standing.due, standing.timing_failed) == (True, None, None, False)
+    status = TransitionStatuses.of_net(net)["Tick"]
+    assert (status.firable, status.enabled_since, status.due, status.timing_failed) == (True, None, None, False)
     assert NetOperations.enabled_since(net, "Tick") is None and NetOperations.due(net, "Tick") is None
     assert not NetOperations.timing_failed(net, "Tick")
     assert NetOperations.next_due(net) is None
@@ -253,7 +253,7 @@ def test_after_is_due_at_the_start_plus_its_length(start, length):
 def test_after_a_length_of_nothing_is_due_at_the_start_so_it_is_firable_at_once():
     net = ticking(Timings.after(datetime.timedelta(0)))
     assert NetOperations.due(net, "Tick") == NINE
-    assert Firable.of_net(net)["Tick"].firable
+    assert TransitionStatuses.of_net(net)["Tick"].firable
     asyncio.run(NetOperations.fire(net, "Tick", wait=True))
     assert net.place_named("Out").tokens == [1]
 
@@ -425,7 +425,7 @@ def test_a_designers_answer_between_two_milliseconds_is_taken_up_to_the_later(an
 def test_a_designers_answer_before_the_start_is_due_at_the_start(before):
     net = ticking(Timings.function(lambda start: start - before, name="early"), at=NINE + 3 * SECOND)
     assert NetOperations.due(net, "Tick") == NINE + 3 * SECOND
-    assert Firable.of_net(net)["Tick"].firable
+    assert TransitionStatuses.of_net(net)["Tick"].firable
 
 
 # --- A5: one name names one function; a parameter a timing asks for works it out again -------------
@@ -500,7 +500,7 @@ def test_setting_a_parameter_the_timing_asks_for_works_its_due_instant_out_again
     assert NetOperations.due(net, "Tick") == NINE + 60 * SECOND, "from the start, not from the reading"
     NetParams.set(net, "grace", 5 * SECOND)
     assert NetOperations.due(net, "Tick") == NINE + 5 * SECOND
-    assert Firable.of_net(net)["Tick"].firable, "due before the reading: firable now"
+    assert TransitionStatuses.of_net(net)["Tick"].firable, "due before the reading: firable now"
 
 
 def test_setting_a_parameter_the_timing_does_not_ask_for_changes_nothing():
@@ -565,10 +565,10 @@ def test_a_timing_that_fails_leaves_its_transition_not_firable_and_holding_nothi
     net = beside_idle(timing, params)
     assert NetOperations.timing_failed(net, "Tick")
     assert NetOperations.due(net, "Tick") is None
-    standing = Firable.of_net(net)
-    assert standing["Tick"].enabling.enabled and standing["Tick"].timing_failed and not standing["Tick"].firable
-    assert not standing["Tick"].priority_failed
-    assert standing["Idle"].firable and standing["Idle"].outranked_by is None, "it holds no lower priority back"
+    statuses = TransitionStatuses.of_net(net)
+    assert statuses["Tick"].enabling.enabled and statuses["Tick"].timing_failed and not statuses["Tick"].firable
+    assert not statuses["Tick"].priority_failed
+    assert statuses["Idle"].firable and statuses["Idle"].outranked_by is None, "it holds no lower priority back"
     with pytest.raises(raised, match=said):
         asyncio.run(NetOperations.fire(net))
     assert FiringCounts.of_net(net) == Counts() and net.place_named("In").tokens == [1]
@@ -584,8 +584,8 @@ def test_a_choice_and_a_run_raise_what_a_failing_timing_raised_as_for_a_failing_
         net = beside_idle(None, priority=Priorities.function(closed))
     else:
         net = beside_idle(Timings.function(shut))
-    standing = Firable.of_net(net)["Tick"]
-    assert (standing.priority_failed, standing.timing_failed) == (fails == "priority", fails == "timing")
+    status = TransitionStatuses.of_net(net)["Tick"]
+    assert (status.priority_failed, status.timing_failed) == (fails == "priority", fails == "timing")
 
     async def choose() -> None:
         if how == "fire":
@@ -607,10 +607,10 @@ def test_a_parameter_set_right_makes_a_failed_timing_firable_again_from_the_same
     NetParams.set(net, "grace", datetime.timedelta(0))
     assert not NetOperations.timing_failed(net, "Tick")
     assert (NetOperations.enabled_since(net, "Tick"), NetOperations.due(net, "Tick")) == (NINE, NINE)
-    standing = Firable.of_net(net)
-    assert standing["Tick"].firable
-    assert not standing["Idle"].firable and standing["Idle"].outranked_by is not None
-    assert standing["Idle"].outranked_by.transition == "Tick", "due, it holds the lower priority back again"
+    statuses = TransitionStatuses.of_net(net)
+    assert statuses["Tick"].firable
+    assert not statuses["Idle"].firable and statuses["Idle"].outranked_by is not None
+    assert statuses["Idle"].outranked_by.transition == "Tick", "due, it holds the lower priority back again"
     asyncio.run(NetOperations.fire(net, wait=True))
     assert net.place_named("Out").tokens == [1] and net.place_named("Idled").tokens == []
 

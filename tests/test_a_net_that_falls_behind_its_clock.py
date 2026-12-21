@@ -17,7 +17,8 @@ from typing import Callable, NamedTuple
 import pytest
 
 from petritype import (
-    Arcs, Clock, Firable, Firing, FiringInfo, Launched, ManualTime, Net, NetOperations, Place, Timings, Transition,
+    Arcs, Clock, Firing, FiringInfo, Launched, ManualTime, Net, NetOperations, Place, Timings, Transition,
+    TransitionStatuses,
 )
 
 UTC = datetime.timezone.utc
@@ -107,8 +108,8 @@ def holds_one_due_time_each_and_nothing_more(net: Net, when: str) -> dict:
     )
     assert NetOperations.firings_in_flight(net) == (), f"5: {when}, nothing is in flight"
     assert NetOperations.firings_reserved(net) == (), f"5: {when}, nothing is reserved"
-    standing = Firable.of_net(net)
-    firable = sorted(name for name, stands in standing.items() if stands.firable)
+    statuses = TransitionStatuses.of_net(net)
+    firable = sorted(name for name, status in statuses.items() if status.firable)
     assert firable == [], f"5: {when}, nothing is firable: nothing waits to be made up"
     return {
         "due times": {name: due is not None for name, due in dues.items()},
@@ -282,7 +283,7 @@ def test_a_transition_function_slower_than_its_cadence(kind):
             assert NetOperations.enabled_since(net, "Ping") is None and NetOperations.due(net, "Ping") is None, (
                 "while its firing is in flight Ping is not enabled, so the grid points that pass are never due"
             )
-            assert not Firable.of_net(net)["Ping"].firable, "while its firing is in flight Ping is not firable"
+            assert not TransitionStatuses.of_net(net)["Ping"].firable, "while its firing is in flight Ping is not firable"
             gates[each.fired[0].id].set()
             outcome = (await NetOperations.wait(net, each.fired))[0]
             assert outcome is not None and outcome.landed, "the gate opens and the firing lands"

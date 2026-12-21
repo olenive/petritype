@@ -16,9 +16,9 @@ import datetime
 import pytest
 
 from petritype import (
-    Arcs, Clock, ControlSpec, Fire, Firable, Launched, ManualTime, Net, NetOperations, NotDueError,
-    NotEnabledError, OutrankedError, Place, Reserved, RunContext, Runner, Selectors, Timings,
-    TooManyFiringsError, Transition, apply_control,
+    Arcs, Clock, ControlSpec, Fire, Launched, ManualTime, Net, NetOperations, NotDueError, NotEnabledError,
+    OutrankedError, Place, Reserved, RunContext, Runner, Selectors, Timings, TooManyFiringsError, Transition,
+    TransitionStatuses, apply_control,
 )
 from petritype.core.net_components import NestedNets
 
@@ -45,7 +45,7 @@ def looping(name: str, place: str, timing=None, **transition) -> list:
 
 
 def firable(net: Net) -> dict[str, bool]:
-    return {name: standing.firable for name, standing in Firable.of_net(net).items()}
+    return {name: status.firable for name, status in TransitionStatuses.of_net(net).items()}
 
 
 # --- C1: firable once due ----------------------------------------------------------------------
@@ -53,7 +53,7 @@ def firable(net: Net) -> dict[str, bool]:
 
 def test_a_timed_transition_is_firable_from_its_due_instant_and_not_before():
     net = NetOperations.build(looping("Ping", "P", Timings.after(5 * SECOND)), clock=Clock.simulated(NINE))
-    assert Firable.of_net(net)["Ping"].enabling.enabled and not firable(net)["Ping"]
+    assert TransitionStatuses.of_net(net)["Ping"].enabling.enabled and not firable(net)["Ping"]
     NetOperations.advance(net, by=4 * SECOND)
     assert not firable(net)["Ping"]
     NetOperations.advance(net, by=SECOND)
@@ -69,10 +69,10 @@ def test_a_timed_transition_not_yet_due_holds_no_lower_priority_back_and_does_on
         *looping("Routine", "R"),
     ], clock=Clock.simulated(NINE))
     assert firable(net) == {"Urgent": False, "Routine": True}
-    assert Firable.of_net(net)["Routine"].outranked_by is None
+    assert TransitionStatuses.of_net(net)["Routine"].outranked_by is None
     NetOperations.advance(net, by=5 * SECOND)
     assert firable(net) == {"Urgent": True, "Routine": False}
-    assert Firable.of_net(net)["Routine"].outranked_by.transition == "Urgent"
+    assert TransitionStatuses.of_net(net)["Routine"].outranked_by.transition == "Urgent"
 
 
 def test_being_outranked_does_not_stop_the_delay_of_a_timed_transition():

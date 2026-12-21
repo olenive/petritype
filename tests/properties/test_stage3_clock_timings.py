@@ -24,7 +24,6 @@ from petritype import (
     Arcs,
     Clock,
     DueFirstError,
-    Firable,
     FiringCounts,
     Net,
     NetOperations,
@@ -35,6 +34,7 @@ from petritype import (
     Place,
     Timings,
     Transition,
+    TransitionStatuses,
 )
 from petritype.core.clock import ClockStates, EPOCH
 
@@ -517,9 +517,9 @@ class SimulatedClockMachine(RuleBasedStateMachine):
                 assert _clock_snapshot(self.net) == snap
 
         # Waiting transitions hold nothing of lower priority back; due transitions hold lower back (time.md 13, 14)
-        standing = Firable.of_net(self.net)
-        timed_s = standing["Timed"]
-        low_s = standing["Low"]
+        statuses = TransitionStatuses.of_net(self.net)
+        timed_s = statuses["Timed"]
+        low_s = statuses["Low"]
         if timed_s.enabling.enabled:
             assert timed_s.due is not None
             if now < timed_s.due:
@@ -532,7 +532,7 @@ class SimulatedClockMachine(RuleBasedStateMachine):
                 assert timed_s.firable
                 # Advancing by 0 keeps Timed due (time.md 14)
                 NetOperations.advance(self.net, by=datetime.timedelta(0))
-                assert Firable.of_net(self.net)["Timed"].firable
+                assert TransitionStatuses.of_net(self.net)["Timed"].firable
                 if low_s.enabling.enabled:
                     assert not low_s.firable
                     assert low_s.outranked_by is not None and low_s.outranked_by.transition == "Timed"

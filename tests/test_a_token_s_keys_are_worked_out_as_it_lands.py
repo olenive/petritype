@@ -239,7 +239,7 @@ class TestEachKeyFunctionIsAskedOncePerTokenLanded:
         assert match.keys == {"size": 7}
 
     def test_queries_a_binding_search_and_a_drawing_ask_nothing(self):
-        from petritype import Firable
+        from petritype import TransitionStatuses
 
         asked = Asked()
         net = yard(asked)
@@ -247,7 +247,7 @@ class TestEachKeyFunctionIsAskedOncePerTokenLanded:
         assert [match.keys for match in Query.matches(net)] == [{"size": 1}, {"size": 2}, {"size": 3}]
         assert [match.token for match in Query.matches(net, Filters.equal("size", 2))] == [2]
         assert Query.distinct(net, "size") == [1, 2, 3]
-        assert Firable.of_net(net)["Ship"].enabling.enabled
+        assert TransitionStatuses.of_net(net)["Ship"].enabling.enabled
         pytest.importorskip("rustworkx")
         from petritype.plotting.rustworkx_to_graphviz import NodeLabel, RustworkxToGraphviz
 
@@ -463,7 +463,7 @@ class TestAChangeInACarriedNet:
 def test_a_key_that_reads_outside_its_token_is_seen_by_every_view_as_it_landed():
     """Every view agrees with the binding: what a key read outside its token when
     the token landed is what every reader sees until the token lands again."""
-    from petritype import Firable
+    from petritype import TransitionStatuses
 
     outside = {"rate": 1}
 
@@ -476,9 +476,9 @@ def test_a_key_that_reads_outside_its_token_is_seen_by_every_view_as_it_landed()
         Transition("Ship", ship, inputs=[Arcs.take("crate", "Crates", filter=Filters.at_least("price", 2))],
                    outputs=[Arcs.output("out", "Shipped")]),
     ], exposed=True)
-    assert Firable.of_net(net)["Ship"].enabling.enabled
+    assert TransitionStatuses.of_net(net)["Ship"].enabling.enabled
     outside["rate"] = 0
-    assert Firable.of_net(net)["Ship"].enabling.enabled, "the binding kept"
+    assert TransitionStatuses.of_net(net)["Ship"].enabling.enabled, "the binding kept"
     assert Query.matches(net, Filters.at_least("price", 2))[0].keys == {"price": 2}
     assert Query.distinct(net, "price") == [2]
     NestedNets.put(net, "Crates", [5])

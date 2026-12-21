@@ -30,7 +30,6 @@ from petritype import (
     Clock,
     ExecutionMode,
     Failed,
-    Firable,
     FunctionStillRunningError,
     Landed,
     Launched,
@@ -44,6 +43,7 @@ from petritype import (
     ThreadLimits,
     Timings,
     Transition,
+    TransitionStatuses,
     TryFailed,
     TryLaunched,
     petri_net,
@@ -154,7 +154,7 @@ async def test_a_function_that_has_returned_holds_its_thread_until_a_call_lands_
         thread_limit = ThreadLimits.of_net(net, 1)
         assert thread_limit.in_flight == {1: 1} and ThreadLimits.in_use(thread_limit) == 1
         assert ThreadLimits.waiting(net, thread_limit) == ["Own"]
-        assert Firable.of_net(net)["Own"].firable and net.place("Done").tokens == []
+        assert TransitionStatuses.of_net(net)["Own"].firable and net.place("Done").tokens == []
     assert outer.place("Jobs").tokens == [5, 6], "nothing launched, tokens in place"
     assert inside.outcome is None, "no reading landed it"
     own = await NetOperations.fire(around[-1], "Own", threads=1)
@@ -408,7 +408,7 @@ async def test_an_abandoned_function_holds_its_thread_until_its_return_is_told(k
     for returned in (False, True):
         thread_limit = ThreadLimits.of_net(outer, 1)
         assert thread_limit.in_flight == {1: 1}, "it holds the thread"
-        assert ThreadLimits.waiting(outer, thread_limit) == ["Own"] and Firable.of_net(outer)["Own"].firable
+        assert ThreadLimits.waiting(outer, thread_limit) == ["Own"] and TransitionStatuses.of_net(outer)["Own"].firable
         assert AbandonedFunctions.in_tree(outer, sweep=False), "its return not told"
         if not returned:
             with pytest.raises(FunctionStillRunningError):

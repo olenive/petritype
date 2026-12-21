@@ -36,6 +36,7 @@ from petritype import (
     SubnetPlace,
     SwitchOff,
     Transition,
+    TransitionStatuses,
     FunctionStillRunningError,
     petri_net,
 )
@@ -77,7 +78,7 @@ def lanes(*, high=1, low=0, middle=None, tokens=(1,), **settings) -> Net:
 
 
 def firable(net: Net) -> dict[str, bool]:
-    return {name: standing.firable for name, standing in Firable.of_net(net).items()}
+    return {name: status.firable for name, status in TransitionStatuses.of_net(net).items()}
 
 
 def launched(net: Net, name: str) -> int:
@@ -175,16 +176,16 @@ class TestFirable:
     def test_a_higher_priority_holds_lower_ones_back_one_firing_at_a_time(self):
         net = lanes(high=1, middle=0.5, low=0, tokens=(1, 2))
         assert firable(net) == {"High": True, "Middle": False, "Low": False}
-        assert [standing.priority for standing in Firable.of_net(net).values()] == [1.0, 0.5, 0.0]
+        assert [status.priority for status in TransitionStatuses.of_net(net).values()] == [1.0, 0.5, 0.0]
         order = asyncio.run(run_out(net))
         assert order == ["High", "High", "Middle", "Middle", "Low", "Low"]
 
     def test_a_transition_with_no_binding_has_no_priority_and_holds_nothing_back(self):
         net = lanes(high=1, tokens=())
         NestedNets.put(net, "L", [1])
-        standing = Firable.of_net(net)
-        assert standing["High"].priority is None and not standing["High"].firable
-        assert standing["Low"].firable
+        statuses = TransitionStatuses.of_net(net)
+        assert statuses["High"].priority is None and not statuses["High"].firable
+        assert statuses["Low"].firable
         net = lanes(high=1)
         NetOperations.switch_off(net, "High")
         assert firable(net) == {"High": False, "Low": True}, "switched off, it has no binding"
@@ -202,7 +203,7 @@ class TestFirable:
                        inputs=[Arcs.take("x", "H")], outputs=[Arcs.output("y", "Out")]),
             Transition("Low", keep, priority=4, inputs=[Arcs.take("x", "L")], outputs=[Arcs.output("y", "Out")]),
         ], params={"bonus": 2})
-        assert Firable.of_net(net)["Scored"].priority == 5.0 and handed == [(3, 2)], "the oldest token, not the 9"
+        assert TransitionStatuses.of_net(net)["Scored"].priority == 5.0 and handed == [(3, 2)], "the oldest token, not the 9"
         assert asyncio.run(run_out(net)) == ["Scored", "Scored", "Low"]
 
     @pytest.mark.parametrize("answer", [True, "high", math.inf, math.nan, None])
@@ -220,9 +221,9 @@ class TestFirable:
         with pytest.raises(KeyError, match="no score"):
             asyncio.run(fire_and_land(net))
         assert launched(net, "Low") == 0
-        standing = Firable.of_net(net)
-        assert standing["High"].enabling.enabled and standing["High"].priority is None
-        assert not standing["High"].firable and standing["Low"].firable, "it holds nothing back in that reading"
+        statuses = TransitionStatuses.of_net(net)
+        assert statuses["High"].enabling.enabled and statuses["High"].priority is None
+        assert not statuses["High"].firable and statuses["Low"].firable, "it holds nothing back in that reading"
 
     def test_firable_is_worked_out_as_usual_while_the_net_refuses_every_launch(self):
         gate = Gate()
@@ -268,9 +269,9 @@ class TestHeldBackWhileInFlight:
         run = asyncio.ensure_future(Runner.run(RunContext(net=net, mode=ExecutionMode.CONCURRENT)))
         await asyncio.wait_for(started.wait(), 2)
         await asyncio.sleep(0.02)
-        standing = Firable.of_net(net)
-        assert standing["High"].priority is None and Firable.in_flight(net) == [("High", 5.0)]
-        assert standing["Low"].enabling.enabled and not standing["Low"].firable
+        statuses = TransitionStatuses.of_net(net)
+        assert statuses["High"].priority is None and Firable.in_flight(net) == [("High", 5.0)]
+        assert statuses["Low"].enabling.enabled and not statuses["Low"].firable
         assert launched(net, "Low") == 0
         gate.set()
         await asyncio.wait_for(run, 2)
@@ -318,10 +319,10 @@ class TestHeldBackWhileInFlight:
         await asyncio.wait_for(looking.wait(), 2)
         NestedNets.put(net, "Orders", ["now"])
         NestedNets.put(net, "Spare", [7])
-        standing = Firable.of_net(net)
-        assert standing["Take"].enabling.waiting_for_free_token and standing["Take"].firable
+        statuses = TransitionStatuses.of_net(net)
+        assert statuses["Take"].enabling.waiting_for_free_token and statuses["Take"].firable
         assert handed[-1] == "box", "asked of the box in use"
-        assert standing["Other"].enabling.enabled and not standing["Other"].firable
+        assert statuses["Other"].enabling.enabled and not statuses["Other"].firable
         quick_gate.set()
         await asyncio.sleep(0.05)
         assert FiringCounts.of_transition(net, "Quick").landed == 1
@@ -691,7 +692,7 @@ class TestHoldingANetStill:
         stepping = asyncio.ensure_future(fire_and_land(clerk, times=1))
         await asyncio.wait_for(filing.wait(), 2)
         # A choice of the net around, an unnamed fire: a run would wait for the clerk's firing.
-        assert await NetOperations.fire(outer) is None and Firable.of_net(outer)["Grab"].firable
+        assert await NetOperations.fire(outer) is None and TransitionStatuses.of_net(outer)["Grab"].firable
         assert Firable.holder(clerk) == (
             f"transition 'Grab' of net '#{outer.net_id}' is firable and waits"
         )
@@ -734,7 +735,7 @@ class TestHoldingANetStill:
         stepping = asyncio.ensure_future(fire_and_land(clerk, times=1))
         await asyncio.wait_for(filing.wait(), 2)
         # A choice of the net around, an unnamed fire: a run would wait for the clerk's firing.
-        assert await NetOperations.fire(outer) is None and Firable.of_net(outer)["Grab"].firable
+        assert await NetOperations.fire(outer) is None and TransitionStatuses.of_net(outer)["Grab"].firable
         assert Firable.holder(clerk) == (
             f"transition 'Grab' of net '#{outer.net_id}' is firable and waits"
         )

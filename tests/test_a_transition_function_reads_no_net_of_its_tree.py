@@ -40,6 +40,7 @@ from petritype.core.net_components import (
     ThreadLimits,
     ThreadLimit,
     Transition,
+    TransitionStatuses,
     UndeclaredReachError,
 )
 from petritype.core.serialisation import NetJson
@@ -184,7 +185,7 @@ READS: dict[str, tuple[Callable[[Net], Any], str]] = {
         lambda net: EnablingDegrees.with_binding(net, idle(net)), "reading where its transitions stand",
     ),
     "EnablingDegrees.room": (lambda net: EnablingDegrees.room(net, idle(net)), "reading where its transitions stand"),
-    "Firable.of_net": (lambda net: Firable.of_net(net), "reading where its transitions stand"),
+    "TransitionStatuses.of_net": (lambda net: TransitionStatuses.of_net(net), "reading where its transitions stand"),
     "Firable.offer": (lambda net: Firable.offer(net), "reading what it could launch"),
     "NetCheck.transition_is_enabled": (
         lambda net: NetCheck.transition_is_enabled(idle(net), net, {}, {}), "reading whether a transition is enabled",
@@ -373,7 +374,7 @@ def test_a_transition_function_reads_the_nets_its_firing_took_or_read_and_the_ne
         seen["loft"] = NestedNets.token_count(loft)
         seen["inside"] = [step.place for step, _inner in NestedNets.walk(garage)]
         seen["map"] = plan.export_marking()
-        seen["map stands"] = sorted(Firable.of_net(plan))
+        seen["map stands"] = sorted(TransitionStatuses.of_net(plan))
         seen["held by"] = [holder.transition for holder in NetOperations.net_held_by(plan)]
         NestedNets.put(garage, "Bays", [5])
 
@@ -565,7 +566,7 @@ def test_a_refused_reading_keeps_nothing(kind: str):
         for name, net in (("sibling", tree.sibling), ("other", other)):
             KeptAnswers.forget(net)
             before = (dict(net._kept), net._tree, net._quiet)
-            for reading in (Firable.of_net, EnablingDegrees.of_net, NestedNets.can_fire, Firable.offer):
+            for reading in (TransitionStatuses.of_net, EnablingDegrees.of_net, NestedNets.can_fire, Firable.offer):
                 try:
                     reading(net)
                 except NotCarriedError:

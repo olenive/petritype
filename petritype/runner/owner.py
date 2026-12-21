@@ -133,7 +133,6 @@ from petritype.core.net_components import (
     Counts,
     DueFirstError,
     EncapsulatedNetError,
-    Firable,
     FiringCounts,
     FiringIds,
     HeldByFiringError,
@@ -159,7 +158,8 @@ from petritype.core.net_components import (
     MapTransitionNames,
     NestedNets,
     OutrankedError,
-    Standing,
+    TransitionStatus,
+    TransitionStatuses,
     SubnetPlace,
     TimedTransitions,
     ThreadLimit,
@@ -391,7 +391,7 @@ class _NetRecord:
     read: dict
     marking_version: int
     # Where each transition stood when ``enabled`` last told it, or at the baseline.
-    last_enabled: dict[str, Standing]
+    last_enabled: dict[str, TransitionStatus]
     nested_id: Optional[int] = None
     parent: Optional["_NetRecord"] = None
     subnet_place: Optional[str] = None
@@ -1703,18 +1703,21 @@ class Owner:
             transition_names_to_read_arcs=record.read,
         )
 
-    def _enablings(self, record: _NetRecord) -> dict[str, Standing]:
-        """Where each transition of ``record`` is shown to stand, in a state and in
-        ``enabled`` (``Firable.of_net``), by name in declaration order: a guard or a
-        filter that raises shows it not enabled, as the Rust runner shows one that
-        panics, and a priority function that raises leaves its priority out and shows
-        it not firable; the ``step`` that meets either is answered ``internal`` (§5.2)."""
-        return Firable.of_net(record.net, (record.place_nodes, record.incoming, record.read), tolerant=True)
+    def _enablings(self, record: _NetRecord) -> dict[str, TransitionStatus]:
+        """The status of each transition of ``record`` as a state and ``enabled``
+        show it (``TransitionStatuses.of_net``), by name in declaration order: a
+        guard or a filter that raises shows it not enabled, as the Rust runner shows
+        one that panics, and a priority function that raises leaves its priority out
+        and shows it not firable; the ``step`` that meets either is answered
+        ``internal`` (§5.2)."""
+        return TransitionStatuses._of_net(
+            record.net, (record.place_nodes, record.incoming, record.read), tolerant=True,
+        )
 
     def _transition_states(self, record: _NetRecord) -> dict[str, wire.TransitionState]:
         net = record.net
-        standings = self._enablings(record)
-        waiting = self._waiting_for_thread(record, standings)
+        statuses = self._enablings(record)
+        waiting = self._waiting_for_thread(record, statuses)
         flying: dict[str, list[wire.FiringInFlight]] = {}
         reserved: dict[str, list[wire.FiringReserved]] = {}
         views: dict[PlaceKey, _PlaceView] = {}
@@ -1735,28 +1738,28 @@ class Owner:
                 **entry.model_dump(exclude={"try_number"}), try_number=firing.try_number,
                 next_try_at=_iso(firing.next_try_at),
             ))
-        held_back = self._held_back(record, standings)
+        held_back = self._held_back(record, statuses)
         return {
             transition.name: wire.TransitionState(
                 switched_on=transition.name not in net.switched_off,
-                enabled=standing.enabling.enabled,
-                enabling_degree=standing.enabling.enabling_degree,
-                waiting_for_free_token=standing.enabling.waiting_for_free_token,
-                firable=standing.firable,
+                enabled=status.enabling.enabled,
+                enabling_degree=status.enabling.enabling_degree,
+                waiting_for_free_token=status.enabling.waiting_for_free_token,
+                firable=status.firable,
                 waiting_for_thread=transition.name in waiting,
                 reserved=reserved.get(transition.name, []),
                 in_flight=flying.get(transition.name, []),
                 between_tries=between.get(transition.name, []),
                 counts=_wire_counts(FiringCounts.of_transition(net, transition.name)),
-                priority=standing.priority,
-                outranked_by=_outranked_by(standing),
+                priority=status.priority,
+                outranked_by=_outranked_by(status),
                 held_back=held_back.get(transition.name),
-                priority_failed=True if standing.priority_failed else None,
-                enabled_since=_maybe_iso(standing.enabled_since),
-                due=_maybe_iso(standing.due),
-                timing_failed=True if standing.timing_failed else None,
+                priority_failed=True if status.priority_failed else None,
+                enabled_since=_maybe_iso(status.enabled_since),
+                due=_maybe_iso(status.due),
+                timing_failed=True if status.timing_failed else None,
             )
-            for transition, standing in zip(net.transitions, standings.values())
+            for transition, status in zip(net.transitions, statuses.values())
         }
 
     def _in_flight(
@@ -1849,15 +1852,15 @@ class Owner:
                 return {(token.place, token.id): value for token, value in zip(found.tokens, found.values)}
         return {}
 
-    def _held_back(self, record: _NetRecord, standings: dict[str, Standing]) -> dict[str, wire.HeldBack]:
+    def _held_back(self, record: _NetRecord, statuses: dict[str, TransitionStatus]) -> dict[str, wire.HeldBack]:
         """Why a place's limit alone holds each transition of ``record`` that is not
-        enabled back, by name, those it holds back alone: read from ``standings``
-        (``Standing.held_back``), which the one reading of a state worked out. A guard
-        or a filter that raises shows nothing, as it shows the transition not
-        enabled."""
+        enabled back, by name, those it holds back alone: read from ``statuses``
+        (``TransitionStatus.held_back``), which the one reading of a state worked
+        out. A guard or a filter that raises shows nothing, as it shows the transition
+        not enabled."""
         found: dict[str, wire.HeldBack] = {}
-        for name, standing in standings.items():
-            why = standing.held_back
+        for name, status in statuses.items():
+            why = status.held_back
             if why is None:
                 continue
             named = self._named(record, why.place, {})
@@ -1906,14 +1909,14 @@ class Owner:
             limit=found.limit, in_use=sorted(found.in_flight.items()), refused=True if found.refused else None,
         )
 
-    def _waiting_for_thread(self, record: _NetRecord, standings: dict[str, Standing]) -> set[str]:
+    def _waiting_for_thread(self, record: _NetRecord, statuses: dict[str, TransitionStatus]) -> set[str]:
         """The transitions of ``record`` that wait for a thread (§5.2): firable, their
         tokens free, and their transition function does not fit the thread limit
         (``ThreadLimits.fits``)."""
         thread_limit = self._thread_limit_now()
         return {
-            transition.name for transition, standing in zip(record.net.transitions, standings.values())
-            if standing.firable and standing.enabling.enabling_degree > 0
+            transition.name for transition, status in zip(record.net.transitions, statuses.values())
+            if status.firable and status.enabling.enabling_degree > 0
             and not ThreadLimits.fits(thread_limit, transition)
         }
 
@@ -3257,21 +3260,21 @@ class Owner:
         held_back = self._held_back(record, now)
         changed = {
             name: wire.EnablingEntry(
-                enabling_degree=standing.enabling.enabling_degree,
-                waiting_for_free_token=standing.enabling.waiting_for_free_token,
-                firable=standing.firable,
+                enabling_degree=status.enabling.enabling_degree,
+                waiting_for_free_token=status.enabling.waiting_for_free_token,
+                firable=status.firable,
                 waiting_for_thread=name in waiting,
-                outranked_by=_outranked_by(standing),
+                outranked_by=_outranked_by(status),
                 held_back=held_back.get(name),
-                priority_failed=True if standing.priority_failed else None,
-                enabled_since=_maybe_iso(standing.enabled_since),
-                due=_maybe_iso(standing.due),
-                timing_failed=True if standing.timing_failed else None,
+                priority_failed=True if status.priority_failed else None,
+                enabled_since=_maybe_iso(status.enabled_since),
+                due=_maybe_iso(status.due),
+                timing_failed=True if status.timing_failed else None,
             )
-            for name, standing in now.items()
-            if (_told(standing, name in waiting), held_back.get(name))
+            for name, status in now.items()
+            if (_told(status, name in waiting), held_back.get(name))
             != (
-                _told(record.last_enabled.get(name, Standing()), name in record.last_waiting),
+                _told(record.last_enabled.get(name, TransitionStatus()), name in record.last_waiting),
                 record.last_held_back.get(name),
             )
         }
@@ -3613,24 +3616,24 @@ def _holders(holders: tuple[Holder, ...], loaded: Optional[Net]) -> Optional[lis
     ] or None
 
 
-def _outranked_by(standing: Standing) -> Optional[wire.OutrankedBy]:
+def _outranked_by(status: TransitionStatus) -> Optional[wire.OutrankedBy]:
     """What outranks a transition as the wire tells it (§5.2, §7.2), the library's
-    reading (``Standing.outranked_by``)."""
-    found = standing.outranked_by
+    reading (``TransitionStatus.outranked_by``)."""
+    found = status.outranked_by
     if found is None:
         return None
     return wire.OutrankedBy(transition=found.transition, priority=found.priority, firing=found.firing)
 
 
-def _told(standing: Standing, waiting_for_thread: bool) -> tuple:
+def _told(status: TransitionStatus, waiting_for_thread: bool) -> tuple:
     """What ``enabled`` tells of a transition (§7.2): its enabling degree, whether it
     waits for a free token, whether it is firable, whether it waits for a thread, what
     outranks it, whether its priority function failed, since when it has been enabled,
     when it is due and whether its timing failed."""
     return (
-        standing.enabling.enabling_degree, standing.enabling.waiting_for_free_token, standing.firable,
-        waiting_for_thread, standing.outranked_by, standing.priority_failed, standing.enabled_since, standing.due,
-        standing.timing_failed,
+        status.enabling.enabling_degree, status.enabling.waiting_for_free_token, status.firable,
+        waiting_for_thread, status.outranked_by, status.priority_failed, status.enabled_since, status.due,
+        status.timing_failed,
     )
 
 

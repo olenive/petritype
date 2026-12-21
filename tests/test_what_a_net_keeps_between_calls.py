@@ -31,6 +31,7 @@ from petritype.core.net_components import (
     Place,
     SubnetPlace,
     Transition,
+    TransitionStatuses,
 )
 from petritype.core.events import Port
 from petritype.core.priorities import Priorities
@@ -80,7 +81,7 @@ def counted(asked: Counter, name: str, answer: Callable[[Any], bool] = lambda x:
 def readings(net: Net) -> None:
     """Every public reading of a net once, and a choice: what a program, a run and the
     runner ask of it."""
-    Firable.of_net(net)
+    TransitionStatuses.of_net(net)
     EnablingDegrees.of_net(net)
     Firable.offer(net)
     NetOperations.waiting(net)
@@ -159,10 +160,10 @@ class TestWithinOneNet:
                        inputs=[Arcs.take("x", "D", filter=Filters.at_most("value", Parameter("limit")))]),
             Transition("Function", takes_it, guard=Guards.function(plain), inputs=[Arcs.take("x", "E")]),
         ], params={"limit": 5})
-        Firable.of_net(net)
+        TransitionStatuses.of_net(net)
         asked.clear()
         NetParams.set(net, "limit", 6)
-        Firable.of_net(net)
+        TransitionStatuses.of_net(net)
         assert asked == Counter({"Guarded": 1, "Ranked": 1, "Filtered": 1})
 
     def test_a_switch_asks_only_its_transition(self):
@@ -195,15 +196,15 @@ class TestWithinOneNet:
             Transition("Next", keep, guard=counted(asked, "Next"), inputs=[Arcs.take("x", "Mid")]),
             Transition("Other", keep, guard=counted(asked, "Other"), inputs=[Arcs.take("x", "Elsewhere")]),
         ])
-        Firable.of_net(net)
+        TransitionStatuses.of_net(net)
         asked.clear()
         firing = run(NetOperations.fire(net, "Move"))
         assert asked == Counter(), "the launch uses the answer kept"
-        Firable.of_net(net)
+        TransitionStatuses.of_net(net)
         assert asked == Counter(), "Move is full, its one firing in flight: switched on, and not asked"
         gate.set()
         run(NetOperations.wait(net, [firing]))
-        Firable.of_net(net)
+        TransitionStatuses.of_net(net)
         assert asked == Counter({"Move": 1, "Next": 1}), "Move's own place and room, and Mid, where it landed"
 
     def test_a_token_read_by_a_firing_asks_the_transitions_on_its_place_at_launch_and_landing_alone(self):
@@ -220,13 +221,13 @@ class TestWithinOneNet:
             Transition("Look", look, inputs=[Arcs.read("x", "Shelf")], outputs=[Arcs.output("y", "Seen")]),
             Transition("Take", keep, guard=counted(asked, "Take", lambda x: True), inputs=[Arcs.take("x", "Shelf")]),
         ])
-        Firable.of_net(net)
+        TransitionStatuses.of_net(net)
         asked.clear()
         firing = run(NetOperations.fire(net, "Look"))
         assert EnablingDegrees.of(net, net.transition_named("Take")).waiting_for_free_token
         assert asked == Counter({"Take": 1}), "asked at the launch, the token now read"
         for _ in range(3):
-            Firable.of_net(net)
+            TransitionStatuses.of_net(net)
             NetOperations.waiting(net)
         assert asked == Counter({"Take": 1}), "and not between"
         gate.set()
@@ -288,11 +289,11 @@ class TestNetsInside:
         level = self.inner(asked, "subnet")
         net = build([SubnetPlace("Level", level)], exposed=True)
         readings(net)
-        Firable.of_net(level)
+        TransitionStatuses.of_net(level)
         asked.clear()
         NestedNets.put(net, Port("Level", "Lobby"), [2])
         readings(net)
-        Firable.of_net(level)
+        TransitionStatuses.of_net(level)
         assert asked == Counter({"subnet.Lobby": 2})
 
     def test_a_change_deep_inside_a_carried_net_asks_the_transitions_on_its_tokens_place_in_each_net_around(self):
@@ -312,11 +313,11 @@ class TestNetsInside:
             Transition("top.Other", keep, guard=counted(asked, "top.Other"), inputs=[Arcs.take("x", "Other")]),
         ], exposed=True)
         for net in (top, middle, leaf):
-            Firable.of_net(net)
+            TransitionStatuses.of_net(net)
         asked.clear()
         NestedNets.put(leaf, "Arena", [5])
         for net in (top, middle, leaf):
-            Firable.of_net(net)
+            TransitionStatuses.of_net(net)
         # Each worked out once, its guard asked once of each token: on a place of nets the
         # search that counts tokens in use reads what the search for a launch asked.
         assert asked == Counter({"top.Shelf": 1, "middle.Box": 1, "leaf.Arena": 2})
@@ -359,7 +360,7 @@ class TestTheMark:
             Transition("Plain", keep, guard=counted(asked, "Plain"), inputs=[Arcs.take("x", "In")]),
         ])
         for times in (1, 2, 3):
-            Firable.of_net(net)
+            TransitionStatuses.of_net(net)
             assert asked == Counter({"Clock": times, "Plain": 1})
         run(NetOperations.fire(net))
         assert asked == Counter({"Clock": 4, "Plain": 1})
@@ -414,7 +415,7 @@ class TestTheMark:
                        inputs=[Arcs.take("x", "In")],
                        reads_external_state=ExternalState(recheck_every=RECHECK)),
         ], clock=Clock.real(source))
-        Firable.of_net(net)
+        TransitionStatuses.of_net(net)
 
         async def go():
             waiting = asyncio.ensure_future(NetOperations.until_returned(net))
@@ -451,15 +452,15 @@ class TestTheMark:
             ])
             NetOperations.check_kept_answers(net)
             assert NetOperations.checks_kept_answers(net)
-            assert not Firable.of_net(net)["Door"].enabling.enabled
+            assert not TransitionStatuses.of_net(net)["Door"].enabling.enabled
             outside["open"] = True
             if marked:
-                assert Firable.of_net(net)["Door"].enabling.enabled
+                assert TransitionStatuses.of_net(net)["Door"].enabling.enabled
                 continue
             with pytest.raises(KeptAnswerError, match="net '#[0-9]+' kept an answer for transition 'Door'"):
-                Firable.of_net(net)
+                TransitionStatuses.of_net(net)
             NetOperations.check_kept_answers(net, on=False)
-            assert not Firable.of_net(net)["Door"].enabling.enabled, "unchecked, the kept answer stands"
+            assert not TransitionStatuses.of_net(net)["Door"].enabling.enabled, "unchecked, the kept answer stands"
 
     def test_the_check_covers_the_nets_inside_those_that_come_in_later_included(self):
         outside = {"open": False}
@@ -526,20 +527,20 @@ class TestWhatStartsWithNothingKept:
         """21k."""
         asked: Counter = Counter()
         net = wide(asked, 3)
-        Firable.of_net(net)
+        TransitionStatuses.of_net(net)
         for copied in (copy.deepcopy, copy.copy, lambda net: net.model_copy()):
             asked.clear()
             again = copied(net)
-            Firable.of_net(again)
+            TransitionStatuses.of_net(again)
             assert asked == Counter({"T0": 1, "T1": 1, "T2": 1})
             asked.clear()
-            Firable.of_net(net)
+            TransitionStatuses.of_net(net)
             assert asked == Counter(), "the original keeps its own"
         net = build([Place("In", int, [1]), Transition("T", keep, guard=Guards.function(pickled_guard),
                                                         inputs=[Arcs.take("x", "In")])])
-        Firable.of_net(net)
+        TransitionStatuses.of_net(net)
         PICKLED.clear()
-        Firable.of_net(pickle.loads(pickle.dumps(net)))
+        TransitionStatuses.of_net(pickle.loads(pickle.dumps(net)))
         assert PICKLED == Counter({"asked": 1})
 
     def test_a_save_loaded_and_a_restore_start_with_everything_marked(self):
@@ -558,14 +559,14 @@ class TestWhatStartsWithNothingKept:
         Templates.register("Test Kept", factory)
         try:
             net = factory()
-            assert not Firable.of_net(net)["Pass"].enabling.enabled
+            assert not TransitionStatuses.of_net(net)["Pass"].enabling.enabled
             saved = NetJson.save(net)
             saved["marking"]["In"] = [2]
             NetJson.load_into(net, saved)
-            assert Firable.of_net(net)["Pass"].enabling.enabled, "the loaded marking is asked"
+            assert TransitionStatuses.of_net(net)["Pass"].enabling.enabled, "the loaded marking is asked"
             asked.clear()
             restored = NetJson.restore(saved)
-            assert Firable.of_net(restored)["Pass"].enabling.enabled and asked["Pass"] == 1
+            assert TransitionStatuses.of_net(restored)["Pass"].enabling.enabled and asked["Pass"] == 1
         finally:
             Templates.forget("Test Kept")
 

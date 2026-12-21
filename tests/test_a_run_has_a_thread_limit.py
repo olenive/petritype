@@ -38,6 +38,7 @@ from petritype import (
     ThreadLimit,
     ThreadLimits,
     Transition,
+    TransitionStatuses,
     WaitingForThreadError,
 )
 import petritype
@@ -323,7 +324,7 @@ class TestARunLaunchesOnlyWhatCanStartNow:
             thread_limit = ctx.thread_limit
             assert thread_limit is not None and (thread_limit.limit, thread_limit.in_flight) == (threads, {per_thread: fits})
             assert ThreadLimits.in_use(thread_limit) == threads
-            assert ThreadLimits.waiting(net, thread_limit) == ["Work"] and Firable.of_net(net)["Work"].firable
+            assert ThreadLimits.waiting(net, thread_limit) == ["Work"] and TransitionStatuses.of_net(net)["Work"].firable
         finally:
             held.release.set()
         summary = await asyncio.wait_for(run, 5)
@@ -381,8 +382,8 @@ class TestARunLaunchesOnlyWhatCanStartNow:
             await settled()
             assert handed == [["High", "Same"], ["Same"]]
             assert net.place("H").tokens == [2] and net.place("L").tokens == [4], "Low is held back"
-            standing = Firable.of_net(net)
-            assert standing["High"].firable and not standing["Low"].firable
+            statuses = TransitionStatuses.of_net(net)
+            assert statuses["High"].firable and not statuses["Low"].firable
             assert ctx.thread_limit is not None and ThreadLimits.waiting(net, ctx.thread_limit) == ["High"]
         finally:
             held.release.set()

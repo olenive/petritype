@@ -12,8 +12,8 @@ from typing import Any, Callable
 import pytest
 
 from petritype import (
-    Arcs, Enabling, EnablingDegrees, ExternalState, Filters, Firable, Guards, Net, NetOperations, NestedNets, Place,
-    Priorities, RunContext, Runner, Transition, petri_net,
+    Arcs, Enabling, EnablingDegrees, ExternalState, Filters, Guards, Net, NetOperations, NestedNets, Place,
+    Priorities, RunContext, Runner, Transition, TransitionStatuses, petri_net,
 )
 from tests.test_runner_owner import Harness, result
 
@@ -68,10 +68,10 @@ def flipping() -> tuple[Callable[[Any], bool], list[bool]]:
 @pytest.mark.parametrize("declared", [False, True])
 async def test_a_guard_that_says_no_leaves_its_transition_not_enabled_and_holding_nothing_back(declared: bool, batch: bool):
     door, said = flipping()
-    standing = Firable.of_net(posts(door, declared, batch))
+    statuses = TransitionStatuses.of_net(posts(door, declared, batch))
     assert said == [False], "asked once: the no stands"
-    assert standing["Grab"].enabling == Enabling() and standing["Grab"].priority is None
-    assert not standing["Grab"].firable and standing["Low"].firable and standing["Low"].outranked_by is None
+    assert statuses["Grab"].enabling == Enabling() and statuses["Grab"].priority is None
+    assert not statuses["Grab"].firable and statuses["Low"].firable and statuses["Low"].outranked_by is None
     door, said = flipping()
     assert [firing.transition for firing in await NetOperations.step(posts(door, declared, batch))] == ["Low"]
     assert said == [False]
@@ -140,10 +140,10 @@ async def test_a_change_between_the_stages_of_a_working_out_leaves_no_net_waitin
     if reading == "waiting":
         assert NetOperations.waiting(net) is None
     else:
-        assert not any(Firable.of_net(net)["Grab"].enabling.waiting_for_free_token for _ in range(call))
+        assert not any(TransitionStatuses.of_net(net)["Grab"].enabling.waiting_for_free_token for _ in range(call))
     assert calls == call
     assert NetOperations.waiting(net) is None
-    assert Firable.of_net(net)["Grab"].enabling == Enabling(enabled=True, enabling_degree=1)
+    assert TransitionStatuses.of_net(net)["Grab"].enabling == Enabling(enabled=True, enabling_degree=1)
 
 
 def failing(asked: list[str], fails: str, declared: bool) -> Net:

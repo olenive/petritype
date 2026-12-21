@@ -22,9 +22,9 @@ from typing import Any, Callable
 import pytest
 
 from petritype import (
-    Arcs, Clock, EnablingDegrees, ExecutionMode, ExternalState, Firable, Filters, Guards, Key, Net, NetOperations,
-    Place, PlaceLimits, Placement, Priorities, RunContext, Runner, Selectors, Timings, TooManyFiringsError, Transition,
-    petri_net,
+    Arcs, Clock, EnablingDegrees, ExecutionMode, ExternalState, Filters, Guards, Key, Net, NetOperations, Place,
+    PlaceLimits, Placement, Priorities, RunContext, Runner, Selectors, Timings, TooManyFiringsError, Transition,
+    TransitionStatuses, petri_net,
 )
 from tests.test_runner_owner import Harness
 
@@ -233,7 +233,7 @@ async def asked_by(act: str, name: str) -> list[str]:
     asked.calls.clear()
     if act == "listing":
         inner = net.place("Units").tokens[0] if situation.endswith("_inside") else net
-        Firable.of_net(inner)
+        TransitionStatuses.of_net(inner)
         asked.next_call()
         EnablingDegrees.of(inner, inner.transition_named("T"))
         asked.next_call()

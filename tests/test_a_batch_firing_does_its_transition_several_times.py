@@ -26,8 +26,8 @@ import pytest
 from pydantic import BaseModel
 
 from petritype import (
-    Arcs, Clock, EnablingDegrees, Enabling, Filters, FiringInfo, Firable, Guards, Net, NetOperations, NotEnabledError,
-    PassOn, Place, PlaceLimits, Results, Timings, TokensBeingReadError, Transition,
+    Arcs, Clock, EnablingDegrees, Enabling, Filters, FiringInfo, Guards, Net, NetOperations, NotEnabledError,
+    PassOn, Place, PlaceLimits, Results, Timings, TokensBeingReadError, Transition, TransitionStatuses,
 )
 from petritype.core.events import Launched, Reserved
 from petritype.core.net_components import NestedNets
@@ -168,12 +168,12 @@ def test_its_delay_starts_when_its_least_first_fits():
     drain = Transition("Drain", pour_away, inputs=[Arcs.take("w", "Water", list_of="all")], inline=True)
     net = chemistry(batch_at_least=3, timing=Timings.after(5 * SECOND), extra=(drain,))
     NetOperations.advance(net, by=10 * SECOND)
-    standing = Firable.of_net(net)["React"]
-    assert not standing.enabling.enabled and standing.enabled_since is None
+    status = TransitionStatuses.of_net(net)["React"]
+    assert not status.enabling.enabled and status.enabled_since is None
     fire(net, "Drain")
-    standing = Firable.of_net(net)["React"]
-    assert standing.enabling.enabled and standing.enabled_since == NINE + 10 * SECOND
-    assert standing.due == NINE + 15 * SECOND and not standing.firable
+    status = TransitionStatuses.of_net(net)["React"]
+    assert status.enabling.enabled and status.enabled_since == NINE + 10 * SECOND
+    assert status.due == NINE + 15 * SECOND and not status.firable
 
 
 # --- examples 7 to 11: guards, filters, read arcs and inhibitor arcs ------------------------------

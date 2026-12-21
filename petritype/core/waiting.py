@@ -1,7 +1,7 @@
 """What a net waits for, as one typed answer (``Waiting``): ``NetOperations.waiting``
 at any time, and ``RunSummary.waiting`` for a run that ended short of quiescence.
 
-Each kind is a frozen value, as ``Standing`` and ``Outranker`` are, so that a program
+Each kind is a frozen value, as ``TransitionStatus`` and ``Outranker`` are, so that a program
 reads the kind, the instant and the names from fields and never from the sentence,
 ``words``, which is for people. ``Waiting`` is their union, told apart by ``kind``.
 """
