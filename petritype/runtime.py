@@ -710,7 +710,8 @@ def _transition_named(net: Net, name: str) -> Optional[Transition]:
 def _reject(ctx: RunContext, reason: Union[str, BaseException]) -> bool:
     """Strict mode raises; otherwise drop-and-log. Returns False (command not applied).
     ``reason`` is why, in words or as the error that says it, whose words of the nets it
-    names a caller names as it names nets (``_Refusals.naming``)."""
+    names a caller names as it names nets (``_Refusals.naming``). An error given is the
+    cause of the one raised, so a rejection traces back to where it began."""
     if ctx.strict:
         refused = ValueError(f"invalid command: {reason}")
         if isinstance(reason, BaseException) and (
@@ -721,6 +722,8 @@ def _reject(ctx: RunContext, reason: Union[str, BaseException]) -> bool:
                 return f"invalid command: {reason if said is None else said}"
 
             _Refusals.naming(refused, words)
+        if isinstance(reason, BaseException):
+            raise refused from reason
         raise refused
     _log.warning("dropping invalid command: %s", reason)
     return False
@@ -795,7 +798,7 @@ def _launch_now(ctx: RunContext, cmd: Launch) -> bool:
     try:
         value = Launching.checked_value(cmd.value)
     except ValueError as error:
-        return _reject(ctx, str(error))
+        return _reject(ctx, error)
     act = Launching.act(cmd.transition, cmd.firing)
     if cmd.transition is not None and net.transition_named(cmd.transition) is None:
         return _refuse(ctx, UnknownTransitionError(cmd.transition, act))
@@ -1008,7 +1011,7 @@ def _apply(ctx: RunContext, cmd: Command) -> bool:
         try:
             keys = _KeptKeys.landed(place, cmd.tokens)
         except (TypeError, ValueError) as error:
-            return _reject(ctx, str(error))
+            return _reject(ctx, error)
         act = "an Extend" if isinstance(cmd, Extend) else "a SetTokens"
         if not _tokens_allowed(ctx, cmd, act):
             return False
@@ -1071,7 +1074,7 @@ def _apply(ctx: RunContext, cmd: Command) -> bool:
         try:
             value = NetParams._kept_kind(net, cmd.param, cmd.value)
         except TypeError as error:
-            return _reject(ctx, str(error))
+            return _reject(ctx, error)
         _Writers.set_param(net, cmd.param, value)
         NetEvents.changed(net)
         if NetEvents.observed(net):
@@ -1111,7 +1114,7 @@ def _token_problem(token: Any, place: Place) -> Optional[Union[str, BaseExceptio
     try:
         NetCheck.ensure_not_a_result_form(token, place.name)
     except TypeError as error:
-        return str(error)
+        return error
     if not CompareTypes.between_value_and_type(token, place.type):
         return f"token {token!r} does not match place {place.name!r} type {place.type!r}"
     if place.nested:
@@ -1225,7 +1228,7 @@ def _replace_now(ctx: RunContext, cmd: Replace) -> bool:
     try:
         keys = _KeptKeys.landed(place, [token])
     except (TypeError, ValueError) as error:
-        return _reject(ctx, str(error))
+        return _reject(ctx, error)
     if cmd.token not in place._token_ids:
         return _refuse(ctx, _no_token(cmd))
     try:
