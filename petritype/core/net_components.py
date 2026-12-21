@@ -18378,10 +18378,12 @@ class NetOperations:
 
         What can be due, in the net or any net inside it (``next_due``), is a timed
         transition (``Transition.timing``), which has happened once it has been chosen
-        to fire or has stopped being enabled, whatever holds it up, and the recheck of
-        a transition that reads external state (``ExternalState.recheck_every``),
-        which has happened once the transition has been asked again. On a clock that
-        moves, never refused for what is due: what it passes is late."""
+        to fire or has stopped being enabled, whatever holds it up; the recheck of a
+        transition that reads external state (``ExternalState.recheck_every``), which
+        has happened once the transition has been asked again; a firing's net-time
+        deadline, until it ends; and a firing's next try while its transition is
+        switched on, until it launches. On a clock that moves, never refused for what
+        is due: what it passes is late."""
         act = "advancing the clock"
         if to is not None and by is not None:
             raise ValueError(f"{act} takes an instant to go to or a length to go by, not both")
