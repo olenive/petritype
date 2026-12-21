@@ -19558,9 +19558,9 @@ class NetOperations:
 
     @staticmethod
     async def wait(net: Net, firings: Sequence["Firing"]) -> list[Optional["FiringOutcome"]]:
-        """Block until each of ``firings`` has landed or failed, landing whatever
-        returns meanwhile anywhere in the tree ``net`` is in and failing what runs out
-        of time, and hand back each
+        """Block until each of ``firings`` has landed or failed, whoever lands or fails
+        it, another call's cancel included, landing whatever returns meanwhile anywhere
+        in the tree ``net`` is in and failing what runs out of time, and hand back each
         one's ``FiringOutcome`` in the order given, one for each firing handed. A firing
         that has ended already answers at once. Each must be one ``fire`` or ``step`` of
         ``net`` handed back. A firing reserved is not waited for: it stays reserved and

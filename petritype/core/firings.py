@@ -1696,12 +1696,11 @@ class Flights:
     def _told_failed(flight: _Flight, switched_off: bool = False) -> None:
         """A firing failed: each run watching its net or a net it is inside now, at any
         depth (``Containment.watching``), is told (``watch``), and each wait at a
-        return there looks again (``_look_again``), so that a run waiting sees the
-        failure at once. A failure that switched its transition off
-        (``switched_off``) ends no run, as a cancel asked for does not."""
+        return there looks again (``_look_again``), so that a run waiting, and a wait for
+        the firing's end on another task (``until_ended``), see the failure at once,
+        whoever failed it, another call's cancel included. A failure that switched its
+        transition off (``switched_off``) ends no run, as a cancel asked for does not."""
         watches = Containment.watching(flight.net)
-        if not watches:
-            return
         outcome = flight.handle.outcome
         asked = (flight.cancelling and outcome is not None and outcome.kind == "cancelled") or switched_off
         for watch in watches:
@@ -1825,7 +1824,9 @@ class Flights:
         end. A try due that waits only for a thread (``_waits_for_thread``),
         on either clock, is waited for until a share is given back: the wait wakes as
         a firing in flight anywhere in the tree comes to something, or at the earliest
-        of their limits, and lands it at its next look. A try due that a function
+        of their limits, and lands it at its next look. The wait looks again too as a
+        firing of the net fails, so that one another call cancels answers at once
+        (``_told_failed``). A try due that a function
         abandoned in the tree holds up ends the wait with ``FunctionStillRunningError``,
         or, where each such function's transition is switched off when it fails, is
         waited for until they have returned (``Retries.ensure_run_may_launch``)."""
@@ -1869,7 +1870,8 @@ class Flights:
             if not flying and not timers and not also and not thread:
                 return
             try:
-                await Flights.until_any_returns(watched, [*timers, *also])
+                # Woken too as a firing of the net fails, another call's cancel say (``_told_failed``).
+                await Flights.until_any_returns_or_starts(net, watched, [*timers, *also])
             finally:
                 for each in (*timers, *also):
                     each.cancel()

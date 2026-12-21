@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **A wait answers as soon as another call cancels its firing.** A `wait` on one task for a firing that another call cancelled, by `cancel_in_flight` or a cancel of it between tries, went on waiting until its abandoned function returned or reached its real-time limit, or until its next try would have come due. A firing's failure now has every wait on its net look again, so the wait answers with the cancel at once.
+
 - **A run's cancel fails a firing out of time by its limit.** A function that had run past its real-time limit or its deadline, unnoticed, when a run was cancelled was told `cancelled`, though its limit came first. The run's cancel now fails such a firing by that limit first, `timed_out` or `deadline_passed`, its function abandoned as so, as `cancel_in_flight` does; it still lands nothing first.
 
 - **A wait waits for a try that comes due as it looks.** On a clock that moves, a `wait` for a firing between tries, or a `fire`, `step` or `launch` with `wait`, read the clock again after its call had launched the tries due, so a try that came due between the two readings was neither launched nor waited for, and the wait could answer with the firing between tries, `None` in its place. The wait now reads the clock before the tries due launch, and waits for a try that comes due after that.
