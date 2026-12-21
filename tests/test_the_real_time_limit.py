@@ -159,7 +159,7 @@ class TestAFiringThatRunsOutOfTime:
             [launched, failed] = net.drain_events()
             assert isinstance(launched, Launched) and isinstance(failed, Failed)
             assert (failed.firing, failed.kind, failed.put_back) == (1, "timed_out", (ArcToken("x", "In", 1),))
-            assert failed.error.startswith("TimedOutError: firing 1 of transition 'Work' ran past its real_time_limit")
+            assert failed.error.startswith("TimedOutError: firing 1 of transition 'Work' ran out of its real_time_limit")
             assert FiringCounts.of_net(net) == Counts(reserved=1, launched=1, failed=1)
             assert [found.firing for found in AbandonedFunctions.of(net)] == [1]
             release.set()

@@ -1519,7 +1519,7 @@ class TimedOutError(PetritypeError, TimeoutError):
         self.abandoned = abandoned
         self.begun = begun
         super().__init__(
-            f"firing {firing} of transition {transition_name!r} ran past its real_time_limit of {limit:g} s: "
+            f"firing {firing} of transition {transition_name!r} ran out of its real_time_limit of {limit:g} s: "
             f"{TimedOutError.still(abandoned, cancelled, begun, _raised)}"
         )
 
@@ -5642,7 +5642,7 @@ class Retries:
     def tried_again(kind: str, firing_ids: FiringTokenIds, tries: int, later: Optional[str] = None) -> bool:
         """Whether a try that failed as ``kind``, and then as ``later`` where another
         failure followed (``LaterFailure``), is tried again: each of the two, alone, would be,
-        its transition function or its placement function failed, or it ran past its
+        its transition function or its placement function failed, or it ran out of its
         real-time limit, a deadline that failed at the launch excepted, and a try
         remains. So a result that cannot be placed after a refused write ends the
         firing, as it does alone."""
@@ -5834,7 +5834,7 @@ class FiringInfo:
     argument named ``firing``, as it asks for a net parameter by its name: a view of
     the firing it runs in, read-only but for its note. ``id`` is the firing's id
     (``FiringIds``); ``real_time_left`` the seconds of real time left before it runs
-    past its limit (``RealTimeLimits``), read when asked, never below zero;
+    out of its limit (``RealTimeLimits``), read when asked, never below zero;
     ``abandoned`` whether the engine has let go of it while the function still runs
     (``AbandonedFunctions``), after which nothing it returns is taken and every change
     it asks of a net of its tree is refused;
@@ -18997,7 +18997,7 @@ class NetOperations:
         transition: Transition, firing_ids: FiringTokenIds, net: Optional[Net], cancelled: bool = False,
         raised: bool = False,
     ) -> TimedOutError:
-        """The firing ran past its limit: it is marked timed out and ended, its
+        """The firing ran out of its limit: it is marked timed out and ended, its
         function abandoned if it has not returned, and the error it fails with, saying it
         failed late where its function ``raised`` (``TimedOutError.still``)."""
         firing_ids.timed_out = True

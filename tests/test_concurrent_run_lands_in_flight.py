@@ -228,7 +228,7 @@ def test_a_firing_that_fails_as_it_lands_is_told_in_a_note_on_the_error():
 
 @pytest.mark.parametrize("function", [slow, slow_on_a_thread], ids=["async", "thread"])
 def test_a_transition_function_still_running_at_its_limit_fails_timed_out_and_is_named(function):
-    """No separate wait: ``Slow`` runs past the net's real-time limit for its
+    """No separate wait: ``Slow`` runs out of the net's real-time limit for its
     transitions, and fails as timed out, named in a note, its token back."""
     async def go():
         net = two_lanes("guard", function, real_time_limit=0.02)

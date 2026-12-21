@@ -1,5 +1,5 @@
 """While a function the engine abandoned still runs, the net refuses to launch:
-the function of a firing that ran past its real-time limit, or of
+the function of a firing that ran out of its real-time limit, or of
 a cancelled firing, on a thread that cannot be stopped. Every way of launching is
 refused with ``FunctionStillRunningError``, naming the firing: a firing, a step, a
 run in either mode, ``run_indefinitely`` and the runtime's ``Fire``. Reading, saving

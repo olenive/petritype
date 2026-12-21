@@ -29,7 +29,7 @@ OWN = {
     "places": ("placement_function", "Cracked: no room on the shelf for Teapot"),
 }
 LIMIT_WORDS = {
-    "timed_out": "TimedOutError: firing 1 of transition 'Dry' ran past its real_time_limit of 0.03 s",
+    "timed_out": "TimedOutError: firing 1 of transition 'Dry' ran out of its real_time_limit of 0.03 s",
     "deadline_passed": (
         "DeadlinePassedError: firing 1 of transition 'Dry' had not landed by its net-time deadline, "
         "2026-12-12T09:05:00.000Z"

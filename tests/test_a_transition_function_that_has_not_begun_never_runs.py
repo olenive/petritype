@@ -181,7 +181,7 @@ def test_the_real_time_limit_passed_before_the_function_was_called(monkeypatch: 
         cause = firing.outcome.error.__cause__
         assert isinstance(cause, TimedOutError) and cause.abandoned and cause.begun
         assert str(cause) == (
-            f"firing {firing.id} of transition 'Work' ran past its real_time_limit of 30 s: its function, "
+            f"firing {firing.id} of transition 'Work' ran out of its real_time_limit of 30 s: its function, "
             "abandoned, has not returned, and no net launches beside it until it returns"
         )
         ended_and_abandoned(net, firing, "timed_out", function)

@@ -274,7 +274,7 @@ def test_a_refusal_met_once_its_firing_has_ended_is_kept_nowhere(
 
 @pytest.mark.parametrize("act", ["writes_its_own_tree", "places_and_writes"])
 def test_a_refusal_met_once_its_try_has_ended_fails_no_later_try(act: str, monkeypatch: pytest.MonkeyPatch):
-    """The first try runs past its limit while its function is held as its refusal is
+    """The first try runs out of its limit while its function is held as its refusal is
     made; the firing waits between tries, the function goes on, is refused, returns and
     is told returned; the next try launches and lands. Kept on the firing, the refusal
     failed that try, which never met it."""

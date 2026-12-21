@@ -113,7 +113,7 @@ firing took rests in no place, where no public walk reaches it.
 
 ### An abandoned function's return is an input
 
-A firing that runs past its limit, or is cancelled, while its function still runs on a
+A firing that runs out of its limit, or is cancelled, while its function still runs on a
 thread fails at once, and the function is abandoned. The owner hands the caller a
 coroutine for each (`Outgoing.returning`), as it hands a launch, and is told the return
 through `function_returned`, so it writes `function_returned` and launches again

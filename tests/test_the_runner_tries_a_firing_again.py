@@ -186,7 +186,7 @@ async def test_a_started_net_waits_for_a_function_of_a_transition_switched_off_w
     await h.send("load", {"net": "hanging-till", "clock": {"kind": "simulated", "start": NINE}})
     started = asyncio.ensure_future(h.send("start"))
     assert await asyncio.to_thread(BEGUN.wait, 5)
-    h.source.move_on(datetime.timedelta(seconds=1))  # Charge runs past its limit
+    h.source.move_on(datetime.timedelta(seconds=1))  # Charge runs out of its limit
     lines = await asyncio.wait_for(started, 5)
     told = methods(lines)
     assert "failed" in told and "switched" in told and "execution_stopped" not in told

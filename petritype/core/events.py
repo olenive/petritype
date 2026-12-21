@@ -252,7 +252,7 @@ class Failed:
     failed as a later try launched, which a Rust net alone tells and a Python net never
     does; ``"result"``, its result could not be placed (given by an
     arc name it does not have, of the wrong type, a key that could not be worked
-    out, and the like); ``"timed_out"``, it ran past its transition's real-time
+    out, and the like); ``"timed_out"``, it ran out of its transition's real-time
     limit; ``"deadline_passed"``, it had not landed when its net's clock read its
     net-time deadline (``Transition.net_time_deadline``); ``"cancelled"``, its transition function
     was cancelled, or the run let go of it before it landed. A function the engine

@@ -51,7 +51,7 @@ class Retried:
         return PassOn(garage)
 
     async def first_try_ended(self, firing: Firing) -> None:
-        """The first try runs past its limit and a call ends it, its function still
+        """The first try runs out of its limit and a call ends it, its function still
         running, abandoned: the firing waits between tries for that function's return."""
         self.source.move_on(PAST["timed_out"])
         assert await NetOperations.catch_up(self.net) == []

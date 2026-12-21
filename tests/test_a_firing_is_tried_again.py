@@ -474,7 +474,7 @@ def test_a_run_names_only_the_functions_it_does_not_wait_for(mode: ExecutionMode
         assert {firing.transition for firing in firings} >= {"Charge", "Audit"}
         assert await asyncio.to_thread(charge.entered.acquire, True, 5)
         assert await asyncio.to_thread(audit.entered.acquire, True, 5)
-        source.move_on(2 * SECOND)  # both run past their limits, begun
+        source.move_on(2 * SECOND)  # both run out of their limits, begun
         await NetOperations.wait(net, [firing for firing in firings if firing.transition != "Refund"])
         assert len(AbandonedFunctions.of(net)) == 2
         with pytest.raises(FunctionStillRunningError) as raised:
@@ -861,7 +861,7 @@ def test_the_try_a_failing_wait_followed_is_told_by_the_kind_its_try_failed_woul
     alone = f"{type(later.error).__name__}: {later.error}"
     assert (failed.kind, failed.error) == ("net_function", f"ValueError: no wait for you; its try had failed: {alone}")
     if kind == "timed_out":
-        assert alone.endswith("ran past its real_time_limit of 0.03 s: it ended late, and its result is refused")
+        assert alone.endswith("ran out of its real_time_limit of 0.03 s: it ended late, and its result is refused")
 
 
 def told_tries(net: Net) -> tuple[TryFailed, Failed]:

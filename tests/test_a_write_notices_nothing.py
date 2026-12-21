@@ -176,7 +176,7 @@ NEXT: dict[str, Callable[[Net, Firing], Awaitable[None]]] = {"a step": stepped, 
 def test_the_kitchen_cook_stays_in_flight_through_a_put_a_refused_put_and_a_refused_load_until_the_next_call(
     call, limit,
 ):
-    """``Cook`` is launched on order 1 and not waited for, and runs past its limit; the
+    """``Cook`` is launched on order 1 and not waited for, and runs out of its limit; the
     program puts order 2 in. Cook stays in flight and ``Orders`` holds [2]; a put the
     capacity refuses changes nothing; a load straight after is refused, a firing being in
     flight; the next step, wait or cancel fails Cook, and order 1 is back."""

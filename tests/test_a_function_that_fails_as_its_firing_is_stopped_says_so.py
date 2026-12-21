@@ -247,7 +247,7 @@ def test_a_function_on_a_thread_that_raises_before_it_could_be_abandoned_is_told
         failed = asyncio.run(go())
     assert failed.kind == "timed_out"
     assert failed.error.endswith("; then its transition function failed: Cracked: Teapot cracked as it cooled")
-    assert failed.error.split("; then ")[0].endswith("ran past its real_time_limit of 0.03 s: it failed late")
+    assert failed.error.split("; then ")[0].endswith("ran out of its real_time_limit of 0.03 s: it failed late")
     assert warnings_of(caplog) == [], "told on its firing's failure, as a failure in time is"
 
 
@@ -737,7 +737,7 @@ def test_a_try_that_raises_past_its_limit_tells_both():
 
     asyncio.run(go())
     both = (
-        "TimedOutError: firing 1 of transition 'Dry' ran past its real_time_limit of 0.03 s: it failed late; then "
+        "TimedOutError: firing 1 of transition 'Dry' ran out of its real_time_limit of 0.03 s: it failed late; then "
         "its transition function failed: Cracked: Teapot cracked as it cooled"
     )
     told = [(type(event).__name__, event.kind, event.error) for event in cooling.net.drain_events()
