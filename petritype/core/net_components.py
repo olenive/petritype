@@ -8443,10 +8443,12 @@ class Standing(BaseModel):
     binding, ``None`` when it has no binding or its priority function failed;
     whether it is ``firable``; ``outranked_by``, what holds it back when it is enabled
     and outranked (``Outranker``); ``priority_failed``, whether its priority
-    function failed; and, for a timed transition that is enabled
-    (``TimedTransitions``), ``enabled_since``, its start, and ``due``, the instant
-    it is due, both on the net's clock and ``None`` otherwise, and
-    ``timing_failed``, whether its timing failed. A frozen value."""
+    function failed; ``held_back``, why a place's limit alone holds it back where it
+    is not enabled (``HeldBack``, ``PlaceLimits.held_back``), ``None`` otherwise; and,
+    for a timed transition that is enabled (``TimedTransitions``), ``enabled_since``,
+    its start, and ``due``, the instant it is due, both on the net's clock and
+    ``None`` otherwise, and ``timing_failed``, whether its timing failed. All of one
+    reading, so each function is asked once for it. A frozen value."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -8455,6 +8457,7 @@ class Standing(BaseModel):
     firable: bool = False
     outranked_by: Optional[Outranker] = None
     priority_failed: bool = False
+    held_back: Optional[HeldBack] = None
     enabled_since: Optional[datetime.datetime] = None
     due: Optional[datetime.datetime] = None
     timing_failed: bool = False
@@ -8912,8 +8915,11 @@ class Firable:
         function that fails is left out, its transition marked ``priority_failed``, not
         firable and holding nothing back in this reading; so is a timing that fails,
         marked ``timing_failed``, and a timed transition not yet due holds nothing back
-        (``TimedTransitions``). A guard or a filter that raises raises here, or,
-        ``tolerant``, shows its transition not enabled."""
+        (``TimedTransitions``). What a place's limit holds a transition back by
+        (``Standing.held_back``) is worked out here, when the listing is read, and kept
+        with its answer (``KeptAnswers.why``). A guard or a filter that raises raises
+        here, or, ``tolerant``, shows its transition not enabled and held back by
+        nothing."""
         EncapsulatedNets.ensure_may_read(net, "reading where its transitions stand")
         KeptAnswers.begin(net)
         TimedTransitions.settled(net)
@@ -8921,15 +8927,17 @@ class Firable:
         reading = ClockStates.reading(net._clock) if timed else 0
         found: dict[str, tuple[Enabling, Optional[float], bool, Optional[_Due]]] = {}
         counted: dict[str, Optional[float]] = {}
+        held_back: dict[str, Optional[HeldBack]] = {}
         for transition in net.transitions:
             name = transition.name
             try:
                 enabling, answer = KeptAnswers.degree(net, transition, maps)
+                held_back[name] = None if enabling.enabled else PlaceLimits._held_back_in_reading(net, transition)
             except Exception:
                 if not tolerant:
                     raise
                 found[name] = (_NOT_ENABLED, None, False, None)
-                counted[name] = None
+                counted[name] = held_back[name] = None
                 continue
             # What was last noted (``TimedTransitions.settled``): what holds now but in
             # the middle of a change.
@@ -8944,7 +8952,7 @@ class Firable:
                 enabling=enabling, priority=priority,
                 firable=enabling.enabled and counted[name] is not None and counted[name] == level,
                 outranked_by=Firable._outranker(net, counted, level, priority) if enabling.enabled else None,
-                priority_failed=failed,
+                priority_failed=failed, held_back=held_back[name],
                 enabled_since=None if state is None else ClockStates.instant(state.start),
                 due=None if state is None or state.due is None else ClockStates.instant(state.due),
                 timing_failed=state is not None and state.failure is not None,

@@ -933,9 +933,11 @@ async def drive() -> RunSummary:
     waiting: bool = EnablingDegrees.of(ctx.net, ctx.net.transitions[0]).waiting_for_free_token
     firable: dict[str, Standing] = Firable.of_net(ctx.net)
     outranked: bool = firable["Scale"].firable and firable["Scale"].priority is not None
+    held_back = firable["Scale"].held_back
+    limited: Optional[str] = None if held_back is None else f"{held_back.limit} of {held_back.place} by {held_back.arc}"
     refusal: type[Exception] = OutrankedError
     print(applied, summary.counts.launched, summary.transition_counts, scaled.failed, ctx.n_launched)
-    print(tokens_of(ctx.net, "Output"), degree, waiting, outranked, refusal, limit)
+    print(tokens_of(ctx.net, "Output"), degree, waiting, outranked, limited, refusal, limit)
 
     sequential = RunContext(scaler(), ExecutionMode.SEQUENTIAL, stop=asyncio.Event())
     one: Optional[Firing] = await NetOperations.fire(sequential.net, wait=True)

@@ -68,6 +68,7 @@ The protocol becomes version 4, and a reader of version 4 does not read version 
 - **The runner names a net as a request addresses it** in what it writes for people: `net 'Worker' (nested_id 9)`, `the net with nested_id 9`, the loaded net by the name `load` gave it, and a net not loaded as `net 'Worker' (not loaded)`, where it gave the library's label (PROTOCOL.md §3). The library's own words are unchanged.
 - **The error codes `no_spawner` and `wait_would_block` are new**, for a runtime whose host hands it its executor; the Python runner never sends them (PROTOCOL.md §3, §6.3).
 - **A state is one reading**: a transition that reads external state is asked once a reading or a choice, `held_back` and `waiting` included.
+- **`Standing.held_back`** says why a place's limit alone holds a transition back, so the listing `Firable.of_net` gives carries everything about a transition from one reading.
 - **A command the runtime rejects keeps the error it was rejected for as its cause.**
 - **`ThreadLimits.set(net, limit)` states the thread limit and launches nothing**, checked and refused as a launching call's `threads=` is. The runner states `load`'s `threads` with it as it builds the net, at a `reset` too, so the limit is in force before anything launches.
 

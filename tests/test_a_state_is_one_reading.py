@@ -11,7 +11,7 @@ from typing import Any, Optional
 
 import pytest
 
-from petritype import Arcs, ExternalState, Net, NetOperations, Place, PlaceLimits, Timings, Transition, petri_net
+from petritype import Arcs, ExternalState, Firable, NestedNets, Net, NetOperations, Place, PlaceLimits, Timings, Transition, petri_net
 from petritype.core.filters import Filters, Guards
 from petritype.core.net_components import HeldBack, NotEnabledError
 from petritype.core.priorities import Priorities
@@ -149,6 +149,16 @@ async def test_why_a_place_limit_holds_a_transition_back_is_one_reading():
     assert PlaceLimits.held_back(net, "Look") == HeldBack(limit="room", arc="out", place="Out")
     assert asked == ONCE
     assert PlaceLimits.held_back(net, "Look") is not None and asked == ONCE + ONCE, "a reading of its own"
+
+
+async def test_the_listing_carries_why_a_place_limit_holds_a_transition_back_in_its_one_reading():
+    asked: Counter = Counter()
+    net = full(asked)
+    standing = Firable.of_net(net)["Look"]
+    assert standing.held_back == HeldBack(limit="room", arc="out", place="Out") and not standing.enabling.enabled
+    assert asked == ONCE, "the listing and what holds it back are one working out"
+    NestedNets.take(net, "Out")
+    assert Firable.of_net(net)["Look"].held_back is None and Firable.of_net(net)["Look"].enabling.enabled
 
 
 async def test_a_fire_refused_for_a_place_limit_asks_each_function_once_and_says_why():

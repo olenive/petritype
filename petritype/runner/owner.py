@@ -1848,19 +1848,13 @@ class Owner:
 
     def _held_back(self, record: _NetRecord, standings: dict[str, Standing]) -> dict[str, wire.HeldBack]:
         """Why a place's limit alone holds each transition of ``record`` that is not
-        enabled back (``PlaceLimits.held_back``), by name, those it holds back alone:
-        a transition none of whose arcs touches a limit costs a look at its net's
-        plan. Read in the reading ``standings`` began (``_enablings``), so that a
-        state is one reading. A guard or a filter that raises shows nothing, as it
-        shows the transition not enabled."""
+        enabled back, by name, those it holds back alone: read from ``standings``
+        (``Standing.held_back``), which the one reading of a state worked out. A guard
+        or a filter that raises shows nothing, as it shows the transition not
+        enabled."""
         found: dict[str, wire.HeldBack] = {}
-        for transition, (name, standing) in zip(record.net.transitions, standings.items()):
-            if standing.enabling.enabled:
-                continue
-            try:
-                why = PlaceLimits._held_back_in_reading(record.net, transition)
-            except Exception:  # a guard or a filter that raises; the step that meets it answers it
-                continue
+        for name, standing in standings.items():
+            why = standing.held_back
             if why is None:
                 continue
             named = self._named(record, why.place, {})
