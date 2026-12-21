@@ -127,21 +127,6 @@ class FreeTokenWaiting(BaseModel):
     holder: WaitingHolder
 
 
-class NoBindingWaiting(BaseModel):
-    """A transition enabled as last asked for which a search for a launch finds no
-    binding, nothing at its places in use: a guard or a filter that reads external
-    state answered otherwise when asked again (``kind`` ``"no_binding"``).
-    ``transition`` and ``path``, the way from the net asked down to its net. ``words``
-    says it for people."""
-
-    model_config = ConfigDict(frozen=True)
-
-    kind: Literal["no_binding"] = "no_binding"
-    words: str
-    transition: str
-    path: tuple[PathStep, ...] = ()
-
-
 class HeldWaiting(BaseModel):
     """A net a token carries has something enabled, at any depth, and is held still
     by a firing that holds the token, which takes no turn of a deep step until that
@@ -161,7 +146,7 @@ class HeldWaiting(BaseModel):
 
 # What a net waits for: one of the kinds, told apart by ``kind``.
 Waiting = Annotated[
-    Union[LaunchWaiting, ClockWaiting, SwitchWaiting, FreeTokenWaiting, NoBindingWaiting, HeldWaiting],
+    Union[LaunchWaiting, ClockWaiting, SwitchWaiting, FreeTokenWaiting, HeldWaiting],
     Field(discriminator="kind"),
 ]
 
@@ -181,9 +166,11 @@ class Waits:
     3. ``switch``: a firing between tries whose transition is switched off;
     4. ``free_token``: a transition kept enabled, here or in a net a deep step enters,
        that cannot launch for a token in use (``HeldTokens.in_use``);
-    5. ``no_binding``: one kept enabled for which no token at its places is in use;
-    6. ``held``: a net in a token a firing of the net it rests in holds, which a deep
+    5. ``held``: a net in a token a firing of the net it rests in holds, which a deep
        step does not enter, has something enabled.
+
+    An enabled transition that cannot launch has a token in use: its one working out
+    finds it enabled only by counting such tokens (``EnablingDegrees._oldest``).
 
     Each says where it is, from the net asked down, and its words end so, innermost
     first: ``" (in the net 'cabin' of token 1 of place 'Depot')"``, ``" (in the net
@@ -244,11 +231,9 @@ class Waits:
         switch = Waits.switch(net)
         if switch is not None:
             return switch
-        free, unbound = Waits.tokens(net, maps, (), name)
+        free = Waits.tokens(net, maps, (), name)
         if free is not None:
             return free
-        if unbound is not None:
-            return unbound
         return Waits.held(net, ())
 
     @staticmethod
@@ -368,36 +353,26 @@ class Waits:
     def tokens(
         net: Net, maps: Optional[tuple[dict, dict, dict]], path: tuple[PathStep, ...],
         name: Callable[[Net], str] = _Refusals.library_name,
-    ) -> tuple[Optional[FreeTokenWaiting], Optional[NoBindingWaiting]]:
+    ) -> Optional[FreeTokenWaiting]:
         """The first transition of ``net``, or of a net its deep step enters, at
         ``path`` from the net asked, kept enabled and unable to launch for a token in
-        use (``HeldTokens.in_use``), and the first so kept for which no token at its
-        places is in use, a search for a launch finding no binding: the nets in the
-        order the tree is walked, each net's transitions in declaration order. A
-        token in use anywhere comes before no binding anywhere."""
-        unbound: Optional[NoBindingWaiting] = None
+        use (``HeldTokens.in_use``): the nets in the order the tree is walked, each
+        net's transitions in declaration order. One whose token came free since it
+        was worked out, which another thread alone brings about, is passed over: the
+        next reading works it out again."""
         for transition, answer in zip(net.transitions, KeptAnswers.all(net, maps).values()):
             if answer.binding is None or answer.launchable:
                 continue
             found = HeldTokens.in_use(net, transition, answer.binding)
             if found is not None:
-                return Waits.free_token(transition.name, path, found, name), unbound
-            if unbound is None:
-                unbound = NoBindingWaiting(
-                    words=(
-                        f"transition {transition.name!r} is enabled as last asked, but a search for a launch finds no "
-                        f"binding{Waits.where(path)}"
-                    ),
-                    transition=transition.name, path=path,
-                )
+                return Waits.free_token(transition.name, path, found, name)
         for member in NestedNets.members(net):
             if KeptAnswers.quiet(member.net):
                 continue
-            inner_free, inner_unbound = Waits.tokens(member.net, None, (*path, member.step), name)
-            if inner_free is not None:
-                return inner_free, None
-            unbound = unbound or inner_unbound
-        return None, unbound
+            inner = Waits.tokens(member.net, None, (*path, member.step), name)
+            if inner is not None:
+                return inner
+        return None
 
     @staticmethod
     def free_token(

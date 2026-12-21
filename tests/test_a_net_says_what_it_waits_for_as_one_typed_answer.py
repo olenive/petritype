@@ -16,7 +16,7 @@ import pytest
 
 from petritype import (
     AbandonedFunctions, Arcs, Clock, ClockWaiting, ExternalState, Filters, FreeTokenWaiting, Guards, HeldWaiting,
-    LaunchWaiting, Net, NetOperations, NoBindingWaiting, PathStep, Place, Port, RunContext, Runner, SubnetPlace,
+    LaunchWaiting, Net, NetOperations, PathStep, Place, Port, RunContext, Runner, SubnetPlace,
     SwitchWaiting, Timings, Transition, Waiting, WaitingHolder, WaitingToken,
 )
 from petritype.core.net_components import EnablingDegrees, HeldTokens
@@ -874,9 +874,9 @@ def test_the_answer_is_a_value_of_one_of_the_kinds_told_apart_by_kind():
     import typing
     kinds = typing.get_args(typing.get_args(Waiting)[0])
     assert {kind.model_fields["kind"].default for kind in kinds} == {
-        "launch", "clock", "switch", "free_token", "no_binding", "held",
+        "launch", "clock", "switch", "free_token", "held",
     }
-    first = NoBindingWaiting(words="w", transition="T", path=(PathStep("Desk"),))
-    assert first == NoBindingWaiting(words="w", transition="T", path=(PathStep("Desk"),))
+    first = SwitchWaiting(words="w", firing=1, transition="T", path=(PathStep("Desk"),))
+    assert first == SwitchWaiting(words="w", firing=1, transition="T", path=(PathStep("Desk"),))
     with pytest.raises(pydantic.ValidationError, match="frozen"):
         first.transition = "U"  # type: ignore[misc]

@@ -1000,12 +1000,12 @@ class WaitingHolder(Wire):
 
 
 class Waiting(Wire):
-    """What a net waits for (§5): the library's answer, one of six ``kind``s, with
+    """What a net waits for (§5): the library's answer, one of five ``kind``s, with
     ``words`` for people and the fields its kind carries. ``path`` and ``nested_id``,
     of the net it is about when that is not the loaded net, are from the loaded net
     down, whichever net was asked; an instant is written as the wire writes one."""
 
-    kind: Literal["launch", "clock", "switch", "free_token", "no_binding", "held"]
+    kind: Literal["launch", "clock", "switch", "free_token", "held"]
     words: str
     firing: Optional[int] = None
     transition: Optional[str] = None

@@ -2315,8 +2315,9 @@ class Launching:
     @staticmethod
     def _ensure_free(net: Net, transition: Transition, binding: Stage1Binding, act: str) -> None:
         """Refuse a transition that waits for a free token, naming the firing that holds
-        it; where no token at its places is in use, a guard or a filter answered
-        otherwise when asked again, and the search for a launch found no binding."""
+        it; where no token at its places is in use any more, freed since the
+        transition was worked out, which another thread alone brings about, it is
+        refused as not enabled, and the next call works it out again."""
         found = HeldTokens.in_use(net, transition, binding)
         if found is None:
             raise NotEnabledError(transition.name, act, "no binding")

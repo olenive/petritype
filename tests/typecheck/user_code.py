@@ -864,8 +864,6 @@ def what_it_waits_for(waiting: Optional[Waiting]) -> None:
         down: Optional[tuple[PathStep, ...]] = holder.path
         state: Literal["reads", "keeps", "in_flight", "reserved"] = holder.state
         print(waiting.transition, place, token.id, use, holder.firing, holder.transition, down, state)
-    elif waiting.kind == "no_binding":
-        print(waiting.transition)
     else:
         assert_type(waiting, HeldWaiting)
         print(waiting.token.id, waiting.holder.state)

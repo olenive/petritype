@@ -1438,8 +1438,6 @@ class Owner:
             said.firing, said.switched_off = found.firing, found.switched_off
         elif found.kind == "switch":
             said.firing, said.transition = found.firing, found.transition
-        elif found.kind == "no_binding":
-            said.transition = found.transition
         else:
             if found.kind == "free_token":
                 said.transition, said.use = found.transition, found.use

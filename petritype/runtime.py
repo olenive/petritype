@@ -178,8 +178,8 @@ class RunSummary(BaseModel):
       ``waiting`` set, nothing more could launch though the net has not quiesced.
     - ``waiting`` — None, unless the call ended at rest short of quiescence: then
       what the net waits for (``Waiting``), as ``NetOperations.waiting`` tells it, a
-      firing reserved, the clock, a firing between tries switched off, a free token,
-      no binding found, or a net held still; for a run given an instant on a clock
+      firing reserved, the clock, a firing between tries switched off, a free token
+      or a net held still; for a run given an instant on a clock
       that stands still, ``ClockWaiting`` for something due by it that the run could
       not bring about, at or before the clock's reading. A run ends for none of these
       while a firing is in flight in its net or a net inside it, which it lands first,

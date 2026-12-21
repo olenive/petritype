@@ -18805,9 +18805,8 @@ class NetOperations:
         nothing enabled, reserved or due, or only firings in flight. The first of the
         kinds that holds, in this order: a firing reserved waits for its launch; the
         clock, nothing being in flight; a firing between tries waits for its transition
-        to be switched on; an enabled transition waits for a free token; one enabled as
-        last asked finds no binding; a net a firing holds still has something enabled.
-        Each says where, from ``net`` down, and in words. A reading: a transition that
+        to be switched on; an enabled transition waits for a free token; a net a firing
+        holds still has something enabled. Each says where, from ``net`` down, and in words. A reading: a transition that
         reads external state is asked again, once in each net of the tree; refused to a
         transition function of the net's tree as ``now`` is. ``RunSummary.waiting``
         gives the same answer for a run that ended short of quiescence."""
