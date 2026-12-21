@@ -3694,7 +3694,7 @@ class Transition(PositionalArgsBaseModel):
         if isinstance(value, bool) or not isinstance(value, int) or value < 1:
             raise ValueError(
                 f"the auto_concurrency of transition {info.data.get('name')!r} is {value!r}; it is a whole number, "
-                f"at least 1: the most of its firings that may be in flight at once"
+                f"at least 1: the most of its firings that may be reserved, in flight or between tries at once"
             )
         return value
 
@@ -15667,8 +15667,8 @@ class NetCheck:
         place_names_to_nodes: dict[str, Place],
         transition_names_to_read_arcs: Optional[dict[str, tuple[InputArc, ...]]] = None,
     ) -> bool:
-        """Enabled: switched on (not in the net's ``switched_off``), fewer firings in
-        flight than its ``auto_concurrency``, and a binding exists
+        """Enabled: switched on (not in the net's ``switched_off``), fewer firings
+        reserved, in flight or between tries than its ``auto_concurrency``, and a binding exists
         (``NetOperations.bind_stage_1``, which asks the guard), read from what the net
         keeps (``KeptAnswers``), as every reading and choice is; the maps are the
         net's. A token being read is still in its place, so it counts here

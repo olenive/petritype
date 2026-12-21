@@ -177,7 +177,7 @@ class NodeLabel:
         if node.auto_concurrency > 1:
             rows.append((
                 f"×{node.auto_concurrency}",
-                f"auto-concurrency, up to {node.auto_concurrency} firings in flight at once",
+                f"auto-concurrency, up to {node.auto_concurrency} firings reserved, in flight or between tries at once",
             ))
         if node.batch:
             least, most = node.batch_at_least or 1, node.batch_at_most

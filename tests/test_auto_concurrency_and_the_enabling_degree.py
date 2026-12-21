@@ -6,6 +6,7 @@ change and a save keeps."""
 
 import asyncio
 import dataclasses
+import re
 import threading
 import time
 from dataclasses import dataclass
@@ -109,7 +110,11 @@ class TestDeclared:
 
     @pytest.mark.parametrize("value", [0, -1, 1.5, 2.0, True, False, None, "2"])
     def test_anything_else_is_refused_at_build(self, value):
-        with pytest.raises(ValueError, match=r"the auto_concurrency of transition 'Work' is .*; it is a whole number, at least 1"):
+        said = (
+            rf"the auto_concurrency of transition 'Work' is {re.escape(repr(value))}; it is a whole number, at least 1: "
+            r"the most of its firings that may be reserved, in flight or between tries at once"
+        )
+        with pytest.raises(ValueError, match=said):
             Transition("Work", keep, auto_concurrency=value)
 
 
@@ -621,7 +626,7 @@ class TestDrawn:
     def test_the_tooltip_says_what_each_row_is(self):
         assert NodeLabel.transition_tooltip(drawn(3)) == (
             "Load: the transition's name\\n"
-            "×3: auto-concurrency, up to 3 firings in flight at once\\n"
+            "×3: auto-concurrency, up to 3 firings reserved, in flight or between tries at once\\n"
             "[even]: guard, which must pass for the transition to be enabled\\n"
             "(keep): the function the transition runs"
         )
