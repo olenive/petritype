@@ -4087,10 +4087,10 @@ class Net(BaseModel):
     # a fresh list. Kept in memory only: neither saved, copied nor pickled.
     _runs: list = PrivateAttr(default_factory=list)
     # Of the tree whose outermost net this is (``ThreadCapacities.of_net``): the cap stated by
-    # the last call that launched in it, cleared as the net comes to rest in a place of another
-    # net (``Containment._note``), so that a net taken out of its tree has none stated; and
-    # whether the system refused a thread while a call in it counted, until a call's share is
-    # given back there. Kept in memory only.
+    # the last call that launched in it, and whether the system refused a thread while a call in
+    # it counted, until a call's share is given back there; both cleared as the net comes to rest
+    # in a place of another net (``Containment._note``), so that a net taken out of its tree has
+    # neither. Kept in memory only.
     _threads: Optional[int] = PrivateAttr(default=None)
     _thread_refused: bool = PrivateAttr(default=False)
     # This net's version, raised at every change of its own (``NetEvents.changed``), and
@@ -10433,7 +10433,9 @@ class Containment:
         for token in tokens:
             for inner in Containment.carried(token):
                 inner._inside = inside
-                inner._threads = None  # the tree's limit is in force: none is carried in, and so none out
+                # The tree's limit and refusal are in force: none is carried in, and so none out.
+                inner._threads = None
+                inner._thread_refused = False
                 NetClocks._give(inner, net._clock)
                 if net._check and not inner._check:
                     KeptAnswers.check(inner, True)
@@ -10451,6 +10453,7 @@ class Containment:
             if isinstance(place, SubnetPlace):
                 place.subnet._inside = (net.net_id, place.name)
                 place.subnet._threads = None
+                place.subnet._thread_refused = False
                 NetClocks._give(place.subnet, net._clock)
             elif place.nested:
                 Containment._note(net, place, place.tokens)

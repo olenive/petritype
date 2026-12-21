@@ -103,3 +103,41 @@ async def test_a_net_whose_net_around_is_gone_is_judged_by_sixteen(held_in):
     del around, held
     gc.collect()
     assert ThreadCapacities.of_net(garage).cap == 16, "a tree of its own, where none was stated"
+
+
+@pytest.mark.parametrize("out_by", ["a take", "a firing that puts it nowhere"])
+@pytest.mark.asyncio
+async def test_a_net_taken_out_of_its_tree_keeps_no_thread_the_system_refused_before(out_by):
+    """The system refused a thread in the garage's own tree while it was outermost,
+    the mark set as such a refusal sets it while a call counts; then it goes into the
+    yard and is taken out with its token. The mark was its old tree's, so a fire of
+    ``Own`` launches, nothing in flight."""
+    garage = a_garage(Gates(1))
+    ThreadCapacities._refused(garage, True)
+    assert ThreadCapacities.of_net(garage).refused
+    yard = a_yard(garage)
+    assert not ThreadCapacities.of_net(garage).refused, "the yard's tree: no thread refused there"
+    if out_by == "a take":
+        assert NestedNets.take(yard, "Garages") == [garage]
+    else:
+        scrap = await NetOperations.fire(yard, "Scrap")
+        assert scrap is not None and scrap.outcome is not None and scrap.outcome.landed
+    assert not ThreadCapacities.of_net(garage).refused, "a tree of its own, where none was refused"
+    own = await NetOperations.fire(garage, "Own")
+    assert own is not None, "not refused for a thread"
+    await NetOperations.wait(garage, [own])
+
+
+@pytest.mark.parametrize("held_in", ["a subnet place", "a token"])
+@pytest.mark.asyncio
+async def test_a_net_whose_net_around_is_gone_keeps_no_thread_refused_before(held_in):
+    garage = a_garage(Gates(1))
+    ThreadCapacities._refused(garage, True)
+    held = SubnetPlace("Room", garage) if held_in == "a subnet place" else Place("Garages", Net, [garage], nested=True)
+    around = construct([held], exposed=True)
+    del around, held
+    gc.collect()
+    assert not ThreadCapacities.of_net(garage).refused
+    own = await NetOperations.fire(garage, "Own")
+    assert own is not None, "not refused for a thread"
+    await NetOperations.wait(garage, [own])

@@ -286,9 +286,14 @@ class Yard:
             self.gate.set()
 
     async def let_go_on(self) -> None:
+        """Let ``Park``'s function go on, on a thread or as a task, which an abandoned
+        one waits for (``keep_running``): as a test lets it, and as it ends however it
+        ends, so that a check that fails first fails, the loop closing."""
         self.gate.set()
         self.released.set()
-        self.loop_events["released"].set()
+        released = self.loop_events.get("released")
+        if released is not None:
+            released.set()
 
     async def until_begun(self) -> None:
         if self.case.runs == "async":
@@ -516,10 +521,13 @@ def test_a_firing_ends_once_as_what_ended_it_first(end: str, runs: str, does: st
     yard = Yard(case)
 
     async def go() -> Optional[BaseException]:
-        if who == "the runner's wake":
-            await drive_the_runner(yard, monkeypatch)
-            return None
-        return await drive(yard, monkeypatch)
+        try:
+            if who == "the runner's wake":
+                await drive_the_runner(yard, monkeypatch)
+                return None
+            return await drive(yard, monkeypatch)
+        finally:
+            await yard.let_go_on()  # else a function that keeps running holds the loop open past a failed check
 
     error = asyncio.run(go())
     net = yard.net
