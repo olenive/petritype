@@ -35,8 +35,8 @@ auto-concurrency and holds what it took and reads as a firing in flight does.
 **Tries.** A firing of a transition with more than one try whose try fails, its function
 failing or past its real-time limit, waits between tries (``Retries``): kept on the net
 as a reservation is, ``firing_ids.next_try_ms`` set, holding its tokens and room. Every
-call that lands launches the tries due once it has landed (``launch_due``), and a wait
-waits through them on a clock that moves.
+call that lands launches the tries due in every net of its tree once it has landed, the
+earliest due first (``launch_due``), and a wait waits through them on a clock that moves.
 
 **The capacity in threads** applies to every way of launching (``ThreadCapacities``): a net
 never has more than the cap's worth of calls of transition functions on threads, whoever
@@ -907,7 +907,8 @@ class Flights:
     @staticmethod
     async def land_tree(net: Net) -> list[Firing]:
         """What a call on ``net`` that can launch does first, before it judges its
-        thread limit: in the tree ``net`` is in, tell every return of an abandoned
+        thread limit and launches the tries due (``launch_due``): in the tree ``net`` is
+        in, tell every return of an abandoned
         function (``AbandonedFunctions.notice``), then, from the outermost net down, a
         net before the nets inside it (``tree``), in each net with a firing fail what is
         out of time and land what has come to something (``notice``,
@@ -1235,69 +1236,99 @@ class Flights:
         *,
         ended: Optional[list[Firing]] = None,
     ) -> list[_Flight]:
-        """Launch each try of ``net`` that is due, what a call that lands does once it
-        has landed and failed and before it chooses anything new (``Retries``): the
-        earliest due first, then the lower firing id. A try waits, due, while its
-        transition is switched off, while a function abandoned in its tree runs, while
-        the net is held still (at a port, by a carrier's firing, or for a waiting
-        transition), and while its transition function does not fit ``capacity``, that of
-        the tree the net is in at the cap in force there unless given
-        (``ThreadCapacities.of_net``), its count read from the tree again first, so that
-        what the caller landed before has given its share back
-        (``ThreadCapacities._recount``). A
-        firing whose deadline the clock reads fails as past it, and one
-        whose wait failed when a parameter changed fails with its error, and so does one a
-        copy of whose tokens raises as its try launches (``_launch_try``). An inline try lands
-        here, and one that fails with its next due at once is tried again in the same call.
-        A firing whose cancel was asked is passed over (``_waiting_for_a_try``).
-        Hands back the tries launched whose transition functions run on; when ``ended`` is
-        given, appends every firing that ended here, in order. What an observer attached with
-        ``stop_on_failure`` raised as a try's launch was told is raised once that launch is
-        whole, an inline try landed, and no other try launches."""
+        """What a call on ``net`` that lands does once it has landed and failed and
+        before it chooses anything new: launch the tries due in every net of the tree
+        ``net`` is in, the nets around it and the nets inside (``launch_due_in``), the
+        events of the nets inside gathered into the outermost net's log as each try
+        moves (``NestedNets.drain``), so that the log keeps them in the order they
+        happened. ``ended``, given, has the firings of ``net`` that ended here appended,
+        in order; those of the other nets are told to their nets' observers and logs."""
+        outermost = Containment.outermost(net)
+        return Flights.launch_due_in(
+            lambda: Flights.tree(outermost), capacity, ended=ended, own=net,
+            after=lambda: NestedNets.drain(outermost),
+        )
+
+    @staticmethod
+    def launch_due_in(
+        walk: Callable[[], Sequence[Net]],
+        capacity: Optional[ThreadCapacity] = None,
+        *,
+        ended: Optional[list[Firing]] = None,
+        own: Optional[Net] = None,
+        after: Optional[Callable[[], None]] = None,
+    ) -> list[_Flight]:
+        """Launch each try that is due in the nets ``walk`` gives, in the order the
+        tree is walked (``tree``), one clock for them all (``Retries``): the earliest
+        due first, then from the outermost net down, a net before the nets inside it,
+        then the lower firing id. A try waits, due, while its transition is switched
+        off, while a function abandoned in its tree runs, while its net is held still
+        (at a port, by a carrier's firing, or for a waiting transition), and while its
+        transition function does not fit ``capacity``, that of the tree the nets are in
+        at the cap in force there unless given (``ThreadCapacities.of_net``), its count
+        read from the tree again first, so that what the caller landed before has given
+        its share back (``ThreadCapacities._recount``); a try after it in that order may
+        launch meanwhile. A firing whose deadline the clock reads fails as past it, in
+        every net before any try launches, and one whose wait failed when a parameter
+        changed fails with its error, and so does one a copy of whose tokens raises as
+        its try launches (``_launch_try``). An inline try lands here, and one that fails
+        with its next due at once is tried again in the same call, the nets walked
+        afresh. A firing whose cancel was asked is passed over (``_waiting_for_a_try``).
+        ``after`` is called once each firing has ended here or each try has launched,
+        an inline one landed: what it raises ends the call, nothing more launched.
+        Hands back the tries launched whose transition functions run on; when ``ended``
+        is given, appends every firing that ended here, in order, or those of ``own``
+        alone where given. What an observer attached with ``stop_on_failure`` raised as a
+        try's launch was told is raised once that launch is whole, an inline try landed,
+        and no other try launches."""
         launched: list[_Flight] = []
+
+        def moved(flight: _Flight) -> None:
+            if ended is not None and flight.handle.ended and (own is None or flight.net is own):
+                ended.append(flight.handle)
+            if after is not None:
+                after()
+
         while True:
-            between = Flights._waiting_for_a_try(net)
-            if not between:
-                return launched
-            reading = ClockStates.reading(net._clock)
-            for flight in between:
-                firing_ids = flight.firing_ids
-                if NetTimeDeadlines.passed(firing_ids):
-                    handle = Flights._end_between(
-                        flight, NetOperations._deadline_passed(flight.transition, firing_ids, net, between=True),
-                        after_its_try=True,
-                    )
-                    if ended is not None:
-                        ended.append(handle)
-            due = sorted(
-                (
-                    (at, flight.handle.id, flight) for flight in Flights._waiting_for_a_try(net)
+            nets = list(walk())
+            for net in nets:
+                for flight in Flights._waiting_for_a_try(net):
+                    firing_ids = flight.firing_ids
+                    if NetTimeDeadlines.passed(firing_ids):
+                        Flights._end_between(
+                            flight, NetOperations._deadline_passed(flight.transition, firing_ids, net, between=True),
+                            after_its_try=True,
+                        )
+                        moved(flight)
+            due: list[tuple[int, int, int, _Flight]] = []
+            for at_walk, net in enumerate(nets):
+                between = Flights._waiting_for_a_try(net)
+                if not between:
+                    continue
+                reading = ClockStates.reading(net._clock)
+                due.extend(
+                    (at, at_walk, flight.handle.id, flight) for flight in between
                     if (at := Retries.due_at(net, flight)) is not None and at <= reading
-                ),
-                key=lambda entry: (entry[0], entry[1]),
-            )
-            if not due:
-                return launched
-            pending: list[tuple[int, int, _Flight]] = []
-            for entry in due:
-                flight = entry[2]
+                )
+            due.sort(key=lambda entry: entry[:3])
+            pending: list[_Flight] = []
+            for *_order, flight in due:
                 wait_failure = flight.firing_ids.wait_failure
                 if wait_failure is not None:
-                    handle = Flights._end_between(flight, _FunctionFailed(wait_failure, "net_function"))
-                    if ended is not None:
-                        ended.append(handle)
+                    Flights._end_between(flight, _FunctionFailed(wait_failure, "net_function"))
+                    moved(flight)
                 else:
-                    pending.append(entry)
-            if not pending:
-                return launched
-            if Flights._held(net):
-                return launched
-            if capacity is None:
-                capacity = ThreadCapacities.of_net(net)
-            else:
-                ThreadCapacities._recount(capacity)  # what the call landed before, or the loop's last round, gave back
-            again = False
-            for _at, _firing, flight in pending:
+                    pending.append(flight)
+            recounted = again = False
+            for flight in pending:
+                net = flight.net
+                if Flights._held(net):  # asked afresh: a try launched before may hold its net, at a port say
+                    continue
+                if capacity is None:
+                    capacity = ThreadCapacities.of_net(net)
+                elif not recounted:
+                    ThreadCapacities._recount(capacity)  # what the call landed before, or the last round, gave back
+                recounted = True
                 if not ThreadCapacities.fits_function(capacity, flight.transition):
                     continue
                 try:
@@ -1307,18 +1338,14 @@ class Flights:
                         raise
                     ThreadCapacities._refused(net, True)
                     return launched
-                if flight.handle.outcome is not None:
-                    # It failed as its try launched, a copy of a token raising.
-                    if ended is not None:
-                        ended.append(flight.handle)
-                elif Flights._at_once(flight):
+                if flight.handle.outcome is None and Flights._at_once(flight):
                     with NetEvents.after_launch(observer_error):
-                        handle = Flights.land(flight)
-                    if ended is not None and handle.ended:
-                        ended.append(handle)
+                        Flights.land(flight)
                     again = again or flight.firing_ids.next_try_ms is not None
-                else:
+                elif flight.handle.outcome is None:
                     launched.append(flight)
+                # Else it failed as its try launched, a copy of a token raising.
+                moved(flight)
                 if observer_error is not None:
                     raise observer_error
             if not again:
@@ -1788,7 +1815,7 @@ class Flights:
     @staticmethod
     async def until_ended(net: Net, flights: Sequence[_Flight]) -> None:
         """Land what has returned in the tree ``net`` is in (and fail what is out of
-        time, ``land_tree``), and launch each try of ``net`` that is due
+        time, ``land_tree``), and launch each try that is due in every net of it
         (``launch_due``), until every one of ``flights`` has
         ended, a reserved one left out: no wait waits on a reservation. One between
         tries is waited for until its next try is due, launched and ended, on a clock
@@ -2419,7 +2446,7 @@ class Launching:
         if not run_inside:
             if Flights._at_once(flight):
                 Flights.land(flight)
-                Flights.launch_due(inner, capacity)
+                Flights.launch_due_in(lambda: [inner], capacity)  # its own try due at once, if it failed
             return flight.handle
         try:
             await Flights.function_ended(flight)
@@ -2431,7 +2458,7 @@ class Launching:
             if Flights._still_to_land(flight):
                 Flights.land(flight)
             if at_once:
-                Flights.launch_due(inner, capacity)
+                Flights.launch_due_in(lambda: [inner], capacity)  # its own try due at once, if it failed
             return flight.handle
         assert later is not None
         later.append(flight)

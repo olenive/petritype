@@ -15,9 +15,9 @@ Which transitions may fire, and which is chosen, is in `enabling.md`.
    call on a net of its tree, or a run. A fire, a step, a launch, a
    wait, a catch-up and a cancel first land what has returned and fail
    what is out of time in every net of their tree, from the outermost
-   down, then launch the tries due in their own net (rule 27); a run's
-   round lands and fails so before anything else. A write, a load and a
-   setting land, fail and launch nothing.
+   down, then launch the tries due there (rule 27); a run's round lands
+   and fails so before anything else. A write, a load and a setting
+   land, fail and launch nothing.
 3. A firing by name that cannot launch is refused with the reason, and
    nothing is launched or reserved.
 4. A net is at rest when nothing more will happen in it without an input
@@ -220,15 +220,16 @@ Drawn: `10 per thread` in the transition's box, where not 1.
     launched on request: a launch that names it is refused, and a launch
     or a cancel of a transition's oldest reservation passes it by.
 27. Its next try launches in a call that lands (rule 2) and finds it
-    due, before anything new is chosen: the earliest due first, then the
-    lower firing id. It launches as a reservation does (rule 8), the
-    parameters its function names read then, and waits, due, while its
-    transition is switched off, while its function does not fit (rule
-    15), and while nothing may launch in its net (rule 19,
-    `nets-inside-nets.md` 5 and 21). A wait for the firing's end, and a
-    fire that waits for it, wait through its tries on a clock that moves;
-    on one that stands still they answer with it between tries, unless its
-    try is due and waits for a thread or an abandoned function (rule 19).
+    due, before anything new is chosen: the earliest due first, then
+    from the outermost net down, then the lower firing id. It launches
+    as a reservation does (rule 8), the parameters its function names
+    read then, and waits, due, while its transition is switched off,
+    while its function does not fit (rule 15), and while nothing may
+    launch in its net (rule 19, `nets-inside-nets.md` 5 and 21). A wait
+    for the firing's end, and a fire that waits for it, wait through its
+    tries on a clock that moves; on one that stands still they answer
+    with it between tries, unless its try is due and waits for a thread
+    or an abandoned function (rule 19).
 28. A transition may declare that a failure switches it off. A firing of
     it that fails, a cancel excepted, then switches it off in the same
     change, once the failure is told; that failure counts as failed but

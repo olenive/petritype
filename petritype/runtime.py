@@ -15,9 +15,10 @@ Layers built so far:
   stop, a real-time limit or a deadline, never on a fixed time. In sequential mode a round
   is one firing, launched and landed. The firings in flight are the nets'
   (``petritype.core.firings``): a run lands every firing in flight in its net and every net
-  inside it, at any depth, whoever launched it, the nets of passive places included, and
-  launches the tries due there too, and a ``Fire`` given as input launches in the input
-  step and lands with the round's firings.
+  inside it, at any depth, whoever launched it, the nets of passive places included, and,
+  once every net of it has landed, launches the tries due there too, the earliest due
+  first; and a ``Fire`` given as input launches in the input step and lands with the
+  round's firings.
 - **Observation:** an observer belongs to the net, not the run
   (``NetOperations.observe``): it is called at every change, each input
   applied, each launch, each landing or failure, in the net and the nets inside it, in
@@ -1387,13 +1388,13 @@ async def _land_returned(
     to ``_land_inner``. Each is tallied (``_land``). After each landing a failure told
     in the run's tree ends the run (``_ends_on_a_failure``), whoever launched and
     landed the firing, and what is left lands as the run ends. While the run goes,
-    each net's tries that are due launch once it has landed (``_launch_due``). As the
-    run ends, ``raised`` is given: a failure ends nothing then, no try launches, and
-    what an observer raises as a landing is told is handed to it with the transition's
-    name, and the landing goes on. ``first``, what a round does before it reads its
-    thread limit: from the outermost net of the tree the run's net is in, every net
-    around the run's net included, and no try launched yet. Returns how many ended or
-    launched."""
+    the tries due in the run's tree launch once every net of it has landed
+    (``_launch_due``). As the run ends, ``raised`` is given: a failure ends nothing
+    then, no try launches, and what an observer raises as a landing is told is handed
+    to it with the transition's name, and the landing goes on. ``first``, what a
+    round does before it reads its thread limit: from the outermost net of the tree
+    the run's net is in, every net around the run's net included, and no try launched
+    yet. Returns how many ended or launched."""
     count = 0
     for each in Flights.tree(Containment.outermost(ctx.net) if first else ctx.net):
         await Flights.notice(each)
@@ -1402,8 +1403,8 @@ async def _land_returned(
                 continue
             count += 1
             _land_one(ctx, flight, raised)
-        if raised is None and not first:
-            count += _launch_due(ctx, each)
+    if raised is None and not first:
+        count += _launch_due(ctx)
     return count
 
 
@@ -1426,29 +1427,36 @@ def _abandoned_waited_for(
     return waited
 
 
-def _launch_due(ctx: RunContext, net: Optional[Net] = None) -> int:
-    """Launch the tries that are due in ``net``, or in every net of the run's tree
-    (``Flights.launch_due``), the nets of passive places included, where the run fires
-    nothing new: a try is its firing carrying on, as its landing is. Judged against
-    the run's capacity in threads, its count read from the tree again
-    (``Flights.launch_due``): what a round does once it has landed and before it
+def _launch_due(ctx: RunContext) -> int:
+    """Launch the tries that are due in every net of the run's tree, the run's net and
+    every net inside it, the nets of passive places included, where the run fires
+    nothing new: a try is its firing carrying on, as its landing is. The earliest due
+    first, then from the run's net down, then the lower firing id
+    (``Flights.launch_due_in``). Judged against the run's capacity in threads, its
+    count read from the tree again: what a round does once it has landed and before it
     chooses anything new. An inline try lands as it launches, and a failure told then
-    ends the run. Returns how many tries launched or ended."""
-    capacity = ctx.capacity
-    count = 0
-    for each in [net] if net is not None else Flights.tree(ctx.net):
-        if not Flights.between_tries(each):
-            continue
-        before = {flight.handle.id: flight.firing_ids.try_number for flight in Flights.between_tries(each)}
-        try:
-            Flights.launch_due(each, capacity)
-        finally:
-            if each is not ctx.net:
-                NestedNets.drain(ctx.net)
-        after = {flight.handle.id: flight.firing_ids.try_number for flight in Flights.between_tries(each)}
-        count += sum(1 for firing, tries in before.items() if after.get(firing) != tries)
+    ends the run, nothing more launched. Returns how many tries launched or ended."""
+    def walk() -> list[Net]:
+        return Flights.tree(ctx.net)
+
+    def between() -> dict[int, tuple[_Flight, int]]:
+        return {
+            id(flight): (flight, flight.firing_ids.try_number) for each in walk() for flight in Flights.between_tries(each)
+        }
+
+    def moved() -> None:
+        NestedNets.drain(ctx.net)
         _ends_on_a_failure(ctx)
-    return count
+
+    before = between()
+    if not before:
+        return 0
+    try:
+        Flights.launch_due_in(walk, ctx.capacity, after=moved)
+    finally:
+        NestedNets.drain(ctx.net)
+    after = between()
+    return sum(1 for key, (_flight, tries) in before.items() if key not in after or after[key][1] != tries)
 
 
 def _land_one(ctx: RunContext, flight: _Flight, raised: Optional[Callable[[str, Exception], None]]) -> None:
@@ -2248,8 +2256,8 @@ class Runner:
         launches while it goes. It waits for such a firing as for one of its own,
         waking as its transition function returns and at its real-time limit or
         deadline, when it fails it. A try is its firing carrying on, so the run
-        launches the tries due there too, as in its own net, and sleeps to their due
-        instants. The program's handle on it tells the outcome afterwards. The run
+        launches the tries due there too, as in its own net, the earliest due first
+        across the nets, and sleeps to their due instants. The program's handle on it tells the outcome afterwards. The run
         counts every reservation, launch, landing and failure in its tree while it
         goes, whoever made it (``RunSummary.counts``): one launched before it
         started counts as landed or failed, and the program's launches count against
@@ -2417,13 +2425,16 @@ class Runner:
         after each landing and each wait; then lands what has returned, and fails what
         is out of time, in every net of the tree the net is in, from the outermost
         down (``_land_returned`` with ``first``), before it reads its thread limit;
-        then takes the input that has arrived; then, when nothing of the net is in
-        flight and the limit is not reached (``_launches_left``, the input's launches
-        counted), makes one deep step (``NetOperations.fire`` naming none: a firing inside a net within
-        it is launched, run and landed there); then lands what has returned in the net
-        and the nets inside it, whoever launched it (``_land_returned``), and waits for
-        every firing of the net in flight, its own and those the program or a ``Fire``
-        launched, landing what returns meanwhile there and inside.
+        then takes the input that has arrived; then launches the tries due in the net
+        and the nets inside it, the earliest due first (``_launch_due``); then, when
+        nothing of the net is in flight and the limit is not reached
+        (``_launches_left``, the input's launches counted), makes one deep step
+        (``NetOperations.fire`` naming none: a firing inside a net within it is
+        launched, run and landed there); then lands what has returned in the net and
+        the nets inside it, whoever launched it, and then launches the tries due there
+        (``_land_returned``), and waits for every firing of the net in flight, its own
+        and those the program or a ``Fire`` launched, landing what returns meanwhile
+        there and inside.
 
         A round that took input, launched or landed anything is followed by the next at
         once (``_between_rounds``). Otherwise a run that ``ends`` ends with nothing in
@@ -2506,15 +2517,16 @@ class Runner:
         returned, and fail what is out of time, in every net of the tree the net is in,
         from the outermost down (``_land_returned`` with ``first``), before it reads its
         thread limit; take the input that has arrived (a ``Fire`` launches here); the
-        launch phase, an inner firing ahead of the outer net's turn if one has a
-        firing, else the outer net's turn, one step after another until one launches
-        nothing (``_launch_steps``, which moves the ring's cursor to the outer net when
-        it launches something), else, when they launched nothing, an inner firing behind
-        it; the land phase, every firing in
+        launch phase, the tries due in the net and the nets inside it, the earliest due
+        first (``_launch_due``), then an inner firing ahead of the outer net's turn if
+        one has a firing, else the outer net's turn, one step after another until one
+        launches nothing (``_launch_steps``, which moves the ring's cursor to the outer
+        net when it launches something), else, when they launched nothing, an inner
+        firing behind it; the land phase, every firing in
         the net and the nets inside it whose transition function has returned, whoever
         launched it, landed net by net, each net's in the order launched, those out of
-        time failed (``_land_returned``), and then the round's inner firing, without
-        waiting for a transition function. Nothing lands in the launch phase: an inline
+        time failed, and then the tries due there launched (``_land_returned``), and
+        then the round's inner firing, without waiting for a transition function. Nothing lands in the launch phase: an inline
         transition function runs as it launches and an inner firing's as it is chosen,
         and both land in the land phase, so a net that can always fire makes one move a
         round.

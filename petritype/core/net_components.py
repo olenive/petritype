@@ -10024,10 +10024,11 @@ class TimedTransitions:
         the next try, ``"try"``, of a firing between tries (``Retries``), in ``net`` or
         a net its deep step enters now (``NestedNets.members``); ``None`` when there is
         none. The earliest instant; among equal instants, the one a run acts on first.
-        First what its round fails and launches before it chooses anything, net by net
-        in the order the tree is walked (``KeptAnswers.depth_first``), each net's
-        deadlines in launch order and then its tries by firing id
-        (``Flights.launch_due``). Then what its choice fires, a timed transition: of
+        First what its round fails and launches before it chooses anything: the
+        deadlines, net by net in the order the tree is walked
+        (``KeptAnswers.depth_first``), each net's in launch order, and then the tries,
+        net by net in that order, each net's by firing id (``Flights.launch_due_in``).
+        Then what its choice fires, a timed transition: of
         the nets, the first in the order a deep step comes to them
         (``NestedNets.in_step_order``), its inner-first places before the net's own
         turn, a take-turns ring from its cursor and its outer-first places last; of
@@ -10048,8 +10049,8 @@ class TimedTransitions:
             ),
             enters,
         )
-        # What a round fails and launches, with its order: the net's place in the walk, a
-        # deadline before a try, and each by launch or by firing id.
+        # What a round fails and launches, with its order: a deadline before a try, the net's
+        # place in the walk, and each by launch or by firing id.
         swept: list[tuple[tuple[int, int, int, int], _Next]] = []
         fired: list[_Next] = []
         for walked, current in enumerate(entered):
@@ -10063,10 +10064,10 @@ class TimedTransitions:
                 firing, name = flight.handle.id, flight.transition.name
                 at = flight.firing_ids.deadline_ms
                 if at is not None and at > after:
-                    swept.append(((at, walked, 0, launched), _Next(at, current, name, "deadline", firing)))
+                    swept.append(((at, 0, walked, launched), _Next(at, current, name, "deadline", firing)))
                 at = Retries.due_at(current, flight)
                 if at is not None and at > after:
-                    swept.append(((at, walked, 1, firing), _Next(at, current, name, "try", firing)))
+                    swept.append(((at, 1, walked, firing), _Next(at, current, name, "try", firing)))
         first = min((*(key[0] for key, _due in swept), *(due.at for due in fired)), default=None)
         if first is None:
             return None
@@ -19432,9 +19433,10 @@ class NetOperations:
         the next call that lands on any net of its tree, ``wait``, ``catch_up``, another
         ``fire``, ``step``, ``launch`` or ``cancel``, or a run, each of which first lands
         what has returned and fails what is out of time in every net of the tree, from
-        the outermost down, before it judges its thread limit. An inline transition
-        function runs within the launch and lands before this returns. With ``wait`` it
-        returns once the firing has ended, its outcome on the handle.
+        the outermost down, before it judges its thread limit, then launches the tries
+        due there, the earliest due first, before anything new is chosen. An inline
+        transition function runs within the launch and lands before this returns. With
+        ``wait`` it returns once the firing has ended, its outcome on the handle.
 
         Naming ``transition``, it launches that transition, chosen by no selector, or
         refuses with the first reason that applies, and nothing changes:
@@ -19513,7 +19515,7 @@ class NetOperations:
         the handle ``fire`` or ``step`` handed back. Naming both or neither is refused
         with ``TypeError``. As every call that lands, it first lands what has returned
         and fails what is out of time, anywhere in its tree, and launches the tries due
-        in ``net``. The firing then fails as ``"cancelled"``, as each
+        there. The firing then fails as ``"cancelled"``, as each
         reservation does in ``cancel_in_flight``: its tokens go back with their ids,
         the room it held is free, ``Failed`` is told to the observers and the record,
         and its ``Firing`` carries that outcome. Its transition may be switched on or
@@ -19575,10 +19577,10 @@ class NetOperations:
     async def catch_up(net: Net) -> list["Firing"]:
         """Land whatever has returned and fail whatever is out of time, without
         blocking, in every net of the tree ``net`` is in, from the outermost down, then
-        launch the tries due in ``net`` within the thread limit in force in the tree
-        (``ThreadCapacities``), and hand back the firings of ``net`` it ended, in that
-        order; the others are told to their nets' observers and logs. For a program that
-        draws frames and must not stop to wait."""
+        launch the tries due there, the earliest due first, within the thread limit in
+        force in the tree (``ThreadCapacities``), and hand back the firings of ``net`` it
+        ended, in that order; the others are told to their nets' observers and logs. For
+        a program that draws frames and must not stop to wait."""
         from petritype.core.firings import Launching
         return await Launching.catch_up(net)
 

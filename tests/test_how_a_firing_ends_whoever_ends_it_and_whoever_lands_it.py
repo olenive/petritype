@@ -428,8 +428,9 @@ async def until_it_ends(yard: Yard, lander: Any) -> None:
     while not any(isinstance(event, (Landed, Failed)) for event in yard.events):
         flight = next(iter(flight for flight in yard.net._live.values() if flight.transition.name == "Park"), None)
         if flight is not None and flight.firing_ids.next_try_ms is not None:
-            # A call on another net of the tree launches no try of this one (``rules/firing.md`` 2).
-            await NetOperations.catch_up(yard.net)
+            # A catch-up of any net of the tree launches the tries due in every net of it (``rules/firing.md`` 2).
+            await lander()
+            assert flight.firing_ids.next_try_ms is None, "the lander launched the try due"
             continue
         if flight is not None:
             await Flights.until_any_returns([flight])

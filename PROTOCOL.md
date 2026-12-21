@@ -1128,10 +1128,12 @@ request when it arrives.
   try was found failed and its number, an instant due as any is (`next_due`,
   `advance`'s `due_first`, a run given `until`). The first call that lands once
   it is due (`fire`, `step`, `launch`, `cancel`, a wake, a run's turn) launches
-  it, the earliest due first, then the lower id, before anything new, told
-  `try_launched`; it waits, due, while its transition is switched off, while it
-  does not fit the capacity, and while an abandoned function runs in the tree,
-  launching as the runner tells that function's `function_returned`.
+  it, whatever net of the tree the call is on: the earliest due in the tree
+  first, then from the loaded net down, then the lower id, before anything
+  new, told `try_launched`; it waits, due, while its transition is switched
+  off, while it does not fit the capacity, and while an abandoned function
+  runs in the tree, launching as the runner tells that function's
+  `function_returned`.
   A `launch` naming it is `not_reserved`, and one naming its transition passes
   it by; a `cancel` by its id cancels it, and one naming its transition passes
   it by. A firing cancelled, past its `deadline_at`, a deadline found passed

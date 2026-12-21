@@ -85,7 +85,8 @@ async def test_a_try_due_inside_launches_only_within_the_tree_s_capacity(where):
     comes due in a net inside. Every call that launches the tries due there and does
     not wait, a catch-up, an unnamed fire, a step, a launch and a cancel on that net,
     judges the try against the tree's count and leaves it waiting, between tries, the
-    count at the one call. A catch-up of a net around launches no try inside. Once
+    count at the one call. A catch-up of a net around, which launches the tries due
+    in every net of its tree, leaves it waiting alike. Once
     ``Own`` has returned, a catch-up on the net inside lands it and launches the try on
     the thread it gave back."""
     gates = Gates(1, 5, fails=(1,))

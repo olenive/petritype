@@ -362,9 +362,10 @@ def test_a_try_in_a_passive_net_waits_while_the_net_is_held_still(mode: Executio
         firing = await failed_once(inner)
         work = await NetOperations.fire(inner, "Work")
         assert work is not None and gate.entered.wait(5)
-        NetOperations.advance(outer)
+        # Held before the try comes due: a fire launches the tries due in every net of its tree first.
         assert await NetOperations.fire(outer) is None, "Eat waits for the token Work keeps in use"
         assert Firable.holder(inner) is not None, "the choice holds the net still"
+        NetOperations.advance(outer)
         run = asyncio.ensure_future(Runner.run(RunContext(outer, mode=mode)))
         await turns()
         assert not run.done() and firing.between_tries and script.handed == [7], "the held net launches nothing"

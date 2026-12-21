@@ -1229,12 +1229,12 @@ def test_a_due_try_does_not_launch_inside_a_port_held_subnet():
         assert await NetOperations.catch_up(inner) == []
         assert inner_firing.between_tries and len(script.handed) == 1
 
-        # Once the port hold ends, the due retry launches and lands.
+        # Once the port hold ends, the due retry launches and lands: the launch, its firing landed, launches
+        # the tries due in every net of its tree.
         await NetOperations.launch(outer, firing=hold.id)
-        ended = await NetOperations.catch_up(inner)
-        assert ended == [inner_firing]
         assert inner_firing.outcome is not None and inner_firing.outcome.landed
         assert len(script.handed) == 2
+        assert await NetOperations.catch_up(inner) == []
 
     asyncio.run(go())
 
@@ -1285,10 +1285,11 @@ def test_a_due_try_does_not_launch_inside_a_carried_net_read_by_a_firing():
         assert inner_firing.between_tries and len(script.handed) == 1
         assert NetOperations.now(outer) == NINE + SECOND
 
+        # The launch, its firing landed and the net no longer read, launches the tries due in every net of its tree.
         await NetOperations.launch(outer, firing=peek.id)
-        ended = await NetOperations.catch_up(inner)
-        assert ended == [inner_firing]
         assert inner_firing.outcome is not None and inner_firing.outcome.landed
+        assert len(script.handed) == 2
+        assert await NetOperations.catch_up(inner) == []
 
     asyncio.run(go())
 

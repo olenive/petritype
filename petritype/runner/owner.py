@@ -21,8 +21,9 @@ net's capacity in threads, ``load``'s ``threads``. It holds any number of firing
 in flight. While any is in flight it hands the caller one wake, a ``Launch`` in
 ``Outgoing.launches``: a coroutine that waits, changing nothing, until a call on the
 loaded net has something to land (``NetOperations.until_returned``), and resolves to a
-``Landing`` the caller passes back through ``completed``, which lands what has returned
-in each net with a firing in flight (``NetOperations.catch_up``). A function abandoned
+``Landing`` the caller passes back through ``completed``, which catches up the loaded
+net: it lands what has returned in every net of its tree, then launches the tries due
+there, the earliest due first (``NetOperations.catch_up``). A function abandoned
 at a time-out or a cancellation is handed out likewise (``Outgoing.returning``), its
 return passed back through ``function_returned``, where a call on the net tells it.
 Every request is handled when it arrives, a read included. A ``reset`` or ``load``
@@ -682,9 +683,9 @@ class Owner:
         return out
 
     async def completed(self, landing: Landing) -> Outgoing:
-        """The wake ended, a call on the net having something to land: catch up each
-        net with a firing in flight or between tries (``_catch_up``), answer what
-        waited, and keep a running net going. A ``Landing`` with no wake is a run's next
+        """The wake ended, a call on the net having something to land: catch up the
+        loaded net's tree (``_catch_up``), answer what waited, and keep a running net
+        going. A ``Landing`` with no wake is a run's next
         turn; one of a wake no longer out changes nothing."""
         out = Outgoing()
         loaded = self._loaded
@@ -702,10 +703,10 @@ class Owner:
 
     async def function_returned(self, returned: Returned) -> Outgoing:
         """A function the engine abandoned returned: the runner catches up the loaded
-        net, which tells the return, its ``function_returned`` written by the net its
-        firing was in, and every net its wake would (``_catch_up``), so that a try the
-        function held, due in any net, launches then; and the net, free to launch once
-        every abandoned function has returned, keeps going."""
+        net (``_catch_up``), which tells the return, its ``function_returned`` written by
+        the net its firing was in, and launches a try the function held, due in any net
+        of the tree; and the net, free to launch once every abandoned function has
+        returned, keeps going."""
         out = Outgoing()
         if self._loaded is None:
             return out
@@ -714,33 +715,21 @@ class Owner:
         return out
 
     async def _catch_up(self, out: Outgoing, *, telling: bool = False) -> None:
-        """Catch up each net with a firing in flight or between tries, in the order
-        their firings were told launched (``NetOperations.catch_up``): the first lands
-        what has returned, and tells every return, in every net of the tree, from the
-        loaded net down, and each launches the tries due in its net. Then catch up once
-        more each with a firing between tries, so that a try due there launches on a
-        share given back after its net was looked at, a function that returned
-        meanwhile; tell each. ``telling``, to tell a return, catches up the loaded net
-        first, where it has no firing, whatever the nets with one are."""
+        """Catch up the loaded net (``NetOperations.catch_up``) where a net of its tree
+        has a firing in flight or between tries, or ``telling``, to tell a return: in
+        every net of the tree, from the loaded net down, it tells every return, lands
+        what has returned and fails what is out of time, then launches the tries due,
+        the earliest due first, then from the loaded net down, then the lower firing
+        id; tell each."""
         loaded = self._loaded
-        nets: list[Net] = []
-        for flying in (*loaded.flying.values(), *loaded.between.values()):
-            if flying.net is not None and all(flying.net is not net for net in nets):
-                nets.append(flying.net)
-        if telling and all(net is not loaded.outer.net for net in nets):
-            nets.insert(0, loaded.outer.net)
-        for again in (False, True):
-            for net in nets:
-                # Once more where a try waits: a share a net looked at later gave back is free for it.
-                if again and not Flights.between_tries(net):
-                    continue
-                try:
-                    await NetOperations.catch_up(net)
-                except Exception:  # an observer of the program's; the call is whole
-                    _log.exception("catching up a net raised")
-                self._flush(out)
-        if not nets:
-            self._flush(out)
+        if telling or any(
+            flying.net is not None for flying in (*loaded.flying.values(), *loaded.between.values())
+        ):
+            try:
+                await NetOperations.catch_up(loaded.outer.net)
+            except Exception:  # an observer of the program's; the call is whole
+                _log.exception("catching up a net raised")
+        self._flush(out)
 
     async def _after(self, out: Outgoing) -> None:
         """What every call ends with: the answers that waited for what ended

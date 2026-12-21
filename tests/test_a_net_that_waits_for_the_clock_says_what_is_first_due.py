@@ -20,8 +20,8 @@ from typing import Any, Optional
 import pytest
 
 from petritype import (
-    Arcs, Clock, ExecutionMode, ExternalState, Guards, Launched, ManualTime, Net, NetOperations, Place, RunContext,
-    Runner, SubnetPlace, Timings, Transition,
+    Arcs, Clock, ExecutionMode, ExternalState, Guards, Launched, ManualTime, Net, NetOperations,
+    Place, RunContext, Runner, SubnetPlace, Timings, Transition, TransitionFailedError,
 )
 from petritype import runtime
 from petritype.runtime import waiting_for_clock
@@ -244,6 +244,37 @@ def test_a_try_due_inside_with_a_timed_transition_of_the_net_around_is_named_and
         assert summary.waiting == (
             f"{HEAD}the next try of firing 1 of transition 'Charge' is due at {at(10)}{WHERE[where]}"
         )
+
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize("where", ["a subnet", "a place of nets"])
+@pytest.mark.parametrize("mode", MODES)
+def test_a_deadline_inside_due_with_a_try_of_the_net_around_is_named_since_the_round_fails_it_first(
+    mode: ExecutionMode, where: str,
+):
+    """``Charge`` inside reaches its deadline, and ``Charge`` of the net around comes
+    due to try again, at one instant. A round fails what is out of time in every net of
+    the tree before it launches a try anywhere in it (``rules/firing.md`` 2), so the
+    deadline is named, though its net is walked later; and a run at that instant ends
+    with its failure, the try around not launched."""
+    inner = till(20, deadline=10)
+    outer = placed(inner, where, Clock.simulated(NINE), Place("Orders", int, [7]), Place("Paid", int), Transition(
+        "Charge", declined_once(), inputs=[Arcs.take("order", "Orders")], outputs=[Arcs.output("paid", "Paid")],
+        inline=True, tries=2, wait_between_tries=Timings.after(10 * SECOND),
+    ))
+
+    async def go() -> None:
+        tries = [await NetOperations.fire(each, "Charge") for each in (inner, outer)]
+        assert all(each is not None and each.between_tries for each in tries)
+        assert waiting_for_clock(outer) == (
+            f"{HEAD}firing 1 of transition 'Charge' reaches its net_time_deadline at {at(10)}{WHERE[where]}"
+        )
+        with pytest.raises(TransitionFailedError):
+            await Runner.run(RunContext(outer, mode=mode), until=NINE + 10 * SECOND)
+        inside, around = tries
+        assert inside is not None and inside.outcome is not None and inside.outcome.kind == "deadline_passed"
+        assert around is not None and around.between_tries and around.try_number == 1, "no try launched after it"
 
     asyncio.run(go())
 
