@@ -203,15 +203,16 @@ class Waits:
 
     @staticmethod
     def at_rest(
-        net: Net, maps: Optional[tuple[dict, dict, dict]] = None, stuck: Optional[_Next] = None,
+        net: Net, maps: Optional[tuple[dict, dict, dict]] = None, stuck: Optional[_Next] = None, begun: bool = False,
     ) -> Optional[Waiting]:
         """What a run that ends with nothing to launch and nothing in flight in its tree
         waits for (``first``), one reading of the tree begun first, so that a
-        transition that reads external state is asked again; ``stuck``, something due
-        on a clock that stands still that a run given an instant could not bring about
-        (``KeptAnswers.due``), is the clock's answer then. ``maps`` are the net's
-        (``NetOperations.maps``), when the caller has them."""
-        Waits.begin(net, False)
+        transition that reads external state is asked again, of ``net`` itself unless
+        ``begun``, the choice that launched nothing having begun it; ``stuck``,
+        something due on a clock that stands still that a run given an instant could
+        not bring about (``KeptAnswers.due``), is the clock's answer then. ``maps`` are
+        the net's (``NetOperations.maps``), when the caller has them."""
+        Waits.begin(net, begun)
         return Waits.first(net, maps, stuck)
 
     @staticmethod

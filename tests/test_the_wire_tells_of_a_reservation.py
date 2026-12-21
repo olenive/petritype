@@ -11,7 +11,7 @@ one, a whole number without a fraction. Addressed to a net inside by ``path`` or
 ``nested_id``, it launches there and is answered as a firing there is (§12.3). A
 ``fire`` or ``step`` lists what it reserved under ``reserved``; a ``press`` of a
 ``launch`` control launches; the heartbeat counts the reserved; and a started net left
-with only reservations stops ``waiting_for_launch``.
+with only reservations stops ``waiting`` for a launch.
 """
 
 import json
@@ -391,11 +391,11 @@ async def test_the_heartbeat_counts_the_reserved():
     assert beat is not None and (beat.reserved, beat.in_flight, beat.longest) == (1, 0, None)
 
 
-async def test_a_started_net_left_with_only_reservations_stops_waiting_for_launch():
+async def test_a_started_net_left_with_only_reservations_stops_waiting_for_a_launch():
     h = await loaded("lone")
     lines = await h.send("start")
     stopped = told(lines, "execution_stopped")
-    assert stopped and stopped[-1]["reason"] == "waiting_for_launch"
+    assert stopped and (stopped[-1]["reason"], stopped[-1]["waiting"]["kind"]) == ("waiting", "launch")
     state = result(await h.send("get_state"))
     assert state["transitions"]["Ship"]["counts"]["landed"] == 1, "what does not wait ran"
     assert len(state["transitions"]["Approve"]["reserved"]) == 1

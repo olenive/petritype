@@ -389,6 +389,8 @@ MASKED_KEYS = {
     "next_due": STRING_MASKS,
     "idle_since": STRING_MASKS,
     "now": STRING_MASKS,
+    "at": STRING_MASKS,
+    "words": STRING_MASKS,
     "detail": {ANY},
 }
 
@@ -396,7 +398,7 @@ MASKED_KEYS = {
 # stands still, a simulated clock at rate 0, which reads alike in every runtime (§11).
 CLOCK_INSTANTS = frozenset({
     "now", "reserved_at", "launched_at", "started_at", "idle_since", "last_progress_at", "due_at", "deadline_at",
-    "enabled_since", "due", "next_due",
+    "enabled_since", "due", "next_due", "at",
 })
 
 
@@ -471,6 +473,8 @@ def _unsafe(value, path: str, top: bool = False, still: bool = False) -> list[st
                 continue  # a token's own JSON (get_token): the net's data, the same in both
             if key in ("controls", "style"):
                 continue  # what the net declares (§5.1), labels included: the same in both
+            if key == "due" and value.get("kind") == "clock":
+                continue  # what a net waiting for the clock waits for (§5), not an instant
             if key == "path":
                 problems.extend(_unsafe_path(item, here))
             elif key == "subnet_marking_versions":
@@ -761,6 +765,36 @@ def test_a_shared_transcript_masks_the_type_of_the_failure_a_run_stopped_on():
         "marking_version": 8, "running": False}})
     assert stopped["params"] == {"reason": "transition_failed", "error_type": "<label>", "message": "<label>",
                                  "marking_version": "<version>", "running": False}
+
+
+def test_a_shared_transcript_masks_what_a_net_waits_for_but_what_is_due():
+    """A ``waiting`` object's ``words`` are each runtime's sentence, masked as a label;
+    its ``at`` an instant, masked unless the clock stands still; its ``due`` says what
+    is due, kept; its token's id and the ids on its paths are captures (§5, §11)."""
+    from tests.record_transcript import Masker
+
+    clock = {"kind": "clock", "words": "<label>", "at": "<time>", "due": "fire", "transition": "Ring",
+             "switched_off": False}
+    assert not _unsafe({"waiting": clock}, "x")
+    assert _unsafe({"waiting": {**clock, "words": "waits for the clock: ..."}}, "x")
+    assert _unsafe({"waiting": {**clock, "at": "2026-12-12T09:00:10.000Z"}}, "x")
+    assert not _unsafe({"waiting": {**clock, "at": "2026-12-12T09:00:10.000Z"}}, "x", still=True)
+    assert _unsafe({"due": "fire"}, "x"), "a transition's due is an instant"
+    masker = Masker()
+    stopped = masker.line({"method": "execution_stopped", "params": {
+        "reason": "waiting", "marking_version": 3, "running": False, "waiting": {
+            "kind": "free_token", "words": "transition 'Change' waits for a free token: ...", "transition": "Change",
+            "token": {"place": "Light", "id": "2"}, "use": "take",
+            "holder": {"firing": 1, "transition": "Look", "state": "reads"},
+            "clock": {**clock, "words": "w", "at": "2026-12-12T09:00:10.000Z"},
+        }}})
+    waiting = stopped["params"]["waiting"]
+    assert waiting["words"] == "<label>" and waiting["token"] == {"place": "Light", "id": "<id:light>"}
+    assert waiting["clock"] == clock, "at masked on a clock that moves, due kept"
+    masker.still = True
+    told = masker.line({"method": "idle", "params": {"idle_since": "2026-12-12T09:00:00.000Z", "waiting": {
+        **clock, "words": "w", "at": "2026-12-12T09:00:10.000Z"}}})
+    assert told["params"]["waiting"]["at"] == "2026-12-12T09:00:10.000Z" and told["params"]["waiting"]["due"] == "fire"
 
 
 def test_the_recorder_names_a_hidden_inject_after_its_token():

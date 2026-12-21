@@ -570,12 +570,12 @@ async def test_a_started_net_on_a_clock_that_stands_still_stops_waiting_for_the_
 ):
     """It stopped ``no_enabled_transitions``, counting only what is due in the nets its
     step enters; the library's run counts the passive place's net too and ends waiting
-    for the clock."""
+    for the clock, and so does it now, saying so."""
     h = Harness(*yards(), real_time=ManualTime(NINE))
     await parked(h, "yard", what, moving=False)
     lines = await h.send("start", {})
     [stopped] = [line["params"] for line in lines if line.get("method") == "execution_stopped"]
-    assert (stopped["reason"], stopped["next_due"]) == ("waiting_for_clock", TEN)
+    assert (stopped["reason"], stopped["waiting"]["kind"], stopped["next_due"]) == ("waiting", "clock", TEN)
     net = yard(what)
     NetOperations.set_clock(net, Clock.simulated(NINE))
     summary = await library_parked_run(net)

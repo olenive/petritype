@@ -695,8 +695,11 @@ async def test_a_hosts_cancel_while_the_net_runs_stops_nothing():
     assert h.owner.running
     gate.set()
     lines = await h.land()
-    stopped = [line["params"]["reason"] for line in lines if line.get("method") == "execution_stopped"]
-    assert stopped == ["waiting_for_launch"], "it went on: Toll landed, Bless was reserved again, and it came to rest"
+    stopped = [
+        (line["params"]["reason"], line["params"]["waiting"]["kind"]) for line in lines
+        if line.get("method") == "execution_stopped"
+    ]
+    assert stopped == [("waiting", "launch")], "it went on: Toll landed, Bless was reserved again, and it came to rest"
 
 
 @pytest.mark.asyncio

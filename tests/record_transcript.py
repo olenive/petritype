@@ -41,9 +41,11 @@ the token the ``inject`` sent. Every ``marking_version`` and
 ``outer_marking_version``, and every version in ``subnet_marking_versions``, is
 ``"<version>"``; every ``label``, ``type_name``, ``message``, ``runtime`` and
 ``runtime_version``, every ``error`` that is text (a failure's, in ``failed``
-and in a log entry) and every ``error_type`` (``execution_stopped``'s),
-``"<label>"``; every ``duration_ms`` ``"<ms>"``; every time ``"<time>"``, a clock's
-``now`` among them, unless the clock stands still (a simulated clock at rate 0, as
+and in a log entry), every ``error_type`` (``execution_stopped``'s) and the
+``words`` of what a net waits for, ``"<label>"``; every ``duration_ms``
+``"<ms>"``; every time ``"<time>"``, a clock's ``now`` and the ``at`` of a net that
+waits for the clock among them (not its ``due``, which says what is due), unless the
+clock stands still (a simulated clock at rate 0, as
 ``load`` chose it, ``set_clock_rate`` set it and ``reset`` made it again), whose
 instants are written as they are; every
 ``detail`` ``"<any>"``. A topology's ``arcs`` stand in the runner's order, which
@@ -87,8 +89,10 @@ from tests.test_protocol_transcripts import (  # noqa: E402
     ANY, NET_MODULES, NO_CLOCK, Process, _capture_name, answered, clock_after, stands_still, substitute,
 )
 
-LABEL_KEYS = frozenset({"label", "type_name", "message", "error", "error_type", "runtime", "runtime_version"})
-TIME_KEYS = frozenset({"started_at", "last_progress_at", "idle_since", "enabled_since", "due", "next_due"})
+LABEL_KEYS = frozenset({
+    "label", "type_name", "message", "error", "error_type", "runtime", "runtime_version", "words",
+})
+TIME_KEYS = frozenset({"started_at", "last_progress_at", "idle_since", "enabled_since", "due", "next_due", "at"})
 HEX_COLOUR = re.compile(r"#[0-9a-f]{6}")
 SETTLE_SECONDS = 0.2
 
@@ -357,6 +361,8 @@ class Masker:
             return {name: "<version>" for name in item}
         if key == "duration_ms":
             return "<ms>"
+        if key == "due" and parent.get("kind") == "clock":
+            return item  # what a net waiting for the clock waits for (§5), not an instant
         if (key in TIME_KEYS or key.endswith("_at") or key == "now") and isinstance(item, str):
             return item if self.still else "<time>"
         if key == "detail":

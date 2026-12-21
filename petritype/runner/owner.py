@@ -122,6 +122,7 @@ from petritype.core.clock import LAST_WORDS, Clock, ClockStates, RealTime
 from petritype.core.events import CarriedPlace, LaunchedToken, LeftBehind, PlaceKey, Port
 from petritype.core.firings import Firing, Flights, Launching
 from petritype.core.net_components import (
+    Containment,
     KeptAnswers,
     AbandonedFunction,
     AbandonedFunctions,
@@ -176,7 +177,7 @@ from petritype.core.net_components import (
 )
 from petritype.core.keys import Filtering, Keys, Query
 from petritype.core.serialisation import JsonForm
-from petritype.core.waiting import Waits
+from petritype.core.waiting import ClockWaiting, Waiting, Waits
 from petritype.runner import protocol as wire
 from petritype.runner.protocol import ErrorCode, Lines, Malformed, ProtocolError, Request, Requests
 from petritype.runner.registry import NetEntries, NetEntry, Registry
@@ -1379,8 +1380,65 @@ class Owner:
             capacity=wire.Capacity(threads=self._loaded.threads, in_use=self._in_use()),
             template=record.net.template if not record.is_outer else None,
             held_by=self._held_by(record),
+            # A reading of the same reading: the transition states began it in the net asked.
+            waiting=self._waiting(record, Waits.now(record.net, begun=True)),
         )
         out.lines.append(Lines.result(request_id, self._stamp(record, state)))
+
+    def _waiting(self, record: _NetRecord, found: Optional[Waiting]) -> Optional[wire.Waiting]:
+        """What the net of ``record`` waits for, ``found`` (``NetOperations.waiting``),
+        as the wire carries it (§5): each ``path`` from the loaded net down, the net
+        asked's own path before the library's, with the ``nested_id`` of the net it
+        leads to, both absent for the loaded net; a holder the library finds no way
+        down to, in the net around a subnet across one of its ports, by the subnet's
+        path less its last step; an instant as the wire writes one, and a token's id
+        as a string."""
+        if found is None:
+            return None
+        prefix = self._path_of(record)
+
+        def where(steps: Optional[tuple]) -> tuple[Optional[list[wire.PathStep]], Optional[str]]:
+            if steps is None:  # the net around the net asked, across one of its ports
+                around = Containment.around(record.net)
+                if around is None or around is self._loaded.outer.net or not prefix:
+                    return None, None
+                return list(prefix[:-1]), str(around.net_id)
+            path = (*prefix, *Paths.of_steps(steps))
+            if not path:
+                return None, None
+            try:
+                net = NestedNets.resolve(record.net, steps)
+            except LookupError:
+                return list(path), None
+            return list(path), str(net.net_id)
+
+        def token(place: Any, token_id: int) -> wire.WaitingToken:
+            if isinstance(place, Port):
+                return wire.WaitingToken(place=place.place, port=place.port, id=str(token_id))
+            return wire.WaitingToken(place=place, id=str(token_id))
+
+        path, nested_id = where(found.path)
+        said = wire.Waiting(kind=found.kind, words=found.words, path=path, nested_id=nested_id)
+        if found.kind == "launch":
+            said.firing, said.transition = found.firing, found.transition
+            said.clock = self._waiting(record, found.clock)
+        elif found.kind == "clock":
+            said.at, said.due, said.transition = _iso(found.at), found.due, found.transition
+            said.firing, said.switched_off = found.firing, found.switched_off
+        elif found.kind == "switch":
+            said.firing, said.transition = found.firing, found.transition
+        elif found.kind == "no_binding":
+            said.transition = found.transition
+        else:
+            if found.kind == "free_token":
+                said.transition, said.use = found.transition, found.use
+            holder_path, holder_id = where(found.holder.path)
+            said.token = token(found.token.place, found.token.id)
+            said.holder = wire.WaitingHolder(
+                firing=found.holder.firing, transition=found.holder.transition, path=holder_path, nested_id=holder_id,
+                state=found.holder.state,
+            )
+        return said
 
     def _held_by(self, record: _NetRecord) -> Optional[list[wire.HeldBy]]:
         """The firings that hold an inner net through a token that carries it directly
@@ -2115,16 +2173,18 @@ class Owner:
             "status": "stopped", "marking_version": self.marking_version, "running": False,
         }))
 
-    def _stopped(self, reason: str, out: Outgoing, next_due: Optional[str] = None) -> None:
+    def _stopped(
+        self, reason: str, out: Outgoing, next_due: Optional[str] = None, waiting: Optional[wire.Waiting] = None,
+    ) -> None:
         """A running net stops on its own, at rest or at its ``until``:
-        ``execution_stopped`` with ``reason``, and ``next_due`` for one that waits for
-        the clock."""
+        ``execution_stopped`` with ``reason``, ``waiting`` for one that waits, and
+        ``next_due`` for one that waits for the clock."""
         loaded = self._loaded
         loaded.running = False
         loaded.until = None
         loaded.until_turn = False
         out.lines.append(wire.ExecutionStopped(
-            reason=reason, next_due=next_due, marking_version=self.marking_version, running=False,
+            reason=reason, next_due=next_due, waiting=waiting, marking_version=self.marking_version, running=False,
         ).line())
 
     def _until_reached(self) -> bool:
@@ -2264,19 +2324,19 @@ class Owner:
         and takes its next turn, each advance told by ``clock`` first, and with
         nothing more due by then advances it to ``until`` and stops,
         ``"until_reached"``; on a clock that moves it waits for the timer
-        (``_hand_out``), at ``until`` at the latest. Without ``until``, a net that
-        waits for the clock as the library's run does (``Waits.clock``, a try or a
-        deadline between tries in a passive place's net counted) waits for the timer on a clock that moves, whatever is reserved,
-        as the library's run sleeps beside a reservation; on one that stands still,
-        and with nothing timed waiting, a ``"24/7"``
-        net idles, ``idle`` once per spell, carrying ``next_due``, and any other stops,
-        its reason, in this order, ``"waiting_for_launch"`` while a firing reserved in
-        the tree waits for its launch, ``"waiting_for_clock"``, carrying ``next_due``,
-        and ``"no_enabled_transitions"``."""
+        (``_hand_out``), at ``until`` at the latest; something due by ``until`` that the
+        run cannot bring about ends it there, as the library's run ends. Otherwise it
+        is at rest as the library's run says (``Waits.at_rest``): on a clock that moves
+        a net that waits for the clock, a reservation beside it or not, waits for the
+        timer; else a ``"24/7"`` net idles, ``idle`` once per spell, carrying
+        ``next_due`` and what it waits for, and any other stops, ``"waiting"`` with
+        what it waits for, and ``next_due`` where that is the clock, or
+        ``"no_enabled_transitions"`` where nothing waits."""
         loaded = self._loaded
         net = loaded.outer.net
         clock = net._clock
         still = ClockStates.stands_still(clock)
+        stuck = None
         if loaded.until is not None:
             if not still:
                 return
@@ -2291,23 +2351,24 @@ class Owner:
                     self._run_advances(loaded.until, out, turn=False)
                 self._stopped("until_reached", out)
                 return
-            # Due by ``until`` and not brought about by the run: it ends where the clock got to.
-        waits = Waits.clock(net) is not None
-        if waits and not still:
-            return
+            stuck = found  # due by ``until`` and not brought about by the run: it ends where the clock got to
+        if not still and Waits.clock(net) is not None:
+            return  # as the library's run sleeps, asking nothing again
+        # The turn that launched nothing began the reading of the loaded net.
+        found_waiting = Waits.at_rest(net, stuck=stuck, begun=True)
+        waiting = self._waiting(loaded.outer, found_waiting)
         if loaded.entry.mode == CONTINUOUS_MODE:
             if not loaded.idle:
                 loaded.idle = True
                 out.lines.append(wire.Idle(
-                    idle_since=_iso(ClockStates.now(clock)), next_due=self._next_due(),
+                    idle_since=_iso(ClockStates.now(clock)), next_due=self._next_due(), waiting=waiting,
                     marking_version=self.marking_version, running=True,
                 ).line())
-        elif loaded.reserved:
-            self._stopped("waiting_for_launch", out)
-        elif waits:
-            self._stopped("waiting_for_clock", out, self._next_due())
-        else:
+        elif waiting is None:
             self._stopped("no_enabled_transitions", out)
+        else:
+            next_due = self._next_due() if isinstance(found_waiting, ClockWaiting) else None
+            self._stopped("waiting", out, next_due, waiting)
 
     def _run_advances(self, at: int, out: Outgoing, turn: bool = True) -> None:
         """A run moves the clock that stands still to ``at``, in milliseconds on it, as

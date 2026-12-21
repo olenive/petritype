@@ -975,11 +975,54 @@ class ClockReading(Wire):
     next_due: Optional[str] = None
 
 
+class WaitingToken(Wire):
+    """A token a ``waiting`` names (§5): its ``place``, ``port`` beside it for a port
+    of one of the net's subnet places, and its ``id``, a string (§2)."""
+
+    place: str
+    port: Optional[str] = None
+    id: str
+
+
+class WaitingHolder(Wire):
+    """The firing that holds a token a ``waiting`` names (§5): its id where one is
+    listed, its transition, ``path`` and ``nested_id`` of its net when that is not
+    the loaded net, and ``state``: ``"reads"``, ``"keeps"`` (its function abandoned),
+    ``"in_flight"`` or ``"reserved"`` (in a net the token carries)."""
+
+    firing: Optional[int] = None
+    transition: str
+    path: Optional[list[PathStep]] = None
+    nested_id: Optional[str] = None
+    state: Literal["reads", "keeps", "in_flight", "reserved"]
+
+
+class Waiting(Wire):
+    """What a net waits for (§5): the library's answer, one of six ``kind``s, with
+    ``words`` for people and the fields its kind carries. ``path`` and ``nested_id``,
+    of the net it is about when that is not the loaded net, are from the loaded net
+    down, whichever net was asked; an instant is written as the wire writes one."""
+
+    kind: Literal["launch", "clock", "switch", "free_token", "no_binding", "held"]
+    words: str
+    firing: Optional[int] = None
+    transition: Optional[str] = None
+    path: Optional[list[PathStep]] = None
+    nested_id: Optional[str] = None
+    at: Optional[str] = None
+    due: Optional[Literal["fire", "recheck", "try", "deadline"]] = None
+    switched_off: Optional[bool] = None
+    clock: Optional["Waiting"] = None
+    token: Optional[WaitingToken] = None
+    use: Optional[Literal["take", "read", "handed", "at_place"]] = None
+    holder: Optional[WaitingHolder] = None
+
+
 class State(Wire):
     """``get_state``; ``path``, ``nested_id`` and ``template`` for an inner net (§12.3),
     and ``held_by`` for one a firing holds. ``abandoned`` lists the net's own firings
     whose abandoned functions have not been told returned; ``capacity`` is the loaded
-    net's."""
+    net's; ``waiting``, a reading, what the net waits for, absent where nothing does."""
 
     protocol_version: int
     runtime: str
@@ -998,6 +1041,7 @@ class State(Wire):
     nested_id: Optional[str] = None
     template: Optional[str] = None
     held_by: Optional[list[HeldBy]] = None
+    waiting: Optional[Waiting] = None
 
 
 # --- other results (§6) ---------------------------------------------------------------------
@@ -1473,19 +1517,25 @@ class ClockChanged(Notification):
 
 
 class Idle(Notification):
+    """``idle`` (§7.2): a ``"24/7"`` net at rest, since when, and what it waits for."""
+
     method: ClassVar[str] = "idle"
 
     idle_since: str
     next_due: Optional[str] = None
+    waiting: Optional[Waiting] = None
 
 
 class ExecutionStopped(Notification):
+    """``execution_stopped`` (§7.2): ``waiting`` with the reason ``"waiting"``."""
+
     method: ClassVar[str] = "execution_stopped"
 
     reason: str
     error_type: Optional[str] = None
     message: Optional[str] = None
     next_due: Optional[str] = None
+    waiting: Optional[Waiting] = None
 
 
 class Longest(Wire):

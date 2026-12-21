@@ -193,15 +193,17 @@ response.
   markings of two nets, its subnet and the net around it, so a change of
   it raises both versions by one, told by one notification that carries
   both (§12.7). Nothing compares versions across runtimes.
-- **Readings** move no version. A state shows three kinds: what is worked
+- **Readings** move no version. A state shows four kinds: what is worked
   out from the net and its surroundings, every entry of a transition that
   `enabled` tells (§5.2), told by `enabled`; what belongs to the whole tree
   and every net's state shows, the clock and `next_due`, the capacity in
   threads and `running`, told by the loaded net's `clock` and `enabled` and
-  by the `running` every line carries; and what a token that carries nets
+  by the `running` every line carries; what a token that carries nets
   shows of them, its `label`, its `keys` and the counts of `nets[]` and
-  `subnet`, right as of the token's own last line. A reader that wants these
-  fresh reads the token again. In a net inside, `waiting_for_thread` is
+  `subnet`, right as of the token's own last line, which a reader that wants
+  fresh reads again; and what the net waits for, `waiting` (§5), worked out
+  from the net and the nets inside it as the state is read, and told
+  otherwise only by an `execution_stopped` or an `idle` (§7.2). In a net inside, `waiting_for_thread` is
   right as of that net's last `enabled`; the loaded net's `capacity` always
   tells what is in use, from which a reader works out which firable
   transitions wait (§5.2).
@@ -269,6 +271,29 @@ for something due that has not happened. Every instant a state or a notification
 tells of a net (`reserved_at`, `launched_at`, `due_at`, `deadline_at`,
 `enabled_since`, `due`, `next_due`, `last_progress_at`, `idle_since`, a log entry's
 `started_at`) is on that clock; a `duration_ms` is real time.
+
+`waiting`, absent where nothing waits, is what the net waits for, as its
+library answers it (since 2026-12-21), a reading (§4). It is absent where
+something in the net, or in a net its deep step enters (§12.3), can launch,
+and where none of these holds; else it is the first that holds, in this order:
+
+| `kind` | the net waits for | fields beside `kind` and `words` |
+|---|---|---|
+| `launch` | a firing reserved, here or in a net inside, the first in walk order, to be launched (§6.3) | `firing`, `transition`, `path?`, `nested_id?`; `clock?`, a `clock` object of what it waits for on the clock beside the reservation |
+| `clock` | nothing in flight in the tree, and something a run wakes for due later: a timed transition here or in a net a deep step enters, enabled and not yet due; the next try, or the deadline, of a firing between tries in any net of the tree no firing holds still, a passive place's included; or, where it comes sooner, a transition that reads external state asked again in a net a deep step enters. The first due; of things due at one instant, the one a run does first | `at`; `due`, what is due: `"fire"`, `"recheck"`, `"try"` or `"deadline"`; `transition`; `firing?`, for a try or a deadline; `path?`, `nested_id?`; `switched_off`, true for the deadline of a firing between tries whose transition is switched off |
+| `switch` | a firing between tries whose transition is switched off, with no deadline (§6.3) | `firing`, `transition`, `path?`, `nested_id?` |
+| `free_token` | a transition kept enabled, here or in a net a deep step enters, every binding of which fits a token in use (§5.2) | `transition`, `path?`, `nested_id?`; `token`, `{place, port?, id}`, the first token in use, at a place of that net; `use`, what the transition would do with it: `"take"`, `"read"`, `"handed"`, its reset arc's filter over all would be handed it, or `"at_place"`, another token at one of its places; `holder`, `{firing?, transition, path?, nested_id?, state}`, the firing that holds it, `state` `"reads"`, `"keeps"` (its function abandoned, §6.3), `"in_flight"` or `"reserved"` (in a net the token carries, at any depth) |
+| `no_binding` | a transition enabled as last asked for which a search for a launch finds no binding, no token at its places in use: a guard or filter that reads external state answered otherwise when asked again | `transition`, `path?`, `nested_id?` |
+| `held` | a net a token carries has something enabled, at any depth, and is held still by a firing that reads the token or whose abandoned function keeps it (§12.3) | `path?`, `nested_id?` of the net the token is in; `token`, `{place, id}`; `holder` as above, `state` `"reads"` or `"keeps"` |
+
+A `path` and `nested_id` (§12.1) name the net they are about, from the loaded
+net down whichever net's state carries them, and are absent for the loaded
+net. `at` is an instant written as every time is; it is at or before `now`
+where a run given `until` on a clock that stands still stopped at something
+due it could not bring about (§6.3). A token's `id` is a string (§2), and a
+holder's `firing` is absent where none is listed. `words` says it for people,
+in the runtime's own words, which end where it is, innermost first, and
+name nothing the fields do not.
 
 `abandoned` lists the net's own firings whose functions the engine abandoned
 and which have not yet been told returned, each as `{firing, transition, kind,
@@ -1019,7 +1044,8 @@ request when it arrives.
   millisecond counted, and to the reading itself always; `advance {}` with
   nothing due is `invalid_params`. What is due, in any net of the tree: a timed
   transition's due instant, until it is chosen or stops being enabled; a
-  firing's net-time deadline, until the firing ends; and the instant a
+  firing's net-time deadline, until the firing ends; a firing's next try,
+  while its transition is switched on (Tries, below); and the instant a
   transition that reads external state is asked again, which happens at its
   net's next choice or reading (a `fire`, a `step`, a state, an `advance`, a
   `set_clock_rate`). On a clock that moves, `advance` passes what is due.
@@ -1035,23 +1061,24 @@ request when it arrives.
   the host's request is answered as ever. Every answer the failure's landing
   completes, that of the request whose firing failed included, comes before
   the `execution_stopped`, with `running: true`. With nothing to fire and nothing
-  in flight it is at rest: on a clock that stands still, a net whose `mode` is
-  `"24/7"` idles (`idle`, once per idle spell, with `next_due`; an `advance`
-  wakes it), and any other stops,
-  its `reason`, in this order, `"waiting_for_launch"` while a firing reserved in
-  the tree waits for its launch, `"waiting_for_clock"`, with `next_due`, while
-  something is due later: a timed transition enabled and not yet due, in a net
-  a deep step enters, or the next try or the deadline of a firing between
-  tries, in a passive place's net too; and `"no_enabled_transitions"`.
-  On a clock that moves a net waiting for the clock neither stops nor idles,
+  in flight it is at rest, and says what it waits for as the library's run
+  that ends there does (§5 `waiting`), worked out in the reading of the turn
+  that found nothing to fire: on a clock that stands still, a net whose `mode`
+  is `"24/7"` idles (`idle`, once per idle spell, with `next_due` while
+  anything is due in the tree and `waiting` where it waits; an `advance` wakes
+  it), and any other stops, `"waiting"` with `waiting`, and `next_due` where
+  that is the clock, or `"no_enabled_transitions"` where nothing waits. On a
+  clock that moves a net waiting for the clock neither stops nor idles,
   whatever is reserved: its timer wakes it at the next due instant and it goes on. A turn that reserves is
   followed by the next at once. With nothing to fire and something in flight it
   waits for a landing. `until`, an instant, is the library's: `invalid_params`
   when it is no instant or before the clock's reading. On a clock that stands
   still, a run at rest advances the clock to the next instant something is due
   by `until`, a deadline excepted, each advance told by `clock` and `enabled`
-  before what follows, and with nothing more due by then to `until`. When the
-  clock reads `until` the run stops, on either kind of clock and for a `"24/7"`
+  before what follows, and with nothing more due by then to `until`; something
+  due by `until` that it cannot bring about, in a net no deep step enters,
+  stops it there, `"waiting"`, its `clock` that thing, at or before `now`. When
+  the clock reads `until` the run stops, on either kind of clock and for a `"24/7"`
   net too: `execution_stopped {reason: "until_reached"}`. On a clock that moves,
   the turn that begins once the clock reads `until` is the last, whenever the
   clock came to it: it goes as any turn, and the run stops as it ends, or at
@@ -1399,8 +1426,8 @@ holds a token there, are changes of the port place, told so.
 | `reloaded` | `{generation, reason: "load" \| "reset" \| "resync"}` | the marking was replaced wholesale; refetch state. `resync` is a runtime's way of saying "something changed that I cannot describe as events". |
 | `enabled` | `{transitions: {name: {enabling_degree, waiting_for_free_token, firable, waiting_for_thread, outranked_by?, held_back?, priority_failed?, enabled_since?, due?, timing_failed?}}, capacity?}` | after a batch of changes, a `launched` included, for each net at any depth any of whose transitions' entries (§5.2) differs from the last one sent: those transitions, in declaration order; and, in the loaded net's, `capacity`, the one in threads (§5), when what is in use differs from the last one sent, `transitions` then perhaps `{}`; nothing when nothing differs. One no longer enabled is sent with 0 and `false` throughout. The nets are found by what changed them: a net the batch changed, a net around one, and a net a firing holds or let go; a net's before those of the nets inside it. A change of the capacity in use alone is told by the loaded net's `capacity`, not to the nets inside (§4) |
 | `clock` | `{now, rate, next_due?}` | after an `advance` or a `set_clock_rate` that was done, a run's advance among them: the loaded net's clock, its reading, rate and `next_due` (§5), so that every viewer follows (§6.3) |
-| `idle` | `{idle_since, next_due?}` | a `"24/7"` net found nothing to fire; once per idle spell; `next_due` while it waits for the clock |
-| `execution_stopped` | `{reason, error_type?, message?, next_due?}` | the net stopped running on its own: `reason` `"transition_failed"`, `"waiting_for_launch"`, `"waiting_for_clock"`, with `next_due`, `"no_enabled_transitions"` or `"until_reached"` (§6.3) |
+| `idle` | `{idle_since, next_due?, waiting?}` | a `"24/7"` net found nothing to fire; once per idle spell; `next_due` while anything is due in its tree, `waiting` what it waits for (§5), where it waits |
+| `execution_stopped` | `{reason, error_type?, message?, next_due?, waiting?}` | the net stopped running on its own: `reason` `"transition_failed"`, `"waiting"`, with `waiting` (§5) and, where that is the clock, `next_due`, `"no_enabled_transitions"`, nothing waiting, or `"until_reached"` (§6.3) |
 | `heartbeat` | `{reserved, in_flight, between_tries, abandoned, longest?: {firing, transition, launched_at, path?, nested_id?}}` | periodic while loaded: `reserved`, the firings reserved in the loaded net and every net inside it, those between tries apart; `in_flight`, the firings in flight in the loaded net and every net inside it, one whose function has returned and that has not landed included; `between_tries`, those between tries; `abandoned`, the abandoned functions that make the tree refuse launches, each until its `function_returned`, so it agrees with the states' `abandoned` lists, and those carried over a `reset` or `load` and not listed until they return (§6.3); `longest`, the firing in flight launched earliest, absent when none is, with `path` and `nested_id` when its net is a net inside, as an F names it (§6.3). An abandoned function and a reservation are never the longest |
 | `load_progress` | `{step, message}` | during `load` |
 | `nested` | `{path, nested_id, event: {method, params}}` | a notification of an inner net, an event in it or a `held`, wrapped (§12.4); moves the inner net's version, carried inside `event`, and moves the loaded net's, carried by the wrapper, only when the event changed one of the loaded net's port places (§12.7) |
@@ -1551,15 +1578,19 @@ enforces that by its own means (§13.4).
   stood on 2026-10-03 (`petritype_server/worker/net_ipc.py` and
   `net_runner.py`); its differences from version 1 are tabulated in the
   server's design doc.
-- Version 4 differs from version 3 in five points: a topology's transition
+- Version 4 differs from version 3 in six points: a topology's transition
   carries `runs`, `"thread"`, `"inline"` or `"async"`, in place of `inline`,
   so that a reader can tell an async transition function, which runs as a task of the
   runtime's executor and uses no thread (§5.1, §6.3), and no message carries
   `inline`; one with a placement function carries `placement_function`
   (§5.1); a failure's `kind` `"body"` is `"transition_function"`,
   `"placement_function"` or `"net_function"`, by the function that failed
-  (§6.3, §7.1); `"token_copy"` and `"parameter_copy"` are new kinds; and `function_returned` may
-  carry `error` (§7.1). A reader of version 4 does not read version 3.
+  (§6.3, §7.1); `"token_copy"` and `"parameter_copy"` are new kinds; `function_returned` may
+  carry `error` (§7.1); and the stop reasons `waiting_for_launch` and
+  `waiting_for_clock` are one, `"waiting"`, which carries `waiting`, what the
+  net waits for, so that `no_enabled_transitions` means that nothing does;
+  `idle` and a state carry `waiting` too (§5, §6.3, §7.2). A reader of version 4
+  does not read version 3.
 - Version 3 differs from version 2 in these points. Most are names, each
   now the Petri net literature's term or plain words:
   - `edges` and `edge`, as keys and values, are `arcs` and `arc`
@@ -1869,9 +1900,11 @@ against the runner binary.
   `subnet_marking_versions` (§2, §4, §12.1, §12.7), every `type_name`,
   `label` and `message`, `runtime` and `runtime_version`, every `error` that
   is text (a `failed`'s, a `function_returned`'s, a log entry's), the
-  `error_type` of an `execution_stopped` (§6.3), every `duration_ms`, and
-  every time, a clock's `now` and `next_due`, a transition's `enabled_since` and
-  `due` and a firing's `due_at` and `deadline_at` among them, but on a clock that
+  `error_type` of an `execution_stopped` (§6.3), the `words` of a `waiting`
+  (§5), every `duration_ms`, and every time, a clock's `now` and `next_due`, a
+  transition's `enabled_since` and `due`, a firing's `due_at` and
+  `deadline_at` and a `waiting`'s `at` among them (not its `due`, which says
+  what is due), but on a clock that
   stands still (a simulated clock at rate 0), whose instants read alike in both
   runtimes and are written as they are; every `detail` is `"<any>"`. It carries a `fill` only as a hex
   value (`"#rrggbb"`, lowercase), which both runtimes write alike, and pins
@@ -1925,7 +1958,7 @@ in modules of their own.
 | `transit` | Py `examples/tokens_as_nets/transit.py`; Rs `petritype/examples/transit/net.rs` | `05` | nets carried by tokens: paths, nested ids, templates, outer-first stepping, `reaches`; a load parameter and `set_param`; a net injected as JSON; an `inject` refused inside an encapsulated net |
 | `wildlife` | Py `examples/token_view_filtering/wildlife.py`; Rs `petritype/examples/wildlife/net.rs` | `06` | keys; filters on arcs, a parameter among them; `query`, `distinct`, a connection filter and a firing it hides; `set_param`; a priority function that reads its token and a parameter, so `set_param` changes what is firable |
 | `shop` | Py `examples/arcs_on_empty_places/shop.py`; Rs `petritype/examples/shop/net.rs` | `07` | a survey arc of least 0 on a place usually empty; two outputs by name; a `"24/7"` net's `start`, `idle`, `inject` while running and `stop` |
-| `traffic-light` | Py `examples/arcs_on_empty_places/traffic_light.py`; Rs `petritype/examples/traffic_light/net.rs` | `08` | a reset arc of least 0, a read arc, a guard on two arcs; controls and `press`, one that fires answered at launch and one refused; a place filled with its token's colour; `Hold`, which waits for its launch: reserved by a `fire`, a fire control and a `step` beside a launch, holding the light it reads so that a run stops `waiting_for_launch`, launched with a value by `launch` and by a launch control, each landing with a note; `not_reserved` three ways and on a press |
+| `traffic-light` | Py `examples/arcs_on_empty_places/traffic_light.py`; Rs `petritype/examples/traffic_light/net.rs` | `08` | a reset arc of least 0, a read arc, a guard on two arcs; controls and `press`, one that fires answered at launch and one refused; a place filled with its token's colour; `Hold`, which waits for its launch: reserved by a `fire`, a fire control and a `step` beside a launch, holding the light it reads so that a run stops `waiting` for its launch, a state says so, launched with a value by `launch` and by a launch control, each landing with a note; `not_reserved` three ways and on a press |
 | `levels` | Py `examples/subnet_places/levels.py`; Rs `petritype/examples/levels/net.rs` | `09` | subnet places: arcs into and out of ports, two levels from one template with different parameters, ports named by their pair, writes refused at an encapsulated net, a run |
 | `stepping-rules` | Py `tests/protocol_nets/stepping_rules.py`; Rs `nets.rs` | `10` | the four stepping rules over two levels of nets; registered templates |
 | `groups` | Py `tests/protocol_nets/groups.py`; Rs `nets.rs` | `11` | groups in a net and in its subnet |
@@ -1941,7 +1974,7 @@ in modules of their own.
 | `kitchen` | Py `tests/protocol_nets/kitchen.py`; Rs `nets.rs` | `22`; `30` arcs sharing a place; `31` a placement function | inhibitor arcs (a count of 2, a filter, sharing a place), weights on a take and a read, leasts on reset and survey arcs; a named selector, `prefer_urgent`; input arcs of one transition sharing a place: a take and a read paired by `same_key`, a token never its own partner, and the enabling degree they allow; a take, a reset and a survey declared before them, with overlapping filters, the search going back for the survey's least, and a failure putting the tokens back where they stood; output arcs sharing a place: a token passed on and a new one, arriving in the order declared and held back by room for both, and two tokens passed back to their own place, each to its old position, needing no room; a batch whose survey's least limits `times`; a placement function, `soup_salad_soup`, listed by name, interleaving two arcs passed on into one place, the tokens landing and told in its order, and a placement that leaves a token out, refused as it lands, the tokens put back; a placement function that raises, `placement_function` |
 | `depot` | Py `tests/protocol_nets/depot.py`; Rs `nets.rs` | `23` | eight standard filters, designer's filters, a filter over all, real and optional keys, a parameter in a filter changed while loaded, queries refused; the tie-break `last_declared`; a place's capacity: an arc of every token that fills it and leaves the rest (`left_behind`, `room`), `held_back` by room in the state and in `enabled`, a named `fire` held back `not_enabled` |
 | `crew` | Py `tests/protocol_nets/crew.py`; Rs `nets.rs` | `24` | the search for a binding going back, a weight and a take on one place, an `all_of` guard of `same_key` and a designer's guard, true/false keys |
-| `bakery` | Py `tests/protocol_nets/bakery.py`; Rs `nets.rs` | `25` timings; `26` a deadline; `27` runs | on a clock that stands still: `after` a length parameter, `every` from an anchor, `daily_at`, a designer's timing, a net-time deadline by a parameter; `enabled_since`, `due`, `next_due`; `not_due`; `advance {}` and `due_first`; a timed transition above an untimed one; a parameter that moves two due instants and the step that launches them in due order; a timed transition that waits for its launch; a transition function held open until another's lets it go; a deadline at the launch, `deadline_passed`; a deadline no clock keeps, `net_function`; runs that stop `until_reached`, `waiting_for_launch` and `waiting_for_clock` |
+| `bakery` | Py `tests/protocol_nets/bakery.py`; Rs `nets.rs` | `25` timings; `26` a deadline; `27` runs | on a clock that stands still: `after` a length parameter, `every` from an anchor, `daily_at`, a designer's timing, a net-time deadline by a parameter; `enabled_since`, `due`, `next_due`; `not_due`; `advance {}` and `due_first`; a timed transition above an untimed one; a parameter that moves two due instants and the step that launches them in due order; a timed transition that waits for its launch; a transition function held open until another's lets it go; a deadline at the launch, `deadline_passed`; a deadline no clock keeps, `net_function`; runs that stop `until_reached` and `waiting`, for a launch, the clock beside it, and for the clock; states that say what the net waits for |
 | `kiln` | Py `tests/protocol_nets/kiln.py`; Rs `nets.rs` | `28` limits; `29` batch firing | a place's limits: a capacity, a minimum and a carried net's capacity in the topology; `inject` up to a capacity and one more `place_full`, and while a reservation holds tokens out; a reservation's `room_reserved`, `out` and `coming`, and `held_back` by room in the state and in `enabled` while it stands and after it lands; a place below its minimum filled, and `held_back` by the minimum; an arc that takes all leaving the minimum (`left_behind`); a full carried net passed over and `held_back` naming one; controls that read the shelf and give one command: `break_one`'s removal, one `removed` with the other pots keeping their ids, `nothing` on an empty shelf and `below_minimum` at the minimum, and `glaze_one`'s replacement at the minimum, `mutated` with the id kept, `nothing` once every pot is glazed; `Load`'s switch, launch and cancel controls: a reservation switched off, its `launch` by transition, by firing id and by press refused `not_enabled` while it stands with its room, launched once switched on; a `cancel` by firing id while off, its `failed`, the pots back and the room free; a press of `cancel_load`; a `cancel` with nothing reserved `not_reserved`; a list of one, `Pack`'s `pot`, `"list_of": 1`; `Throw`, a batch transition of 2 to 3 times with a read arc: `not_enabled` below its least, a batch of 2, one held to 3 by its most and one held to 2 by the room in `Greenware`, each `launched` and log entry with its `times`, and none on `Load`'s |
 
 `01` also asks for `nowhere`, a net no runner carries. `slow-function`
@@ -2133,9 +2166,8 @@ the list counted from 0.
   `marking_version` is the outer net's. A net is **quiescent deep** when it and
   every net in its places whose rule is not `passive` are at rest, at every
   depth; the outer net's quiescence is that. `execution_stopped {reason:
-  "no_enabled_transitions"}` means it and, besides, that nothing is reserved
-  anywhere in the tree, a passive place's net included, and nothing waits for
-  the clock (§6.3). A net in a `passive` place fires only when the program
+  "no_enabled_transitions"}` means it and, besides, that the net waits for
+  nothing (§5 `waiting`), and nothing else (§6.3). A net in a `passive` place fires only when the program
   steps it; a transition function whose firing took or read its token steps no
   net it carries.
 - **A launch inside.** A `launch` addressed to an inner net launches a

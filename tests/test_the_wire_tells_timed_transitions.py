@@ -666,12 +666,15 @@ async def test_a_run_until_an_instant_on_a_clock_that_moves_stops_once_the_clock
     assert not h.pending
 
 
-async def test_a_run_on_a_clock_that_stands_still_that_waits_for_the_clock_stops_waiting_for_clock():
+async def test_a_run_on_a_clock_that_stands_still_that_waits_for_the_clock_stops_waiting_for_it():
     h = await loaded(timed(), clock=STILL, net="timed")
     lines = await h.send("start")
     assert methods(lines) == ["result", "execution_stopped"] and not h.pending, "no timer"
     assert notes(lines, "execution_stopped")[0] == {
-        "reason": "waiting_for_clock", "next_due": at(10), "marking_version": 0, "running": False,
+        "reason": "waiting", "next_due": at(10), "marking_version": 0, "running": False, "waiting": {
+            "kind": "clock", "at": at(10), "due": "fire", "transition": "Tick", "switched_off": False,
+            "words": f"waits for the clock: transition 'Tick' is due to fire at {at(10)}",
+        },
     }
 
 
@@ -688,7 +691,8 @@ async def test_a_run_waiting_for_a_launch_says_so_before_the_clock_and_one_with_
 
     h = await loaded(factory, clock=STILL, net="both")
     lines = await h.send("start")
-    assert notes(lines, "execution_stopped")[0]["reason"] == "waiting_for_launch"
+    stop = notes(lines, "execution_stopped")[0]
+    assert (stop["reason"], stop["waiting"]["kind"], stop["waiting"]["transition"]) == ("waiting", "launch", "Hold")
     h = await loaded(timed(tokens=()), clock=STILL, net="timed")
     assert notes(await h.send("start"), "execution_stopped")[0] == {
         "reason": "no_enabled_transitions", "marking_version": 0, "running": False,
@@ -733,7 +737,8 @@ def runs(lines: list[dict]) -> list[str]:
         if method in ("launched", "landed"):
             told.append(f"{method} {line['params']['transition']}")
         elif method == "execution_stopped":
-            told.append(f"stopped {line['params']['reason']}")
+            reason = line["params"]["reason"]
+            told.append(f"stopped {reason}" + (f" for a {line['params']['waiting']['kind']}" if reason == "waiting" else ""))
         elif method == "idle":
             told.append("idle")
     return told
@@ -748,7 +753,7 @@ async def test_a_started_net_beside_a_reservation_on_a_clock_that_moves_runs_on_
     reserved_by, mode,
 ):
     """It neither stops nor idles while ``Ring`` is due later, whatever is reserved: it
-    sleeps, fires ``Ring`` at its instant, then stops ``waiting_for_launch``, or idles,
+    sleeps, fires ``Ring`` at its instant, then stops waiting for the launch, or idles,
     as the library's run sleeps and fires it, then ends waiting for the launch."""
     source = ManualTime(NINE)
     h = await loaded(beside(mode), clock=MOVING, real_time=source, net="beside")
@@ -757,18 +762,18 @@ async def test_a_started_net_beside_a_reservation_on_a_clock_that_moves_runs_on_
     source.move_on(timedelta(seconds=10))
     lines = await h.land(again=False)
     lines += await turns(h)
-    ended = "idle" if mode else "stopped waiting_for_launch"
+    ended = "idle" if mode else "stopped waiting for a launch"
     assert runs(lines) == ["launched Ring", "landed Ring", ended]
     assert notes(lines, "launched")[0]["due_at"] == at(10)
 
 
 @pytest.mark.parametrize("reserved_by", RESERVED_BY)
-async def test_a_started_net_beside_a_reservation_on_a_clock_that_stands_still_stops_waiting_for_launch(reserved_by):
-    """It stops ``waiting_for_launch`` at once, ``Ring`` unfired, as the library's run
+async def test_a_started_net_beside_a_reservation_on_a_clock_that_stands_still_stops_waiting_for_a_launch(reserved_by):
+    """It stops waiting for the launch at once, ``Ring`` unfired, as the library's run
     ends at once waiting for the launch; given ``until``, it moves the clock to ``Ring``,
     fires it, and stops there; a ``"24/7"`` net idles."""
     h = await loaded(beside(), clock=STILL, net="beside")
-    assert runs(await started_beside(h, reserved_by)) == ["stopped waiting_for_launch"]
+    assert runs(await started_beside(h, reserved_by)) == ["stopped waiting for a launch"]
     h = await loaded(beside(), clock=STILL, net="beside")
     lines = await started_beside(h, reserved_by, {"until": at(20)})
     assert runs(lines) == ["launched Ring", "landed Ring", "stopped until_reached"]
@@ -814,11 +819,16 @@ async def test_a_24_7_net_that_waits_for_the_clock_that_stands_still_idles_with_
     h = await loaded(timed(mode="24/7"), clock=STILL, net="timed")
     lines = await h.send("start")
     assert methods(lines) == ["result", "idle"] and not h.pending, "no timer"
-    assert notes(lines, "idle")[0] == {"idle_since": AT_NINE, "next_due": at(10), "marking_version": 0, "running": True}
+    assert notes(lines, "idle")[0] == {
+        "idle_since": AT_NINE, "next_due": at(10), "marking_version": 0, "running": True, "waiting": {
+            "kind": "clock", "at": at(10), "due": "fire", "transition": "Tick", "switched_off": False,
+            "words": f"waits for the clock: transition 'Tick' is due to fire at {at(10)}",
+        },
+    }
     lines = await h.send("advance")
     assert notes(lines, "launched")[0]["due_at"] == at(10), "the advance's turn launches it"
     idles = notes(lines, "idle")
-    assert idles and "next_due" not in idles[-1], "idle again, nothing more due"
+    assert idles and "next_due" not in idles[-1] and "waiting" not in idles[-1], "idle again, nothing more due"
 
 
 async def test_a_run_on_a_clock_that_moves_wakes_at_the_next_due_instant_with_one_timer_and_goes_on():
