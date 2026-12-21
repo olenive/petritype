@@ -100,6 +100,17 @@ from petritype.core.serialisation import NetJson, Templates
 from petritype.core.pass_on import PassOn
 from petritype.core.results import Placement, PlacementFunction, Placements, Results
 from petritype.core.shared import Shared
+from petritype.core.waiting import (
+    ClockWaiting,
+    FreeTokenWaiting,
+    HeldWaiting,
+    LaunchWaiting,
+    NoBindingWaiting,
+    SwitchWaiting,
+    Waiting,
+    WaitingHolder,
+    WaitingToken,
+)
 from petritype.decorator import petri_net
 from petritype.runtime import (
     Cancel,
@@ -135,6 +146,7 @@ __all__ = [
     "CarrierBusyError",
     "Clock",
     "ClockNotSimulatedError",
+    "ClockWaiting",
     "ControlSpec",
     "Counts",
     "DeadlinePassedError",
@@ -160,10 +172,12 @@ __all__ = [
     "FiringInfo",
     "FiringReserved",
     "FiringOutcome",
+    "FreeTokenWaiting",
     "Guard",
     "Guards",
     "HeldBack",
     "HeldByFiringError",
+    "HeldWaiting",
     "Holder",
     "Holding",
     "InFlightSummary",
@@ -173,6 +187,7 @@ __all__ = [
     "KeptAnswerError",
     "Landed",
     "LaterFailure",
+    "LaunchWaiting",
     "Launch",
     "Launched",
     "LaunchedToken",
@@ -187,6 +202,7 @@ __all__ = [
     "NetHeldError",
     "NetJson",
     "NetOperations",
+    "NoBindingWaiting",
     "NotCarriedError",
     "NotDueError",
     "NotEnabledError",
@@ -236,6 +252,7 @@ __all__ = [
     "SubnetPlace",
     "SwitchOff",
     "SwitchOn",
+    "SwitchWaiting",
     "Switched",
     "Templates",
     "ThreadCapacities",
@@ -250,7 +267,10 @@ __all__ = [
     "TransitionFailedError",
     "UndeclaredReachError",
     "UnknownTransitionError",
+    "Waiting",
     "WaitingForThreadError",
+    "WaitingHolder",
+    "WaitingToken",
     "apply_control",
     "petri_net",
 ]

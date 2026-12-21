@@ -18,6 +18,7 @@ import pytest
 
 from petritype import (
     Arcs,
+    LaunchWaiting,
     ControlSpec,
     Extend,
     Firing,
@@ -427,5 +428,5 @@ async def test_a_reserved_port_hold_keeps_outer_waiting_for_launch_when_inner_is
     assert await NetOperations.fire(world) is None
     summary = await Runner.run(RunContext(world, strict=True))
     assert not summary.quiesced
-    assert summary.waiting is not None and "waits for a launch" in summary.waiting
+    assert isinstance(summary.waiting, LaunchWaiting) and summary.waiting.transition == "Enter"
     assert level.place("Out").tokens == []

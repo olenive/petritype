@@ -25,6 +25,7 @@ import pytest
 
 from petritype import (
     Arcs, CarrierBusyError, Clock, ControlSpec, Counts, ExecutionMode, FiringCounts, FiringReserved, Guards, Launch,
+    LaunchWaiting,
     Net, NetOperations, ManualTime, NotReservedError, PassOn, Place, Priorities, RunContext, Runner, SubnetPlace,
     TooManyFiringsError, Transition,
 )
@@ -449,7 +450,9 @@ def test_a_finite_run_with_only_reservations_left_returns_waiting_for_a_launch()
             net = approvals()
             summary = await Runner.run(RunContext(net, mode=mode, threads=2))
             assert summary.quiesced is False
-            assert summary.waiting == "firing 1 of transition 'Approve' waits for a launch", mode
+            assert summary.waiting is not None and summary.waiting.words == (
+                "firing 1 of transition 'Approve' waits for a launch"
+            ), mode
             assert net.place("Shipped").tokens == [1], "what does not wait ran"
 
     asyncio.run(go())
@@ -466,7 +469,7 @@ def test_a_reservation_is_no_launch_the_fuse_counts(mode):
     async def go():
         ctx = RunContext(net, mode=mode, error_after_n_firings=0, threads=2)
         summary = await Runner.run(ctx)
-        assert summary.waiting == "firing 1 of transition 'Approve' waits for a launch"
+        assert summary.waiting is not None and summary.waiting.words == "firing 1 of transition 'Approve' waits for a launch"
         assert (ctx.n_launched, summary.counts.reserved, summary.counts.launched) == (0, 1, 0)
 
     asyncio.run(go())
@@ -569,7 +572,9 @@ def test_the_fuse_passes_over_a_transition_that_waits_for_its_launch_in_every_ne
         inner = waiting_desk()
         ctx = RunContext(carried(inner, depth), mode=mode, error_after_n_firings=0, threads=2)
         summary = await Runner.run(ctx)
-        assert summary.waiting == "a firing of transition 'Approve' in a net inside waits for a launch"
+        found = summary.waiting
+        assert isinstance(found, LaunchWaiting) and (found.firing, found.transition) == (1, "Approve")
+        assert len(found.path) == depth and found.words.startswith("firing 1 of transition 'Approve' waits for a launch (in ")
         assert (ctx.n_launched, summary.counts.reserved, summary.counts.launched) == (0, 1, 0)
 
         inner = waiting_desk(crates=(1,))
@@ -591,7 +596,7 @@ def test_a_fire_given_as_input_reserves_past_a_spent_fuse_and_launches_not(mode)
     async def go():
         net = waiting_desk()
         ctx, summary = await run(net, Fire("Approve"))
-        assert summary.waiting == "firing 1 of transition 'Approve' waits for a launch"
+        assert summary.waiting is not None and summary.waiting.words == "firing 1 of transition 'Approve' waits for a launch"
         assert (ctx.n_launched, summary.counts.reserved) == (0, 1)
 
         net = waiting_desk(crates=(1,))

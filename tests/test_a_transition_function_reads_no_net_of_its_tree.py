@@ -196,6 +196,7 @@ READS: dict[str, tuple[Callable[[Net], Any], str]] = {
         lambda net: ThreadCapacities.waiting(net, ThreadCapacity(cap=1)), "reading what waits for a thread",
     ),
     "NetOperations.recheck_in": (lambda net: NetOperations.recheck_in(net), "reading when it looks again"),
+    "NetOperations.waiting": (lambda net: NetOperations.waiting(net), "reading what it waits for"),
     # firings in flight and functions abandoned
     "NetOperations.firings_in_flight": (lambda net: NetOperations.firings_in_flight(net), "reading the firings in flight"),
     "NetOperations.in_flight_summary": (lambda net: NetOperations.in_flight_summary(net), "reading the firings in flight"),

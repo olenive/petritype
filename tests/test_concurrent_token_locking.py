@@ -11,14 +11,15 @@ from typing import Awaitable, Callable, Union
 
 import pytest
 
-from petritype import CarrierBusyError, ExternalState, Firing, Results, TokensBeingReadError
+from petritype import (
+    CarrierBusyError, ExternalState, Firing, FreeTokenWaiting, NoBindingWaiting, Results, TokensBeingReadError,
+)
 from petritype.core.net_components import (
     Key,
     Arcs,
     Counts,
     FiringCounts,
     HeldByFiringError,
-    HeldTokens,
     Net,
     NetCheck,
     NetOperations,
@@ -1445,10 +1446,12 @@ async def test_every_arc_passes_over_a_carrier_whose_net_has_a_firing_in_flight_
     assert not run.done(), "the run waits for File"
     assert seen == [free] and outer.place_named("Grabbed").tokens == [free]
     assert outer.place_named("Posts").tokens == [busy] and is_enabled(outer, "Grab")
-    assert HeldTokens.waiting(outer) == (
-        f"transition 'Grab' of net '#{outer.net_id}' is enabled, but every token it fits is in use: a firing of "
-        f"transition 'File' is in flight in net '#{busy.net_id}', which a token it would take at place 'Posts' "
-        f"carries, until it lands"
+    found = NetOperations.waiting(outer)
+    assert isinstance(found, FreeTokenWaiting) and found.words == (
+        f"transition 'Grab' waits for a free token: a firing of transition 'File' is in flight in net "
+        f"'#{busy.net_id}', which a token it would take at place 'Posts' carries, until it lands, and every arc "
+        f"passes over a token whose net, at any depth, has a firing in flight, so that the firing lands in a net no "
+        f"firing of the net around it has. Fire it again once that firing has landed"
     )
     release.set()
     summary = await asyncio.wait_for(run, timeout=1.0)
@@ -1713,8 +1716,13 @@ async def test_a_survey_whose_filter_over_all_answers_otherwise_without_a_busy_c
         f"passes over a token whose net, at any depth, has a firing in flight, so that the firing lands in a net "
         f"no firing of the net around it has. Fire it again once that firing has landed."
     )
-    assert HeldTokens.waiting(outer) == (
-        f"transition 'Count' of net '#{outer.net_id}' is enabled, but every token it fits is in use: {who}"
+    assert NetOperations.waiting(outer) is None, "Look can launch"
+    NetOperations.switch_off(outer, "Look")
+    found = NetOperations.waiting(outer)
+    assert isinstance(found, FreeTokenWaiting) and found.words == (
+        f"transition 'Count' waits for a free token: {who}, and every arc passes over a token whose net, at any "
+        f"depth, has a firing in flight, so that the firing lands in a net no firing of the net around it has. Fire "
+        f"it again once that firing has landed"
     )
     release.set()
     await NetOperations.wait(busy, [filing])
@@ -1746,7 +1754,7 @@ async def test_a_fire_whose_guard_answers_otherwise_when_asked_again_with_nothin
 def test_why_a_net_waits_with_nothing_in_use_is_that_a_search_for_a_launch_finds_no_binding():
     """``Grab``'s guard reads external state: it refuses the post as the search for a
     launch asks it, then accepts it as the search that counts tokens in use asks it
-    again. Nothing at its place is in use, so the net waits, as ``HeldTokens.waiting``
+    again. Nothing at its place is in use, so the net waits, as ``NetOperations.waiting``
     says, because a search for a launch finds no binding (before 2026-12-19, it said a
     firing in flight held the tokens)."""
     answers = [False]
@@ -1759,8 +1767,9 @@ def test_why_a_net_waits_with_nothing_in_use_is_that_a_search_for_a_launch_finds
         Transition("Grab", one, guard=Guards.function(door), inputs=[Arcs.take("post", "Posts")],
                    outputs=[Arcs.output("n", "Out")], reads_external_state=ExternalState(what="a door")),
     ], exposed=True)
-    assert HeldTokens.waiting(outer) == (
-        f"transition 'Grab' of net '#{outer.net_id}' is enabled, but a search for a launch finds no binding"
+    found = NetOperations.waiting(outer)
+    assert isinstance(found, NoBindingWaiting) and found.words == (
+        "transition 'Grab' is enabled as last asked, but a search for a launch finds no binding"
     )
     assert answers == []
 

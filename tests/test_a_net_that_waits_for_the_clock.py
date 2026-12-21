@@ -14,12 +14,11 @@ from typing import Optional
 import pytest
 
 from petritype import (
-    Arcs, Clock, DueFirstError, ExecutionMode, Extend, ExternalState, Guards, ManualTime, Net, NetOperations, Place,
-    RunContext, Runner, Timings, Transition,
+    Arcs, Clock, DueFirstError, ExecutionMode, Extend, ExternalState, FreeTokenWaiting, Guards, LaunchWaiting,
+    ManualTime, Net, NetOperations, Place, RunContext, Runner, Timings, Transition, Waiting,
 )
 from petritype import runtime
-from petritype.core.net_components import HeldTokens
-from petritype.runtime import waiting_for_clock
+from petritype.core.waiting import Waits
 
 UTC = datetime.timezone.utc
 NINE = datetime.datetime(2026, 12, 12, 9, 0, tzinfo=UTC)
@@ -33,6 +32,17 @@ CLOCK = "waits for the clock"
 def due(what: str) -> str:
     """What a net that waits for the clock says, ``what`` first due."""
     return f"{CLOCK}: {what}"
+
+
+def words(waiting: Optional[Waiting]) -> Optional[str]:
+    """What a net waits for, in words (``Waiting.words``), or ``None``."""
+    return None if waiting is None else waiting.words
+
+
+BUSY_WHY = (
+    "every arc passes over a token whose net, at any depth, has a firing in flight, so that the firing lands in a "
+    "net no firing of the net around it has. Fire it again once that firing has landed"
+)
 
 
 def same(x: int) -> int:
@@ -63,10 +73,10 @@ async def turns(n: int = 50) -> None:
 
 def test_a_net_with_a_timed_transition_enabled_and_not_yet_due_waits_for_the_clock():
     net = pinging(Clock.simulated(NINE))
-    assert waiting_for_clock(net) == due("transition 'Ping' is due to fire at 2026-12-12T09:00:10.000Z")
+    assert words(NetOperations.waiting(net)) == due("transition 'Ping' is due to fire at 2026-12-12T09:00:10.000Z")
     assert NetOperations.next_due(net) == at(10)
     NetOperations.advance(net)
-    assert waiting_for_clock(net) is None, "due: firable, not waiting"
+    assert words(NetOperations.waiting(net)) is None, "due: firable, not waiting"
 
 
 def test_next_due_tells_the_earliest_instant_in_the_whole_tree_and_none_when_nothing_is_due():
@@ -103,7 +113,7 @@ def test_next_due_counts_a_recheck_and_may_be_before_the_reading():
 def test_a_net_waits_for_the_clock_for_what_is_due_in_a_net_its_step_enters():
     inner = pinging(Clock.real())
     outer = NetOperations.build([Place("Dock", Net, [inner], nested=True)], clock=Clock.simulated(NINE))
-    assert waiting_for_clock(outer) == due(
+    assert words(NetOperations.waiting(outer)) == due(
         "transition 'Ping' is due to fire at 2026-12-12T09:00:10.000Z (in the net of token 1 of place 'Dock')"
     )
     assert NetOperations.next_due(outer) == at(10)
@@ -116,7 +126,9 @@ def test_a_net_waits_for_the_clock_for_what_is_due_in_a_net_its_step_enters():
 def test_a_run_that_ends_returns_saying_the_net_waits_for_the_clock_and_the_next_due_instant_can_be_read(mode):
     net = pinging(Clock.simulated(NINE))
     summary = asyncio.run(Runner.run(RunContext(net, mode=mode)))
-    assert (summary.quiesced, summary.waiting) == (False, due("transition 'Ping' is due to fire at 2026-12-12T09:00:10.000Z"))
+    assert (summary.quiesced, words(summary.waiting)) == (
+        False, due("transition 'Ping' is due to fire at 2026-12-12T09:00:10.000Z"),
+    )
     assert NetOperations.next_due(net) == at(10) and NetOperations.now(net) == NINE
 
 
@@ -129,7 +141,7 @@ def test_where_a_firing_waits_for_its_launch_too_the_launch_is_told(mode):
         Transition("Hold", same, inputs=[Arcs.take("x", "Q")], outputs=[Arcs.output("y", "Out")], waits_for_launch=True),
     ], clock=Clock.simulated(NINE))
     summary = asyncio.run(Runner.run(RunContext(net, mode=mode)))
-    assert summary.waiting == "firing 1 of transition 'Hold' waits for a launch"
+    assert words(summary.waiting) == "firing 1 of transition 'Hold' waits for a launch"
 
 
 def keep_net(x: Net) -> Net:
@@ -191,16 +203,19 @@ def test_of_the_reasons_a_run_ends_without_quiescing_the_first_that_holds_is_tol
         done.set()
         await turns()
         assert not run.done(), "held still, File in flight in a net inside: the run waits for File"
-        if "Take" not in off:
-            assert HeldTokens.waiting(post) == (
-                f"transition 'Take' of net '#{post.net_id}' is enabled, but every token it fits is in use: a firing "
-                f"of transition 'File' is in flight in net '#{clerk.net_id}', which a token it would take at place "
-                f"'Clerks' carries, until it lands"
+        found = NetOperations.waiting(post)
+        if "Take" not in off and "Hold" in off:
+            assert isinstance(found, FreeTokenWaiting) and found.words == (
+                f"transition 'Take' waits for a free token: a firing of transition 'File' is in flight in net "
+                f"'#{clerk.net_id}', which a token it would take at place 'Clerks' carries, until it lands, and "
+                f"{BUSY_WHY}"
             )
+        elif "Hold" not in off:
+            assert isinstance(found, LaunchWaiting) and found.transition == "Hold", "a reservation is told first"
         release.set()
         summary = await asyncio.wait_for(run, 5)
         assert filing is not None and filing.outcome is not None and filing.outcome.landed, "the run landed it"
-        return summary.quiesced, summary.waiting
+        return summary.quiesced, words(summary.waiting)
 
     quiesced, waiting = asyncio.run(go())
     assert (quiesced, waiting) == (told is None, told)
@@ -352,13 +367,13 @@ def test_a_run_about_to_end_that_finds_something_can_launch_goes_on_at_once(mode
     answer lets it launch, and the run launches it rather than end."""
     sky: list[str] = []
     net = sky_watch(sky, Clock.simulated(NINE, rate=rate, source=ManualTime(NINE)))
-    why = runtime._why_waiting
+    why = Waits.at_rest
 
     def clearing(*arguments, **keywords):
         sky.append("clear")
         return why(*arguments, **keywords)
 
-    monkeypatch.setattr(runtime, "_why_waiting", clearing)
+    monkeypatch.setattr(Waits, "at_rest", staticmethod(clearing))
     summary = asyncio.run(Runner.run(RunContext(net, mode=mode)))
     assert net.place_named("Seen").tokens == [1] and summary.counts.launched == 1, "it went on and launched"
     assert summary.quiesced and NetOperations.now(net) == NINE
@@ -432,7 +447,7 @@ def test_a_run_that_goes_on_for_what_can_launch_does_not_go_on_again_after_a_rou
     summary = asyncio.run(asyncio.wait_for(Runner.run(RunContext(outer, mode=mode)), 5))
     assert (summary.counts.reserved, summary.counts.launched) == (1, 0)
     assert went == [True, False], "it went on once, and not again after the round that only reserved"
-    assert summary.waiting is not None and "waits for a launch" in summary.waiting
+    assert isinstance(summary.waiting, LaunchWaiting) and summary.waiting.transition == "Hold"
 
 
 # --- E5: until -------------------------------------------------------------------------------
@@ -447,7 +462,7 @@ def test_until_on_a_clock_that_stands_still_advances_to_each_due_instant_then_to
         at(10), at(20), at(30),
     ]
     assert NetOperations.now(net) == at(35)
-    assert summary.waiting == due("transition 'Ping' is due to fire at 2026-12-12T09:00:40.000Z")
+    assert words(summary.waiting) == due("transition 'Ping' is due to fire at 2026-12-12T09:00:40.000Z")
     assert NetOperations.next_due(net) == at(40)
 
 
@@ -570,9 +585,9 @@ def test_until_on_a_clock_that_stands_still_ends_waiting_for_the_clock_at_what_i
     inner = pinging(Clock.real(), every=4 * SECOND)
     outer = NetOperations.build([Place("Dock", Net, [inner], nested=True, stepping="passive")],
                                 clock=Clock.simulated(NINE))
-    assert NetOperations.next_due(outer) == at(4) and waiting_for_clock(outer) is None
+    assert NetOperations.next_due(outer) == at(4) and words(NetOperations.waiting(outer)) is None
     summary = asyncio.run(Runner.run(RunContext(outer), until=at(10)))
-    assert (summary.quiesced, summary.waiting) == (False, due(
+    assert (summary.quiesced, words(summary.waiting)) == (False, due(
         "transition 'Ping' is due to fire at 2026-12-12T09:00:04.000Z (in the net of token 1 of place 'Dock')"
     ))
     assert NetOperations.now(outer) == at(4) and NetOperations.next_due(outer) == at(4), "due there, and held up"
@@ -592,7 +607,7 @@ def test_until_on_a_clock_that_stands_still_ends_waiting_for_the_clock_at_a_rech
                                 clock=Clock.simulated(NINE))
     NetOperations.priority_failed(inner, "Look")  # asked: kept until 09:00:03
     summary = asyncio.run(Runner.run(RunContext(outer), until=at(10)))
-    assert (summary.quiesced, summary.waiting) == (False, due(
+    assert (summary.quiesced, words(summary.waiting)) == (False, due(
         "transition 'Look' is due to be asked again at 2026-12-12T09:00:03.000Z (in the net of token 1 of place 'Dock')"
     ))
     assert NetOperations.now(outer) == at(3) and NetOperations.next_due(outer) == at(3), "asked again there"

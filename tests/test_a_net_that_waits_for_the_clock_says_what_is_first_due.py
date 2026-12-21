@@ -1,6 +1,6 @@
-"""A net that waits for the clock says what is first due, and when, after the head
-``"waits for the clock: "`` a program tests with ``startswith``, in the words the Rust
-library's ``DueFirst`` uses for the same things, and where it is, innermost first: a
+"""A net that waits for the clock says what is first due, and when (``ClockWaiting``),
+in words that begin ``"waits for the clock: "`` and go on as the Rust library's
+``DueFirst`` says the same things, and where it is, innermost first: a
 timed transition due to fire, a transition that reads external state due to be asked
 again, the next try of a firing between tries, and the net-time deadline such a
 firing reaches, which says first that the firing waits for its transition to be
@@ -20,11 +20,9 @@ from typing import Any, Optional
 import pytest
 
 from petritype import (
-    Arcs, Clock, ExecutionMode, ExternalState, Guards, Launched, ManualTime, Net, NetOperations,
-    Place, RunContext, Runner, SubnetPlace, Timings, Transition, TransitionFailedError,
+    Arcs, Clock, ClockWaiting, ExecutionMode, ExternalState, Guards, Launched, LaunchWaiting, ManualTime, Net,
+    NetOperations, Place, RunContext, Runner, SubnetPlace, Timings, Transition, TransitionFailedError, Waiting,
 )
-from petritype import runtime
-from petritype.runtime import waiting_for_clock
 
 UTC = datetime.timezone.utc
 NINE = datetime.datetime(2026, 12, 12, 9, 0, tzinfo=UTC)
@@ -58,6 +56,19 @@ def declined_once():
         return order
 
     return charge
+
+
+def words(waiting: Optional[Waiting]) -> Optional[str]:
+    """What a net waits for, in words (``Waiting.words``), or ``None``."""
+    return None if waiting is None else waiting.words
+
+
+def waiting_for_clock(net: Net) -> Optional[str]:
+    """What ``net`` waits for on the clock, in words, whatever is reserved."""
+    found = NetOperations.waiting(net)
+    if isinstance(found, LaunchWaiting):
+        found = found.clock
+    return found.words if isinstance(found, ClockWaiting) else None
 
 
 def at(seconds: int) -> str:
@@ -163,9 +174,9 @@ RECHECKED = ("transition 'Look' is due to be asked again at " + at(6), 6)
 def test_a_run_that_ends_names_what_is_first_due_and_when_and_where(
     mode: ExecutionMode, moving: bool, where: str, kind: str,
 ):
-    make, words, seconds = KINDS[kind]
+    make, said, seconds = KINDS[kind]
     if kind == "a recheck" and moving:
-        words, seconds = RECHECKED
+        said, seconds = RECHECKED
     source = ManualTime(NINE)
     inner = make()
     outer = placed(inner, where, Clock.simulated(NINE, rate=1 if moving else 0, source=source))
@@ -178,8 +189,8 @@ def test_a_run_that_ends_names_what_is_first_due_and_when_and_where(
                 NetOperations.switch_off(inner, "Charge")
         summary = await ended(outer, mode, moving, source)
         assert not summary.quiesced
-        assert summary.waiting == f"{HEAD}{words}{WHERE[where]}"
-        assert summary.waiting.startswith(runtime._WAITS_FOR_CLOCK)
+        assert isinstance(summary.waiting, ClockWaiting)
+        assert summary.waiting.words == f"{HEAD}{said}{WHERE[where]}"
         assert NetOperations.next_due(outer) == NINE + seconds * SECOND, "the instant named"
 
     asyncio.run(go())
@@ -214,7 +225,7 @@ def test_a_try_due_with_a_timed_transition_is_named_since_the_round_launches_it_
     async def go() -> None:
         assert (await NetOperations.fire(net, "Charge")).between_tries  # type: ignore[union-attr]
         summary = await ended(net, mode, moving, source)
-        assert summary.waiting == f"{HEAD}the next try of firing 1 of transition 'Charge' is due at {at(10)}"
+        assert words(summary.waiting) == f"{HEAD}the next try of firing 1 of transition 'Charge' is due at {at(10)}"
 
     asyncio.run(go())
 
@@ -226,7 +237,7 @@ def test_a_deadline_due_with_its_firings_next_try_is_named_since_the_round_fails
     async def go() -> None:
         assert (await NetOperations.fire(net, "Charge")).between_tries  # type: ignore[union-attr]
         summary = await Runner.run(RunContext(net))
-        assert summary.waiting == f"{HEAD}firing 1 of transition 'Charge' reaches its net_time_deadline at {at(10)}"
+        assert words(summary.waiting) == f"{HEAD}firing 1 of transition 'Charge' reaches its net_time_deadline at {at(10)}"
 
     asyncio.run(go())
 
@@ -241,7 +252,7 @@ def test_a_try_due_inside_with_a_timed_transition_of_the_net_around_is_named_and
     async def go() -> None:
         assert (await NetOperations.fire(inner, "Charge")).between_tries  # type: ignore[union-attr]
         summary = await Runner.run(RunContext(outer))
-        assert summary.waiting == (
+        assert words(summary.waiting) == (
             f"{HEAD}the next try of firing 1 of transition 'Charge' is due at {at(10)}{WHERE[where]}"
         )
 
@@ -404,7 +415,7 @@ def test_of_rechecks_due_together_in_two_nets_the_one_in_the_net_a_step_comes_to
                               clock=Clock.simulated(NINE))
     summary = asyncio.run(Runner.run(RunContext(net)))
     said = WHERE["a subnet"] if stepping == "inner_first" else ""
-    assert summary.waiting == f"{HEAD}transition 'Look' is due to be asked again at {at(5)}{said}"
+    assert words(summary.waiting) == f"{HEAD}transition 'Look' is due to be asked again at {at(5)}{said}"
 
 
 def test_something_due_sooner_inside_is_named_before_what_the_net_around_has_due_later():
@@ -419,15 +430,15 @@ def test_a_recheck_due_with_the_timed_transition_is_not_named_before_it():
     net = looking(10, 10)
     NetOperations.set_clock(net, Clock.simulated(NINE))
     summary = asyncio.run(Runner.run(RunContext(net)))
-    assert summary.waiting == f"{HEAD}transition 'Slow' is due to fire at {at(10)}"
+    assert words(summary.waiting) == f"{HEAD}transition 'Slow' is due to fire at {at(10)}"
     assert NetOperations.next_due(net) == NINE + 10 * SECOND
 
 
 @pytest.mark.parametrize("mode", MODES)
 def test_beside_a_reservation_what_a_net_waits_for_on_the_clock_is_told_apart(mode: ExecutionMode):
     """``Hold`` reserved and ``Ring`` due 10 seconds on: a run says the net waits for a
-    launch, and ``waiting_for_clock`` tells what it waits for on the clock, whatever is
-    reserved, which a run on a clock that moves sleeps for."""
+    launch, and beside it what it waits for on the clock, whatever is reserved, which a
+    run on a clock that moves sleeps for."""
     net = NetOperations.build([
         Place("Door", int, [1]), Place("Held", int), *pings("Ring"),
         Transition("Hold", same, inputs=[Arcs.take("x", "Door")], outputs=[Arcs.output("y", "Held")],
@@ -437,5 +448,5 @@ def test_beside_a_reservation_what_a_net_waits_for_on_the_clock_is_told_apart(mo
     assert reserved is not None and reserved.reserved
     assert waiting_for_clock(net) == f"{HEAD}transition 'Ring' is due to fire at {at(10)}"
     summary = asyncio.run(Runner.run(RunContext(net, mode=mode)))
-    assert not summary.quiesced and summary.waiting == "firing 1 of transition 'Hold' waits for a launch"
+    assert not summary.quiesced and words(summary.waiting) == "firing 1 of transition 'Hold' waits for a launch"
     assert waiting_for_clock(net) == f"{HEAD}transition 'Ring' is due to fire at {at(10)}"

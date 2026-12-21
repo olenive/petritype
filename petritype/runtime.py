@@ -160,6 +160,7 @@ from petritype.core.net_components import (
 from petritype.core.events import ParamChanged, PlaceKey, Port
 from petritype.core.pass_on import PassOn
 from petritype.core.type_comparisons import CompareTypes
+from petritype.core.waiting import Waiting, Waits
 
 _log = logging.getLogger(__name__)
 
@@ -174,28 +175,14 @@ class RunSummary(BaseModel):
       or ``until`` ended the call and the net may have more work; call ``run`` again
       to continue (state lives in the net — nothing resumes by itself). Or, with
       ``waiting`` set, nothing more could launch though the net has not quiesced.
-    - ``waiting`` — None, unless the call ended for one of these, the first that
-      holds told (``_why_waiting``): a firing reserved waits for its launch, in words
-      ``"firing 3 of transition 'Approve' waits for a launch"``; the net waits for
-      the clock, for a timed transition, an answer to ask again, a firing's next try
-      or its deadline, ``"waits for the clock: "`` and the one first due, and when,
-      ``"transition 'Ping' is due to fire at 2026-12-12T09:00:10.000Z"``, ``"...
-      is due to be asked again at ..."``, ``"the next try of firing 1 of transition
-      'Charge' is due at ..."`` or ``"firing 1 of transition 'Charge' reaches its
-      net_time_deadline at ..."``, a firing whose transition is switched off
-      ``"firing 1 of transition 'Charge' waits between tries for its transition to
-      be switched on, and reaches its net_time_deadline at ..."``
-      (``waiting_for_clock``), so a program tests the head with ``startswith``; a
-      firing between tries waits for its transition to be switched on, the same
-      words without the clock (``waiting_switched_off``); a firing or transition
-      inside said where, innermost first, ``" (in the net of token 1 of place
-      'Tills')"``; or an
-      enabled transition cannot launch (``HeldTokens.waiting``), since every token
-      it fits is in use, the words naming what holds them, or, where a guard or a
-      filter asked again answers otherwise, since a search for a launch finds no
-      binding. A run ends for none of these while a firing is in flight in its net
-      or a net inside it, which it lands first, nor while it waits for a function
-      abandoned there to return.
+    - ``waiting`` — None, unless the call ended at rest short of quiescence: then
+      what the net waits for (``Waiting``), as ``NetOperations.waiting`` tells it, a
+      firing reserved, the clock, a firing between tries switched off, a free token,
+      no binding found, or a net held still; for a run given an instant on a clock
+      that stands still, ``ClockWaiting`` for something due by it that the run could
+      not bring about, at or before the clock's reading. A run ends for none of these
+      while a firing is in flight in its net or a net inside it, which it lands first,
+      nor while it waits for a function abandoned there to return.
     - ``counts``   — the call's four counts (``Counts``): every reservation, launch,
       landing and failure made in its net and every net inside it, at any depth,
       while it went, whoever made it, the program included, a firing launched as it
@@ -218,7 +205,7 @@ class RunSummary(BaseModel):
     quiesced: bool
     counts: Counts = Counts()
     transition_counts: dict[str, Counts] = {}
-    waiting: Optional[str] = None
+    waiting: Optional[Waiting] = None
 
 
 class TooManyFiringsError(PetritypeError, RuntimeError):
@@ -1770,7 +1757,7 @@ def _tally(ctx: RunContext) -> Counts:
 
 
 def _summarise(
-    ctx: RunContext, previous: dict[str, Counts], tallied: Counts, quiesced: bool, waiting: Optional[str] = None,
+    ctx: RunContext, previous: dict[str, Counts], tallied: Counts, quiesced: bool, waiting: Optional[Waiting] = None,
 ) -> RunSummary:
     """The summary of a call that began with the outer net's counts ``previous``
     (``FiringCounts.by_transition``) and the run's tally ``tallied`` (``_tally``):
@@ -1794,143 +1781,6 @@ def _summarise(
         failed=ran.failed - tallied.failed,
     )
     return RunSummary(quiesced=quiesced, counts=counts, transition_counts=moved, waiting=waiting)
-
-
-def _why_waiting(
-    net: Net, maps: tuple[dict, dict, dict], stuck: Optional[_Next] = None,
-) -> Optional[str]:
-    """Why a run that ends with nothing to launch and nothing in flight in its tree has
-    not quiesced, in words, or ``None``: a firing reserved waits for its launch
-    (``waiting_for_launch``), the net waits for the clock (``waiting_for_clock``, or
-    ``stuck``, something due on a clock that stands still that the run cannot bring
-    about, as ``KeptAnswers.due`` tells it, which it names), a firing between tries
-    waits for its transition to be switched on (``waiting_switched_off``), or a
-    transition waits for a free token (``HeldTokens.waiting``). Where several hold, the
-    first is told."""
-    reserved = waiting_for_launch(net)
-    if reserved is not None:
-        return reserved
-    clock = waiting_for_clock(net, passive=True) if stuck is None else _clock_words(net, stuck)
-    if clock is not None:
-        return clock
-    switched = waiting_switched_off(net)
-    if switched is not None:
-        return switched
-    return HeldTokens.waiting(net, maps)
-
-
-# What ``RunSummary.waiting`` begins with, ``": "`` and what is first due following, wherever a
-# run on a clock that moves sleeps: a program tests for it with ``startswith``.
-_WAITS_FOR_CLOCK = "waits for the clock"
-
-
-def waiting_switched_off(net: Net) -> Optional[str]:
-    """The first firing between tries in ``net``, or else in a net inside it, whose
-    next try waits for its transition to be switched on, in words said where
-    (``_said_where``), or ``None``: ``"firing 3 of transition 'Charge' waits between
-    tries for its transition to be switched on"`` (``Retries``)."""
-    for each in Flights.tree(net):
-        for flight in Flights.between_tries(each):
-            if flight.transition.name in each.switched_off:
-                return _said_where(net, each, _held_by_its_switch(flight))
-    return None
-
-
-def _held_by_its_switch(flight: _Flight) -> str:
-    """A firing between tries whose transition is switched off, in words."""
-    return (
-        f"firing {flight.handle.id} of transition {flight.transition.name!r} waits between tries for its transition "
-        f"to be switched on"
-    )
-
-
-def _said_where(net: Net, where: Net, words: str) -> str:
-    """``words`` about ``where``, ``net`` or a net inside it, said where it is: once
-    for each net on the way down, innermost first, ``" (in the net of token 3 of
-    place 'Tills')"`` or ``" (in the net of the subnet place 'Desk')"``
-    (``Containment.around_with_step``)."""
-    current = where
-    while current is not net:
-        found = Containment.around_with_step(current)
-        if found is None:
-            break
-        current, step = found
-        at = "the subnet place" if step.is_subnet else f"token {step.token} of place"
-        words = f"{words} (in the net of {at} {step.place!r})"
-    return words
-
-
-def waiting_for_launch(net: Net) -> Optional[str]:
-    """The first firing reserved in ``net``, or else in a net inside it, in words, or
-    ``None`` when none is: ``"firing 3 of transition 'Approve' waits for a launch"``,
-    and ``"a firing of transition 'Sit' in a net inside waits for a launch"``."""
-    for each in Flights.tree(net):
-        reserved = Flights.reserved(each)
-        if not reserved:
-            continue
-        first = reserved[0]
-        if each is net:
-            return f"firing {first.handle.id} of transition {first.transition.name!r} waits for a launch"
-        return f"a firing of transition {first.transition.name!r} in a net inside waits for a launch"
-    return None
-
-
-def waiting_for_clock(net: Net, passive: bool = False) -> Optional[str]:
-    """Whether ``net`` waits for the clock, in words, or ``None``: something is due
-    later in the net or a net its deep step enters, a timed transition enabled and not
-    yet due, or the next try or the deadline of a firing between tries (``Retries``),
-    and with ``passive``, as for a run, the tries and those deadlines in the nets of
-    passive places too. It says ``"waits for the clock: "`` and what is first due,
-    and when (``_due_words``): what a run on a clock that moves wakes for first, the
-    first of those (``TimedTransitions.earliest``) or a recheck in a net its step
-    enters that comes sooner (``KeptAnswers.recheck_first``), which makes no net
-    waiting on its own. Of things due at one instant it names the one a run does
-    first: what its round fails and launches before it chooses, then the timed
-    transition its choice fires, in the net a deep step comes to first (its
-    inner-first places before the net's own turn, a take-turns ring from its cursor,
-    its outer-first places last) and there by priority and then the net's tie-break.
-    A selector is not asked: where one chooses, the words name the one the order
-    gives. A net waits for the clock when, besides, nothing is firable and nothing is
-    in flight: on a clock that stands still it is then at rest, and on one that moves
-    a run sleeps until that instant."""
-    reading = ClockStates.reading(net._clock)
-    found = TimedTransitions.earliest(net, after=reading, passive=passive)
-    if found is None:
-        return None
-    recheck = KeptAnswers.recheck_first(net, after=reading)
-    return _clock_words(net, recheck if recheck is not None and recheck.at < found.at else found)
-
-
-def _clock_words(net: Net, due: _Next) -> str:
-    """That ``net`` waits for the clock, for ``due`` in it or a net inside it
-    (``_due_words``)."""
-    return f"{_WAITS_FOR_CLOCK}: {_due_words(net, due)}"
-
-
-def _due_words(net: Net, due: _Next) -> str:
-    """What is due, and when, as the Rust library's ``DueFirst`` words it, said where
-    (``_said_where``): ``"transition 'Ping' is due to fire at
-    2026-12-12T09:00:10.000Z"``, ``"transition 'Look' is due to be asked again at
-    ..."``, ``"the next try of firing 1 of transition 'Charge' is due at ..."`` and
-    ``"firing 1 of transition 'Charge' reaches its net_time_deadline at ..."``, which,
-    for a firing between tries whose transition is switched off, says that first:
-    ``"firing 1 of transition 'Charge' waits between tries for its transition to be
-    switched on, and reaches its net_time_deadline at ..."``."""
-    when = ClockStates.words(ClockStates.instant(due.at))
-    name = due.transition
-    if due.kind == "due":
-        words = f"transition {name!r} is due to fire at {when}"
-    elif due.kind == "recheck":
-        words = f"transition {name!r} is due to be asked again at {when}"
-    elif due.kind == "try":
-        words = f"the next try of firing {due.firing} of transition {name!r} is due at {when}"
-    else:
-        flight = due.net._live.get(due.firing) if due.firing is not None else None
-        if flight is not None and flight.firing_ids.next_try_ms is not None and name in due.net.switched_off:
-            words = f"{_held_by_its_switch(flight)}, and reaches its net_time_deadline at {when}"
-        else:
-            words = f"firing {due.firing} of transition {name!r} reaches its net_time_deadline at {when}"
-    return _said_where(net, due.net, words)
 
 
 def _checked_until(net: Net, until: Any) -> Optional[float]:
@@ -1958,10 +1808,10 @@ def _checked_until(net: Net, until: Any) -> Optional[float]:
 
 async def _at_rest(
     ctx: RunContext, held: list[Command], maps: tuple[dict, dict, dict], until: Optional[float],
-) -> Optional[tuple[bool, Optional[str]]]:
+) -> Optional[tuple[bool, Optional[Waiting]]]:
     """A run that ends, whose round changed nothing with nothing in flight in the net
     or a net inside it: what it ends with, whether the net quiesced and why not
-    (``_why_waiting``), or ``None`` to go on.
+    (``Waits.at_rest``), or ``None`` to go on.
 
     On a clock that stands still a net that waits for the clock is at rest: the run
     ends, unless it goes ``until`` an instant, when it advances the clock to the next
@@ -2014,12 +1864,12 @@ async def _at_rest(
 
 def _ends(
     ctx: RunContext, maps: tuple[dict, dict, dict], stuck: Optional[_Next] = None,
-) -> Optional[tuple[bool, Optional[str]]]:
+) -> Optional[tuple[bool, Optional[Waiting]]]:
     """What a run at rest ends with, whether its net quiesced and why not
-    (``_why_waiting``), or ``None`` to go on, where working the reason out asked
-    external state again (``HeldTokens.waiting`` begins a reading) and the answer
-    lets something launch now (``_goes_on``)."""
-    waiting = _why_waiting(ctx.net, maps, stuck)
+    (``Waits.at_rest``), or ``None`` to go on, where working the reason out asked
+    external state again (it begins a reading of the tree) and the answer lets
+    something launch now (``_goes_on``)."""
+    waiting = Waits.at_rest(ctx.net, maps, stuck)
     if _goes_on(ctx):
         return None
     return waiting is None, waiting
@@ -2058,17 +1908,17 @@ def _until_reached(net: Net, until: Optional[float]) -> bool:
 
 async def _at_until(
     ctx: RunContext, maps: tuple[dict, dict, dict], later: list[_Flight], capped: bool,
-) -> tuple[bool, Optional[str]]:
+) -> tuple[bool, Optional[Waiting]]:
     """How a run on a clock that moves ends once the round that began at ``until``
     (``_until_reached``) is done: what is in flight in its tree lands, or runs out of
-    time (``_land_all``); then the run is at rest (``_why_waiting``) where nothing can
+    time (``_land_all``); then the run is at rest (``Waits.at_rest``) where nothing can
     launch and its firing limit is not spent (``capped``), and else ends as a limit
     ends it, ``False`` with no reason."""
     await _land_all(ctx, later)
     net = ctx.net
     if capped or NestedNets._can_fire(net, reserving=True) or NestedNets._any_enabled(net, None, reserving=True):
         return False, None
-    waiting = _why_waiting(net, maps)
+    waiting = Waits.at_rest(net, maps)
     return waiting is None, waiting
 
 
@@ -2327,11 +2177,10 @@ class Runner:
         ``summary.counts.launched``; a reservation is not counted, and the fuse passes
         over a transition that waits for its launch, at every depth.
 
-        A net that waits for the clock, a timed transition enabled and not yet due
-        with nothing firable and nothing in flight (``waiting_for_clock``), is at rest
-        on a clock that stands still: the call ends, ``summary.waiting`` saying so
-        (a firing that waits for its launch is told first), and
-        ``NetOperations.next_due`` tells when. On a clock that moves it is not: the
+        A net that waits for the clock, something due later with nothing firable and
+        nothing in flight (``ClockWaiting``), is at rest on a clock that stands still:
+        the call ends, ``summary.waiting`` saying so and when (a firing that waits for
+        its launch is told first, the clock beside it). On a clock that moves it is not: the
         call sleeps until the next due instant and goes on, so a net with a cadence
         needs a limit. ``until``, an aware datetime no earlier than the clock's
         reading and no later than 9999-12-31T23:59:59.999Z, the last instant a
@@ -2437,7 +2286,7 @@ class Runner:
     async def _sequential_rounds(
         ctx: RunContext, *, ends: bool, stop_after_n_firings: Optional[int] = None, pace: Optional[float] = None,
         until: Optional[float] = None,
-    ) -> tuple[bool, Optional[str]]:
+    ) -> tuple[bool, Optional[Waiting]]:
         """A run that fires one transition at a time, by rounds. A round first ends
         the run on a failure told in its tree (``_ends_on_a_failure``), as it does
         after each landing and each wait; then lands what has returned, and fails what
@@ -2460,7 +2309,7 @@ class Runner:
         function there to return, its limit or deadline, input or, for a run that does
         not end, a stop (``_wait_for_a_change``). Returns whether the net quiesced, and
         why not when nothing could fire though a transition is enabled
-        (``_why_waiting``): False if ``stop_after_n_firings`` ended the call first (work
+        (``Waits.at_rest``): False if ``stop_after_n_firings`` ended the call first (work
         may remain), or with the reason."""
         net = ctx.net
         maps = _prepare(net)
@@ -2528,7 +2377,7 @@ class Runner:
     async def _concurrent_rounds(
         ctx: RunContext, *, ends: bool, stop_after_n_firings: Optional[int] = None, pace: Optional[float] = None,
         until: Optional[float] = None,
-    ) -> tuple[bool, Optional[str]]:
+    ) -> tuple[bool, Optional[Waiting]]:
         """A concurrent run, by rounds. One round, in this order: end the run on a
         failure told in its tree (``_ends_on_a_failure``), as it does again after the
         inner firing ahead, after each landing and before a wait; land what has
@@ -2558,7 +2407,7 @@ class Runner:
 
         Returns whether the net quiesced, and why not when nothing could launch though
         a transition is enabled: False if ``stop_after_n_firings`` capped this call's
-        launches (work may remain), or with the reason (``_why_waiting``). In-flight
+        launches (work may remain), or with the reason (``Waits.at_rest``). In-flight
         firings always finish and deposit before returning. Every launch in the tree
         while the run goes counts against ``stop_after_n_firings``, whoever made it
         (``_launches_left``). The capacity in threads

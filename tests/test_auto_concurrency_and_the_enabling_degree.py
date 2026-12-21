@@ -21,6 +21,7 @@ from petritype import (
     ExecutionMode,
     Fire,
     FiringCounts,
+    FreeTokenWaiting,
     Guards,
     Key,
     Net,
@@ -28,6 +29,7 @@ from petritype import (
     NetJson,
     NetOperations,
     NotEnabledError,
+    PathStep,
     Place,
     RunContext,
     Runner,
@@ -37,7 +39,7 @@ from petritype import (
     Transition,
     petri_net,
 )
-from petritype.core.net_components import Bindings, HeldTokens, NestedNets
+from petritype.core.net_components import Bindings, NestedNets
 from petritype.plotting.rustworkx_to_graphviz import NodeLabel, RustworkxToGraphviz
 from petritype.plotting.simple_graphviz import SimpleGraphvizVisualization
 from tests.protocol_nets.harbour import harbour
@@ -420,11 +422,19 @@ class TestWaitingForAFreeToken:
         await asyncio.wait_for(filing.wait(), 2.0)
         assert standing(outer, "Grab") == WAITING
         assert await NetOperations.fire(outer) is None, "nothing launches it"
-        assert HeldTokens.waiting(outer) == (
-            f"transition 'Grab' of net '#{outer.net_id}' is enabled, but every token it fits is in use: a firing of "
-            f"transition 'File' is in flight in net '#{clerk.net_id}', a net inside net '#{post.net_id}', which a "
-            f"token it would take at place 'Posts' carries, until it lands"
+        found = NetOperations.waiting(outer)
+        assert isinstance(found, FreeTokenWaiting) and found.words == (
+            f"transition 'Grab' waits for a free token: a firing of transition 'File' is in flight in net "
+            f"'#{clerk.net_id}', a net inside net '#{post.net_id}', which a token it would take at place 'Posts' "
+            f"carries, until it lands, and every arc passes over a token whose net, at any depth, has a firing in "
+            f"flight, so that the firing lands in a net no firing of the net around it has. Fire it again once that "
+            f"firing has landed"
         )
+        down = PathStep("Desk") if inside == "subnet place" else PathStep(
+            "Clerks", post.place_named("Clerks").token_ids[0], "",
+        )
+        assert found.holder.path == (PathStep("Posts", outer.place_named("Posts").token_ids[0], ""), down)
+        assert (found.holder.firing, found.holder.state) == (filed.id, "in_flight")
         run = asyncio.ensure_future(Runner.run(RunContext(net=outer)))
         for _ in range(20):
             await asyncio.sleep(0)

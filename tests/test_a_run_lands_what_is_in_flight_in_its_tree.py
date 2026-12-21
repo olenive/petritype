@@ -23,6 +23,8 @@ import pytest
 
 from petritype import (
     Arcs,
+    LaunchWaiting,
+    PathStep,
     Clock,
     Counts,
     DeadlinePassedError,
@@ -520,9 +522,10 @@ async def test_a_run_launches_no_reservation_inside_and_lands_it_once_the_progra
     reserved = await NetOperations.fire(first, "Inspect")
     assert reserved is not None and reserved.reserved
     summary = await asyncio.wait_for(Runner.run(RunContext(net=net, mode=mode)), 5)
-    assert (summary.quiesced, summary.waiting, summary.counts) == (
-        False, "a firing of transition 'Inspect' in a net inside waits for a launch", Counts(),
-    )
+    assert (summary.quiesced, summary.counts) == (False, Counts())
+    assert isinstance(summary.waiting, LaunchWaiting)
+    assert (summary.waiting.firing, summary.waiting.transition) == (reserved.id, "Inspect")
+    assert summary.waiting.path == (PathStep("Yard", net.place_named("Yard").token_ids[0], ""),)
     assert tokens(net, "Yard") == [first] and reserved.outcome is None and reserved.reserved
     launched = await NetOperations.launch(first, "Inspect")
     assert launched.id == reserved.id

@@ -19,8 +19,8 @@ import threading
 import pytest
 
 from petritype import (
-    Arcs, Cancel, ControlSpec, Counts, ExecutionMode, FiringCounts, Net, NetOperations, NotReservedError, PassOn,
-    Place, RunContext, Runner, SubnetPlace, Transition, apply_control,
+    Arcs, Cancel, ControlSpec, Counts, ExecutionMode, FiringCounts, LaunchWaiting, Net, NetOperations, NotReservedError,
+    PassOn, Place, RunContext, Runner, SubnetPlace, Transition, apply_control,
 )
 from petritype.core.events import Failed, Landed, Nested, Reserved
 from petritype.core.net_components import (
@@ -375,7 +375,7 @@ def test_a_cancel_given_to_a_run_counts_as_failed_and_the_run_goes_on(mode):
         inbox.put_nowait(Cancel("Load"))
         summary = await Runner.run(RunContext(net, mode=mode, threads=2, inbox=inbox))
         assert summary.counts == Counts(reserved=2, launched=1, landed=1, failed=1), "Sell, then Load again"
-        assert summary.waiting is not None and "waits for a launch" in summary.waiting
+        assert isinstance(summary.waiting, LaunchWaiting) and summary.waiting.transition == "Load"
         assert FiringCounts.of_net(net) == Counts(reserved=3, launched=1, landed=1, failed=1)
 
     asyncio.run(go())

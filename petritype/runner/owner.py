@@ -176,6 +176,7 @@ from petritype.core.net_components import (
 )
 from petritype.core.keys import Filtering, Keys, Query
 from petritype.core.serialisation import JsonForm
+from petritype.core.waiting import Waits
 from petritype.runner import protocol as wire
 from petritype.runner.protocol import ErrorCode, Lines, Malformed, ProtocolError, Request, Requests
 from petritype.runner.registry import NetEntries, NetEntry, Registry
@@ -185,7 +186,7 @@ from petritype.runner.translate import (
 )
 from petritype.runtime import (
     Cancel, Command, Extend, Fire, Launch as LaunchCommand, Remove, Replace, RunContext, Runner, SetParam, SetTokens,
-    SwitchOff, SwitchOn, _asked, by_control, waiting_for_clock,
+    SwitchOff, SwitchOn, _asked, by_control,
 )
 
 
@@ -2264,9 +2265,8 @@ class Owner:
         nothing more due by then advances it to ``until`` and stops,
         ``"until_reached"``; on a clock that moves it waits for the timer
         (``_hand_out``), at ``until`` at the latest. Without ``until``, a net that
-        waits for the clock as the library's run does (``waiting_for_clock`` with
-        ``passive``, a try or a deadline between tries in a passive place's net
-        counted) waits for the timer on a clock that moves, whatever is reserved,
+        waits for the clock as the library's run does (``Waits.clock``, a try or a
+        deadline between tries in a passive place's net counted) waits for the timer on a clock that moves, whatever is reserved,
         as the library's run sleeps beside a reservation; on one that stands still,
         and with nothing timed waiting, a ``"24/7"``
         net idles, ``idle`` once per spell, carrying ``next_due``, and any other stops,
@@ -2292,7 +2292,7 @@ class Owner:
                 self._stopped("until_reached", out)
                 return
             # Due by ``until`` and not brought about by the run: it ends where the clock got to.
-        waits = waiting_for_clock(net, passive=True) is not None
+        waits = Waits.clock(net) is not None
         if waits and not still:
             return
         if loaded.entry.mode == CONTINUOUS_MODE:

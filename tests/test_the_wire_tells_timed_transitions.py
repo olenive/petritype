@@ -15,8 +15,8 @@ from typing import Optional
 import pytest
 
 from petritype import (
-    Arcs, Clock, ControlSpec, ExternalState, Guards, ManualTime, Net, NetOperations, Parameter, Place, RunContext,
-    Runner, SubnetPlace, Timings, Transition, petri_net,
+    Arcs, Clock, ControlSpec, ExternalState, Guards, LaunchWaiting, ManualTime, Net, NetOperations, Parameter, Place,
+    RunContext, Runner, SubnetPlace, Timings, Transition, petri_net,
 )
 from petritype.runner.protocol import Topology, TopologyTransition
 from tests.test_runner_owner import Harness, methods, result
@@ -791,7 +791,8 @@ async def test_the_librarys_run_beside_a_reservation_does_what_is_due_later_then
         assert not run.done(), "the run sleeps for Ring"
         source.move_on(timedelta(seconds=10))
     summary = await asyncio.wait_for(run, 5)
-    assert not summary.quiesced and summary.waiting == "firing 1 of transition 'Hold' waits for a launch"
+    assert not summary.quiesced and isinstance(summary.waiting, LaunchWaiting)
+    assert summary.waiting.words == "firing 1 of transition 'Hold' waits for a launch"
     hold = summary.transition_counts["Hold"]
     assert (hold.reserved, hold.launched) == (1, 0) and summary.counts.launched == (1 if moving else 0)
     assert list(net.place("Rung").tokens) == ([1] if moving else [])
@@ -803,7 +804,8 @@ async def test_the_librarys_run_beside_a_reservation_given_until_on_a_clock_that
     net = beside()()
     NetOperations.set_clock(net, Clock.simulated(NINE))
     summary = await Runner.run(RunContext(net), until=NINE + timedelta(seconds=20))
-    assert not summary.quiesced and summary.waiting == "firing 1 of transition 'Hold' waits for a launch"
+    assert not summary.quiesced and isinstance(summary.waiting, LaunchWaiting)
+    assert summary.waiting.words == "firing 1 of transition 'Hold' waits for a launch"
     assert summary.counts.launched == 1 and list(net.place("Rung").tokens) == [1]
     assert NetOperations.now(net) == NINE + timedelta(seconds=20)
 

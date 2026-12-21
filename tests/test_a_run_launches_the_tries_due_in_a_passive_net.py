@@ -29,10 +29,15 @@ import pytest
 
 from petritype import (
     AbandonedFunctions, Arcs, Clock, DeadlinePassedError, ExecutionMode, Landed, ManualTime, Net, NetOperations, PassOn,
-    Place, RunContext, Runner, SubnetPlace, Timings, Transition, TransitionFailedError, petri_net,
+    Place, RunContext, Runner, SubnetPlace, Timings, Transition, TransitionFailedError, Waiting, petri_net,
 )
 from petritype.core.net_components import Firable
 from tests.test_runner_owner import Harness
+
+
+def words(waiting: Optional[Waiting]) -> Optional[str]:
+    """What a net waits for, in words (``Waiting.words``), or ``None``."""
+    return None if waiting is None else waiting.words
 
 UTC = datetime.timezone.utc
 NINE = datetime.datetime(2026, 12, 14, 9, 0, tzinfo=UTC)
@@ -167,7 +172,7 @@ def test_a_run_on_a_clock_that_stands_still_says_it_waits_for_a_try_due_in_a_pas
         firing = await failed_once(inner)
         summary = await Runner.run(RunContext(outer, mode=mode))
         assert not summary.quiesced and firing.between_tries
-        assert summary.waiting == (
+        assert words(summary.waiting) == (
             "waits for the clock: the next try of firing 1 of transition 'Charge' is due at 2026-12-14T09:00:01.000Z "
             "(in the net of token 1 of place 'Tills')"
         )
@@ -260,7 +265,7 @@ def test_a_try_in_a_passive_net_waits_while_its_transition_is_switched_off(mode:
         NetOperations.advance(outer, by=2 * SECOND)
         summary = await Runner.run(RunContext(outer, mode=mode))
         assert firing.between_tries and script.handed == [7]
-        assert not summary.quiesced and summary.waiting == (
+        assert not summary.quiesced and words(summary.waiting) == (
             f"firing {firing.id} of transition 'Charge' waits between tries for its transition to be switched on "
             f"(in the net of the subnet place 'Till')"
         )
@@ -447,7 +452,7 @@ def test_a_run_that_ends_says_it_waits_for_the_clock_for_the_next_try_or_the_dea
             "deadline": "firing 1 of transition 'Charge' reaches its net_time_deadline at 2026-12-14T09:00:10.000Z",
             "deadline, switched off": f"{SWITCH}, and reaches its net_time_deadline at 2026-12-14T09:00:10.000Z",
         }[what]
-        assert summary.waiting == f"waits for the clock: {first_due}{WHERE[where]}"
+        assert words(summary.waiting) == f"waits for the clock: {first_due}{WHERE[where]}"
         assert NetOperations.next_due(outer) == NINE + (20 if what == "try" else 10) * SECOND
 
     asyncio.run(go())
@@ -468,7 +473,7 @@ def test_a_run_that_ends_with_a_try_held_by_its_switch_and_no_deadline_says_so_a
         NetOperations.switch_off(inner, "Charge")
         summary = await Runner.run(RunContext(outer, mode=mode))
         assert not summary.quiesced and firing.between_tries and firing.id == 1
-        assert summary.waiting == f"{SWITCH}{WHERE[where]}"
+        assert words(summary.waiting) == f"{SWITCH}{WHERE[where]}"
         assert NetOperations.next_due(outer) is None
 
     asyncio.run(go())
@@ -575,7 +580,7 @@ async def test_a_started_net_on_a_clock_that_stands_still_stops_waiting_for_the_
     NetOperations.set_clock(net, Clock.simulated(NINE))
     summary = await library_parked_run(net)
     assert not summary.quiesced
-    assert summary.waiting == f"waits for the clock: {DUE[what][2]} (in the net of token 1 of place 'Yard')"
+    assert words(summary.waiting) == f"waits for the clock: {DUE[what][2]} (in the net of token 1 of place 'Yard')"
 
 
 async def library_parked_run(net: Net, source: Any = None) -> Any:

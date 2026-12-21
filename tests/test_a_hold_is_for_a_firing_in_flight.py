@@ -21,13 +21,25 @@ from typing import Any, Optional
 import pytest
 
 from petritype import (
-    Arcs, Counts, Enabling, EnablingDegrees, ExecutionMode, Net, NetOperations, Place, RunContext, Runner, Transition,
+    Arcs, Counts, Enabling, EnablingDegrees, ExecutionMode, FreeTokenWaiting, LaunchWaiting, Net, NetOperations, Place,
+    RunContext, Runner, Transition,
 )
 from petritype.core.firings import Firing
-from petritype.core.net_components import Firable, HeldTokens, NetHeldError
+from petritype.core.net_components import Firable, NetHeldError
 
 WAITING = Enabling(enabled=True, waiting_for_free_token=True)
-RESERVED_INSIDE = "a firing of transition 'Work' in a net inside waits for a launch"
+BUSY_WHY = (
+    "every arc passes over a token whose net, at any depth, has a firing in flight, so that the firing lands in a "
+    "net no firing of the net around it has. Fire it again once that firing has landed"
+)
+
+
+def reserved_inside(waiting: object, depth: int) -> bool:
+    """Whether ``waiting`` is the reservation of ``Work`` in the worker on ``Dock``,
+    ``depth`` levels deeper."""
+    return isinstance(waiting, LaunchWaiting) and waiting.transition == "Work" and (
+        [step.place for step in waiting.path] == ["Dock", *(["Seats"] * depth)]
+    )
 
 
 def worker(gates: dict[int, threading.Event]) -> Net:
@@ -168,20 +180,22 @@ async def test_a_step_of_a_run_ends_the_hold_and_the_run_ends_waiting_for_the_la
     gates[1].set()
     summary = await asyncio.wait_for(running, 5)
     assert flying.outcome is not None and flying.outcome.landed, "the run landed it"
-    assert (summary.quiesced, summary.waiting, summary.counts) == (False, RESERVED_INSIDE, Counts(landed=1))
+    assert (summary.quiesced, summary.counts) == (False, Counts(landed=1))
+    assert reserved_inside(summary.waiting, depth)
     assert Firable.holder(work) is None, "its step ended the hold"
     summary = await asyncio.wait_for(run(), 5)
-    assert (summary.quiesced, summary.waiting) == (False, RESERVED_INSIDE), "it neither stalls nor spins"
+    assert not summary.quiesced, "it neither stalls nor spins"
+    assert reserved_inside(summary.waiting, depth)
     await NetOperations.launch(work, "Work")
     running = run()
     for _ in range(50):
         await asyncio.sleep(0)
     assert not running.done(), "the run waits for the launched firing"
     inside = "" if depth == 0 else ", a net inside net 'Middle'"
-    assert HeldTokens.waiting(net) == (
-        f"transition 'Eat' of net '#{net.net_id}' is enabled, but every token it fits is in use: a firing of "
-        f"transition 'Work' is in flight in net 'Worker'{inside}, which a token it would take at place 'Dock' "
-        f"carries, until it lands"
+    found = NetOperations.waiting(net)
+    assert isinstance(found, FreeTokenWaiting) and found.words == (
+        f"transition 'Eat' waits for a free token: a firing of transition 'Work' is in flight in net 'Worker'{inside}, "
+        f"which a token it would take at place 'Dock' carries, until it lands, and {BUSY_WHY}"
     )
     await assert_held(work, net)
     gates[2].set()

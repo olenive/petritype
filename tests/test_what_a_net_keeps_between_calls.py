@@ -22,7 +22,6 @@ from petritype.core.net_components import (
     Arcs,
     EnablingDegrees,
     Firable,
-    HeldTokens,
     Key,
     NestedNets,
     Net,
@@ -84,7 +83,7 @@ def readings(net: Net) -> None:
     Firable.of_net(net)
     EnablingDegrees.of_net(net)
     Firable.offer(net)
-    HeldTokens.waiting(net)
+    NetOperations.waiting(net)
     NestedNets.can_fire(net)
     NestedNets.any_enabled(net)
     maps = NetOperations.maps(net)
@@ -228,7 +227,7 @@ class TestWithinOneNet:
         assert asked == Counter({"Take": 1}), "asked at the launch, the token now read"
         for _ in range(3):
             Firable.of_net(net)
-            HeldTokens.waiting(net)
+            NetOperations.waiting(net)
         assert asked == Counter({"Take": 1}), "and not between"
         gate.set()
         run(NetOperations.wait(net, [firing]))

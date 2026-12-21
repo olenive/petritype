@@ -100,6 +100,11 @@ from petritype import (
     UndeclaredReachError,
     UnknownTransitionError,
     WaitingForThreadError,
+    ClockWaiting,
+    HeldWaiting,
+    Waiting,
+    WaitingHolder,
+    WaitingToken,
     petri_net,
 )
 from petritype.core.events import Event, Landed, Launched, PathStep, Reserved
@@ -827,7 +832,42 @@ async def wait_for_the_clock() -> None:
     fired = await NetOperations.fire(net)
     if fired is not None:
         print(fired.due_at)
-    print(summary.waiting, NetOperations.real_time(net).elapsed())
+    print(NetOperations.real_time(net).elapsed())
+    what_it_waits_for(NetOperations.waiting(net))
+    what_it_waits_for(summary.waiting)
+
+
+def what_it_waits_for(waiting: Optional[Waiting]) -> None:
+    """Each kind read by its fields, narrowed by ``kind``; the words are for people."""
+    if waiting is None:
+        return
+    words: str = waiting.words
+    path: tuple[PathStep, ...] = waiting.path
+    if waiting.kind == "launch":
+        firing: int = waiting.firing
+        beside: Optional[ClockWaiting] = waiting.clock
+        print(firing, waiting.transition, None if beside is None else beside.at)
+    elif waiting.kind == "clock":
+        at: datetime = waiting.at
+        due: Literal["fire", "recheck", "try", "deadline"] = waiting.due
+        tried: Optional[int] = waiting.firing
+        print(at, due, waiting.transition, tried, waiting.switched_off)
+    elif waiting.kind == "switch":
+        print(waiting.firing, waiting.transition)
+    elif waiting.kind == "free_token":
+        token: WaitingToken = waiting.token
+        place: Union[str, Port] = token.place
+        use: Literal["take", "read", "handed", "at_place"] = waiting.use
+        holder: WaitingHolder = waiting.holder
+        down: Optional[tuple[PathStep, ...]] = holder.path
+        state: Literal["reads", "keeps", "in_flight", "reserved"] = holder.state
+        print(waiting.transition, place, token.id, use, holder.firing, holder.transition, down, state)
+    elif waiting.kind == "no_binding":
+        print(waiting.transition)
+    else:
+        assert_type(waiting, HeldWaiting)
+        print(waiting.token.id, waiting.holder.state)
+    print(words, path)
 
 
 def ship(parcel: int, firing: FiringInfo) -> int:

@@ -50,6 +50,7 @@ from petritype.helpers.structures import SafeMerge
 
 if TYPE_CHECKING:
     from petritype.core.firings import Firing, FiringOutcome
+    from petritype.core.waiting import Waiting
 
 
 
@@ -6845,13 +6846,27 @@ class _InUse(NamedTuple):
     """A token a launch passes over (``HeldTokens.in_use``): who holds it and why
     that holds the launch back, in words; the transition of the firing that holds it;
     that firing's id, for a token it reads or its function keeps; and whether the
-    token is a carrier whose net, at any depth, has a firing in flight or reserved."""
+    token is a carrier whose net, at any depth, has a firing in flight or reserved.
+    Then the same as values: the token's place, as the transition names it, and its
+    id; what the transition would do with it (``use``): take it, read it, have its
+    filter over all handed it, or none of those, another token at its place; what
+    the holder does (``state``): reads it, keeps it (its abandoned function), or has
+    a firing in flight or reserved in the net it carries; ``way``, the way from the
+    transition's net down to the net of the firing that holds it, ``None`` for the
+    net around it, across a port; and ``busy``, the id of a carrier's firing in
+    flight or reserved, where one is found."""
 
     who: str
     why: str
     holder: str
     firing: Optional[int]
     carrier: bool
+    place: PlaceKey = ""
+    token: Optional[int] = None
+    use: Literal["take", "read", "handed", "at_place"] = "take"
+    state: Literal["reads", "keeps", "in_flight", "reserved"] = "reads"
+    way: Optional[tuple[PathStep, ...]] = ()
+    busy: Optional[int] = None
 
 
 class HeldTokens:
@@ -7213,17 +7228,20 @@ class HeldTokens:
                 reserved = item.arc.name not in whole
             arcs.append((item, reserved))
             chosen = set(item.indices)
+            takes = item.arc.does == "take"
             found = HeldTokens._first_in_use(
-                net, item, reserved, f"a token it would {'take' if item.arc.does == 'take' else 'read'}",
-                sorted(item.indices),
+                net, item, reserved, f"a token it would {'take' if takes else 'read'}", sorted(item.indices),
+                use="take" if takes else "read",
             ) or HeldTokens._first_in_use(
                 net, item, reserved, "a token its filter would be handed",
-                [index for index in HeldTokens.looked_at(item, binding) if index not in chosen], handed=True,
+                [index for index in HeldTokens.looked_at(item, binding) if index not in chosen], use="handed",
             )
             if found is not None:
                 return found
         for item, reserved in arcs:
-            found = HeldTokens._first_in_use(net, item, reserved, "a token", range(len(item.place._tokens)))
+            found = HeldTokens._first_in_use(
+                net, item, reserved, "a token", range(len(item.place._tokens)), use="at_place",
+            )
             if found is not None:
                 return found
         return None
@@ -7231,14 +7249,16 @@ class HeldTokens:
     @staticmethod
     def _first_in_use(
         net: "Net", item: Union["BoundIncoming", "BoundRead"], reserved: bool, what: str, among: Iterable[int],
-        handed: bool = False,
+        use: Literal["take", "read", "handed", "at_place"],
     ) -> Optional[_InUse]:
         """The first of the tokens ``among`` of ``item``'s place, by index, in use to
         its arc (``in_use``), ``reserved`` saying whether a firing reserved in its net
-        counts, named as ``what``; ``handed`` where its filter over all would be
-        handed them, so that why it holds the launch back is why such an arc waits."""
+        counts, named as ``what``, which the transition would ``use`` so; where its
+        filter over all would be handed them (``"handed"``), why it holds the launch
+        back is why such an arc waits."""
         place, ids = item.place, item.place._token_ids
         takes = item.arc.does == "take"
+        handed = use == "handed"
         for index in among:
             held = HeldTokens.reader(net, item.arc.place, [ids[index]]) if takes and index < len(ids) else None
             if held is not None:
@@ -7250,12 +7270,16 @@ class HeldTokens:
                 )
                 return _InUse(
                     HeldTokens.holder_words(holder, firing_ids, what, HeldTokens.side_words(net, side)),
-                    why, holder, firing_ids.firing, carrier=False,
+                    why, holder, firing_ids.firing, carrier=False, place=item.arc.place, token=ids[index], use=use,
+                    state="keeps" if keeps else "reads", way=HeldTokens.way_to(net, item.arc.place, side),
                 )
             found = Containment.busy_firing(place.tokens[index], reserved) if place.nested else None
             if found is None:
                 continue
             carried, inner, firing, is_reserved = found
+            token_id = ids[index] if index < len(ids) else None
+            into = Containment.way_into(item.arc.place, token_id, Containment.name_in(place.tokens[index], carried))
+            below = Containment.way(carried, inner)
             label = _Refusals.library_words(EncapsulatedNets.label(inner))[0]
             within = "" if inner is carried else (
                 f", a net inside {_Refusals.library_words(EncapsulatedNets.label(carried))[0]}"
@@ -7270,8 +7294,22 @@ class HeldTokens:
             return _InUse(
                 f"a firing of transition {firing!r} is {stage} in {label}{within}, which {what} at "
                 f"{_place_words(item.arc.place)} carries, {until}",
-                why, firing, None, carrier=True,
+                why, firing, None, carrier=True, place=item.arc.place, token=token_id, use=use,
+                state="reserved" if is_reserved else "in_flight",
+                way=None if below is None else (*into, *below), busy=Containment.busy_id(inner, firing, is_reserved),
             )
+        return None
+
+    @staticmethod
+    def way_to(net: "Net", place: PlaceKey, side: "Net") -> Optional[tuple[PathStep, ...]]:
+        """The way from ``net`` down to ``side``, the net of a firing that holds a token
+        of ``place`` (``reader``): none for ``net`` itself, the subnet's step for the
+        subnet of a port ``place`` names by its pair, and ``None`` for the net around
+        ``net``, across one of its ports, which no way down reaches."""
+        if side is net:
+            return ()
+        if isinstance(place, Port) and side is net.subnet(place.place):
+            return (PathStep(place.place),)
         return None
 
     @staticmethod
@@ -7290,33 +7328,6 @@ class HeldTokens:
             for index in other.indices
         }
         return [index for index in range(len(item.place._tokens)) if index not in chosen]
-
-    @staticmethod
-    def waiting(net: "Net", maps: Optional[tuple[dict, dict, dict]] = None) -> Optional[str]:
-        """Why the net is not quiescent though nothing in it can launch, in words, or
-        ``None``: a transition of it, or of a net deep stepping enters, that is
-        enabled and every binding of which a launch passes over (``in_use``), so
-        waiting for a free token (``EnablingDegrees``); where no token at its places is
-        in use, a guard or a filter answered otherwise when asked again, and a search
-        for a launch finds no binding. A run that ends so has not
-        quiesced, since a token in use is still in its place. ``maps`` are the net's
-        (``NetOperations.maps``), when the caller has them."""
-        KeptAnswers.begin(net)
-        for transition, answer in zip(net.transitions, KeptAnswers.all(net, maps).values()):
-            if answer.binding is None or answer.launchable:
-                continue
-            found = HeldTokens.in_use(net, transition, answer.binding)
-            label = _Refusals.library_words(EncapsulatedNets.label(net))[0]
-            if found is None:
-                return f"transition {transition.name!r} of {label} is enabled, but a search for a launch finds no binding"
-            return f"transition {transition.name!r} of {label} is enabled, but every token it fits is in use: {found.who}"
-        for member in NestedNets.members(net):
-            if KeptAnswers.quiet(member.net):
-                continue
-            found_inside = HeldTokens.waiting(member.net)
-            if found_inside is not None:
-                return found_inside
-        return None
 
     @staticmethod
     def held_still(net: "Net") -> Optional[tuple[Callable[[Callable[["Net"], str]], str], str]]:
@@ -10542,6 +10553,57 @@ class Containment:
                 if inner is net:
                     return outer, PathStep(place.name, token_id, name)
         return None
+
+    @staticmethod
+    def way(net: Net, where: Net, partial: bool = False) -> Optional[tuple[PathStep, ...]]:
+        """The way down from ``net`` to ``where``, ``net`` itself or a net inside it, as
+        ``around_with_step`` names each step, outermost first: none for ``net`` itself.
+        ``None`` where the way up from ``where`` does not come to ``net``, a net that
+        rests in no place on the way, or one ``net`` is not around; with ``partial``,
+        the steps found up to there instead."""
+        steps: list[PathStep] = []
+        current = where
+        while current is not net:
+            found = Containment.around_with_step(current)
+            if found is None:
+                return tuple(reversed(steps)) if partial else None
+            current, step = found
+            steps.append(step)
+        return tuple(reversed(steps))
+
+    @staticmethod
+    def way_into(place: PlaceKey, token: Optional[int], name: str) -> tuple[PathStep, ...]:
+        """The steps down into the net ``name`` of the token ``token`` of ``place``, as a
+        transition names the place: one step for a place of its own net; for a port of
+        one of its subnet places, the subnet's step first, the port's token being the
+        subnet's."""
+        if isinstance(place, Port):
+            return PathStep(place.place), PathStep(place.port, token, name)
+        return (PathStep(place, token, name),)
+
+    @staticmethod
+    def name_in(token: Any, inner: Net) -> str:
+        """The name ``inner`` has among the nets ``token`` carries, ``""`` for a token
+        that is itself a net or where none is found."""
+        method = getattr(token, NESTED_NETS_METHOD, None)
+        try:
+            nets = method() if method is not None else None
+        except Exception:
+            return ""
+        if not isinstance(nets, dict):
+            return ""
+        return next((name for name, each in nets.items() if each is inner), "")
+
+    @staticmethod
+    def busy_id(net: Net, transition: str, reserved: bool) -> Optional[int]:
+        """The id of the first firing of ``transition`` in ``net``, in the order taken,
+        reserved or between tries where ``reserved``, else in flight, as
+        ``busy_firing`` finds it; ``None`` where none is listed."""
+        return next(
+            (firing for firing, flight in net._live.items()
+             if flight.transition.name == transition and bool(flight.reserved) == reserved),
+            None,
+        )
 
     @staticmethod
     def resting(net: Net) -> bool:
@@ -18181,17 +18243,39 @@ class NetOperations:
 
     @staticmethod
     def next_due(net: Net) -> Optional[datetime.datetime]:
-        """The earliest instant anything is due in ``net`` and every net inside it, on
-        the clock of its tree, or ``None``: the due instant of a timed transition that
-        is enabled and has not been chosen to fire for it (``due``), and the instant
-        a transition that reads external state is asked again (``recheck_in``). It
-        may be before the clock's reading: that thing is late, or held up. It never
-        blocks and starts nothing; a program that draws frames asks it each frame.
-        On a clock that stands still, ``advance`` goes no further than it. A
-        reading, refused to a transition function of the net's tree as ``now`` is."""
+        """The earliest instant anything is due in ``net`` and every net inside it, at
+        any depth, on the clock of its tree, or ``None``: the due instant of a timed
+        transition that is enabled and has not been chosen to fire for it (``due``),
+        the instant a transition that reads external state is asked again
+        (``recheck_in``), the net-time deadline of a firing in flight or between
+        tries, and the next try of a firing between tries whose transition is
+        switched on (``KeptAnswers.due``). Every net inside counts, a passive place's
+        and one a firing holds still among them, so it may come before what a run
+        waits for (``waiting``); and it may be before the clock's reading: that thing
+        is late, or held up. It never blocks and starts nothing; a program that draws
+        frames asks it each frame. On a clock that stands still, ``advance`` goes no
+        further than it. A reading, refused to a transition function of the net's tree
+        as ``now`` is."""
         EncapsulatedNets.ensure_may_read(net, "reading when anything is next due")
         found = KeptAnswers.due(net)
         return None if found is None else ClockStates.instant(found.at)
+
+    @staticmethod
+    def waiting(net: Net) -> Optional["Waiting"]:
+        """What ``net`` waits for now (``Waiting``), or ``None`` where something in it,
+        or in a net its deep step enters, can launch, or where none of the kinds holds:
+        nothing enabled, reserved or due, or only firings in flight. The first of the
+        kinds that holds, in this order: a firing reserved waits for its launch; the
+        clock, nothing being in flight; a firing between tries waits for its transition
+        to be switched on; an enabled transition waits for a free token; one enabled as
+        last asked finds no binding; a net a firing holds still has something enabled.
+        Each says where, from ``net`` down, and in words. A reading: a transition that
+        reads external state is asked again, once in each net of the tree; refused to a
+        transition function of the net's tree as ``now`` is. ``RunSummary.waiting``
+        gives the same answer for a run that ended short of quiescence."""
+        EncapsulatedNets.ensure_may_read(net, "reading what it waits for")
+        from petritype.core.waiting import Waits
+        return Waits.now(net)
 
     @staticmethod
     def _standing(net: Net, transition: str) -> Standing:
