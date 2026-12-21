@@ -195,12 +195,11 @@ def grab_each(post: list[Net]) -> list[int]:
 
 
 @pytest.mark.parametrize("batch", [False, True])
-async def test_the_search_for_whether_it_is_enabled_asks_again_and_the_reading_keeps_that(batch: bool):
-    """Where a token it could use may be in use, a transition that reads external state
-    is asked again by the search for whether it is enabled, after the search for its
-    launch found none: a door that refuses, then lets the post through, leaves ``Grab``
-    enabled with no launch (``no_binding``), a batch transition too. What a limit holds
-    it back by is read from the second answer, which the reading keeps."""
+async def test_the_search_that_counts_tokens_in_use_asks_nothing_the_search_for_a_launch_asked(batch: bool):
+    """Where a token it could use may be in use, the search that counts those tokens is
+    a stage of the same working out: a door that refuses the post, and would let it
+    through if asked again, is asked once, and ``Grab`` is not enabled in that reading,
+    a batch transition too. What a limit holds it back by is read from the same answer."""
     answers: list[bool] = []
 
     def door(post: Any) -> bool:
@@ -217,7 +216,8 @@ async def test_the_search_for_whether_it_is_enabled_asks_again_and_the_reading_k
         ], exposed=True)
 
     answers.extend([False, True])
-    found = NetOperations.waiting(posts(None))
-    assert found is not None and found.kind == "no_binding" and answers == []
-    answers.extend([False, True])
-    assert PlaceLimits.held_back(posts(1), "Grab") == HeldBack(limit="room", arc="n", place="Out") and answers == []
+    assert NetOperations.waiting(posts(None)) is None and answers == [True]
+    answers[:] = [False, True]
+    assert PlaceLimits.held_back(posts(1), "Grab") is None and answers == [True], "its tokens hold it back"
+    answers[:] = [True, False]
+    assert PlaceLimits.held_back(posts(1), "Grab") == HeldBack(limit="room", arc="n", place="Out") and answers == [False]

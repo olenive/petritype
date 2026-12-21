@@ -671,7 +671,7 @@ async def test_a_carrier_with_a_firing_reserved_is_held_so_and_the_answer_is_its
     assert isinstance(waiting, LaunchWaiting) and waiting.path == (PathStep("Posts", net.place_named("Posts").token_ids[0], ""),)
 
 
-# --- no binding ---------------------------------------------------------------------------------------
+# --- a guard that says no -----------------------------------------------------------------------------
 
 
 def letter_post() -> Net:
@@ -679,10 +679,10 @@ def letter_post() -> Net:
 
 
 @pytest.mark.parametrize("shape", SHAPES)
-def test_a_transition_enabled_as_last_asked_whose_search_for_a_launch_finds_no_binding(shape: str):
-    """``Grab``'s guard reads external state: it refuses the post as the search for a
-    launch asks it, then accepts it as the search that counts tokens in use asks it
-    again. Nothing at its place is in use."""
+def test_a_net_waits_for_nothing_where_a_guard_says_no_and_no_token_is_in_use(shape: str):
+    """``Grab``'s guard reads external state: it refuses the post, and would accept it
+    if asked again. It is asked once in the reading, its no stands, and with nothing
+    at its place in use the net waits for nothing."""
     answers = [False]
 
     def door(post: Net) -> bool:
@@ -693,20 +693,13 @@ def test_a_transition_enabled_as_last_asked_whose_search_for_a_launch_finds_no_b
         Transition("Grab", lambda post: 1, guard=Guards.function(door), inputs=[Arcs.take("post", "Posts")],
                    outputs=[Arcs.output("n", "Out")], reads_external_state=ExternalState(what="a door")),
     ], exposed=True)
-    outer, path = placed(inner, shape)
-    found = NetOperations.waiting(outer)
-    assert isinstance(found, NoBindingWaiting) and found.kind == "no_binding"
-    assert (found.transition, found.path) == ("Grab", path)
-    assert found.words == (
-        f"transition 'Grab' is enabled as last asked, but a search for a launch finds no binding{said(path)}"
-    )
-    assert answers == []
+    outer, _path = placed(inner, shape)
+    assert NetOperations.waiting(outer) is None and answers == []
 
 
 def test_a_reading_of_what_a_net_waits_for_asks_external_state_again():
     """``Grab``'s guard reads external state: kept as able to launch by a reading before,
-    it is asked again by this one, refusing the post as the search for a launch asks it
-    and accepting it as the search that counts tokens in use does."""
+    it is asked again by this one, once, and refuses the post."""
     answers: list[bool] = []
 
     def door(post: Net) -> bool:
@@ -717,9 +710,10 @@ def test_a_reading_of_what_a_net_waits_for_asks_external_state_again():
         Transition("Grab", lambda post: 1, guard=Guards.function(door), inputs=[Arcs.take("post", "Posts")],
                    outputs=[Arcs.output("n", "Out")], reads_external_state=ExternalState(what="a door")),
     ], exposed=True)
-    assert NetOperations.waiting(net) is None, "Grab can launch"
-    answers.append(False)
-    assert isinstance(NetOperations.waiting(net), NoBindingWaiting)
+    assert NetOperations.waiting(net) is None and EnablingDegrees.of(net, net.transition_named("Grab")).enabled
+    answers.extend([False, False])
+    assert NetOperations.waiting(net) is None and answers == [False], "asked again, once"
+    assert not EnablingDegrees.of(net, net.transition_named("Grab")).enabled and answers == []
 
 
 # --- held still ---------------------------------------------------------------------------------------
@@ -824,9 +818,9 @@ async def test_the_clock_comes_before_a_firing_that_waits_for_its_switch():
 
 
 @pytest.mark.asyncio
-async def test_a_token_in_use_inside_comes_before_no_binding_in_the_net_asked():
-    """The net asked has ``Grab``, enabled as last asked with no binding; a net inside
-    has ``Change``, which waits for a token ``Look`` reads."""
+async def test_a_token_in_use_inside_is_told_where_a_guard_in_the_net_asked_says_no():
+    """The net asked has ``Grab``, whose guard says no and would say yes if asked again;
+    a net inside has ``Change``, which waits for a token ``Look`` reads."""
     answers = [False]
 
     def door(post: Net) -> bool:
@@ -850,9 +844,9 @@ async def test_a_token_in_use_inside_comes_before_no_binding_in_the_net_asked():
 
 
 @pytest.mark.asyncio
-async def test_a_token_in_use_comes_before_no_binding_in_one_net_whatever_their_order():
-    """``Grab``, declared first, is enabled as last asked with no binding; ``Change``
-    waits for a token ``Look`` reads."""
+async def test_a_token_in_use_is_told_where_a_guard_declared_before_says_no():
+    """``Grab``, declared first, has a guard that says no and would say yes if asked
+    again; ``Change`` waits for a token ``Look`` reads."""
     answers: list[bool] = []
 
     def door(post: Net) -> bool:

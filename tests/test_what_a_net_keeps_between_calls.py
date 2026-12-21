@@ -317,9 +317,9 @@ class TestNetsInside:
         NestedNets.put(leaf, "Arena", [5])
         for net in (top, middle, leaf):
             Firable.of_net(net)
-        # Each worked out once: the search for a launch, and, on a place of nets, the
-        # search for whether it is enabled; the leaf's guard asked of its two tokens.
-        assert asked == Counter({"top.Shelf": 2, "middle.Box": 2, "leaf.Arena": 2})
+        # Each worked out once, its guard asked once of each token: on a place of nets the
+        # search that counts tokens in use reads what the search for a launch asked.
+        assert asked == Counter({"top.Shelf": 1, "middle.Box": 1, "leaf.Arena": 2})
 
     def test_a_choice_enters_only_the_nets_inside_that_changed(self, monkeypatch):
         """21f. Fifty nets in a place, each with a transition that never fires: after

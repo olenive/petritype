@@ -4225,16 +4225,13 @@ class Net(BaseModel):
     # copied nor pickled: per transition its answer, absent where marked; what a change
     # reaches, from its structure; what it keeps of itself and the nets inside it, and
     # whether a deep step of it launches nothing, ``None`` until worked out; the count of
-    # its choices and readings, and what the transitions that read external state
-    # answered in the one under way (``KeptAnswers.asked``); a count moved by every change;
-    # whether it checks what it keeps; and whether a net inside it keeps events for the
-    # nets around.
+    # its choices and readings; a count moved by every change; whether it checks what it
+    # keeps; and whether a net inside it keeps events for the nets around.
     _kept: dict = PrivateAttr(default_factory=dict)
     _index: Optional[Any] = PrivateAttr(default=None)
     _tree: Optional[Any] = PrivateAttr(default=None)
     _quiet: Optional[bool] = PrivateAttr(default=None)
     _epoch: int = PrivateAttr(default=0)
-    _asked: Optional[tuple[int, int, dict]] = PrivateAttr(default=None)
     _gen: int = PrivateAttr(default=0)
     _check: bool = PrivateAttr(default=False)
     _lifting_below: bool = PrivateAttr(default=False)
@@ -4439,7 +4436,7 @@ class Net(BaseModel):
                 "_live": {}, "_wakes": [], "_runs": [], "_thread_refused": False, "_lifting": [], "_kept": {},
                 "_index": None,
                 "_limits": None,
-                "_tree": None, "_quiet": None, "_epoch": 0, "_asked": None, "_check": False, "_lifting_below": False,
+                "_tree": None, "_quiet": None, "_epoch": 0, "_check": False, "_lifting_below": False,
                 "_timed": {}, "_timed_marked": set(), "_timed_chosen": set(), "_timed_reasked": set(),
             }
         return state
@@ -8194,7 +8191,8 @@ class PlaceLimits:
         """``held_back`` in the reading of ``net`` its caller began, whose answers it
         reads and adds to (``KeptAnswers``), so that a state that tells it with what
         is enabled and what the net waits for asks each function once; or, with
-        ``begin``, in one it begins where a limit bears."""
+        ``begin``, in one it begins where a limit bears. The reason is kept with the
+        transition's answer (``KeptAnswers.why``)."""
         if PlaceLimits._plan(net, transition) is None:
             return None
         if transition.name in net.switched_off or EnablingDegrees.room(net, transition) <= 0:
@@ -8204,23 +8202,25 @@ class PlaceLimits:
         maps = NetOperations.maps(net)
         if KeptAnswers.degree(net, transition, maps)[0].enabled:
             return None
-        why = PlaceLimits._why(net, transition, maps)
+        why = KeptAnswers.why(net, transition, maps)
         return None if why is None else HeldBack(limit=why.limit, arc=why.arc, place=why.place)
 
     @staticmethod
     def why_held_back(net: Net, transition: Transition, maps: tuple[dict, dict, dict]) -> Optional[str]:
         """Why a limit holds ``transition`` back now, in words (``_words``), or
         ``None`` when none does: with no binding even without the limits the shortage
-        of tokens is what holds it back, told as it was. Searches again without the
-        limits, in the reading under way: a transition that reads external state is
-        not asked again of the same tokens (``KeptAnswers.asked``). ``held_back``
-        gives the same reason as a value."""
-        why = PlaceLimits._why(net, transition, maps)
+        of tokens is what holds it back, told as it was. Read from what the net keeps
+        of the transition (``KeptAnswers.why``): the search without the limits is a
+        stage of its working out, made when first asked, and asks nothing an earlier
+        stage asked. ``held_back`` gives the same reason as a value."""
+        why = KeptAnswers.why(net, transition, maps)
         return None if why is None else PlaceLimits._words(why)
 
     @staticmethod
-    def _why(net: Net, transition: Transition, maps: tuple[dict, dict, dict]) -> Optional[_Why]:
-        """Why a limit holds ``transition`` back now (``why_held_back``), or ``None``."""
+    def _why(net: Net, transition: Transition, maps: tuple[dict, dict, dict], notes: dict) -> Optional[_Why]:
+        """Why a limit holds ``transition`` back now (``why_held_back``), or ``None``,
+        worked out afresh: the stage of its working out that searches without the
+        limits, reading in ``notes`` what the stages before asked (``_Asks``)."""
         limits = PlaceLimits._plan(net, transition)
         if limits is None:
             return None
@@ -8229,17 +8229,21 @@ class PlaceLimits:
             # Where its tokens alone give fewer times than its least, their shortage holds it back.
             least = Batches.least(transition)
             unlimited = NetOperations.bind_stage_1(
-                transition, incoming, place_nodes, read, net.params, net=net, limited=False,
+                transition, incoming, place_nodes, read, net.params, net=net, limited=False, answers=notes,
             )
-            if unlimited is None or Batches._extend(net, transition, maps, unlimited, None, limited=False)[0].times < least:
+            if unlimited is None or Batches._extend(
+                net, transition, maps, unlimited, None, limited=False, notes=notes,
+            )[0].times < least:
                 return None
             # A batch firing whose first time fits is held by what stopped its count below its least.
-            first = NetOperations.bind_stage_1(transition, incoming, place_nodes, read, net.params, net=net)
+            first = NetOperations.bind_stage_1(
+                transition, incoming, place_nodes, read, net.params, net=net, answers=notes,
+            )
             if first is not None:
-                found, stopped = Batches._extend(net, transition, maps, first, None, explain=True)
+                found, stopped = Batches._extend(net, transition, maps, first, None, explain=True, notes=notes)
                 return stopped if found.times < least else None
         binding = NetOperations.bind_stage_1(
-            transition, incoming, place_nodes, read, net.params, net=net, limited=False,
+            transition, incoming, place_nodes, read, net.params, net=net, limited=False, answers=notes,
         )
         if binding is None:
             return None
@@ -8524,13 +8528,23 @@ class EnablingDegrees:
         transition: Transition,
         maps: tuple[dict, dict, dict],
         held: Mapping[int, AbstractSet[int]],
+        notes: dict,
     ) -> tuple[Optional["Stage1Binding"], bool]:
-        """``oldest`` worked out afresh: the searches themselves."""
+        """``oldest`` worked out afresh, in two stages that share ``notes``
+        (``_Asks``). The first searches for a launch, passing over the tokens in use,
+        and where it finds one nothing more is asked. The second runs only where a
+        token the transition could use may be in use: it counts those tokens, and
+        asks of them and of the choices that include one, reading what the first
+        asked of the free ones. So a binding the second finds has a token in use,
+        unless the net changed between them, from another thread: what they found is
+        then of neither net, and the transition is not enabled in this working out,
+        which is not kept (``KeptAnswers.answer``)."""
         if transition.name in net.switched_off or EnablingDegrees.room(net, transition) <= 0:
             return None, False
         if transition.batch:
-            return Batches._oldest(net, transition, maps, held)
+            return Batches._oldest(net, transition, maps, held, notes)
         place_nodes, incoming, read = maps
+        before = net._gen
         binding = NetOperations.bind_stage_1(
             transition=transition,
             transition_names_to_incoming_arcs=incoming,
@@ -8539,20 +8553,22 @@ class EnablingDegrees:
             net_params=net.params,
             held=held,
             net=net,
+            answers=notes,
         )
         if binding is not None:
             return binding, True
         if not EnablingDegrees._may_be_in_use(transition, place_nodes, held):
             return None, False
-        with KeptAnswers.asked_again(net):
-            return NetOperations.bind_stage_1(
-                transition=transition,
-                transition_names_to_incoming_arcs=incoming,
-                place_names_to_nodes=place_nodes,
-                transition_names_to_read_arcs=read,
-                net_params=net.params,
-                net=net,
-            ), False
+        counting = NetOperations.bind_stage_1(
+            transition=transition,
+            transition_names_to_incoming_arcs=incoming,
+            place_names_to_nodes=place_nodes,
+            transition_names_to_read_arcs=read,
+            net_params=net.params,
+            net=net,
+            answers=notes,
+        )
+        return (counting, False) if net._gen == before else (None, False)
 
     @staticmethod
     def with_binding(
@@ -8656,26 +8672,31 @@ class Batches:
     @staticmethod
     def _oldest(
         net: Net, transition: Transition, maps: tuple[dict, dict, dict], held: Mapping[int, AbstractSet[int]],
+        notes: dict,
     ) -> tuple[Optional["Stage1Binding"], bool]:
         """``EnablingDegrees._oldest`` for a batch transition: the batch firing a
         launch would take, passing over the tokens in use, where it does its
         transition at least its least times; else, for one that waits for a free
-        token, the batch firing counting them, where that does."""
+        token, the batch firing counting them, where that does. Both stages share
+        ``notes``, and where the net changed between them the transition is not
+        enabled in this working out."""
         place_nodes, incoming, read = maps
         least = Batches.least(transition)
-        first = NetOperations.bind_stage_1(transition, incoming, place_nodes, read, net.params, held, net=net)
+        before = net._gen
+        first = NetOperations.bind_stage_1(
+            transition, incoming, place_nodes, read, net.params, held, net=net, answers=notes,
+        )
         if first is not None:
-            found = Batches._extend(net, transition, maps, first, held)[0]
+            found = Batches._extend(net, transition, maps, first, held, notes=notes)[0]
             if found.times >= least:
                 return found, True
         if not EnablingDegrees._may_be_in_use(transition, place_nodes, held):
             return None, False
-        with KeptAnswers.asked_again(net):
-            first = NetOperations.bind_stage_1(transition, incoming, place_nodes, read, net.params, net=net)
-            if first is None:
-                return None, False
-            found = Batches._extend(net, transition, maps, first, None)[0]
-        return (found, False) if found.times >= least else (None, False)
+        first = NetOperations.bind_stage_1(transition, incoming, place_nodes, read, net.params, net=net, answers=notes)
+        if first is None:
+            return None, False
+        found = Batches._extend(net, transition, maps, first, None, notes=notes)[0]
+        return (found, False) if found.times >= least and net._gen == before else (None, False)
 
     @staticmethod
     def least(transition: Transition) -> int:
@@ -8694,6 +8715,7 @@ class Batches:
         reserved: Optional[Mapping[int, int]] = None,
         explain: bool = False,
         limited: bool = True,
+        notes: Optional[dict] = None,
     ) -> tuple["Stage1Binding", Optional[_Why]]:
         """The batch firing of ``transition`` whose first time is ``first``, found
         with ``held``, ``aside`` and ``reserved`` as ``NetOperations.bind_stage_1``
@@ -8704,7 +8726,8 @@ class Batches:
         all given those of the last, and ``times`` how many. With ``explain``, beside it, why a limit stopped the count, where one did
         (``PlaceLimits._held_back``), told for the whole firing at its least: what the
         place has before it and what its least times need there; ``None`` otherwise. ``limited=False`` leaves the
-        places' limits out, as ``bind_stage_1`` does, counting the tokens alone."""
+        places' limits out, as ``bind_stage_1`` does, counting the tokens alone. ``notes`` are the working notes
+        of the transition's answer, which every time's search shares (``_Asks``)."""
         place_nodes, incoming, read = maps
         most = transition.batch_at_most
         limits = PlaceLimits._plan(net, transition) if limited else None
@@ -8721,7 +8744,7 @@ class Batches:
                 PlaceLimits._set_aside(limits, {item.arc.name: len(item.indices) for item in last.incoming}, room)
             following = NetOperations.bind_stage_1(
                 transition, incoming, place_nodes, read, net.params, held, gone, net=net, reserved=room, only=only,
-                inhibitors=False, limited=limited,
+                inhibitors=False, limited=limited, answers=notes,
             )
             if following is None:
                 stopped = True
@@ -8731,7 +8754,7 @@ class Batches:
         if explain and stopped and limits is not None:
             unlimited = NetOperations.bind_stage_1(
                 transition, incoming, place_nodes, read, net.params, held, gone, net=net, limited=False, only=only,
-                inhibitors=False,
+                inhibitors=False, answers=notes,
             )
             if unlimited is not None:
                 counts = {item.arc.name: len(item.indices) for item in unlimited.incoming}
@@ -9136,6 +9159,10 @@ class Firable:
         return None
 
 
+# No stage has asked yet (``_Answer.why``): ``None`` is an answer.
+_NOT_ASKED: Any = object()
+
+
 @dataclass(frozen=True)
 class _Answer:
     """What a net worked out for one of its transitions from the net as it stood
@@ -9145,7 +9172,13 @@ class _Answer:
     degree once asked; the instant it holds until, if any, on the net's clock in whole
     milliseconds since the Unix epoch (``ClockStates.reading``); and, for a
     transition that reads external state, the choice or reading it was worked out in.
-    ``failure`` is what its priority function raised: such an answer is never kept."""
+    ``failure`` is what its priority function raised: such an answer is never kept.
+
+    ``notes`` are its working notes, what each of its filters and guards answered as
+    it was worked out (``_Asks``): every later stage of the working out, for the
+    tokens in use, the enabling degree and what holds it back, reads them and asks
+    only what no stage asked before. ``why`` is why a place's limit holds it back,
+    once asked (``KeptAnswers.why``). Notes and stages are dropped with the answer."""
 
     binding: Optional["Stage1Binding"]
     launchable: bool
@@ -9154,6 +9187,8 @@ class _Answer:
     until: Optional[int] = None
     epoch: Optional[int] = None
     failure: Optional[BaseException] = None
+    notes: dict = field(default_factory=dict, compare=False, repr=False)
+    why: Any = _NOT_ASKED
 
 
 @dataclass(frozen=True)
@@ -9223,13 +9258,21 @@ class KeptAnswers:
     into it (``changed``), and the keys kept for that token are stale (``_KeptKeys``).
     A marked answer is worked out again when it is next needed.
 
+    **One working out.** An answer is worked out in stages that share its working
+    notes (``_Answer.notes``), what each filter and guard answered of what it was
+    handed: the search for a launch among the free tokens; only where that finds none
+    and a token may be in use, the search that counts those tokens; and, when first
+    read, the enabling degree (``degree``) and why a place's limit holds the
+    transition back (``why``). A stage asks only what no stage before it asked, so
+    each function is asked once of the same tokens, and its one answer stands: a
+    guard that said no is not asked again to see whether it now says yes. The notes
+    are dropped with the answer.
+
     **The designer's rule.** A guard, a filter and a priority depend only on the
     tokens they are handed and the parameters they name, unless the transition
     carries ``reads_external_state``; a key function depends only on its token. A
     transition so marked is asked again at every choice and every reading, its answer
-    kept within one alone, and its guard and filters asked there once of the same
-    tokens (``asked``), but by the search for whether it is enabled after the search for
-    its launch found none (``asked_again``). A function that raises leaves its transition marked, so it
+    kept within one alone. A function that raises leaves its transition marked, so it
     is asked again, and raises again, at the next need. The hold, the thread limit and
     the threads in use, the refusal while an abandoned function runs and the selector
     are read at each choice, never kept. ``NetOperations.check_kept_answers`` makes a net
@@ -9418,7 +9461,6 @@ class KeptAnswers:
         net._tree = None
         net._quiet = None
         net._epoch = 0
-        net._asked = None
         net._check = False
 
     # --- reading what is kept ---
@@ -9428,41 +9470,6 @@ class KeptAnswers:
         """A choice or a reading of ``net`` begins: a transition that reads external
         state is asked again from here on."""
         net._epoch += 1
-
-    @staticmethod
-    def asked(net: Net, transition: Transition) -> Optional[dict]:
-        """What the guard and the filters of ``transition``, which reads external
-        state, answered in the choice or reading of ``net`` under way, by what each was
-        handed (``_Asks``), so that each is asked once there of the same tokens: the
-        searches for its launch, its enabling degree and what a place's limit holds it
-        back by share them. Begun empty with each choice or reading and each change.
-        ``None`` for a transition that does not read external state, whose functions
-        answer the same of the same tokens whenever asked."""
-        if transition.reads_external_state is None:
-            return None
-        found = net._asked
-        if found is None or found[0] != net._epoch or found[1] != net._gen:
-            found = net._asked = (net._epoch, net._gen, {})
-        return found[2]
-
-    @staticmethod
-    @contextmanager
-    def asked_again(net: Net) -> Iterator[None]:
-        """Within it a transition that reads external state is asked again of the
-        tokens the reading under way asked it of (``asked``), and what it answers then
-        is what the reading keeps: the search for whether a transition is enabled, made
-        after the search for its launch found none where a token it could use may be in
-        use (``EnablingDegrees._oldest``), so that a guard or a filter that answers
-        otherwise the second time is told (``Waits``, ``no_binding``)."""
-        before = net._asked
-        net._asked = (net._epoch, net._gen, {})
-        try:
-            yield
-        finally:
-            again = net._asked
-            if before is not None and again is not None and before[:2] == again[:2]:
-                before[2].update(again[2])
-                net._asked = before
 
     @staticmethod
     def answer(
@@ -9512,7 +9519,8 @@ class KeptAnswers:
         external = transition.reads_external_state
         seconds = None if external is None else external.seconds
         asked_at = None if seconds is None else ClockStates.reading(net._clock)
-        binding, launchable = EnablingDegrees._oldest(net, transition, maps, held)
+        notes: dict = {}
+        binding, launchable = EnablingDegrees._oldest(net, transition, maps, held, notes)
         priority: Optional[float] = None
         failure: Optional[BaseException] = None
         if binding is not None:
@@ -9521,13 +9529,13 @@ class KeptAnswers:
             except Exception as error:
                 failure = error
         if external is None:
-            return _Answer(binding, launchable, priority, failure=failure)
+            return _Answer(binding, launchable, priority, failure=failure, notes=notes)
         until = None
         if seconds is not None and asked_at is not None:
             until = asked_at + ClockStates.ceil_ms(seconds)
             if until > _LAST_MS:
                 until = None
-        return _Answer(binding, launchable, priority, until=until, epoch=net._epoch, failure=failure)
+        return _Answer(binding, launchable, priority, until=until, epoch=net._epoch, failure=failure, notes=notes)
 
     @staticmethod
     def all(net: Net, maps: Optional[tuple[dict, dict, dict]] = None) -> dict[str, _Answer]:
@@ -9558,16 +9566,36 @@ class KeptAnswers:
         if not answer.launchable:
             return _WAITING, answer
         if answer.degree is not None:
-            if net._check:
+            if net._check and answer.epoch is None:
                 fresh = KeptAnswers._degree_of(net, transition, answer.binding, maps)
                 if fresh != answer.degree:
                     KeptAnswers._differs(net, transition, f"its enabling degree, kept {answer.degree}, is {fresh}")
             return Enabling(enabled=True, enabling_degree=answer.degree), answer
         before = net._gen
-        degree = KeptAnswers._degree_of(net, transition, answer.binding, maps, held)
+        degree = KeptAnswers._degree_of(net, transition, answer.binding, maps, held, answer.notes)
         if net._gen == before and net._kept.get(transition.name) is answer:
             net._kept[transition.name] = dataclasses.replace(answer, degree=degree)
         return Enabling(enabled=True, enabling_degree=degree), answer
+
+    @staticmethod
+    def why(net: Net, transition: Transition, maps: Optional[tuple[dict, dict, dict]] = None) -> Optional["_Why"]:
+        """Why a place's limit holds ``transition`` back now (``PlaceLimits._why``),
+        or ``None``: a stage of its working out, made when first asked, with the notes
+        of the stages before, and then kept with its answer. A guard or a filter that
+        raises raises here."""
+        maps = maps if maps is not None else NetOperations.maps(net)
+        answer = KeptAnswers.answer(net, transition, maps)
+        if answer.why is not _NOT_ASKED:
+            if net._check and answer.epoch is None:
+                fresh = PlaceLimits._why(net, transition, maps, {})
+                if fresh != answer.why:
+                    KeptAnswers._differs(net, transition, f"what holds it back, kept {answer.why}, is {fresh}")
+            return answer.why
+        before = net._gen
+        why = PlaceLimits._why(net, transition, maps, answer.notes)
+        if net._gen == before and net._kept.get(transition.name) is answer:
+            net._kept[transition.name] = dataclasses.replace(answer, why=why)
+        return why
 
     @staticmethod
     def _degree_of(
@@ -9576,12 +9604,16 @@ class KeptAnswers:
         first: "Stage1Binding",
         maps: Optional[tuple[dict, dict, dict]] = None,
         held: Optional[Mapping[int, AbstractSet[int]]] = None,
+        notes: Optional[dict] = None,
     ) -> int:
         """The enabling degree of ``transition``, which can launch with ``first``: the
         search repeated, each firing found setting aside what it would take and
         holding what it would read, up to the room auto-concurrency leaves. Of a
         batch transition it counts batch firings, each doing its transition at
-        least its least times (``Batches``)."""
+        least its least times (``Batches``). A stage of the transition's working
+        out: with ``notes``, those of its answer, it asks nothing an earlier stage
+        asked; without, everything afresh."""
+        notes = notes if notes is not None else {}
         place_nodes, incoming, read = maps if maps is not None else NetOperations.maps(net)
         if held is None:
             held = HeldTokens.by_place(net, place_nodes)
@@ -9608,9 +9640,12 @@ class KeptAnswers:
                 aside=aside,
                 net=net,
                 reserved=reserved,
+                answers=notes,
             )
             if binding is not None and transition.batch:
-                binding = Batches._extend(net, transition, (place_nodes, incoming, read), binding, reading, aside, reserved)[0]
+                binding = Batches._extend(
+                    net, transition, (place_nodes, incoming, read), binding, reading, aside, reserved, notes=notes,
+                )[0]
                 if binding.times < Batches.least(transition):
                     binding = None
             if binding is not None:
@@ -14620,13 +14655,7 @@ class NetCheck:
         assert threshold != "all", "an inhibitor arc's count is a number"
         if arc.filter is None:
             return len(place.tokens) >= threshold
-        found = 0
-        for index in range(len(place._tokens)):
-            if _Asks.keeps(answers, arc.filter, place, index, params):
-                found += 1
-                if found >= threshold:
-                    return True
-        return False
+        return _Asks.accepted(answers, arc, place, params).at(threshold - 1) is not None
 
     @staticmethod
     def argument_takes_every_token(argument_type: Any, place_type: Any) -> bool:
@@ -16268,27 +16297,23 @@ class Stage1Binding:
 
 class _Asks:
     """A guard and a filter asked in a search for a binding (``Bindings``), each
-    answer kept in ``answers`` where given (``KeptAnswers.asked``): the answers a
-    transition that reads external state gave in the reading under way, by what each
-    was handed, so that the searches of one reading, for a launch, its enabling degree
-    and what a place's limit holds back, ask each once of the same tokens. Without
-    ``answers`` each is asked as it is. An error is not kept: it is raised again."""
+    answer kept in ``answers`` where given: the working notes of one transition's
+    answer (``_Answer.notes``), by what each was handed, so that the stages of its
+    working out, for a launch, the tokens in use, its enabling degree and what a
+    place's limit holds back, ask each once of the same tokens. Without ``answers``
+    each is asked as it is. An error is not kept: it is raised again."""
 
     @staticmethod
-    def keeps(
-        answers: Optional[dict], filter: Filter, place: Place, index: int, params: Mapping[str, Any],
-    ) -> bool:
-        """Whether ``filter`` keeps the token at ``index`` of ``place``
-        (``Filtering.keeps``)."""
-        from petritype.core.keys import Filtering, Keys  # the module imports this one
-
-        key = ("filter", id(filter), id(place), index)
-        found = answers.get(key) if answers is not None else None
+    def accepted(answers: Optional[dict], arc: InputArc, place: Place, params: Mapping[str, Any]) -> "_Accepted":
+        """The tokens of ``place`` that the filter of ``arc`` accepts, as far as any
+        stage has asked (``_Accepted``): the one the notes hold for that filter and
+        place, which each stage reads and carries on."""
+        if answers is None or arc.filter is None:
+            return _Accepted(arc, place, params)
+        key = ("accepted", id(arc.filter), id(place))
+        found = answers.get(key)
         if found is None:
-            token = place._tokens[index]
-            found = Filtering.keeps(filter, place, token, params, Keys.kept_at(place, index, token))
-            if answers is not None:
-                answers[key] = found
+            found = answers[key] = _Accepted(arc, place, params)
         return found
 
     @staticmethod
@@ -16319,31 +16344,38 @@ class _Asks:
 class _Accepted:
     """The tokens of one arc's place that its filter accepts, by index, oldest
     first, found only as far as they are asked for: the first candidate costs what
-    finding it costs, and each token is asked of the filter once in a search, and once
-    in a reading where ``answers`` keeps them (``_Asks``)."""
+    finding it costs, and each token is asked of the filter once, in a search and in
+    every stage that shares it through the notes (``_Asks.accepted``)."""
 
-    __slots__ = ("place", "filter", "params", "found", "scanned", "answers")
+    __slots__ = ("place", "filter", "params", "found", "scanned")
 
-    def __init__(
-        self, arc: InputArc, place: Place, params: Mapping[str, Any], answers: Optional[dict] = None,
-    ) -> None:
+    def __init__(self, arc: InputArc, place: Place, params: Mapping[str, Any]) -> None:
         self.place = place
         self.filter = arc.filter
         self.params = params
         self.found: list[int] = []
         self.scanned = 0
-        self.answers = answers
 
     def at(self, position: int) -> Optional[int]:
         """The index of the ``position``-th token the filter accepts, or ``None``
         when fewer are accepted."""
-        tokens = self.place._tokens
-        while len(self.found) <= position and self.scanned < len(tokens):
+        found = self.found
+        if position < len(found):
+            return found[position]
+        place, filter = self.place, self.filter
+        tokens = place._tokens
+        if self.scanned < len(tokens) and filter is not None:
+            from petritype.core.keys import Filtering, Keys  # the module imports this one
+        while len(found) <= position and self.scanned < len(tokens):
             index = self.scanned
             self.scanned += 1
-            if self.filter is None or _Asks.keeps(self.answers, self.filter, self.place, index, self.params):
-                self.found.append(index)
-        return self.found[position] if position < len(self.found) else None
+            if filter is None:
+                found.append(index)
+                continue
+            token = tokens[index]
+            if Filtering.keeps(filter, place, token, self.params, Keys.kept_at(place, index, token)):
+                found.append(index)
+        return found[position] if position < len(found) else None
 
     def every(self) -> list[int]:
         """The index of every token the filter accepts."""
@@ -16468,7 +16500,7 @@ class _Node:
 
     __slots__ = (
         "arc", "place", "accepted", "sharers", "transition", "source", "keys", "checks", "lookup", "read", "busy",
-        "reserved", "gone", "bound", "left", "room", "only", "fits", "blocking", "accepted_set",
+        "reserved", "gone", "bound", "left", "room", "only", "fits", "blocking", "accepted_set", "answers",
     )
 
     def __init__(
@@ -16483,7 +16515,8 @@ class _Node:
     ) -> None:
         self.arc = arc
         self.place = place
-        self.accepted = _Accepted(arc, place, params, answers)
+        self.accepted = _Asks.accepted(answers, arc, place, params)
+        self.answers = answers
         self.sharers: tuple[int, ...] = ()
         self.transition = transition
         self.source: Optional[int] = None
@@ -16575,7 +16608,7 @@ class _Node:
                     return
                 free = [index for index in free if index not in in_use]
             chosen = _Asks.choose(
-                self.accepted.answers, filter, self.place, free, f"input arc {arc.name!r} of transition {self.transition!r}",
+                self.answers, filter, self.place, free, f"input arc {arc.name!r} of transition {self.transition!r}",
             )
             every = tuple(free[position] for position in chosen)
         else:
@@ -17095,15 +17128,10 @@ class Bindings:
                     return None
                 every = tuple(range(number))
             else:
-                found = []
-                for index in range(len(place._tokens)):
-                    if _Asks.keeps(answers, filter, place, index, params):
-                        found.append(index)
-                        if len(found) == number:
-                            break
-                if len(found) < number:
+                accepted = _Asks.accepted(answers, arc, place, params)
+                if accepted.at(number - 1) is None:
                     return None
-                every = tuple(found)
+                every = tuple(accepted.found[:number])
             chosen[arc.name] = every
         return chosen
 
@@ -19059,6 +19087,7 @@ class NetOperations:
         reserved: Optional[Mapping[int, int]] = None,
         only: Optional[Mapping[str, AbstractSet[int]]] = None,
         inhibitors: bool = True,
+        answers: Optional[dict] = None,
     ) -> Optional[Stage1Binding]:
         """The binding of ``transition`` now (``Bindings``), without changing any
         place, or ``None`` when there is none: an inhibitor arc holds it back
@@ -19090,14 +19119,13 @@ class NetOperations:
         (``Batches``); ``inhibitors=False`` leaves the inhibitor arcs unasked, as a
         batch firing's later times do, judged once at its first time.
 
-        With ``net``, a transition that reads external state is asked once in a
-        reading of the same tokens (``KeptAnswers.asked``): its guard and filters
-        answer each search of the reading as they answered the first.
+        ``answers`` are the working notes of the transition's answer
+        (``_Answer.notes``): its guard and filters answer this search as they
+        answered an earlier stage, and are asked only what no stage asked before.
         """
         incoming_arcs: tuple[InputArc, ...] = transition_names_to_incoming_arcs.get(transition.name, tuple())
         read_arcs: tuple[InputArc, ...] = (transition_names_to_read_arcs or {}).get(transition.name, ())
         params = net_params if net_params is not None else {}
-        answers = KeptAnswers.asked(net, transition) if net is not None else None
 
         for arc in transition.inputs if inhibitors else ():
             if arc.does == "inhibit" and NetCheck.inhibits(arc, place_names_to_nodes[arc.place], params, answers):

@@ -1,16 +1,18 @@
-"""What a net asks of its designer's functions, recorded call by call.
+"""What a net asks of its designer's functions, recorded call by call
+(``rules/nets-and-tokens.md`` 14).
 
 Each function of a situation's net only records its call, as its name and what it was
-handed, in order. ``ASKED`` holds what each act asks today, by situation, under the
-names the Rust library's tests use. An act is one or more calls a program makes;
-``|`` marks where its next call begins.
+handed, in order. ``ASKED`` holds what each act asks, by situation, under the names
+the Rust library's tests use. An act is one or more calls a program makes; ``|``
+marks where its next call begins.
 
 A piece of work ends where a firing's transition function runs, which changes the
 net, and, for a transition that reads external state, where the program's next call
-begins: the same question after either is a new one. A call marked ``*`` repeats an
-earlier call of its piece of work with the same arguments, a known shortfall whose
-reason ``SHORTFALLS`` gives; one marked ``+`` does too and is justified
-(``JUSTIFIED``). ``DIFFERENT_TOKENS`` says why a function asked of several tokens is
+begins: the same question after either is a new one. No act repeats a call of its
+piece of work with the same arguments, but for a transition that reads external
+state in two cases: one marked ``+`` is asked in a new piece of work that the calls
+recorded cannot tell apart (``JUSTIFIED``), and one marked ``*`` is a known shortfall
+(``SHORTFALLS``). ``DIFFERENT_TOKENS`` says why a function asked of several tokens is
 rightly asked so. Nothing waits: every transition function is inline and the clock
 stands still."""
 
@@ -305,10 +307,10 @@ ASKED: dict[str, dict[str, str]] = {
     },
     "token_in_use": {
         "build": "key(1) key(2)",
-        "listing": "filter(1) guard(1) filter(2) filter(1)* guard(1)* filter(2)* guard(2) priority(2) | | |",
-        "fire": "filter(1) guard(1) filter(2) filter(1)* guard(1)* filter(2)* guard(2) priority(2)",
-        "step": "filter(1) guard(1) filter(2) filter(1)* guard(1)* filter(2)* guard(2) priority(2)",
-        "run": "filter(1) guard(1) filter(2) filter(1)* guard(1)* filter(2)* guard(2) priority(2)",
+        "listing": "filter(1) guard(1) filter(2) guard(2) priority(2) | | |",
+        "fire": "filter(1) guard(1) filter(2) guard(2) priority(2)",
+        "step": "filter(1) guard(1) filter(2) guard(2) priority(2)",
+        "run": "filter(1) guard(1) filter(2) guard(2) priority(2)",
         "runner_load": "key(1) key(2) filter(1) guard(1) filter(2) guard(2) priority(2)",
         "runner_state": "",
         "runner_step": "",
@@ -316,23 +318,23 @@ ASKED: dict[str, dict[str, str]] = {
     },
     "token_in_use_declared": {
         "build": "key(1) key(2)",
-        "listing": "filter(1) guard(1) filter(2) filter(1)* guard(1)* filter(2)* guard(2) priority(2) | filter(1) guard(1) filter(2) filter(1)* guard(1)* filter(2)* guard(2) priority(2) | | filter(1) guard(1) filter(2) filter(1)* guard(1)* filter(2)* guard(2) priority(2)",
-        "fire": "filter(1) guard(1) filter(2) filter(1)* guard(1)* filter(2)* guard(2) priority(2)",
-        "step": "filter(1) guard(1) filter(2) filter(1)* guard(1)* filter(2)* guard(2) priority(2)",
-        "run": "filter(1) guard(1) filter(2) filter(1)* guard(1)* filter(2)* guard(2) priority(2) filter(1)* guard(1)* filter(2)* filter(1)* guard(1)* filter(2)* guard(2)* priority(2)* filter(1)* guard(1)* filter(2)* filter(1)* guard(1)* filter(2)* guard(2)* priority(2)*",
+        "listing": "filter(1) guard(1) filter(2) guard(2) priority(2) | filter(1) guard(1) filter(2) guard(2) priority(2) | | filter(1) guard(1) filter(2) guard(2) priority(2)",
+        "fire": "filter(1) guard(1) filter(2) guard(2) priority(2)",
+        "step": "filter(1) guard(1) filter(2) guard(2) priority(2)",
+        "run": "filter(1) guard(1) filter(2) guard(2) priority(2) filter(1)* guard(1)* filter(2)* guard(2)* priority(2)* filter(1)* guard(1)* filter(2)* guard(2)* priority(2)*",
         "runner_load": "key(1) key(2) filter(1) guard(1) filter(2) guard(2) priority(2)",
-        "runner_state": "filter(1) guard(1) filter(2) filter(1)* guard(1)* filter(2)* guard(2) priority(2)",
-        "runner_step": "filter(1) guard(1) filter(2) filter(1)* guard(1)* filter(2)* guard(2) priority(2)",
-        "runner_run": "filter(1) guard(1) filter(2) filter(1)* guard(1)* filter(2)* guard(2) priority(2)",
+        "runner_state": "filter(1) guard(1) filter(2) guard(2) priority(2)",
+        "runner_step": "filter(1) guard(1) filter(2) guard(2) priority(2)",
+        "runner_run": "filter(1) guard(1) filter(2) guard(2) priority(2)",
     },
     "output_place_full": {
         "build": "key(1) key(2)",
-        "listing": "inhibitor(5) filter(1) guard(1) over_all([3, 4]) | | inhibitor(5)* filter(1)* guard(1)* over_all([3, 4])* |",
+        "listing": "inhibitor(5) filter(1) guard(1) over_all([3, 4]) | | |",
         "fire": "inhibitor(5) filter(1) guard(1) over_all([3, 4])",
         "step": "inhibitor(5) filter(1) guard(1) over_all([3, 4])",
         "run": "inhibitor(5) filter(1) guard(1) over_all([3, 4])",
-        "runner_load": "key(1) key(2) inhibitor(5) filter(1) guard(1) over_all([3, 4]) inhibitor(5)* filter(1)* guard(1)* over_all([3, 4])*",
-        "runner_state": "inhibitor(5) filter(1) guard(1) over_all([3, 4])",
+        "runner_load": "key(1) key(2) inhibitor(5) filter(1) guard(1) over_all([3, 4])",
+        "runner_state": "",
         "runner_step": "",
         "runner_run": "",
     },
@@ -349,14 +351,14 @@ ASKED: dict[str, dict[str, str]] = {
     },
     "auto_concurrency_two": {
         "build": "key(1) key(2) key(3)",
-        "listing": "filter(1) guard(1) priority(1) filter(1)* filter(2) guard(2) | | |",
+        "listing": "filter(1) guard(1) priority(1) filter(2) guard(2) | | |",
         "fire": "filter(1) guard(1) priority(1) function(1)",
         "step": "filter(1) guard(1) priority(1) function(1) filter(2) guard(2) priority(2) function(2)",
         "run": "filter(1) guard(1) priority(1) function(1) filter(2) guard(2) priority(2) function(2) filter(3) guard(3) priority(3) function(3)",
-        "runner_load": "key(1) key(2) key(3) filter(1) guard(1) priority(1) filter(1)* filter(2) guard(2)",
+        "runner_load": "key(1) key(2) key(3) filter(1) guard(1) priority(1) filter(2) guard(2)",
         "runner_state": "",
-        "runner_step": "function(1) filter(2) guard(2) priority(2) function(2) filter(3) guard(3) priority(3) filter(3)*",
-        "runner_run": "function(1) filter(2) guard(2) priority(2) filter(2)* filter(3) guard(3) function(2) filter(3) guard(3) priority(3) filter(3)* function(3)",
+        "runner_step": "function(1) filter(2) guard(2) priority(2) function(2) filter(3) guard(3) priority(3)",
+        "runner_run": "function(1) filter(2) guard(2) priority(2) filter(3) guard(3) function(2) filter(3) guard(3) priority(3) function(3)",
     },
     "timed": {
         "build": "key(1) key(2) filter(1) guard(1) priority(1) timing(09:00:00)",
@@ -382,21 +384,15 @@ ASKED: dict[str, dict[str, str]] = {
     },
 }
 
-SECOND_SEARCH = "the search that counts tokens in use asks again what the search for a launch asked of the free ones"
-THREE_LOOKS = "a run's round that launches nothing, its check before it ends and what it waits for each ask afresh"
-WITHOUT_LIMITS = "the search without the places' limits, for what holds it back, asks everything again"
-SECOND_FIRING = "the search for a second firing, for the enabling degree, asks the filter again of the token set aside"
-
-# Why each situation marked ``*`` asks twice.
+# Why each situation marked ``*`` asks twice: a run asks afresh in the round that
+# launches nothing, in its check before it ends and for what it waits for, so that
+# it goes on at once where the second answer lets something launch.
 SHORTFALLS = {
-    "guard_says_no_declared": THREE_LOOKS,
-    "token_in_use": SECOND_SEARCH,
-    "token_in_use_declared": f"{SECOND_SEARCH}; {THREE_LOOKS}",
-    "output_place_full": WITHOUT_LIMITS,
-    "auto_concurrency_two": SECOND_FIRING,
+    "guard_says_no_declared": "a run's last round, its check before it ends and what it waits for each ask afresh",
+    "token_in_use_declared": "a run's last round, its check before it ends and what it waits for each ask afresh",
 }
 
-# Why each situation marked ``+`` may ask twice: only a transition that reads external state.
+# Why each situation marked ``+`` asks twice: only a transition that reads external state does.
 JUSTIFIED = {
     "can_launch_declared": "the runner tells the state after a landing, and the run's next round is a new choice",
 }
@@ -407,7 +403,7 @@ DIFFERENT_TOKENS = {
     "second_token_accepted": "the guard refused the first token, so the search asks of the second",
     "guard_says_no": "each token is asked of in turn until none is left",
     "token_in_use": "the token in use is asked of only once no free token does",
-    "two_arcs": "the guard is asked of each pair in turn until one passes; after the firing the pair left is new",
+    "two_arcs": "the guard is asked of each pair in turn until one passes, and of the pair left once the firing changed both places",
     "auto_concurrency_two": "the second firing is asked of the tokens the first leaves",
     "timed": "the load sets the clock, so the runner notes the start again, at another instant",
     "net_inside": "as can_launch, in the net the token carries",
@@ -421,10 +417,25 @@ async def test_an_act_asks_what_is_recorded(name: str, act: str):
     assert repeats_marked(await asked_by(act, name), declared) == ASKED[name][act].replace("*", "~").replace("+", "~")
 
 
-async def test_every_repeat_has_its_reason():
+@pytest.mark.parametrize("act", ACTS)
+@pytest.mark.parametrize("name", SITUATIONS)
+async def test_no_act_repeats_a_call_with_the_same_arguments_in_one_piece_of_work(name: str, act: str):
+    """The general check, on what the act asks now and not on what is recorded: no
+    function is called twice with the same arguments in one piece of work. The two
+    exceptions are named, each with its reason, and are of a transition that reads
+    external state alone: a new piece of work that the calls recorded cannot tell
+    apart (``JUSTIFIED``), and a run as it ends (``SHORTFALLS``)."""
+    declared = name.endswith("_declared")
+    repeated = [call for call in repeats_marked(await asked_by(act, name), declared).split() if call.endswith("~")]
+    excepted = (name in JUSTIFIED and "+" in ASKED[name][act]) or (name in SHORTFALLS and act == "run")
+    assert not repeated or (declared and excepted), repeated
+
+
+async def test_every_repeat_recorded_has_its_reason():
     marked = {mark: {name for name, acts in ASKED.items() if any(mark in line for line in acts.values())} for mark in "*+"}
     assert marked["*"] == set(SHORTFALLS) and marked["+"] == set(JUSTIFIED)
-    assert all(name.endswith("_declared") for name in JUSTIFIED), "only external state is asked again unchanged"
+    assert all(name.endswith("_declared") for name in (*SHORTFALLS, *JUSTIFIED)), "only external state is asked again"
+    assert all("*" not in line for acts in ASKED.values() for act, line in acts.items() if act != "run")
     assert set(ASKED) == set(SITUATIONS) and all(set(acts) == set(ACTS) for acts in ASKED.values())
 
 

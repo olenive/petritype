@@ -12,7 +12,7 @@ from typing import Awaitable, Callable, Union
 import pytest
 
 from petritype import (
-    CarrierBusyError, ExternalState, Firing, FreeTokenWaiting, NoBindingWaiting, Results, TokensBeingReadError,
+    CarrierBusyError, ExternalState, Firing, FreeTokenWaiting, Results, TokensBeingReadError,
 )
 from petritype.core.net_components import (
     Key,
@@ -1729,12 +1729,11 @@ async def test_a_survey_whose_filter_over_all_answers_otherwise_without_a_busy_c
 
 
 @pytest.mark.asyncio
-async def test_a_fire_whose_guard_answers_otherwise_when_asked_again_with_nothing_in_use_is_not_enabled():
-    """``Grab``'s guard reads external state: it refuses the post as the search for a
-    launch asks it, then accepts it as the search that counts tokens in use asks it
-    again. Nothing at its place is in use, so a fire by name is refused as not
-    enabled, no binding, what the search for a launch found (before 2026-12-19,
-    ``TokensBeingReadError`` with a sentence that ended in "and ")."""
+async def test_a_fire_whose_guard_would_answer_otherwise_if_asked_again_is_not_enabled():
+    """``Grab``'s guard reads external state: it refuses the post, and would accept it
+    if asked again. It is asked once, so a fire by name is refused as not enabled, no
+    binding (before 2026-12-19, ``TokensBeingReadError`` with a sentence that ended in
+    "and ")."""
     answers = [False]
 
     def door(post: Net) -> bool:
@@ -1751,12 +1750,11 @@ async def test_a_fire_whose_guard_answers_otherwise_when_asked_again_with_nothin
     assert answers == [] and outer.place_named("Out").tokens == []
 
 
-def test_why_a_net_waits_with_nothing_in_use_is_that_a_search_for_a_launch_finds_no_binding():
-    """``Grab``'s guard reads external state: it refuses the post as the search for a
-    launch asks it, then accepts it as the search that counts tokens in use asks it
-    again. Nothing at its place is in use, so the net waits, as ``NetOperations.waiting``
-    says, because a search for a launch finds no binding (before 2026-12-19, it said a
-    firing in flight held the tokens)."""
+def test_a_net_whose_guard_would_answer_otherwise_if_asked_again_waits_for_nothing():
+    """``Grab``'s guard reads external state: it refuses the post, and would accept it
+    if asked again. It is asked once in the reading, so ``Grab`` is not enabled there
+    and the net waits for nothing (before 2026-12-21 it was asked a second time and
+    the net said ``no_binding``)."""
     answers = [False]
 
     def door(post: Net) -> bool:
@@ -1767,11 +1765,8 @@ def test_why_a_net_waits_with_nothing_in_use_is_that_a_search_for_a_launch_finds
         Transition("Grab", one, guard=Guards.function(door), inputs=[Arcs.take("post", "Posts")],
                    outputs=[Arcs.output("n", "Out")], reads_external_state=ExternalState(what="a door")),
     ], exposed=True)
-    found = NetOperations.waiting(outer)
-    assert isinstance(found, NoBindingWaiting) and found.words == (
-        "transition 'Grab' is enabled as last asked, but a search for a launch finds no binding"
-    )
-    assert answers == []
+    assert NetOperations.waiting(outer) is None and answers == []
+    assert NetOperations.waiting(outer) is None, "asked again in the next reading, it can launch"
 
 
 def one(post: Net) -> int:

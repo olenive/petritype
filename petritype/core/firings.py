@@ -2302,7 +2302,7 @@ class Launching:
         why a place's limit holds it back (``PlaceLimits.why_held_back``), a place of a
         net a token carries named as a caller names that net (``_Refusals.naming``), or
         else ``no binding``."""
-        why = PlaceLimits._why(net, transition, maps)
+        why = KeptAnswers.why(net, transition, maps)
         if why is None:
             return NotEnabledError(transition.name, act, "no binding")
         refusal = NotEnabledError(transition.name, act, PlaceLimits._words(why))
