@@ -868,7 +868,8 @@ async def drive() -> RunSummary:
     if capacity is not None:
         in_use = ThreadCapacities.in_use(capacity)
         print(capacity.cap, capacity.in_flight, in_use, ThreadCapacities.waiting(ctx.net, capacity))
-    cap: int = RunContext(net=scaler()).threads + ThreadCapacities.available()
+    stated: Optional[int] = RunContext(net=scaler()).threads  # None: the thread limit in force in the tree
+    cap: int = (stated if stated is not None else 0) + ThreadCapacities.available()
     inbox.put_nowait(Extend("Input", [4]))
     inbox.put_nowait(SwitchOff("Scale"))
     inbox.put_nowait(SwitchOn("Scale"))

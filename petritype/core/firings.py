@@ -2582,11 +2582,13 @@ class Launching:
     @staticmethod
     def capacity(net: Net, threads: Optional[int]) -> ThreadCapacity:
         """The capacity a launching call on ``net`` judges by, that of the tree ``net``
-        is in (``ThreadCapacities.of_net``): the cap it states, or 16
-        (``ThreadCapacities.available``), kept by the tree's outermost net as the cap in
-        force in the tree."""
-        cap = ThreadCapacities.checked_cap(threads) if threads is not None else ThreadCapacities.available()
-        Containment.outermost(net)._threads = cap
+        is in (``ThreadCapacities.of_net``): the thread limit it states, kept by the
+        tree's outermost net as the one in force in the whole tree until another is
+        stated; or, stating none, the one in force, 16 where none was ever stated
+        (``ThreadCapacities.available``), which it leaves in force."""
+        cap = ThreadCapacities.checked_cap(threads) if threads is not None else None
+        if cap is not None:
+            Containment.outermost(net)._threads = cap
         return ThreadCapacities.of_net(net, cap)
 
     @staticmethod

@@ -6138,11 +6138,12 @@ class ThreadCapacities:
 
     **The capacity in threads** applies to every way of launching:
     a run, a ``step``, a ``fire``, a ``launch``, a call that launches the tries due and
-    a ``Fire`` command, on the outermost net or on any net inside it. Each call states a
-    cap, a number of threads (``ThreadCapacity``, ``RunContext.threads``, ``threads=``),
-    16 (``available``) unless the program states another, which is in force in the whole
-    tree from then on: a call that states none, a ``catch_up`` or a ``wait``, judges by
-    it. What is in use is a fact about the tree, whoever launched them: each call of a
+    a ``Fire`` command, on the outermost net or on any net inside it. A call may state
+    the thread limit, a number of threads (``ThreadCapacity``, ``RunContext.threads``,
+    ``threads=``), which is in force in the whole tree until another is stated; a call
+    that states none, a ``catch_up``, a ``wait`` and a run whose ``threads`` is left out
+    included, judges by the one in force, and 16 (``available``) is in force where none
+    was ever stated in the tree. What is in use is a fact about the tree, whoever launched them: each call of a
     transition function on a thread, in the outermost net and in every net inside it,
     uses ``1 / per_thread`` of it (``share``, ``in_flight_of``) from the launch of its
     try until the net records how that try ended: its firing landed or failed, or its
@@ -6192,8 +6193,8 @@ class ThreadCapacities:
 
     @staticmethod
     def available() -> int:
-        """A capacity in threads no call states: 16 on every machine, so that a net
-        behaves alike everywhere. Threads are not processors: a transition function
+        """The thread limit of a tree in which no call has ever stated one: 16 on every
+        machine, so that a net behaves alike everywhere. Threads are not processors: a transition function
         that waits on a file or the network needs no processor of its own. A
         program that wants another number, the machine's processor count say,
         states it."""
@@ -6207,7 +6208,8 @@ class ThreadCapacities:
         if isinstance(threads, bool) or not isinstance(threads, int) or threads < 1:
             raise ValueError(
                 f"a run's threads is {threads!r}; it is a whole number, at least 1: how many threads the run's "
-                f"transition functions may use at once. Left out, it is {ThreadCapacities.available()}"
+                f"transition functions may use at once. Left out, it is the one in force in the tree of nets, "
+                f"{ThreadCapacities.available()} where none was ever stated"
             )
         return threads
 
@@ -6297,9 +6299,9 @@ class ThreadCapacities:
     @staticmethod
     def of_net(net: "Net", cap: Optional[int] = None) -> ThreadCapacity:
         """The capacity in threads of the tree ``net`` is in, as a launching call in any
-        net of it judges by it, and as part two of step 7 reads it: ``cap``, or the cap
-        in force in the tree, that of the last call that launched in it, kept by its
-        outermost net (16 before any, ``available``); the count of the outermost net
+        net of it judges by it, and as part two of step 7 reads it: ``cap``, or the
+        thread limit in force in the tree, the last a call stated there, kept by its
+        outermost net (16 where none was ever stated, ``available``); the count of the outermost net
         (``in_flight_of``), every call in the tree; and whether the system refused a
         thread in the tree since a call's share was last given back there (``_refused``).
         So a call on a net inside
@@ -19446,11 +19448,12 @@ class NetOperations:
         when nothing could fire, which is no error; refused only while a function the
         engine abandoned has not returned or the net is held still.
 
-        ``threads`` is the capacity in threads the call is judged by (``ThreadCapacities``),
-        16 unless given, in force in the whole tree from then on: a transition function
-        on a thread launches only while what is in use in the tree the net is in, its
-        outermost net and every net inside that, whoever launched them, leaves room for
-        it. A guard, a filter, a priority or a selector that fails raises as it is,
+        ``threads`` is the thread limit the call states (``ThreadCapacities``), in force
+        in the whole tree from then on until another call states one; left out, the call
+        judges by the one in force, 16 where none was ever stated in the tree. A
+        transition function on a thread launches only while what is in use in the tree
+        the net is in, its outermost net and every net inside that, whoever launched
+        them, leaves room for it. A guard, a filter, a priority or a selector that fails raises as it is,
         before anything launches. An observer that raises when told of the launch does
         not stop it: the firing is in flight, and the observer's error is raised.
 

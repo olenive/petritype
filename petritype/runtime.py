@@ -370,11 +370,13 @@ class RunContext:
                       or not.
     - ``strict``    — if True, a malformed command raises; otherwise it is dropped-and-logged.
                       A write an encapsulated net refuses raises either way (``EncapsulatedNetError``).
-    - ``threads``   — a concurrent run's capacity in threads, its cap: a whole
-                      number, at least 1, 16 unless given (``ThreadCapacities.available``);
+    - ``threads``   — the thread limit a run states, a whole number, at least 1;
                       0, a negative, a number that is not whole, a boolean and text
                       are refused. One number for the tree the net is in, its outermost
-                      net and every net inside that, kept in force there.
+                      net and every net inside that, kept in force there until another
+                      call states one. ``None``, the default, states none: each round
+                      judges by the one in force, 16 where none was ever stated in the
+                      tree (``ThreadCapacities.available``).
                       Each call of a transition function on a thread uses ``1 /
                       per_thread`` of it (``Transition.per_thread``) from the launch of
                       its try until its firing lands or fails or its try fails; an
@@ -411,7 +413,7 @@ class RunContext:
     inbox: Optional[asyncio.Queue] = None
     stop: Optional[asyncio.Event] = None
     strict: bool = False
-    threads: int = field(default_factory=ThreadCapacities.available)
+    threads: Optional[int] = None
     error_after_n_firings: Optional[int] = None
     n_launched: int = 0
     capacity: Optional[ThreadCapacity] = field(default=None, init=False)
@@ -439,7 +441,8 @@ class RunContext:
     _failures: Optional[list[Firing]] = field(default=None, init=False, repr=False)
 
     def __post_init__(self) -> None:
-        ThreadCapacities.checked_cap(self.threads)
+        if self.threads is not None:
+            ThreadCapacities.checked_cap(self.threads)
 
 
 # The widgets a control may be, and what its press does (for a viewer's lighting rule).
@@ -2434,7 +2437,7 @@ class Runner:
         net = ctx.net
         maps = _prepare(net)
         place_nodes, incoming, read = maps
-        cap = ThreadCapacities.checked_cap(ctx.threads)
+        cap = None if ctx.threads is None else ThreadCapacities.checked_cap(ctx.threads)
         held: list[Command] = []
         later: list[_Flight] = []
         at_start = ctx.n_launched
@@ -2535,7 +2538,7 @@ class Runner:
         whoever launched its firing (``ThreadCapacities``)."""
         net = ctx.net
         maps = _prepare(net)
-        cap = ThreadCapacities.checked_cap(ctx.threads)
+        cap = None if ctx.threads is None else ThreadCapacities.checked_cap(ctx.threads)
         # The round's inner firing once its transition function has returned, until it lands.
         later: list[_Flight] = []
         held: list[Command] = []

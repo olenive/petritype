@@ -123,14 +123,15 @@ class TestTheCap:
         a_machine_of(monkeypatch, processors)
         net = work_net(keep, 1)
         assert ThreadCapacities.available() == 16
-        assert RunContext(net=net).threads == 16
-        assert ThreadCapacities.of_net(net).cap == 16, "before any call has launched in the net"
+        assert RunContext(net=net).threads is None, "left out, a run judges by the limit in force"
+        assert RunContext(net=net, threads=None).threads is None
+        assert ThreadCapacities.of_net(net).cap == 16, "before any call has stated one in the tree"
         assert RunContext(net=net, threads=3).threads == 3
         assert RunContext(net=net, threads=processors).threads == processors
 
     @MACHINES
     @pytest.mark.asyncio
-    async def test_a_step_or_a_fire_has_16_whatever_the_machine_unless_it_states_another(
+    async def test_a_step_or_a_fire_has_16_whatever_the_machine_unless_a_call_states_another(
         self, monkeypatch, processors,
     ):
         a_machine_of(monkeypatch, processors)
@@ -148,7 +149,7 @@ class TestTheCap:
         stated = await NetOperations.step(net, threads=2, wait=True)
         assert len(stated) == 2 and ThreadCapacities.of_net(net).cap == 2, "the cap it states wins"
         assert await NetOperations.fire(net, "Work", wait=True) is not None
-        assert ThreadCapacities.of_net(net).cap == 16, "left out again, it is 16"
+        assert ThreadCapacities.of_net(net).cap == 2, "left out, the one in force stays"
 
     @MACHINES
     @pytest.mark.asyncio
@@ -169,12 +170,14 @@ class TestTheCap:
         assert summary.quiesced and held.most == 16
         assert sorted(net.place("Out").tokens) == list(range(20))
 
-    @pytest.mark.parametrize("threads", [0, -1, 2.5, 2.0, True, "2", None])
+    @pytest.mark.parametrize("threads", [0, -1, 2.5, 2.0, True, "2"])
     def test_a_cap_that_is_no_whole_number_of_1_or_more_is_refused(self, threads):
         said = rf"a run's threads is {threads!r}; it is a whole number, at least 1"
         with pytest.raises(ValueError, match=said) as refused:
             RunContext(net=work_net(keep, 1), threads=threads)  # type: ignore[arg-type]
-        assert str(refused.value).endswith("Left out, it is 16")
+        assert str(refused.value).endswith(
+            "Left out, it is the one in force in the tree of nets, 16 where none was ever stated",
+        )
 
     def test_a_cap_assigned_later_is_refused_when_the_run_starts(self):
         net = work_net(keep, 1)
