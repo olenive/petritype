@@ -23,7 +23,9 @@ cancel's own turn is filled by the test (``Flights.stop`` wrapped), and a call t
 would notice a limit waits until the function that passed it has returned
 (``Flights.notice`` wrapped), so that every interleaving is the test's choice.
 
-A combination that cannot occur is left out by ``cannot_occur``, which says why.
+A combination that cannot occur is left out by ``cannot_occur``, which says why. A
+cancel asks the cancel of every firing in the tree before it ends any, so ``Park``, in
+a net inside, is cancelled whoever lands it in the turn of a firing around it.
 Functions wait at events the test sets, and time moves only by hand; no test waits by
 time."""
 
@@ -36,9 +38,9 @@ from typing import Any, Optional
 import pytest
 
 from petritype import (
-    Arcs, Clock, ExecutionMode, Failed, FunctionReturned, Landed, ManualTime, Net, NestedNets, NetOperations,
-    NotCarriedError, PassOn, Place, ReadOnlyError, Results, RunContext, Runner, SubnetPlace, ThreadLimits, Timings,
-    Transition, TransitionFailedError, TryFailed, petri_net,
+    Arcs, Clock, ExecutionMode, Failed, FiringInfo, FunctionReturned, Landed, Launched, ManualTime, Net, NestedNets,
+    NetOperations, NotCarriedError, PassOn, Place, ReadOnlyError, Results, RunContext, Runner, SubnetPlace,
+    ThreadLimits, Timings, Transition, TransitionFailedError, TryFailed, petri_net,
 )
 from petritype.core.firings import Flights
 from tests.test_a_write_past_its_firing_s_limit_is_refused_at_once import WHY, garage, refusal_words
@@ -750,3 +752,129 @@ def test_a_run_s_cancel_keeps_a_cancel_asked_before_it(monkeypatch: pytest.Monke
     firing, kind = asyncio.run(go())
     assert firing.outcome is not None and firing.outcome.kind == "cancelled"
     assert kind == "cancelled", "abandoned as the cancel asked first, not by the limit that passed after"
+
+
+# --- a cancel asks every firing's cancel in the tree before it ends any --------------------------
+
+
+class Site:
+    """``Cars -(Idle)-> Cars``, ``Idle`` async and waiting until it is cancelled, and a
+    yard inside the site, its subnet or the net of a token: ``Garages -(Park)->
+    Garages, Done``, ``Park`` taking a garage and reaching its port ``Bay``. ``Park``,
+    on a thread or as a task, waits at a gate the test opens, then notes whether its
+    firing reads abandoned, puts a car into the bay, keeping what that came to, and
+    returns."""
+
+    def __init__(self, where: str, runs: str) -> None:
+        self.runs = runs
+        self.begun, self.gate = threading.Event(), threading.Event()
+        self.loop_events: dict[str, asyncio.Event] = {}
+        self.answers: list[Optional[BaseException]] = []
+        self.abandoned: list[bool] = []
+        self.events: list[tuple[Any, Any]] = []
+        self.garage = garage()
+        self.yard = NetOperations.build([
+            Place("Garages", Net, [self.garage], nested=True), Place("Done", str),
+            Transition(
+                "Park", self.park_async if runs == "async" else self.park,
+                inputs=[Arcs.take("garage", "Garages", reaches=[Arcs.reach("Bay", at_most="any")])],
+                outputs=[Arcs.output("back", "Garages", passes_on="garage"), Arcs.output("done", "Done")],
+            ),
+        ], exposed=True, template="Yard")
+        holds = SubnetPlace("Yard", self.yard) if where == "subnet" else Place("Yards", Net, [self.yard], nested=True)
+        self.net = NetOperations.build([
+            Place("Cars", str, ["idle"]), holds,
+            Transition("Idle", self.idle, inputs=[Arcs.take("car", "Cars")], outputs=[Arcs.output("car", "Cars")]),
+        ], exposed=True, template="Site")
+
+    def write(self, garage: Net, firing: FiringInfo) -> Results:
+        self.abandoned.append(firing.abandoned)
+        try:
+            NestedNets.put(garage, "Bay", ["car"])
+        except ReadOnlyError as refusal:
+            self.answers.append(refusal)
+        else:
+            self.answers.append(None)
+        return Results(back=PassOn(garage), done="parked")
+
+    def park(self, garage: Net, firing: FiringInfo) -> Results:
+        self.begun.set()
+        assert self.gate.wait(5), "the test never opened the gate"
+        return self.write(garage, firing)
+
+    async def park_async(self, garage: Net, firing: FiringInfo) -> Results:
+        self.loop_events["begun"].set()
+        await self.loop_events["gate"].wait()
+        return self.write(garage, firing)
+
+    async def idle(self, car: str) -> str:
+        await asyncio.Event().wait()
+        return car
+
+    async def until_begun(self) -> None:
+        if self.runs == "async":
+            await self.loop_events["begun"].wait()
+        else:
+            assert await asyncio.to_thread(self.begun.wait, 5), "Park never began"
+
+    def open_the_gate(self) -> None:
+        if self.runs == "async":
+            self.loop_events["gate"].set()
+        else:
+            self.gate.set()
+
+
+@pytest.mark.parametrize("lander", ["no one", "a catch-up of the yard", "a catch-up of the site"])
+@pytest.mark.parametrize("runs", ["thread", "async"])
+@pytest.mark.parametrize("where", ["subnet", "token"])
+def test_a_cancel_asks_every_firing_s_cancel_in_the_tree_before_it_ends_any(
+    where: str, runs: str, lander: str, monkeypatch: pytest.MonkeyPatch,
+):
+    """``Idle`` is in flight in the site and ``Park`` in the yard inside it. A cancel of
+    the site's firings in flight gives ``Idle`` its turn to stop first, and in that turn
+    the test has ``Park`` write and return, and then has the lander land what it can.
+    ``Park``'s cancel was asked before ``Idle``'s turn: its firing reads abandoned, its
+    put is refused at once, saying its firing was cancelled, and it ends as cancelled,
+    whoever lands it, by the cancel alone; nothing it wrote or returned lands."""
+    site = Site(where, runs)
+    stop = Flights.stop
+    turns: list[bool] = []
+
+    async def stop_then(flights: Any) -> None:
+        await stop(flights)
+        if turns or not any(flight.transition.name == "Idle" for flight in flights):
+            return
+        turns.append(True)  # Idle's turn to stop
+        site.open_the_gate()
+        await NetOperations.until_returned(site.yard)  # Park has written and returned
+        if lander == "a catch-up of the yard":
+            await NetOperations.catch_up(site.yard)
+        elif lander == "a catch-up of the site":
+            await NetOperations.catch_up(site.net)
+
+    def observer(event: Any, path: Any, _net: Net) -> None:
+        site.events.append((path, event))
+
+    async def go() -> None:
+        site.loop_events.update(begun=asyncio.Event(), gate=asyncio.Event())
+        NetOperations.observe(site.net, observer)
+        assert await NetOperations.fire(site.net, "Idle") is not None
+        assert await NetOperations.fire(site.yard, "Park") is not None
+        await site.until_begun()
+        monkeypatch.setattr(Flights, "stop", staticmethod(stop_then))
+        await NetOperations.cancel_in_flight(site.net)
+        assert turns, "Idle had its turn"
+
+    asyncio.run(go())
+    parks = [event for path, event in site.events if path != () and getattr(event, "transition", None) == "Park"]
+    [launched] = [event for event in parks if isinstance(event, Launched)]
+    [refusal] = site.answers
+    assert isinstance(refusal, ReadOnlyError), "refused at once"
+    assert str(refusal) == refusal_words(launched.firing, WHY["cancelled"])
+    assert site.abandoned == [True], "its firing reads abandoned once its cancel is asked"
+    ends = [event for event in parks if isinstance(event, (Landed, Failed))]
+    assert [(type(event).__name__, event.kind, event.error) for event in ends] == [("Failed", "cancelled", CANCELLED)]
+    assert [event.kind for path, event in site.events if path == () and isinstance(event, Failed)] == ["cancelled"]
+    [back] = site.yard.place("Garages").tokens
+    assert back.place("Bay").tokens == ["Old car"] and site.yard.place("Done").tokens == []
+    assert NetOperations.firings_in_flight(site.yard) == () and NetOperations.firings_in_flight(site.net) == ()

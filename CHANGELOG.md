@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **A change that can alter how a program behaves: a cancel asks every firing's cancel in the tree before it ends any.** `cancel_in_flight` asked the cancels of one net's firings at a time, as it came to that net, so while it gave an async function in a net around its turn to stop, a function in a net inside could have a change taken, then dropped with its cancelled firing, and a catch-up then landed that firing, its result and its change. Once the tree has landed what has returned, it now asks the cancel of every firing left in the tree, then ends them as before: the function reads its firing abandoned, its change is refused at once as cancelled, and whoever lands the firing ends it as cancelled (`rules/firing.md` 23). What an observer raises during the cancel still goes on out of it once every firing has ended.
+
 - **A change that can break a program and a reader of the wire: the limit on threads is the thread limit.** Capacity is a place's alone, as in the literature: the most transition functions may use of threads at once is the thread limit, and what counts against it the threads in use. Renamed, with no alias kept:
 
 | Was | Now |

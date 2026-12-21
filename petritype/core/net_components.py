@@ -19707,7 +19707,10 @@ class NetOperations:
         every call that lands, it first lands what has returned, in each of those
         nets, and fails what is out of time; each firing still in flight then fails as
         ``"cancelled"``: its tokens go back with their ids, ``Failed`` is told to the
-        observers and the record, and its ``Firing`` carries that outcome. An async
+        observers and the record, and its ``Firing`` carries that outcome. The cancel
+        of every firing left in those nets is asked before any ends: from then its
+        function reads its firing abandoned and is refused every change to its tree,
+        and whichever call lands the firing ends it as cancelled. An async
         transition function's task is cancelled and given one turn of the loop to stop;
         a function that has not returned is abandoned (``AbandonedFunctions``), and the
         net launches nothing until it returns. Every firing reserved ends so too, in

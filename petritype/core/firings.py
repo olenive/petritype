@@ -2048,7 +2048,9 @@ class Flights:
         failure of its is. Hands back the handles of those it ended."""
         pending = [flight for flight in flights if flight.handle.outcome is None]
         for flight in pending:
-            Flights.ask_cancel(flight)  # whoever lands it while its task stops ends it so
+            # Whoever lands it while its task stops ends it so. Asked again where ``Launching.cancel_in_flight``
+            # asked it first, so that whether the library stops its task is judged as its turn comes.
+            Flights.ask_cancel(flight)
         await Flights.stop(pending)
         ended: list[Firing] = []
         for flight in pending:
@@ -2821,14 +2823,17 @@ class Launching:
     @staticmethod
     async def cancel_in_flight(net: Net) -> list[Firing]:
         """``NetOperations.cancel_in_flight``: what has returned in each net of the
-        tree lands first, then the rest is cancelled (``Flights.cancel``), the two in
-        one change (``NetEvents.one_change``). A net's own firings are cancelled
-        before the nets inside it are looked for (``KeptAnswers.depth_first_afresh``):
-        a token a cancelled firing took is back in its place by then, so a firing
-        reserved in a net it carries, which no walk found while the firing held it,
-        is cancelled too. The events of the nets inside are gathered into ``net``'s
-        log after each of the two, so that its record keeps them in the order they
-        happened (``NestedNets.drain``)."""
+        tree lands first; then the cancel of every firing left in the tree is asked
+        (``Flights.ask_cancel``), so that none of them lands, or has a change taken,
+        while the cancel gives another its turn to stop; then each is cancelled
+        (``Flights.cancel``), all in one change (``NetEvents.one_change``). A net's own
+        firings are cancelled before the nets inside it are looked for
+        (``KeptAnswers.depth_first_afresh``): a token a cancelled firing took is back
+        in its place by then, so a firing reserved in a net it carries, which no walk
+        found while the firing held it, is cancelled too, its cancel asked then. The
+        events of the nets inside are gathered into ``net``'s log after the landing and
+        after the cancel, so that its record keeps them in the order they happened
+        (``NestedNets.drain``)."""
         nets = Flights.tree(net)
         if not any(each._live for each in nets):
             return []
@@ -2839,6 +2844,9 @@ class Launching:
                 await Flights.notice(each)
                 Flights._land_returned(each)
             NestedNets.drain(net)
+            for each in Flights.tree(net):
+                for flight in each._live.values():
+                    Flights.ask_cancel(flight)
             for each in KeptAnswers.depth_first_afresh(net, Flights._entered):
                 cancelled.extend(await Flights.cancel(list(each._live.values())))
             NestedNets.drain(net)
