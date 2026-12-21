@@ -257,7 +257,7 @@ class Failed:
     net-time deadline (``Transition.net_time_deadline``); ``"cancelled"``, its transition function
     was cancelled, or the run let go of it before it landed. A function the engine
     let go of while it still ran, or on a thread not yet called,
-    is abandoned, its result and writes refused, until ``FunctionReturned``;
+    is abandoned, its result and its changes to its tree refused, until ``FunctionReturned``;
     ``abandoned`` says so, true only then, so a ``"timed_out"``, ``"deadline_passed"``
     or ``"cancelled"`` without it left nothing running. ``put_back`` are the tokens it
     took, every one of them back in its place with its id, where it was among the

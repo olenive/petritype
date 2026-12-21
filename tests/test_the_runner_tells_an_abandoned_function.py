@@ -301,7 +301,7 @@ async def test_a_refusal_it_raises_is_worded_as_the_runner_names_the_net(runner)
     assert lines[0]["params"]["error"] == (
         "ReadOnlyError: a put at place 'Shelf' on net 'cracking-room' is refused: the abandoned transition function "
         "of firing 1 of transition 'Sweep' asked for it, and its firing ran out of time: a transition function changes "
-        "no net once abandoned, since what it writes was to land with its firing, which will not land."
+        "no net of its tree once abandoned, since what it writes was to land with its firing, which will not land."
     )
     [state] = await runner.send("get_state")
     assert state["result"]["marking"]["places"]["Shelf"]["count"] == 0, "nothing it wrote landed"

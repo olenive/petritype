@@ -59,8 +59,8 @@ def refusal_words(firing: int, why: str, act: str = "a put at place 'Bay'", net:
     refused with, ``why`` saying why it was abandoned."""
     return (
         f"{act} on net {net!r} is refused: the abandoned transition function of firing {firing} of transition "
-        f"'Park' asked for it, and its firing {why}: a transition function changes no net once abandoned, since "
-        f"what it writes was to land with its firing, which will not land."
+        f"'Park' asked for it, and its firing {why}: a transition function changes no net of its tree once "
+        f"abandoned, since what it writes was to land with its firing, which will not land."
     )
 
 
@@ -369,9 +369,9 @@ def test_every_change_a_function_asks_past_its_limit_is_refused_before_anything_
     """Inline, past its limit, the function asks for each change it could ask while in
     time: a put, a take and a removal in the bay; a put at a place the garage lacks, and
     at the port of the garage's subnet place, each of which is refused for its own fault
-    while in time; a scope of that subnet place; and a put into a net it built in time,
-    which in time lands at once. Each is refused as abandoned, in its own act's words,
-    nothing changes, and the firing is told by its limit alone."""
+    while in time; and a scope of that subnet place. Each is refused as abandoned, in its
+    own act's words, nothing changes, and the firing is told by its limit alone. A put
+    into a net it built in time lands: that net is its own."""
     source = ManualTime(NINE)
     answers: dict[str, BaseException] = {}
     built: list[Net] = []
@@ -414,11 +414,10 @@ def test_every_change_a_function_asks_past_its_limit_is_refused_before_anything_
     held.drain_events()
     firing = asyncio.run(NetOperations.fire(net, "Park"))
     assert firing is not None and firing.outcome is not None and firing.outcome.kind == "timed_out"
-    assert len(answers) == 7, sorted(answers)
+    assert len(answers) == 6 and "a put at place 'Shelf'" not in answers, sorted(answers)
     for act, refusal in answers.items():
         assert isinstance(refusal, ReadOnlyError), (act, refusal)
-        where = "Shelf" if act.endswith("'Shelf'") else "Garage"
-        assert str(refusal) == refusal_words(firing.id, WHY["timed_out"], act, where), act
+        assert str(refusal) == refusal_words(firing.id, WHY["timed_out"], act), act
     [failed] = [event for event in net.drain_events() if isinstance(event, Failed)]
     assert firing.outcome.error is not None and failed.error == words(firing.outcome.error.__cause__)
     assert firing.outcome.error.later is None, "nothing told after the limit"
@@ -426,4 +425,4 @@ def test_every_change_a_function_asks_past_its_limit_is_refused_before_anything_
     assert garage_back.place("Bay").tokens == ["Old car"] and held.drain_events() == []
     workshop = garage_back.subnet("Workshop")
     assert workshop is not None and workshop.place("Door").tokens == []
-    assert built[0].place("Shelf").tokens == []
+    assert built[0].place("Shelf").tokens == ["car"]

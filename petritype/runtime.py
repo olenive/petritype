@@ -2360,7 +2360,7 @@ class Runner:
         the net and the nets inside it, whoever launched it, is cancelled on the way out
         and fails as cancelled: what it took is back where it was, ``Failed`` of kind
         ``"cancelled"`` is recorded and counted, and a function that has not returned is
-        abandoned (``AbandonedFunctions``): refused any change to a net, its result
+        abandoned (``AbandonedFunctions``): refused any change to a net of its tree, its result
         going nowhere, and the net launching nothing until it returns. The
         ``asyncio.CancelledError`` goes on to the caller. ``until`` is as for ``run``.
         """

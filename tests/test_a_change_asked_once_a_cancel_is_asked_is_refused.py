@@ -192,10 +192,10 @@ def test_every_change_an_async_function_asks_as_it_stops_for_a_cancel_is_refused
     """In its turn to stop for ``cancel_in_flight``, the async function asks for each
     change it could ask while its firing went on: a put, a take and a removal in the bay;
     a put at a place the garage lacks, and at the port of the garage's subnet place,
-    each refused for its own fault while the firing goes on; a scope of that subnet
-    place; and a put into a net it built, which lands at once while the firing goes on.
-    Each is refused as cancelled, in its own act's words, before anything else about it
-    is judged; nothing changes, and the firing is told by the cancel alone."""
+    each refused for its own fault while the firing goes on; and a scope of that subnet
+    place. Each is refused as cancelled, in its own act's words, before anything else
+    about it is judged; nothing changes, and the firing is told by the cancel alone. A put
+    into a net it built lands: that net is its own."""
     answers: dict[str, BaseException] = {}
     built: list[Net] = []
     began = asyncio.Event()
@@ -246,15 +246,14 @@ def test_every_change_an_async_function_asks_as_it_stops_for_a_cancel_is_refused
     asyncio.run(go())
     told = net.drain_events()
     [launched] = [event for event in told if isinstance(event, Launched)]
-    assert len(answers) == 7, sorted(answers)
+    assert len(answers) == 6 and "a put at place 'Shelf'" not in answers, sorted(answers)
     for act, refusal in answers.items():
         assert isinstance(refusal, ReadOnlyError), (act, refusal)
-        where = "Shelf" if act.endswith("'Shelf'") else "Garage"
-        assert str(refusal) == refusal_words(launched.firing, "was cancelled", act, where), act
+        assert str(refusal) == refusal_words(launched.firing, "was cancelled", act), act
     [failed] = [event for event in told if isinstance(event, Failed)]
     assert (failed.kind, failed.error) == ("cancelled", CANCELLED), "the cancel alone"
     [back] = net.place("Garages").tokens
     assert back.place("Bay").tokens == ["Old car"] and held.drain_events() == []
     workshop = back.subnet("Workshop")
     assert workshop is not None and workshop.place("Door").tokens == []
-    assert built[0].place("Shelf").tokens == []
+    assert built[0].place("Shelf").tokens == ["car"]

@@ -135,10 +135,11 @@ _ABANDONED_REASON = (
 )
 _ABANDONED_TOKEN_WHY = f"{_ABANDONED_REASON}. Make the change once the function has returned."
 
-# Why an abandoned transition function changes no net, after why it was abandoned
+# Why an abandoned transition function changes no net of its tree, after why it was abandoned
 # (``EncapsulatedNets.ensure_not_abandoned``).
 _ABANDONED_WRITE_WHY = (
-    "a transition function changes no net once abandoned, since what it writes was to land with its firing, which "
+    "a transition function changes no net of its tree once abandoned, since what it writes was to land with its "
+    "firing, which "
     "will not land."
 )
 
@@ -5836,7 +5837,7 @@ class FiringInfo:
     past its limit (``RealTimeLimits``), read when asked, never below zero;
     ``abandoned`` whether the engine has let go of it while the function still runs
     (``AbandonedFunctions``), after which nothing it returns is taken and every change
-    it asks of a net is refused;
+    it asks of a net of its tree is refused;
     ``launch_value`` the value its launch handed it (``NetOperations.launch``), ``None``
     for none and for a firing launched as it was chosen; ``launched_at`` the instant
     of its launch on its net's clock (``NetOperations.now``); ``due_at`` the due
@@ -6376,11 +6377,12 @@ class AbandonedFunctions:
     it: one not yet called is abandoned too, never called, until its thread lets go.
 
     Its firing has failed: its tokens are back, and what the function returns is
-    refused. Every change it asks of a net is refused, saying why it was abandoned
-    (``abandoned_as``), from the moment its firing runs out of a limit, though no
-    call has noticed yet, or a cancel of it is asked, though the cancel waits for an
+    refused. Every change it asks of a net of its tree is refused, saying why it was
+    abandoned (``abandoned_as``), from the moment its firing runs out of a limit, though
+    no call has noticed yet, or a cancel of it is asked, though the cancel waits for an
     async function's turn to stop (``ReadOnlyError``,
-    ``EncapsulatedNets.ensure_may_change``).
+    ``EncapsulatedNets.ensure_may_change``). A net it built is its own, since nothing
+    of it reaches the tree.
     The firing keeps every token it was handed in use until the function returns
     (``HeldTokens.keeps``), whether it ran out of time or was
     cancelled.
@@ -12062,7 +12064,8 @@ class EncapsulatedNets:
         function running in this context. Every act the rules here judge asks this first; a
         reading asks ``ensure_may_read``.
 
-        - A transition function abandoned changes no net (``ensure_not_abandoned``).
+        - A transition function abandoned changes no net of its tree
+          (``ensure_not_abandoned``).
         - A transition function changes no net of the tree its own net is in, nor of the
           tree of a transition function whose call launched its firing
           (``in_its_tree``), unless it reaches the net through a hold of its own: a net
@@ -12083,19 +12086,20 @@ class EncapsulatedNets:
 
     @staticmethod
     def ensure_not_abandoned(net: Net, act: str) -> None:
-        """Refuse with ``ReadOnlyError`` ``act``, a change to the net, by the transition
-        function running in this context once its firing has ended without landing
-        (``FiringTokenIds.ended``), has run out of its real-time limit or its net-time
-        deadline though no call has noticed yet, or a cancel of it has been asked
-        (``FiringTokenIds.cancelling``): a function the engine abandoned
-        (``AbandonedFunctions``) runs on after its firing ran out of time, passed its
-        deadline or was cancelled, and what it wrote was to land with that firing. The
-        refusal says why (``AbandonedFunctions.abandoned_as``) and follows from what
-        ends the firing: it is kept nowhere, and the firing does not tell it. Asked
-        before anything else about the act, the place it names included
-        (``NestedNets._written_place``)."""
+        """Refuse with ``ReadOnlyError`` ``act``, a change to a net of its tree
+        (``in_its_tree``), by the transition function running in this context once its
+        firing has ended without landing (``FiringTokenIds.ended``), has run out of its
+        real-time limit or its net-time deadline though no call has noticed yet, or a
+        cancel of it has been asked (``FiringTokenIds.cancelling``): a function the
+        engine abandoned (``AbandonedFunctions``) runs on after its firing ran out of
+        time, passed its deadline or was cancelled, and what it wrote was to land with
+        that firing. A net of another tree, one it built, is its own: nothing of it
+        reaches the tree, since what the function returns is refused. The refusal says
+        why (``AbandonedFunctions.abandoned_as``) and follows from what ends the firing:
+        it is kept nowhere, and the firing does not tell it. Asked before anything else
+        about the act, the place it names included (``NestedNets._written_place``)."""
         active = _ACTIVE_FIRING_IDS.get()
-        if active is None:
+        if active is None or not EncapsulatedNets.in_its_tree(net, active):
             return
         abandoned = AbandonedFunctions.abandoned_as(active)
         if abandoned is not None:

@@ -113,10 +113,12 @@ Drawn: `waits for launch` in the transition's box.
     net's, else five minutes, counted from its launch and afresh from
     each later try's. One whose transition function has not returned
     when that real time reaches the limit fails as timed out: a function
-    on a thread is abandoned, its result and its writes refused, and an
-    async one is stopped (rule 18). A change a function asks once the
-    limit, or its deadline (`time.md` 17), has passed is refused at once,
-    as an abandoned function's is, though no call has noticed; the firing
+    on a thread is abandoned, its result and every change it asks of its
+    tree refused, and an async one is stopped (rule 18). A net it built
+    is of a tree of its own, to change, fire and read, since nothing it
+    returns lands. A change to its tree a function asks once the limit,
+    or its deadline (`time.md` 17), has passed is refused at once, as an
+    abandoned function's is, though no call has noticed; the firing
     fails by that limit, and the refusal, which the function went on
     from, is not told. A function on a thread has begun once its firing
     launches: one whose thread has not yet called it when its firing ends
