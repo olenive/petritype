@@ -317,10 +317,10 @@ async def test_the_failures_transcript_holds_however_late_a_transition_function_
     function moves, so a transition function that begins long after its launch, as
     on a loaded machine, changes nothing. Each transition function here begins four
     of ``Dry``'s limits late."""
-    from petritype.core.net_components import ThreadCapacities
+    from petritype.core.net_components import ThreadLimits
     from tests.protocol_nets.workshop import DRY_LIMIT
 
-    hand = ThreadCapacities.hand
+    hand = ThreadLimits.hand
 
     def late(thread, run) -> None:
         def after_a_while() -> None:
@@ -329,7 +329,7 @@ async def test_the_failures_transcript_holds_however_late_a_transition_function_
 
         hand(thread, after_a_while)
 
-    monkeypatch.setattr(ThreadCapacities, "hand", staticmethod(late))
+    monkeypatch.setattr(ThreadLimits, "hand", staticmethod(late))
     await test_transcript_holds(ROOT / "tests" / "protocol" / "12_failures.json")
 
 

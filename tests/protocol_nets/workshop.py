@@ -24,8 +24,8 @@ shelf, and each transition function fails for a pot whose text begins with
 ``Clay`` and gives it along ``vase``, which is none of its outputs (its one output,
 ``pot``, goes to the shelf), so its result cannot be placed. ``Dry`` takes a pot from
 ``Rack`` and passes it on to the shelf, its function on a thread; a pot that dries is waited
-for, not worked on, so ten calls of its function are counted for each thread of a run's
-capacity, each running on a thread of its own (``per_thread``). ``Pack`` takes a pot from
+for, not worked on, so ten calls of its function count as one thread against the thread
+limit, each running on a thread of its own (``per_thread``). ``Pack`` takes a pot from
 the shelf into ``Crate``, its function inline and failing for a cracked pot as ``Glaze``'s
 does, and waits for its launch, so that a running workshop, which is ``"24/7"`` and idles at
 rest, reserves it and leaves the launch to the host. ``Polish`` takes a pot from
@@ -35,7 +35,7 @@ firing of it fails. Its function fails the first coat of every pot it has not po
 before, so a whole pot lands at its second try, and fails every coat of a cracked
 pot, so a cracked pot fails at its second try. ``Ship`` takes a pot from ``Crate`` and
 passes it on to ``Sent``; its function is async, a task of the runner's event loop that
-takes no thread, so its launch changes no capacity. It passes a pot on at once, and for one
+takes no thread, so its launch changes no threads in use. It passes a pot on at once, and for one
 whose text begins with ``"Lost"`` it awaits a van that never comes, far past its real-time
 limit (below). The transcript loads the workshop again
 on a simulated clock that stands still to show it, so that ``advance`` alone brings

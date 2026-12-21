@@ -25,7 +25,7 @@ from petritype import (
     RunContext,
     Runner,
     SubnetPlace,
-    ThreadCapacities,
+    ThreadLimits,
     Transition,
     WaitingForThreadError,
 )
@@ -71,11 +71,11 @@ async def test_a_fire_a_step_and_a_launch_that_state_none_judge_by_the_limit_in_
         await NetOperations.fire(net, "Booked", threads=1)
     [reserved] = NetOperations.firings_reserved(called)
     hold = await NetOperations.fire(stater, "Hold", threads=1)
-    assert hold is not None and ThreadCapacities.of_net(outer).in_flight == {1: 1}
+    assert hold is not None and ThreadLimits.of_net(outer).in_flight == {1: 1}
     if call == "fire by name":
         with pytest.raises(WaitingForThreadError) as refused:
             await NetOperations.fire(called, "Own")
-        assert (refused.value.cap, refused.value.in_use) == (1, 1)
+        assert (refused.value.limit, refused.value.in_use) == (1, 1)
     elif call == "fire":
         assert await NetOperations.fire(called) is None
     elif call == "step":
@@ -83,15 +83,15 @@ async def test_a_fire_a_step_and_a_launch_that_state_none_judge_by_the_limit_in_
     else:
         with pytest.raises(WaitingForThreadError) as refused:
             await NetOperations.launch(called, "Booked")
-        assert (refused.value.cap, refused.value.in_use) == (1, 1)
+        assert (refused.value.limit, refused.value.in_use) == (1, 1)
     assert called.place("Jobs").tokens == [5] and NetOperations.firings_reserved(called) == (reserved,), "nothing launched"
     for net in (outer, inner):
-        assert ThreadCapacities.of_net(net).cap == 1, "one thread is still in force"
+        assert ThreadLimits.of_net(net).limit == 1, "one thread is still in force"
     gates.open[1].set()
     await NetOperations.wait(stater, [hold])
     own = await NetOperations.fire(called, "Own", wait=True)
     assert own is not None and own.outcome is not None and own.outcome.landed
-    assert ThreadCapacities.of_net(outer).cap == 1
+    assert ThreadLimits.of_net(outer).limit == 1
 
 
 @pytest.mark.asyncio
@@ -103,16 +103,16 @@ async def test_sixteen_is_the_limit_only_where_none_was_ever_stated_in_the_tree(
     gates.open[1].set()
     outer, inner = a_tree(gates)
     for net in (outer, inner):
-        assert ThreadCapacities.of_net(net).cap == 16
+        assert ThreadLimits.of_net(net).limit == 16
     await NetOperations.fire(inner, "Own", wait=True)
-    assert [ThreadCapacities.of_net(net).cap for net in (outer, inner)] == [16, 16], "none stated yet"
+    assert [ThreadLimits.of_net(net).limit for net in (outer, inner)] == [16, 16], "none stated yet"
     await NetOperations.fire(inner, "Hold", threads=3, wait=True)
-    assert [ThreadCapacities.of_net(net).cap for net in (outer, inner)] == [3, 3]
+    assert [ThreadLimits.of_net(net).limit for net in (outer, inner)] == [3, 3]
     launched = await NetOperations.step(outer, wait=True)
     assert len(launched) == 3, "Hold and Own launched, Booked reserved"
-    assert [ThreadCapacities.of_net(net).cap for net in (outer, inner)] == [3, 3], "a step stating none left it"
+    assert [ThreadLimits.of_net(net).limit for net in (outer, inner)] == [3, 3], "a step stating none left it"
     await NetOperations.launch(outer, "Booked", threads=2, wait=True)
-    assert [ThreadCapacities.of_net(net).cap for net in (outer, inner)] == [2, 2]
+    assert [ThreadLimits.of_net(net).limit for net in (outer, inner)] == [2, 2]
 
 
 @pytest.mark.parametrize("mode", [ExecutionMode.SEQUENTIAL, ExecutionMode.CONCURRENT])
@@ -132,18 +132,18 @@ async def test_a_run_that_states_no_limit_judges_by_the_one_in_force(mode):
     ], exposed=True, record_events=True)
     await NetOperations.fire(net, "Own", threads=1, wait=True)
     net.drain_events()
-    caps: list[int] = []
+    limits: list[int] = []
     ctx = RunContext(net=net, mode=mode)
-    ctx.inbox = RoundMarks(lambda: caps.append(ctx.capacity.cap if ctx.capacity is not None else 0))
+    ctx.inbox = RoundMarks(lambda: limits.append(ctx.thread_limit.limit if ctx.thread_limit is not None else 0))
     assert ctx.threads is None
     summary = await asyncio.wait_for(Runner.run(ctx), 5)
     assert summary.quiesced and sorted(net.place("Out").tokens) == [10, 20]
-    assert caps and set(caps) == {1}, "every round judged by the one thread in force"
+    assert limits and set(limits) == {1}, "every round judged by the one thread in force"
     launches = [
         (type(event).__name__, event.firing) for event in net.drain_events() if isinstance(event, (Launched, Landed))
     ]
     assert launches == [("Launched", 2), ("Landed", 2), ("Launched", 3), ("Landed", 3)]
-    assert ThreadCapacities.of_net(net).cap == 1
+    assert ThreadLimits.of_net(net).limit == 1
 
 
 @pytest.mark.parametrize("command", ["Fire", "Launch"])
@@ -162,6 +162,6 @@ async def test_a_command_applied_outside_a_run_judges_by_the_limit_in_force(comm
     ctx = RunContext(net=outer, strict=True, inbox=inbox)
     with pytest.raises(WaitingForThreadError) as refused:
         Runner.drain_inbox(ctx)
-    assert (refused.value.cap, refused.value.in_use) == (1, 1)
+    assert (refused.value.limit, refused.value.in_use) == (1, 1)
     gates.open[1].set()
     await NetOperations.wait(outer, [hold])

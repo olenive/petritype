@@ -15,7 +15,7 @@ import threading
 import pytest
 
 from petritype import Arcs, Guards, Net, NetOperations, Place, SubnetPlace, Transition, petri_net
-from tests.test_a_run_has_a_capacity_in_threads import MACHINES, a_machine_of
+from tests.test_a_run_has_a_thread_limit import MACHINES, a_machine_of
 from tests.test_runner_owner import (
     MS, THREADS, WHEN, Harness, assert_lines, back, capacity, fired, made, methods, note, result, took, told,
 )

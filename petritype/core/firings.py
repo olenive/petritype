@@ -38,12 +38,12 @@ as a reservation is, ``firing_ids.next_try_ms`` set, holding its tokens and room
 call that lands launches the tries due in every net of its tree once it has landed, the
 earliest due first (``launch_due``), and a wait waits through them on a clock that moves.
 
-**The capacity in threads** applies to every way of launching (``ThreadCapacities``): a net
-never has more than the cap's worth of calls of transition functions on threads, whoever
-launched their firings. What is in use is a fact about the net, its calls on threads and
-those of every net inside it, each ``1 / per_thread`` from the launch of its try until
-its firing lands or fails or its try fails; each launching call is
-judged against the cap it states, ``threads``, or 16. A ``step`` launches what fits, an
+**The thread limit** applies to every way of launching (``ThreadLimits``): a net never
+has more threads in use than the limit, whoever launched their firings. The threads in
+use are a fact about the net, its calls on threads and those of every net inside it,
+each ``1 / per_thread`` from the launch of its try until its firing lands or fails or its
+try fails; each launching call is judged against the limit it states, ``threads``, or
+the one in force, 16 where none was ever stated. A ``step`` launches what fits, an
 unnamed ``fire`` passes over what does not fit, as a run does, and a named ``fire`` that
 does not fit is refused (``WaitingForThreadError``).
 
@@ -98,8 +98,8 @@ from petritype.core.net_components import (
     Retries,
     Selection,
     Stage1Binding,
-    ThreadCapacities,
-    ThreadCapacity,
+    ThreadLimit,
+    ThreadLimits,
     ThreadUnavailableError,
     TimedTransitions,
     TokensBeingReadError,
@@ -285,7 +285,7 @@ class _Flight:
     handed it, its ``Firing``, the task of an async function and the loop that runs it,
     whether the function has started, what it came to (``done``, set by whoever sees it
     end) and the reading of its net's clock as it ended (``returned_at``), whether it
-    counts in the net's capacity in threads, what an observer raised when told of
+    counts against the thread limit, what an observer raised when told of
     its reservation or launch, whether it is reserved, waiting for its launch
     (``Flights._launch_reserved``), or between tries (``Retries``), as a firing
     reserved is, ``firing_ids.next_try_ms`` set; whether a cancel of it was asked for
@@ -358,17 +358,17 @@ class Flights:
         maps: tuple[dict, dict, dict],
         binding: Stage1Binding,
         priority: Optional[float] = None,
-        capacity: Optional[ThreadCapacity] = None,
+        thread_limit: Optional[ThreadLimit] = None,
     ) -> _Flight:
         """Launch a firing of ``transition`` with ``binding``: have the thread its
-        transition function runs on (``ThreadCapacities``), take its tokens, giving it
+        transition function runs on (``ThreadLimits``), take its tokens, giving it
         its id and recording ``Launched`` (``stage_1_extract_argument_tokens_from_places``),
         hold what it reads (``HeldTokens``), keep it on the net in flight and count its
-        function in the net's capacity, then tell its launch. Its function is not
+        function in the threads in use, then tell its launch. Its function is not
         started (``start``). Raises as the take does, before anything is taken: a guard,
         a filter or a copy that raises, or no thread to be had
-        (``ThreadUnavailableError``, the capacity ``capacity`` marked refused first when
-        a transition function of the net is on a thread). An async transition function
+        (``ThreadUnavailableError``, ``thread_limit`` marked refused first when a
+        transition function of the net is on a thread). An async transition function
         needs a running event loop, refused with ``RuntimeError`` before anything is
         taken.
 
@@ -376,7 +376,7 @@ class Flights:
         if transition.waits_for_launch:
             return Flights._reserve(net, transition, maps, binding, priority)
         with TimedTransitions.event():
-            return Flights._launch_now(net, transition, maps, binding, priority, capacity)
+            return Flights._launch_now(net, transition, maps, binding, priority, thread_limit)
 
     @staticmethod
     def _launch_now(
@@ -385,7 +385,7 @@ class Flights:
         maps: tuple[dict, dict, dict],
         binding: Stage1Binding,
         priority: Optional[float],
-        capacity: Optional[ThreadCapacity],
+        thread_limit: Optional[ThreadLimit],
     ) -> _Flight:
         """``_launch`` of a transition that does not wait for its launch, within one
         event (``TimedTransitions.event``)."""
@@ -393,7 +393,7 @@ class Flights:
         Flights._ensure_loop(transition)
         if priority is None:
             priority = Firable.priority(net, transition, binding)
-        thread = ThreadCapacities.make_sure(transition, capacity)
+        thread = ThreadLimits.make_sure(transition, thread_limit)
         firing_ids = FiringTokenIds(
             priority=priority, net=net, transition=transition.name, within=_ACTIVE_FIRING_IDS.get(),
             due_at=TimedTransitions.due_at(net, transition),
@@ -411,7 +411,7 @@ class Flights:
                     net=net,
                 )
         except BaseException:
-            ThreadCapacities.let_go(thread)
+            ThreadLimits.let_go(thread)
             raise
         HeldTokens._hold(net, transition.name, firing_ids)
         firing = firing_ids.firing
@@ -424,9 +424,9 @@ class Flights:
         net._live[firing] = flight
         # In flight before its launch is told: a fresh set, so a reader on another thread sees a whole value.
         _Writers.field(net, "in_flight", net.in_flight | {transition.name})
-        if ThreadCapacities.needs_one(transition):
+        if ThreadLimits.needs_one(transition):
             flight.counted = True
-            ThreadCapacities.took(capacity, transition)
+            ThreadLimits.took(thread_limit, transition)
         TimedTransitions.chosen(net, transition)
         flight.observer_error = NetEvents.tell_reserved_or_launched(net, firing_ids)
         return flight
@@ -508,23 +508,23 @@ class Flights:
         return flight
 
     @staticmethod
-    def _launch_reserved(flight: _Flight, capacity: Optional[ThreadCapacity], value: LaunchValue) -> None:
+    def _launch_reserved(flight: _Flight, thread_limit: Optional[ThreadLimit], value: LaunchValue) -> None:
         """Launch a reserved firing, handing it ``value``: take the thread its transition
-        function runs on (``ThreadCapacities``), start its real-time limit
+        function runs on (``ThreadLimits``), start its real-time limit
         (``RealTimeLimits``), record ``Launched``, put it in flight and count its function
-        in the net's capacity, then tell its launch. Its function is not started
+        in the threads in use, then tell its launch. Its function is not started
         (``start``). Raises, the reservation left standing, for an async transition
         function with no running event loop (``RuntimeError``) and for no thread to be had
         (``ThreadUnavailableError``)."""
         with TimedTransitions.event():
-            Flights._launch_reserved_now(flight, capacity, value)
+            Flights._launch_reserved_now(flight, thread_limit, value)
 
     @staticmethod
-    def _launch_reserved_now(flight: _Flight, capacity: Optional[ThreadCapacity], value: LaunchValue) -> None:
+    def _launch_reserved_now(flight: _Flight, thread_limit: Optional[ThreadLimit], value: LaunchValue) -> None:
         """``_launch_reserved`` within one event (``TimedTransitions.event``)."""
         net, transition, firing_ids = flight.net, flight.transition, flight.firing_ids
         Flights._ensure_loop(transition)
-        flight.thread = ThreadCapacities.make_sure(transition, capacity)
+        flight.thread = ThreadLimits.make_sure(transition, thread_limit)
         flight.reserved = False
         firing_ids.launch_value = value
         firing_ids.launched_at = ClockStates.now(net._clock)
@@ -534,9 +534,9 @@ class Flights:
         NetEvents._record_launch(net, transition, firing_ids)
         # In flight before its launch is told: a fresh set, so a reader on another thread sees a whole value.
         _Writers.field(net, "in_flight", net.in_flight | {transition.name})
-        if ThreadCapacities.needs_one(transition):
+        if ThreadLimits.needs_one(transition):
             flight.counted = True
-            ThreadCapacities.took(capacity, transition)
+            ThreadLimits.took(thread_limit, transition)
         flight.observer_error = NetEvents.tell_reserved_or_launched(net, firing_ids)
 
     @staticmethod
@@ -639,7 +639,7 @@ class Flights:
         thread = flight.thread
         assert thread is not None
         flight.thread = None
-        ThreadCapacities.hand(thread, run)
+        ThreadLimits.hand(thread, run)
 
     @staticmethod
     def _end_and_raise(flight: _Flight, error: BaseException) -> NoReturn:
@@ -1081,7 +1081,7 @@ class Flights:
         """A try of ``flight`` failed as ``kind`` with ``failure``, ``later`` told after
         it, and another follows
         (``Retries``): nothing it produced or wrote is kept, its thread and its share
-        of the capacity are let go and it holds back nothing of lower priority, but its
+        of the thread limit are let go and it holds back nothing of lower priority, but its
         tokens, its room and what it reads stay its own, and the nets its tokens carry
         are held again as a reservation holds them. Its wait is asked when the next try
         is due, from the clock's reading now; it waits between tries, told
@@ -1105,11 +1105,11 @@ class Flights:
         net._flights.pop(firing, None)
         flight.reserved = True
         _Writers.field(net, "in_flight", {each.transition.name for each in net._live.values() if not each.reserved})
-        ThreadCapacities.let_go(flight.thread)
+        ThreadLimits.let_go(flight.thread)
         flight.thread = None
         if flight.counted:
             flight.counted = False
-            ThreadCapacities._refused(net, False)
+            ThreadLimits._refused(net, False)
         firing_ids.writes = []
         firing_ids.write_events = []
         firing_ids.produced = []
@@ -1155,12 +1155,12 @@ class Flights:
         return _FailedTry(LaterFailure(Flights._try_kind(kind), failure, in_try))
 
     @staticmethod
-    def _launch_try(flight: _Flight, capacity: Optional[ThreadCapacity]) -> Optional[Exception]:
+    def _launch_try(flight: _Flight, thread_limit: Optional[ThreadLimit]) -> Optional[Exception]:
         """Launch the next try of ``flight``, between tries: the thread its transition
-        function runs on taken (``ThreadCapacities``), its tokens handed afresh as the
+        function runs on taken (``ThreadLimits``), its tokens handed afresh as the
         first try had them (``NetOperations._handed_again``), its real-time limit started
         anew, in flight again holding lower transitions back, its function counted in the
-        capacity, told ``TryLaunched``, and its function started (``start``). Its deadline
+        threads in use, told ``TryLaunched``, and its function started (``start``). Its deadline
         is the one worked out at its first launch. Raises, nothing changed, for an async
         transition function with no running event loop and for no thread to be had
         (``ThreadUnavailableError``). A copy of a token that raises fails the firing here,
@@ -1172,11 +1172,11 @@ class Flights:
         on what no firing catches that its inline function raises (``_end_and_raise``)."""
         net, transition, firing_ids = flight.net, flight.transition, flight.firing_ids
         Flights._ensure_loop(transition)
-        flight.thread = ThreadCapacities.make_sure(transition, capacity)
+        flight.thread = ThreadLimits.make_sure(transition, thread_limit)
         try:
             arguments = NetOperations._handed_again(net, transition, firing_ids)
         except Exception as error:
-            ThreadCapacities.let_go(flight.thread)
+            ThreadLimits.let_go(flight.thread)
             flight.thread = None
             Flights._end_between(flight, _FunctionFailed(error, "token_copy"), after_its_try=True)
             return None
@@ -1196,9 +1196,9 @@ class Flights:
             RealTimeLimits.start(net, transition, firing_ids)
             net._flights[flight.handle.id] = (transition.name, firing_ids.priority)
             _Writers.field(net, "in_flight", net.in_flight | {transition.name})
-            if ThreadCapacities.needs_one(transition):
+            if ThreadLimits.needs_one(transition):
                 flight.counted = True
-                ThreadCapacities.took(capacity, transition)
+                ThreadLimits.took(thread_limit, transition)
             KeptAnswers.changed(net)
             if NetEvents.observed(net):
                 observer_error = NetEvents.tell_launched(net, TryLaunched(
@@ -1232,7 +1232,7 @@ class Flights:
     @staticmethod
     def launch_due(
         net: Net,
-        capacity: Optional[ThreadCapacity] = None,
+        thread_limit: Optional[ThreadLimit] = None,
         *,
         ended: Optional[list[Firing]] = None,
     ) -> list[_Flight]:
@@ -1245,14 +1245,14 @@ class Flights:
         in order; those of the other nets are told to their nets' observers and logs."""
         outermost = Containment.outermost(net)
         return Flights.launch_due_in(
-            lambda: Flights.tree(outermost), capacity, ended=ended, own=net,
+            lambda: Flights.tree(outermost), thread_limit, ended=ended, own=net,
             after=lambda: NestedNets.drain(outermost),
         )
 
     @staticmethod
     def launch_due_in(
         walk: Callable[[], Sequence[Net]],
-        capacity: Optional[ThreadCapacity] = None,
+        thread_limit: Optional[ThreadLimit] = None,
         *,
         ended: Optional[list[Firing]] = None,
         own: Optional[Net] = None,
@@ -1264,10 +1264,10 @@ class Flights:
         then the lower firing id. A try waits, due, while its transition is switched
         off, while a function abandoned in its tree runs, while its net is held still
         (at a port, by a carrier's firing, or for a waiting transition), and while its
-        transition function does not fit ``capacity``, that of the tree the nets are in
-        at the cap in force there unless given (``ThreadCapacities.of_net``), its count
+        transition function does not fit ``thread_limit``, that of the tree the nets are
+        in at the limit in force there unless given (``ThreadLimits.of_net``), its count
         read from the tree again first, so that what the caller landed before has given
-        its share back (``ThreadCapacities._recount``); a try after it in that order may
+        its share back (``ThreadLimits._recount``); a try after it in that order may
         launch meanwhile. A firing whose deadline the clock reads fails as past it, in
         every net before any try launches, and one whose wait failed when a parameter
         changed fails with its error, and so does one a copy of whose tokens raises as
@@ -1325,19 +1325,19 @@ class Flights:
                 net = flight.net
                 if Flights._held(net):
                     continue
-                if capacity is None:
-                    capacity = ThreadCapacities.of_net(net)
+                if thread_limit is None:
+                    thread_limit = ThreadLimits.of_net(net)
                 elif not recounted:
-                    ThreadCapacities._recount(capacity)  # what the call landed before, or the last round, gave back
+                    ThreadLimits._recount(thread_limit)  # what the call landed before, or the last round, gave back
                 recounted = True
-                if not ThreadCapacities.fits_function(capacity, flight.transition):
+                if not ThreadLimits.fits_function(thread_limit, flight.transition):
                     continue
                 try:
-                    observer_error = Flights._launch_try(flight, capacity)
+                    observer_error = Flights._launch_try(flight, thread_limit)
                 except ThreadUnavailableError:
-                    if not capacity.refused:
+                    if not thread_limit.refused:
                         raise
-                    ThreadCapacities._refused(net, True)
+                    ThreadLimits._refused(net, True)
                     return launched
                 if flight.handle.outcome is None and Flights._at_once(flight):
                     with NetEvents.after_launch(observer_error):
@@ -1537,17 +1537,17 @@ class Flights:
     def let_go(flight: _Flight) -> None:
         """What a firing held until it ended: its place among the net's firings in
         flight, the tokens it read, the thread its transition function would have run
-        on, and its share of the net's capacity in threads, which a function abandoned
-        on a thread keeps until its return is told (``ThreadCapacities.in_flight_of``)."""
+        on, and its share of the thread limit, which a function abandoned
+        on a thread keeps until its return is told (``ThreadLimits.in_flight_of``)."""
         net = flight.net
         Flights._out_of_flight(flight)
         HeldTokens._let_go(net, flight.firing_ids)
-        ThreadCapacities.let_go(flight.thread)
+        ThreadLimits.let_go(flight.thread)
         flight.thread = None
         if flight.counted:
             # A thread the system refused is asked for again.
             flight.counted = False
-            ThreadCapacities._refused(net, False)
+            ThreadLimits._refused(net, False)
         flight.firing_ids.next_try_ms = None
         flight.firing_ids.next_try_at = None
         object.__setattr__(flight.handle, "_tries", flight.firing_ids.try_number)
@@ -1883,9 +1883,9 @@ class Flights:
         """Whether the try of ``flight``, due, its transition switched on
         (``Retries.due_at``), waits for a thread alone: nothing holds ``net``
         (``_held``), and its transition function does not fit the thread limit of the
-        tree ``net`` is in (``ThreadCapacities.of_net``), as ``launch_due`` found it."""
-        return not Flights._held(net) and not ThreadCapacities.fits_function(
-            ThreadCapacities.of_net(net), flight.transition,
+        tree ``net`` is in (``ThreadLimits.of_net``), as ``launch_due`` found it."""
+        return not Flights._held(net) and not ThreadLimits.fits_function(
+            ThreadLimits.of_net(net), flight.transition,
         )
 
     @staticmethod
@@ -2091,15 +2091,15 @@ class Launching:
     # --- refusals ---
 
     @staticmethod
-    def none_abandoned(net: Net, act: str, capacity: ThreadCapacity) -> None:
+    def none_abandoned(net: Net, act: str, thread_limit: ThreadLimit) -> None:
         """Refuse ``act`` while a function abandoned in the tree has not returned
         (``AbandonedFunctions.ensure_none``), which first tells each that has; then
-        read ``capacity``'s count again (``ThreadCapacities._recount``), so that the
+        read ``thread_limit``'s count again (``ThreadLimits._recount``), so that the
         share a return told here gave back is free for what the call judges next. The
-        call read its capacity before, and the function may have returned since,
+        call read its threads in use before, and the function may have returned since,
         whenever it did."""
         AbandonedFunctions.ensure_none(net, act)
-        ThreadCapacities._recount(capacity)
+        ThreadLimits._recount(thread_limit)
 
     @staticmethod
     def held(net: Net, act: str) -> None:
@@ -2113,7 +2113,7 @@ class Launching:
     def named(
         net: Net,
         name: str,
-        capacity: ThreadCapacity,
+        thread_limit: ThreadLimit,
         act: str,
         *,
         before_launch: Optional[Callable[[Transition], None]] = None,
@@ -2126,7 +2126,7 @@ class Launching:
         transition = net.transition_named(name) if isinstance(name, str) else None
         if transition is None:
             raise UnknownTransitionError(name, act)
-        Launching.none_abandoned(net, act, capacity)
+        Launching.none_abandoned(net, act, thread_limit)
         Launching.held(net, act)
         maps = NetOperations.maps(net)
         if transition.name in net.switched_off:
@@ -2141,27 +2141,27 @@ class Launching:
         if binding is None:
             raise NotEnabledError(transition.name, act, PlaceLimits.why_held_back(net, transition, maps) or "no binding")
         TimedTransitions.ensure_due(net, transition, act)
-        offer = Firable._offer(net, maps, capacity=capacity)
+        offer = Firable._offer(net, maps, thread_limit=thread_limit)
         outranked = Firable.outranked(net, offer, transition)
         if outranked is not None:
             raise OutrankedError(transition.name, act, outranked)
         if not launchable:
             Launching._ensure_free(net, transition, binding, act)
-        if not ThreadCapacities.fits(capacity, transition):
+        if not ThreadLimits.fits(thread_limit, transition):
             raise WaitingForThreadError(
-                transition.name, act, capacity.cap, ThreadCapacities.in_use(capacity), capacity.refused,
+                transition.name, act, thread_limit.limit, ThreadLimits.in_use(thread_limit), thread_limit.refused,
             )
         if before_launch is not None:
             before_launch(transition)
         NestedNets.drain(net)
         try:
-            flight = Flights._launch(net, transition, maps, binding, offer.priorities[transition.name], capacity)
+            flight = Flights._launch(net, transition, maps, binding, offer.priorities[transition.name], thread_limit)
         except ThreadUnavailableError:
-            if not capacity.refused:
+            if not thread_limit.refused:
                 raise
-            ThreadCapacities._refused(net, True)
+            ThreadLimits._refused(net, True)
             raise WaitingForThreadError(
-                transition.name, act, capacity.cap, ThreadCapacities.in_use(capacity), True,
+                transition.name, act, thread_limit.limit, ThreadLimits.in_use(thread_limit), True,
             ) from None
         Flights.start(flight)
         return flight
@@ -2190,7 +2190,7 @@ class Launching:
         net: Net,
         transition: Optional[str],
         firing: Optional[int],
-        capacity: ThreadCapacity,
+        thread_limit: ThreadLimit,
         act: str,
         value: LaunchValue = None,
         *,
@@ -2204,27 +2204,27 @@ class Launching:
         transition is switched off, ``WaitingForThreadError``. ``before_launch`` is
         asked once it would launch (a run's fuse)."""
         named = Launching._named(net, transition, act)
-        Launching.none_abandoned(net, act, capacity)
+        Launching.none_abandoned(net, act, thread_limit)
         Launching.held(net, act)
         flight = Launching._reserved(net, named, firing, act)
         chosen = flight.transition
         if chosen.name in net.switched_off:
             raise NotEnabledError(chosen.name, act, f"switched off; firing {flight.handle.id} stays reserved")
-        if not ThreadCapacities.fits_function(capacity, chosen):
+        if not ThreadLimits.fits_function(thread_limit, chosen):
             raise WaitingForThreadError(
-                chosen.name, act, capacity.cap, ThreadCapacities.in_use(capacity), capacity.refused,
+                chosen.name, act, thread_limit.limit, ThreadLimits.in_use(thread_limit), thread_limit.refused,
             )
         if before_launch is not None:
             before_launch(chosen)
         NestedNets.drain(net)
         try:
-            Flights._launch_reserved(flight, capacity, value)
+            Flights._launch_reserved(flight, thread_limit, value)
         except ThreadUnavailableError:
-            if not capacity.refused:
+            if not thread_limit.refused:
                 raise
-            ThreadCapacities._refused(net, True)
+            ThreadLimits._refused(net, True)
             raise WaitingForThreadError(
-                chosen.name, act, capacity.cap, ThreadCapacities.in_use(capacity), True,
+                chosen.name, act, thread_limit.limit, ThreadLimits.in_use(thread_limit), True,
             ) from None
         Flights.start(flight)
         return flight
@@ -2311,7 +2311,7 @@ class Launching:
     @staticmethod
     async def choice(
         net: Net,
-        capacity: ThreadCapacity,
+        thread_limit: ThreadLimit,
         *,
         land: bool,
         later: Optional[list[_Flight]] = None,
@@ -2330,22 +2330,22 @@ class Launching:
         function is started and not waited for, landed within the call only when its
         function is inline. The net's own choice is launched and its function started,
         the flight handed back. A transition whose transition function does not fit the
-        capacity waits for a thread, not offered; a thread the system refuses with a
+        thread limit waits for a thread, not offered; a thread the system refuses with a
         transition function of the net on a thread is the same, the choice made again
         with the cursors put back. ``None`` when nothing could launch."""
         NestedNets.drain(net)
         since = net._gen
         deep = NestedNets.any_nested(net)
         if deep:
-            found = await Launching.turn(net, "ahead", capacity, land=land, later=later,
+            found = await Launching.turn(net, "ahead", thread_limit, land=land, later=later,
                                          before_launch=before_launch, run_inside=run_inside)
             if found is not None:
                 return found
-        own = Launching.own_choice(net, capacity, before_launch=before_launch)
+        own = Launching.own_choice(net, thread_limit, before_launch=before_launch)
         if own is not None:
             return own
         if deep:
-            found = await Launching.turn(net, "behind", capacity, land=land, later=later,
+            found = await Launching.turn(net, "behind", thread_limit, land=land, later=later,
                                          before_launch=before_launch, run_inside=run_inside)
             if found is not None:
                 return found
@@ -2355,7 +2355,7 @@ class Launching:
     @staticmethod
     def own_choice(
         net: Net,
-        capacity: ThreadCapacity,
+        thread_limit: ThreadLimit,
         *,
         before_launch: Optional[Callable[[Transition], None]] = None,
     ) -> Optional[_Flight]:
@@ -2367,7 +2367,7 @@ class Launching:
         maps = NetOperations.maps(net)
         KeptAnswers.begin(net)
         while True:
-            offer = Firable._offer(net, maps, capacity=capacity)
+            offer = Firable._offer(net, maps, thread_limit=thread_limit)
             Firable._hold(net, offer)
             if not offer.offered:
                 return None
@@ -2377,13 +2377,15 @@ class Launching:
                 before_launch(transition)
             NestedNets.took_own_turn(net)
             try:
-                flight = Flights._launch(net, transition, maps, offer.bindings[transition.name], offer.level, capacity)
+                flight = Flights._launch(
+                    net, transition, maps, offer.bindings[transition.name], offer.level, thread_limit,
+                )
             except ThreadUnavailableError:
                 # The choice is put back, so that it is the next one offered.
                 net._last_pick, net._ring_cursor = cursors
-                if not capacity.refused:
+                if not thread_limit.refused:
                     raise
-                ThreadCapacities._refused(net, True)
+                ThreadLimits._refused(net, True)
                 continue
             Flights.start(flight)
             return flight
@@ -2392,7 +2394,7 @@ class Launching:
     async def turn(
         net: Net,
         part: Literal["ahead", "behind"],
-        capacity: ThreadCapacity,
+        thread_limit: ThreadLimit,
         *,
         land: bool,
         later: Optional[list[_Flight]] = None,
@@ -2413,7 +2415,7 @@ class Launching:
             if KeptAnswers.quiet(member.net):
                 continue
             try:
-                found = await Launching._member(member, capacity, land=land, later=later,
+                found = await Launching._member(member, thread_limit, land=land, later=later,
                                                 before_launch=before_launch, run_inside=run_inside)
             except BaseException as error:
                 if isinstance(error, Exception):
@@ -2433,7 +2435,7 @@ class Launching:
     @staticmethod
     async def _member(
         member: Member,
-        capacity: ThreadCapacity,
+        thread_limit: ThreadLimit,
         *,
         land: bool,
         later: Optional[list[_Flight]],
@@ -2442,7 +2444,7 @@ class Launching:
     ) -> Optional[Firing]:
         inner = member.net
         found = await Launching.choice(
-            inner, capacity, land=land, later=later, before_launch=before_launch, run_inside=run_inside,
+            inner, thread_limit, land=land, later=later, before_launch=before_launch, run_inside=run_inside,
         )
         if found is None or isinstance(found, Firing):
             return found
@@ -2452,7 +2454,7 @@ class Launching:
         if not run_inside:
             if Flights._at_once(flight):
                 Flights.land(flight)
-                Flights.launch_due_in(lambda: [inner], capacity)  # its own try due at once, if it failed
+                Flights.launch_due_in(lambda: [inner], thread_limit)  # its own try due at once, if it failed
             return flight.handle
         try:
             await Flights.function_ended(flight)
@@ -2464,7 +2466,7 @@ class Launching:
             if Flights._still_to_land(flight):
                 Flights.land(flight)
             if at_once:
-                Flights.launch_due_in(lambda: [inner], capacity)  # its own try due at once, if it failed
+                Flights.launch_due_in(lambda: [inner], thread_limit)  # its own try due at once, if it failed
             return flight.handle
         assert later is not None
         later.append(flight)
@@ -2475,7 +2477,7 @@ class Launching:
     @staticmethod
     def maximal_step(
         net: Net,
-        capacity: ThreadCapacity,
+        thread_limit: ThreadLimit,
         *,
         limit: Optional[int] = None,
         before_launch: Optional[Callable[[Transition], None]] = None,
@@ -2484,7 +2486,7 @@ class Launching:
     ) -> list[_Flight]:
         """Launch one step of the net, the literature's maximal step, honouring
         priority, the net's selector or tie-break, its switches, auto-concurrency, its
-        guards and the capacity in threads, up to ``limit`` launches, and hand back the
+        guards and the thread limit, up to ``limit`` launches, and hand back the
         firings launched, in launch order, each transition function started. Nothing
         in the nets inside.
 
@@ -2505,8 +2507,8 @@ class Launching:
         What a launch changes is all that is looked at again: each member's answer is
         the one its net keeps (``KeptAnswers``), worked out again only where the launch
         reached, a place it took from or read at, or the transition itself. A member
-        launches only while its transition function fits the capacity
-        (``ThreadCapacities.fits``); one that does not, as the step starts or after a
+        launches only while its transition function fits the thread limit
+        (``ThreadLimits.fits``); one that does not, as the step starts or after a
         launch, waits for a thread and leaves the step. A thread the system refuses while
         a transition function of the net is on one is a wait for every member whose
         function needs one, the tie-break's cursor put back; with none on a thread it is
@@ -2517,7 +2519,7 @@ class Launching:
         maps = NetOperations.maps(net)
         transitions = net.transitions
         KeptAnswers.begin(net)
-        offer = Firable._offer(net, maps, capacity=capacity)
+        offer = Firable._offer(net, maps, thread_limit=thread_limit)
         Firable._hold(net, offer)
         level = offer.level
         members = set(offer.bindings) | set(offer.due_later)
@@ -2540,15 +2542,15 @@ class Launching:
                     before_launch(chosen)
                 position, binding = launchable[chosen.name]
                 try:
-                    flight = Flights._launch(net, chosen, maps, binding, level, capacity)
+                    flight = Flights._launch(net, chosen, maps, binding, level, thread_limit)
                 except ThreadUnavailableError:
                     net._last_pick = last_pick
-                    if not capacity.refused:
+                    if not thread_limit.refused:
                         if launched:
                             break
                         raise
-                    ThreadCapacities._refused(net, True)
-                    Launching._keep_fitting(positions, candidates, launchable, capacity)
+                    ThreadLimits._refused(net, True)
+                    Launching._keep_fitting(positions, candidates, launchable, thread_limit)
                     continue
                 launched.append(flight)
                 if chosen.timing is not None:
@@ -2565,7 +2567,7 @@ class Launching:
                     if answer.failure is not None:
                         raise answer.failure
                     found = answer.binding if answer.launchable else None
-                    if found is not None and not ThreadCapacities.fits(capacity, transition):
+                    if found is not None and not ThreadLimits.fits(thread_limit, transition):
                         found = None
                     if found is not None and answer.priority != level:
                         found = None
@@ -2641,16 +2643,16 @@ class Launching:
         positions: list[int],
         candidates: list[Transition],
         launchable: dict[str, tuple[int, Stage1Binding]],
-        capacity: ThreadCapacity,
+        thread_limit: ThreadLimit,
     ) -> None:
         """Take out of a step's candidates each whose transition function no
-        longer fits the capacity (``ThreadCapacities.fits``): it waits for a
+        longer fits the thread limit (``ThreadLimits.fits``): it waits for a
         thread."""
-        if not capacity.refused and capacity.cap - ThreadCapacities.in_use(capacity) >= 1:
+        if not thread_limit.refused and thread_limit.limit - ThreadLimits.in_use(thread_limit) >= 1:
             return  # a whole thread is free, and no transition function uses more
         for at in reversed(range(len(candidates))):
             transition = candidates[at]
-            if not ThreadCapacities.fits(capacity, transition):
+            if not ThreadLimits.fits(thread_limit, transition):
                 del positions[at]
                 del candidates[at]
                 del launchable[transition.name]
@@ -2658,16 +2660,16 @@ class Launching:
     # --- the calls a program makes ---
 
     @staticmethod
-    def capacity(net: Net, threads: Optional[int]) -> ThreadCapacity:
-        """The capacity a launching call on ``net`` judges by, that of the tree ``net``
-        is in (``ThreadCapacities.of_net``): the thread limit it states, kept by the
+    def thread_limit(net: Net, threads: Optional[int]) -> ThreadLimit:
+        """The thread limit a launching call on ``net`` judges by, that of the tree
+        ``net`` is in (``ThreadLimits.of_net``): the one it states, kept by the
         tree's outermost net as the one in force in the whole tree until another is
         stated; or, stating none, the one in force, 16 where none was ever stated
-        (``ThreadCapacities.available``), which it leaves in force."""
-        cap = ThreadCapacities.checked_cap(threads) if threads is not None else None
-        if cap is not None:
-            Containment.outermost(net)._threads = cap
-        return ThreadCapacities.of_net(net, cap)
+        (``ThreadLimits.available``), which it leaves in force."""
+        limit = ThreadLimits.checked_limit(threads) if threads is not None else None
+        if limit is not None:
+            Containment.outermost(net)._threads = limit
+        return ThreadLimits.of_net(net, limit)
 
     @staticmethod
     async def fire(
@@ -2680,14 +2682,14 @@ class Launching:
         act = "a firing" if transition is None else f"firing {transition!r} by name"
         EncapsulatedNets.ensure_not_driven(net, act)
         await Flights.land_tree(net)
-        capacity = Launching.capacity(net, threads)
-        Flights.launch_due(net, capacity)
+        thread_limit = Launching.thread_limit(net, threads)
+        Flights.launch_due(net, thread_limit)
         if transition is not None:
-            flight = Launching.named(net, transition, capacity, act)
+            flight = Launching.named(net, transition, thread_limit, act)
         else:
-            Launching.none_abandoned(net, act, capacity)
+            Launching.none_abandoned(net, act, thread_limit)
             Launching.held(net, act)
-            found = await Launching.choice(net, capacity, land=True, run_inside=run_inside)
+            found = await Launching.choice(net, thread_limit, land=True, run_inside=run_inside)
             if found is None:
                 return None
             if isinstance(found, Firing):
@@ -2697,7 +2699,7 @@ class Launching:
         if Flights._at_once(flight) and not flight.reserved:
             with NetEvents.after_launch(observer_error):
                 Flights.land(flight)
-                Flights.launch_due(net, capacity)  # a try due at once after the failure it found
+                Flights.launch_due(net, thread_limit)  # a try due at once after the failure it found
         if observer_error is not None:
             raise observer_error
         if wait:
@@ -2721,14 +2723,14 @@ class Launching:
         act = Launching.act(transition, firing)
         EncapsulatedNets.ensure_not_driven(net, act)
         await Flights.land_tree(net)
-        capacity = Launching.capacity(net, threads)
-        Flights.launch_due(net, capacity)
-        flight = Launching.reservation(net, transition, firing, capacity, act, value)
+        thread_limit = Launching.thread_limit(net, threads)
+        Flights.launch_due(net, thread_limit)
+        flight = Launching.reservation(net, transition, firing, thread_limit, act, value)
         observer_error = flight.observer_error
         if Flights._at_once(flight):
             with NetEvents.after_launch(observer_error):
                 Flights.land(flight)
-                Flights.launch_due(net, capacity)  # a try due at once after the failure it found
+                Flights.launch_due(net, thread_limit)  # a try due at once after the failure it found
         if observer_error is not None:
             raise observer_error
         if wait:
@@ -2746,9 +2748,9 @@ class Launching:
         act = "a step"
         EncapsulatedNets.ensure_not_driven(net, act)
         await Flights.land_tree(net)
-        capacity = Launching.capacity(net, threads)
-        Flights.launch_due(net, capacity)
-        Launching.none_abandoned(net, act, capacity)
+        thread_limit = Launching.thread_limit(net, threads)
+        Flights.launch_due(net, thread_limit)
+        Launching.none_abandoned(net, act, thread_limit)
         Launching.held(net, act)
         NestedNets.drain(net)
         raised: list[Exception] = []
@@ -2761,7 +2763,7 @@ class Launching:
                 raise _StepStopped()
 
         try:
-            launched = Launching.maximal_step(net, capacity, after_launch=after)
+            launched = Launching.maximal_step(net, thread_limit, after_launch=after)
         except _StepStopped:
             raise raised[0] from None
         except BaseException as error:
@@ -2776,7 +2778,7 @@ class Launching:
         for flight in launched:
             if Flights._at_once(flight) and flight.handle.outcome is None and not flight.reserved:
                 Flights.land(flight)
-        Flights.launch_due(net, capacity)  # a try due at once after a failure the step found
+        Flights.launch_due(net, thread_limit)  # a try due at once after a failure the step found
         if wait:
             await Flights.until_ended(net, launched)
         return [flight.handle for flight in launched]

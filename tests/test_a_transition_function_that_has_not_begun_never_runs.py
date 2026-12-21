@@ -24,7 +24,7 @@ import pytest
 from petritype import (
     AbandonedFunctions, Arcs, Clock, DeadlinePassedError, EnablingDegrees, ExecutionMode, Failed, Firing, FiringInfo,
     FunctionReturned, FunctionStillRunningError, ManualTime, Net, NetOperations, Place, RunContext, Runner,
-    ThreadCapacities, TimedOutError, Timings, Transition, TryFailed,
+    ThreadLimits, TimedOutError, Timings, Transition, TryFailed,
 )
 from firing_helpers import HeldStarts, land_in_flight
 
@@ -340,12 +340,12 @@ async def ended_called_or_not(monkeypatch: pytest.MonkeyPatch, kind: str, called
     until = net.drain_events()
     [firing] = [event.firing for event in until if isinstance(event, Failed)]
     tool = net.place("Tools").token_ids[0]
-    capacity = ThreadCapacities.of_net(net)
+    thread_limit = ThreadLimits.of_net(net)
     told: dict[str, Any] = {
         "until the return": until,
         "abandoned": [(record.transition, record.firing, record.kind) for record in AbandonedFunctions.of(net)],
         "summary": NetOperations.in_flight_summary(net),
-        "threads in use": (capacity.cap, capacity.in_flight, capacity.refused),
+        "threads in use": (thread_limit.limit, thread_limit.in_flight, thread_limit.refused),
         "tool held by": NetOperations.token_held_by(net, "Tools", tool),
         "degrees": {name: (each.enabling_degree, each.waiting_for_free_token)
                     for name, each in EnablingDegrees.of_net(net).items()},

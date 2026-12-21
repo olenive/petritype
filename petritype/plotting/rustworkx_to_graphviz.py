@@ -189,8 +189,8 @@ class NodeLabel:
         if node.per_thread != 1:
             rows.append((
                 f"{node.per_thread} per thread",
-                f"{node.per_thread} calls of its transition function are counted for each thread of the run's "
-                f"capacity, each running on a thread of its own",
+                f"{node.per_thread} calls of its transition function count as one thread against the thread "
+                f"limit, each running on a thread of its own",
             ))
         priority = node.priority
         if isinstance(priority, Priority) or priority != 0:

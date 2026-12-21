@@ -1,4 +1,4 @@
-"""An abandoned function's share of the capacity in threads counts until its return is
+"""An abandoned function's share of the thread limit counts until its return is
 told, and the call that tells it judges what it launches next by a count read after
 it: a run's round, by its input and by its choice or step, whenever the function
 returned, before the run or while it waited; and a ``fire``, a ``step`` and a
@@ -107,7 +107,7 @@ def test_a_run_launches_on_the_thread_a_return_it_told_gave_back(mode: Execution
 def returns_first(monkeypatch: pytest.MonkeyPatch, kiln: "Kiln", record: AbandonedFunction) -> None:
     """Have ``Slow`` return as the next refusal of a launch while an abandoned function
     runs is asked (``AbandonedFunctions.ensure_none``), before that refusal tells its
-    return: after the call has read its capacity."""
+    return: after the call has read its threads in use."""
     tell = AbandonedFunctions.ensure_none
     held = [record]
 
@@ -125,7 +125,7 @@ def test_a_run_s_input_launches_on_the_thread_a_return_it_told_gave_back(
     monkeypatch: pytest.MonkeyPatch, mode: ExecutionMode,
 ):
     """The run waits for ``Slow`` and a ``Fire`` of ``Own`` arrives, strict; ``Slow``
-    returns once the round has read its capacity, before the fire tells its return.
+    returns once the round has read its threads in use, before the fire tells its return.
     The fire launches ``Own`` on the thread the return gave back, rather than refuse
     it for want of one."""
     kiln = Kiln()
@@ -151,7 +151,7 @@ def test_a_run_s_input_launches_on_the_thread_a_return_it_told_gave_back(
 def test_a_call_launches_on_the_thread_a_return_gave_back_after_its_first_look(
     monkeypatch: pytest.MonkeyPatch, how: str,
 ):
-    """``Slow`` returns after the call has looked at the net and read its capacity, and
+    """``Slow`` returns after the call has looked at the net and read its threads in use, and
     before the call refuses a launch while an abandoned function runs, which tells the
     return: the call launches ``Own`` on the thread it gave back, a reservation of it
     for a ``launch``."""

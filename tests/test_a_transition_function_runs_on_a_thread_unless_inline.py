@@ -3,7 +3,7 @@ declares it ``inline``: in every way of running, so the engine can keep its real
 limit and the event loop stays free. An inline transition function runs on the engine's
 own thread. An async transition function runs on the event loop and cannot be declared
 inline: the build refuses it. A run starts a thread for each call of a transition
-function, within its capacity (``test_a_run_has_a_capacity_in_threads.py``), and so does a
+function, within its thread limit (``test_a_run_has_a_thread_limit.py``), and so does a
 firing the program fires one at a time. Where no thread can be had, the launch is refused:
 ``test_a_launch_with_no_thread_is_refused.py``."""
 

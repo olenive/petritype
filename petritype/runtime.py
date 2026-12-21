@@ -132,7 +132,7 @@ from petritype.core.net_components import (
     NotDueError,
     NotEnabledError,
     NotReservedError,
-    ThreadCapacities,
+    ThreadLimits,
     Transition,
     NetEvents,
     HeldByFiringError,
@@ -145,7 +145,7 @@ from petritype.core.net_components import (
     PlaceLimits,
     Questions,
     SubnetPlace,
-    ThreadCapacity,
+    ThreadLimit,
     TimedTransitions,
     TokenIds,
     TokensBeingReadError,
@@ -364,23 +364,23 @@ class RunContext:
                       net and every net inside that, kept in force there until another
                       call states one. ``None``, the default, states none: each round
                       judges by the one in force, 16 where none was ever stated in the
-                      tree (``ThreadCapacities.available``).
+                      tree (``ThreadLimits.available``).
                       Each call of a transition function on a thread uses ``1 /
                       per_thread`` of it (``Transition.per_thread``) from the launch of
                       its try until its firing lands or fails or its try fails; an
                       inline or async one uses none. A firing launches only when its
                       transition function can start now, else its transition waits for
-                      a thread, its tokens in their places (``ThreadCapacities``). Each
+                      a thread, its tokens in their places (``ThreadLimits``). Each
                       synchronous transition function that is not inline runs on a
                       daemon thread of its own, had before the firing takes any token;
                       one the system refuses is a wait while a call counts, and with
                       none ``ThreadUnavailableError``. A sequential run has one firing in
-                      flight at a time, which every cap allows. In
+                      flight at a time, which every limit allows. In
                       standard Python one thread runs Python code at a time, whatever the
-                      cap.
-    - ``capacity``  — while a run goes, its capacity in use (``ThreadCapacity``), read
-                      from the tree each round and again after the round's landings,
-                      for reading; ``None`` otherwise.
+                      limit.
+    - ``thread_limit`` — while a run goes, its thread limit and threads in use
+                      (``ThreadLimit``), read from the tree each round and again after
+                      the round's landings, for reading; ``None`` otherwise.
     - ``error_after_n_firings`` — run-wide fuse: if set, the Runner raises
                       ``TooManyFiringsError`` the moment the run *attempts* to launch
                       firing number n+1 (checked before launching, so a net that
@@ -404,7 +404,7 @@ class RunContext:
     threads: Optional[int] = None
     error_after_n_firings: Optional[int] = None
     n_launched: int = 0
-    capacity: Optional[ThreadCapacity] = field(default=None, init=False)
+    thread_limit: Optional[ThreadLimit] = field(default=None, init=False)
     # The firings reserved through this context, a firing launched as it was chosen
     # among them, and what became of the firings counted in ``n_launched``: landed and
     # failed, at every depth, for ``RunSummary.counts`` (``_tally``).
@@ -430,7 +430,7 @@ class RunContext:
 
     def __post_init__(self) -> None:
         if self.threads is not None:
-            ThreadCapacities.checked_cap(self.threads)
+            ThreadLimits.checked_limit(self.threads)
 
 
 # The widgets a control may be, and what its press does (for a viewer's lighting rule).
@@ -744,9 +744,9 @@ def _fire_now(ctx: RunContext, cmd: Fire) -> bool:
         if not transition.waits_for_launch and _fuse_spent(ctx):
             _blow_fuse(ctx, transition.name)
 
-    capacity = ctx.capacity if ctx.capacity is not None else Launching.capacity(net, ctx.threads)
+    thread_limit = ctx.thread_limit if ctx.thread_limit is not None else Launching.thread_limit(net, ctx.threads)
     try:
-        flight = Launching.named(net, cmd.transition, capacity, act, before_launch=fuse)
+        flight = Launching.named(net, cmd.transition, thread_limit, act, before_launch=fuse)
     except _REFUSALS as refusal:
         return _refuse(ctx, refusal)
     _chosen(ctx, flight)
@@ -794,9 +794,9 @@ def _launch_now(ctx: RunContext, cmd: Launch) -> bool:
         if _fuse_spent(ctx):
             _blow_fuse(ctx, transition.name)
 
-    capacity = ctx.capacity if ctx.capacity is not None else Launching.capacity(net, ctx.threads)
+    thread_limit = ctx.thread_limit if ctx.thread_limit is not None else Launching.thread_limit(net, ctx.threads)
     try:
-        flight = Launching.reservation(net, cmd.transition, cmd.firing, capacity, act, value, before_launch=fuse)
+        flight = Launching.reservation(net, cmd.transition, cmd.firing, thread_limit, act, value, before_launch=fuse)
     except _LAUNCH_REFUSALS as refusal:
         return _refuse(ctx, refusal)
     if not _in_a_run(ctx):
@@ -1403,14 +1403,14 @@ def _abandoned_waited_for(
     transition is switched off when it fails. Where any is not,
     ``FunctionStillRunningError`` ends the run, naming those
     (``Retries.ensure_run_may_launch``). Each that has returned is told first, and the
-    round's capacity is read again after (``ThreadCapacities._recount``), so that what
-    the round launches next is judged without the shares those returns gave back,
-    whenever they returned: the round read its capacity before."""
+    round's threads in use are read again after (``ThreadLimits._recount``), so that
+    what the round launches next is judged without the shares those returns gave back,
+    whenever they returned: the round read them before."""
     if _launches_left(ctx, limit, at_start) == 0:
         return []
     waited = Retries.ensure_run_may_launch(ctx.net, "a launch")
-    if ctx.capacity is not None:
-        ThreadCapacities._recount(ctx.capacity)
+    if ctx.thread_limit is not None:
+        ThreadLimits._recount(ctx.thread_limit)
     return waited
 
 
@@ -1419,7 +1419,7 @@ def _launch_due(ctx: RunContext) -> int:
     every net inside it, the nets of passive places included, where the run fires
     nothing new: a try is its firing carrying on, as its landing is. The earliest due
     first, then from the run's net down, then the lower firing id
-    (``Flights.launch_due_in``). Judged against the run's capacity in threads, its
+    (``Flights.launch_due_in``). Judged against the run's thread limit, its
     count read from the tree again: what a round does once it has landed and before it
     chooses anything new. An inline try lands as it launches, and a failure told then
     ends the run, nothing more launched. Returns how many tries launched or ended."""
@@ -1439,7 +1439,7 @@ def _launch_due(ctx: RunContext) -> int:
     if not before:
         return 0
     try:
-        Flights.launch_due_in(walk, ctx.capacity, after=moved)
+        Flights.launch_due_in(walk, ctx.thread_limit, after=moved)
     finally:
         NestedNets.drain(ctx.net)
     after = between()
@@ -1689,16 +1689,16 @@ async def _fire_inner(ctx: RunContext, part: Literal["ahead", "behind"], later: 
     depth. The firing is put in ``later`` to land in the land phase
     (``_land_inner``). Counted by the inner net, and by the run as it is counted
     there (``_counted``), a cancel while its transition function runs included. Its
-    function counts in the run's capacity (``ctx.capacity``). Returns True iff
+    function counts against the run's thread limit (``ctx.thread_limit``). Returns True iff
     something fired."""
     net = ctx.net
     if not NestedNets.any_nested(net):
         return False
     if _fuse_spent(ctx) and NestedNets._any_enabled(net, part, reserving=False):
         _blow_fuse(ctx, "an inner net")
-    capacity = ctx.capacity
-    assert capacity is not None
-    return await Launching.turn(net, part, capacity, land=False, later=later) is not None
+    thread_limit = ctx.thread_limit
+    assert thread_limit is not None
+    return await Launching.turn(net, part, thread_limit, land=False, later=later) is not None
 
 
 def _launch_steps(ctx: RunContext, remaining_cap: Optional[int] = None) -> int:
@@ -1709,8 +1709,8 @@ def _launch_steps(ctx: RunContext, remaining_cap: Optional[int] = None) -> int:
     only in a later one. The fuse is checked before each launch; a reservation is no
     launch. Returns how many firings the steps chose, reservations included."""
     net = ctx.net
-    capacity = ctx.capacity
-    assert capacity is not None
+    thread_limit = ctx.thread_limit
+    assert thread_limit is not None
     chosen = launched = 0
     timed_chosen: frozenset[str] = frozenset()
 
@@ -1725,7 +1725,7 @@ def _launch_steps(ctx: RunContext, remaining_cap: Optional[int] = None) -> int:
 
     while remaining_cap is None or launched < remaining_cap:
         step = Launching.maximal_step(
-            net, capacity, limit=None if remaining_cap is None else remaining_cap - launched,
+            net, thread_limit, limit=None if remaining_cap is None else remaining_cap - launched,
             before_launch=before, after_launch=after, timed_chosen=timed_chosen,
         )
         if not step:
@@ -2314,7 +2314,7 @@ class Runner:
         net = ctx.net
         maps = _prepare(net)
         place_nodes, incoming, read = maps
-        cap = None if ctx.threads is None else ThreadCapacities.checked_cap(ctx.threads)
+        threads = None if ctx.threads is None else ThreadLimits.checked_limit(ctx.threads)
         held: list[Command] = []
         later: list[_Flight] = []
         at_start = ctx.n_launched
@@ -2330,7 +2330,7 @@ class Runner:
                 started = net._clock.source.elapsed()
                 ctx._looked_at = ClockStates.reading(net._clock)
                 landed = await _land_returned(ctx, first=True)
-                ctx.capacity = Launching.capacity(net, cap)
+                ctx.thread_limit = Launching.thread_limit(net, threads)
                 took = _take_input(ctx, held)
                 waiting_on = _abandoned_waited_for(ctx, stop_after_n_firings, at_start)
                 if not waiting_on:
@@ -2339,7 +2339,7 @@ class Runner:
                 if not waiting_on and not Flights.in_flight(net) \
                         and _launches_left(ctx, stop_after_n_firings, at_start) != 0:
                     _check_fuse(ctx, place_nodes, incoming, read)
-                    found = await Launching.choice(net, ctx.capacity, land=True)
+                    found = await Launching.choice(net, ctx.thread_limit, land=True)
                     if found is not None:
                         fired = True
                         if isinstance(found, Firing):
@@ -2369,7 +2369,7 @@ class Runner:
             try:
                 await _end_run(ctx, later, sys.exception())
             finally:
-                ctx.capacity = None
+                ctx.thread_limit = None
                 _give_back(ctx, held)
                 _unwatching(ctx, net, watch)
 
@@ -2410,13 +2410,13 @@ class Runner:
         launches (work may remain), or with the reason (``Waits.at_rest``). In-flight
         firings always finish and deposit before returning. Every launch in the tree
         while the run goes counts against ``stop_after_n_firings``, whoever made it
-        (``_launches_left``). The capacity in threads
-        (``ctx.threads``, ``ctx.capacity``) bounds every launch, inner ones included,
+        (``_launches_left``). The thread limit
+        (``ctx.threads``, ``ctx.thread_limit``) bounds every launch, inner ones included,
         and counts every transition function on a thread in the tree the net is in,
-        whoever launched its firing (``ThreadCapacities``)."""
+        whoever launched its firing (``ThreadLimits``)."""
         net = ctx.net
         maps = _prepare(net)
-        cap = None if ctx.threads is None else ThreadCapacities.checked_cap(ctx.threads)
+        threads = None if ctx.threads is None else ThreadLimits.checked_limit(ctx.threads)
         # The round's inner firing once its transition function has returned, until it lands.
         later: list[_Flight] = []
         held: list[Command] = []
@@ -2431,7 +2431,7 @@ class Runner:
                 started = net._clock.source.elapsed()
                 ctx._looked_at = ClockStates.reading(net._clock)
                 first = await _land_returned(ctx, first=True)
-                ctx.capacity = Launching.capacity(net, cap)
+                ctx.thread_limit = Launching.thread_limit(net, threads)
                 took = _take_input(ctx, held)
 
                 # The launch phase, once the input's launches are counted.
@@ -2476,6 +2476,6 @@ class Runner:
             try:
                 await _end_run(ctx, later, sys.exception())
             finally:
-                ctx.capacity = None
+                ctx.thread_limit = None
                 _give_back(ctx, held)
                 _unwatching(ctx, net, watch)

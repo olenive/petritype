@@ -8,7 +8,7 @@ runner's ``fire``, ``step``, ``press`` and ``start``, which answer ``thread_unav
 the net. A transition declared inline needs no thread and fires as before. No way of
 launching takes a pool of the program's own, since a pool does not
 say how many of its threads are free: a concurrent run waits instead while a transition function of
-its own is in flight (``test_a_run_has_a_capacity_in_threads.py``)."""
+its own is in flight (``test_a_run_has_a_thread_limit.py``)."""
 
 from unittest.mock import ANY
 import asyncio

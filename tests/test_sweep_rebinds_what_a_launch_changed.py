@@ -6,7 +6,7 @@ These tests hold it to a sweep that binds every transition of the step again eac
 round and gathers the tokens read in flight afresh for every binding, kept here as
 ``_reference_sweep``: the same maximal step, its members the
 transitions offered as it starts, each launching only at the priority level fixed
-then, and only while its transition function fits the run's capacity in threads.
+then, and only while its transition function fits the run's thread limit.
 On random nets built from a fixed seed the two must launch the same transitions in the
 same order, hand the selector the same lists, apply the same ``Fire`` commands and leave
 the same marking. How often a guard or a priority is asked is not promised, so their
@@ -33,7 +33,7 @@ from petritype.core.net_components import (
     Transition,
     Place,
     NestedNets,
-    ThreadCapacities,
+    ThreadLimits,
     Firable,
     Selection,
 )
@@ -66,10 +66,10 @@ def _reference_launchable(net, transition, maps, held, bindings=None):
     )
 
 
-def _reference_sweep(net, capacity, *, limit=None, before_launch=None, after_launch=None, timed_chosen=frozenset()):
+def _reference_sweep(net, thread_limit, *, limit=None, before_launch=None, after_launch=None, timed_chosen=frozenset()):
     """One maximal step: the transitions offered as it starts are its members; each time
     round every member is bound again, and those with a binding at the step's priority
-    level whose transition functions fit the capacity are handed to the selector. These
+    level whose transition functions fit the thread limit are handed to the selector. These
     nets have no timed transition, so none is chosen before the step."""
     assert not timed_chosen
     if Firable.holding_it(net) is not None:
@@ -77,7 +77,7 @@ def _reference_sweep(net, capacity, *, limit=None, before_launch=None, after_lau
     maps = NetOperations.maps(net)
     place_nodes = maps[0]
     net._kept = {}  # nothing kept: the offer is worked out afresh
-    offer = Firable.offer(net, maps, HeldTokens.by_place(net, place_nodes), capacity)
+    offer = Firable.offer(net, maps, HeldTokens.by_place(net, place_nodes), thread_limit)
     Firable._hold(net, offer)
     level = offer.level
     members = set(offer.bindings)
@@ -92,7 +92,7 @@ def _reference_sweep(net, capacity, *, limit=None, before_launch=None, after_lau
             binding = _reference_launchable(net, transition, maps, held)
             if binding is None or Firable.priority(net, transition, binding) != level:
                 continue
-            if not ThreadCapacities.fits(capacity, transition):
+            if not ThreadLimits.fits(thread_limit, transition):
                 continue
             candidates.append(transition)
             bindings[transition.name] = binding
@@ -101,7 +101,7 @@ def _reference_sweep(net, capacity, *, limit=None, before_launch=None, after_lau
         chosen = Selection.pick(net, candidates)
         if before_launch is not None:
             before_launch(chosen)
-        flight = Flights._launch(net, chosen, maps, bindings[chosen.name], level, capacity)
+        flight = Flights._launch(net, chosen, maps, bindings[chosen.name], level, thread_limit)
         launched.append(flight)
         Flights.start(flight)  # an inline transition function runs as it launches
         if after_launch is not None:
@@ -336,7 +336,7 @@ def _net(seed: int, asynchronous: bool, log: list, threaded: bool = False) -> tu
     own, each transition with a ``per_thread`` of 1 to 3 and the run with 1 to 3
     threads."""
     rng = random.Random(seed)
-    # Drawn apart too, so that the nets are those drawn before the capacity.
+    # Drawn apart too, so that the nets are those drawn before the thread limit.
     sharing = random.Random(-1000 - seed)
     places = [f"P{i}" for i in range(rng.randint(2, 5))]
     nodes: list = [
@@ -505,7 +505,7 @@ def test_the_sweep_does_what_binding_everything_again_did(asynchronous, threaded
     asynchronous ones wait a few turns of the loop, so later sweeps run beside the reads
     of firings still in flight. On threads, each transition counts 1 to 3 calls of its
     transition function for each thread, each on a thread of its own, and the run has 1
-    to 3 threads, so a step stops where the capacity is full; every firing in flight
+    to 3 threads, so a step stops where nothing more fits the thread limit; every firing in flight
     lands before the next sweep."""
     launches = 0
     for seed in range(60):

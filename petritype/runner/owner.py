@@ -17,7 +17,7 @@ and ``launch``, which launches a firing reserved (``NetOperations``), and, for
 ``fire`` naming none and each turn of a run, the net's choice with a turn inside a
 net within handed back in flight (``Launching.fire`` with ``run_inside`` off), so
 that no request waits while a transition function inside runs. Each holds the
-net's capacity in threads, ``load``'s ``threads``. It holds any number of firings
+net's thread limit, ``load``'s ``threads``. It holds any number of firings
 in flight. While any is in flight it hands the caller one wake, a ``Launch`` in
 ``Outgoing.launches``: a coroutine that waits, changing nothing, until a call on the
 loaded net has something to land (``NetOperations.until_returned``), and resolves to a
@@ -151,7 +151,7 @@ from petritype.core.net_components import (
     PlaceFullError,
     PlaceLimits,
     Holder,
-    ThreadCapacities,
+    ThreadLimits,
     Transition,
     Place,
     MapPlaceNames,
@@ -161,7 +161,7 @@ from petritype.core.net_components import (
     Standing,
     SubnetPlace,
     TimedTransitions,
-    ThreadCapacity,
+    ThreadLimit,
     Retries,
     TokenIds,
     TokensBeingReadError,
@@ -548,7 +548,7 @@ class _Loaded:
     inner: dict[int, _NetRecord] = field(default_factory=dict)
     # The controls of this generation, ``{name: ControlSpec}`` (the entry's, resolved at the build).
     controls: dict = field(default_factory=dict)
-    # The capacity in threads every launch is judged by (``load``'s ``threads``).
+    # The thread limit every launch is judged by (``load``'s ``threads``).
     threads: int = 1
     # The clock ``load`` chose, which a ``reset`` makes again as it was loaded.
     clock: Clock = field(default_factory=Clock.real)
@@ -581,7 +581,7 @@ class _Loaded:
     # them, watching the net for this generation (``Flights.watch``).
     failures: list[Firing] = field(default_factory=list)
     told: Optional[_RunWatch] = None
-    # The capacity in use as ``enabled`` last told it (§7.2).
+    # The threads in use as ``enabled`` last told them (§7.2).
     last_in_use: list[tuple[int, int]] = field(default_factory=list)
     # The firings ended abandoned, by ``(nested id or None, firing)``, until their
     # functions are told returned: what they hold changes then (§12.7).
@@ -866,7 +866,7 @@ class Owner:
     # --- load and reset ---
 
     async def _load(self, request_id: str, params: dict, out: Outgoing) -> None:
-        """``load {net, params?, threads?, clock?}``: ``threads``, the capacity in threads every
+        """``load {net, params?, threads?, clock?}``: ``threads``, the thread limit every
         launch on the net is judged by, a whole number of 1 or more, 16 when left
         out; ``clock``, the clock the net and every net inside it go by, real when
         left out (§6.2, ``_clock``)."""
@@ -1878,30 +1878,30 @@ class Owner:
             ))
         return tokens
 
-    # --- the capacity in threads ---
+    # --- the thread limit ---
 
-    def _capacity_now(self) -> ThreadCapacity:
-        """The loaded net's capacity in threads as the wire tells it: the cap ``load``
-        set, and the library's count over it and every net inside it
-        (``ThreadCapacities.of_net``), which changes only at moments the lines tell, a
+    def _thread_limit_now(self) -> ThreadLimit:
+        """The loaded net's thread limit and threads in use as the wire tells them: the
+        limit ``load`` set, and the library's count over it and every net inside it
+        (``ThreadLimits.of_net``), which changes only at moments the lines tell, a
         launch, a landing, a failure and a try's failure."""
         loaded = self._loaded
-        return ThreadCapacities.of_net(loaded.outer.net, loaded.threads)
+        return ThreadLimits.of_net(loaded.outer.net, loaded.threads)
 
     def _in_use(self) -> list[tuple[int, int]]:
-        """What is in use, ``(per_thread, count)`` pairs in ascending ``per_thread``,
+        """The threads in use, ``(per_thread, count)`` pairs in ascending ``per_thread``,
         each count above 0 (§5)."""
-        return sorted(self._capacity_now().in_flight.items())
+        return sorted(self._thread_limit_now().in_flight.items())
 
     def _waiting_for_thread(self, record: _NetRecord, standings: dict[str, Standing]) -> set[str]:
         """The transitions of ``record`` that wait for a thread (§5.2): firable, their
-        tokens free, and their transition function does not fit the capacity
-        (``ThreadCapacities.fits``)."""
-        capacity = self._capacity_now()
+        tokens free, and their transition function does not fit the thread limit
+        (``ThreadLimits.fits``)."""
+        thread_limit = self._thread_limit_now()
         return {
             transition.name for transition, standing in zip(record.net.transitions, standings.values())
             if standing.firable and standing.enabling.enabling_degree > 0
-            and not ThreadCapacities.fits(capacity, transition)
+            and not ThreadLimits.fits(thread_limit, transition)
         }
 
     # --- launching ---
@@ -1976,7 +1976,7 @@ class Owner:
         the loaded net it is answered as a named ``fire`` is (``_answer``); in a net
         inside, as a firing there is, once it has ended, the answer naming that net as
         ``inject``'s does, with its version. Judged in the loaded net's tree: its
-        abandoned functions refuse it, and its capacity in threads bounds it.
+        abandoned functions refuse it, and its thread limit bounds it.
         ``invalid_params`` for both or neither, or a value of another kind;
         ``unknown_net`` for an address that names no live net; ``held_by_firing`` for a
         net a firing holds; ``not_reserved`` when nothing named is reserved; the other
@@ -2776,7 +2776,7 @@ class Owner:
         firings in flight as their lines tell them (``_note``), what each line tells as
         it stood at its event (``_observe``), each followed by the
         ``held`` lines its moment has (``_observe``, ``_tell_held``); then ``enabled``
-        for each net whose transitions' entries or, for the loaded net, the capacity in
+        for each net whose transitions' entries or, for the loaded net, the threads in
         use moved (``_report_enabled``, ``_reached``), but a net gone with its token
         (``_live_inner``), and the baselines of the nets that came into the tree
         (``_know_new``). A change of a port place raises the version
@@ -3918,12 +3918,12 @@ def _flag(params: dict, key: str) -> bool:
 
 
 def _threads(params: dict) -> int:
-    """``load``'s ``threads``, the capacity in threads: a whole number of 1 or more,
-    16 when left out (``ThreadCapacities.available``); anything else is
+    """``load``'s ``threads``, the thread limit: a whole number of 1 or more,
+    16 when left out (``ThreadLimits.available``); anything else is
     ``invalid_params``."""
     value = params.get("threads")
     if value is None:
-        return ThreadCapacities.available()
+        return ThreadLimits.available()
     if isinstance(value, bool) or not isinstance(value, int) or value < 1:
         raise ProtocolError(
             ErrorCode.INVALID_PARAMS,

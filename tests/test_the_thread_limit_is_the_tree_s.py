@@ -1,9 +1,9 @@
-"""The capacity in threads counts every call in a tree, the outermost net and every net
+"""The threads in use count every call in a tree, the outermost net and every net
 inside it, and a launch anywhere in the tree is judged against that one count
 (``rules/firing.md`` 15): by a call on a net inside, a scope's included, a catch-up
 and a wait there, and the runner's wake, which catches up each net with a firing in
-flight. The cap a call states is in force in the whole tree. So no reading in the tree
-tells more in use than the cap in force.
+flight. The thread limit a call states is in force in the whole tree. So no reading in
+the tree tells more in use than the limit in force.
 
 Transition functions wait at gates the test opens; that a function has returned is made
 certain by ``NetOperations.until_returned`` and by a runner's wake the test holds; time
@@ -22,7 +22,7 @@ from petritype import (
     NetOperations,
     Place,
     SubnetPlace,
-    ThreadCapacities,
+    ThreadLimits,
     Transition,
     TryLaunched,
     WaitingForThreadError,
@@ -80,7 +80,7 @@ def tries_launched(net: Net) -> list[int]:
 
 @WHERE
 @pytest.mark.asyncio
-async def test_a_try_due_inside_launches_only_within_the_tree_s_capacity(where):
+async def test_a_try_due_inside_launches_only_within_the_tree_s_thread_limit(where):
     """With one thread, held by ``Own`` in the outermost net, the next try of ``Charge``
     comes due in a net inside. Every call that launches the tries due there and does
     not wait, a catch-up, an unnamed fire, a step, a launch and a cancel on that net,
@@ -107,7 +107,7 @@ async def test_a_try_due_inside_launches_only_within_the_tree_s_capacity(where):
 
     def waits() -> None:
         assert charge.between_tries and counted(outer) == {1: 1}, "the try waits for the tree's one thread"
-        assert ThreadCapacities.in_use(ThreadCapacities.of_net(outer)) <= ThreadCapacities.of_net(outer).cap
+        assert ThreadLimits.in_use(ThreadLimits.of_net(outer)) <= ThreadLimits.of_net(outer).limit
 
     assert await NetOperations.catch_up(inner) == []
     waits()
@@ -117,7 +117,7 @@ async def test_a_try_due_inside_launches_only_within_the_tree_s_capacity(where):
     waits()
     with pytest.raises(WaitingForThreadError) as refused:
         await NetOperations.launch(inner, "Booked", threads=1)
-    assert (refused.value.cap, refused.value.in_use) == (1, 1)
+    assert (refused.value.limit, refused.value.in_use) == (1, 1)
     waits()
     cancelled = await NetOperations.cancel(inner, "Booked")
     assert cancelled.outcome is not None and cancelled.outcome.kind == "cancelled"
@@ -140,12 +140,12 @@ async def test_a_try_due_inside_launches_only_within_the_tree_s_capacity(where):
 
 
 @pytest.mark.asyncio
-async def test_a_scope_s_call_counts_every_call_in_the_tree_and_its_cap_is_the_tree_s():
+async def test_a_scope_s_call_counts_every_call_in_the_tree_and_its_limit_is_the_tree_s():
     """A program that holds only the subnet, in a scope, launches there within the
-    tree's capacity: with one thread held by ``Own`` around it, a fire of ``Work`` is
+    tree's thread limit: with one thread held by ``Own`` around it, a fire of ``Work`` is
     refused for want of a thread, a step and an unnamed fire launch nothing, and the
-    subnet's capacity reads the tree's one count. A fire that states two threads
-    launches, and two is the cap in force in the whole tree, as every reading says."""
+    subnet's threads in use read the tree's one count. A fire that states two threads
+    launches, and two is the limit in force in the whole tree, as every reading says."""
     gates = Gates(1, 5)
     inner = construct([
         Place("In", int, [1]), Place("Out", int),
@@ -160,18 +160,18 @@ async def test_a_scope_s_call_counts_every_call_in_the_tree_and_its_cap_is_the_t
     with NestedNets.subnet_scope(outer, "Room") as level:
         with pytest.raises(WaitingForThreadError) as refused:
             await NetOperations.fire(level, "Work", threads=1)
-        assert (refused.value.cap, refused.value.in_use) == (1, 1)
+        assert (refused.value.limit, refused.value.in_use) == (1, 1)
         assert await NetOperations.step(level, threads=1) == []
         assert await NetOperations.fire(level, threads=1) is None
-        capacity = ThreadCapacities.of_net(level)
-        assert (capacity.cap, capacity.in_flight) == (1, {1: 1}), "one count, the tree's"
-        assert ThreadCapacities.waiting(level, capacity) == ["Work"]
+        thread_limit = ThreadLimits.of_net(level)
+        assert (thread_limit.limit, thread_limit.in_flight) == (1, {1: 1}), "one count, the tree's"
+        assert ThreadLimits.waiting(level, thread_limit) == ["Work"]
         assert level.place("In").tokens == [1], "nothing launched"
         work = await NetOperations.fire(level, "Work", threads=2)
         assert work is not None
     for net in (outer, inner):
-        capacity = ThreadCapacities.of_net(net)
-        assert (capacity.cap, capacity.in_flight) == (2, {1: 2}), "the cap it stated is in force in the tree"
+        thread_limit = ThreadLimits.of_net(net)
+        assert (thread_limit.limit, thread_limit.in_flight) == (2, {1: 2}), "the limit it stated is in force in the tree"
     gates.open[1].set()
     gates.open[5].set()
     await NetOperations.wait(inner, [work])

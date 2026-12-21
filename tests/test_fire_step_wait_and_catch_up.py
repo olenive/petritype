@@ -1,6 +1,6 @@
 """The calls a program makes on a net it holds: ``fire`` and ``step``
 return at launch, the net changes only inside a call, and ``wait`` and ``catch_up`` land
-what has returned. A firing's handle carries its outcome; the capacity in threads holds
+what has returned. A firing's handle carries its outcome; the thread limit holds
 for every way of launching; a firing by name that cannot launch is refused with the
 reason; and the hold is the nets' own state.
 
@@ -54,7 +54,7 @@ from petritype import (
     apply_control,
 )
 from petritype.core.events import Resynced
-from petritype.core.net_components import ThreadCapacities
+from petritype.core.net_components import ThreadLimits
 
 construct = NetOperations.build
 
@@ -361,10 +361,10 @@ class TestARun:
         assert (context.n_launched, context._n_landed, context._n_failed) == (0, 0, 1)
 
 
-# --- C. the capacity in threads --------------------------------------------------------------------
+# --- C. the thread limit -------------------------------------------------------------------------
 
 
-class TestTheCapacity:
+class TestTheThreadLimit:
 
     @pytest.mark.asyncio
     async def test_a_step_launches_what_fits_and_a_named_fire_that_does_not_is_refused(self):
@@ -372,16 +372,18 @@ class TestTheCapacity:
         gate = Gate()
         net = lane(gate.function, tokens=(1, 2, 3), auto_concurrency=3)
         firings = await NetOperations.step(net, threads=2)
-        assert len(firings) == 2, "two fit a cap of two"
+        assert len(firings) == 2, "two fit a limit of two"
         with pytest.raises(WaitingForThreadError) as refused:
             await NetOperations.fire(net, "Work", threads=2)
-        assert (refused.value.transition, refused.value.cap, refused.value.in_use) == ("Work", 2, 2)
-        capacity = ThreadCapacities.of_net(net)
-        assert (capacity.cap, capacity.in_flight, capacity.refused) == (2, {1: 2}, False), "the cap in force"
-        assert ThreadCapacities.waiting(net, capacity) == ["Work"]
+        assert (refused.value.transition, refused.value.limit, refused.value.in_use) == ("Work", 2, 2)
+        thread_limit = ThreadLimits.of_net(net)
+        assert (thread_limit.limit, thread_limit.in_flight, thread_limit.refused) == (
+            2, {1: 2}, False,
+        ), "the limit in force"
+        assert ThreadLimits.waiting(net, thread_limit) == ["Work"]
         gate.open.set()
         await NetOperations.wait(net, firings)
-        assert ThreadCapacities.of_net(net).in_flight == {}
+        assert ThreadLimits.of_net(net).in_flight == {}
 
     @pytest.mark.asyncio
     async def test_a_fire_naming_none_passes_over_a_transition_that_does_not_fit_which_holds_lower_ones_back(self):
@@ -414,7 +416,7 @@ class TestTheCapacity:
         inside = await NetOperations.fire(inner, "Work")
         with pytest.raises(WaitingForThreadError):
             await NetOperations.fire(outer, "Own", threads=1)
-        assert ThreadCapacities.of_net(outer, 1).in_flight == {1: 1}
+        assert ThreadLimits.of_net(outer, 1).in_flight == {1: 1}
         gate.open.set()
         assert inside is not None
         await NetOperations.wait(inner, [inside])
@@ -425,8 +427,8 @@ class TestTheCapacity:
     async def test_a_thread_refused_with_a_transition_function_in_flight_is_a_wait_and_a_step_keeps_what_it_launched(
         self, monkeypatch,
     ):
-        """Rule 17: below the cap, the system refuses a thread; with a transition
-        function of the net in flight on one it is the capacity reached, and a step
+        """Rule 17: below the limit, the system refuses a thread; with a transition
+        function of the net in flight on one it is a wait, as at the limit, and a step
         hands back what it had launched."""
         gate = Gate()
         net = lane(gate.function, tokens=(1, 2), auto_concurrency=2)
@@ -442,13 +444,13 @@ class TestTheCapacity:
         monkeypatch.setattr(threading.Thread, "start", once)
         firings = await NetOperations.step(net, threads=8)
         assert len(firings) == 1, "the second was refused a thread, a wait"
-        assert ThreadCapacities.of_net(net).refused
+        assert ThreadLimits.of_net(net).refused
         with pytest.raises(WaitingForThreadError, match="the system refused a thread"):
             await NetOperations.fire(net, "Work", threads=8)
         monkeypatch.undo()
         gate.open.set()
         await NetOperations.wait(net, firings)
-        assert not ThreadCapacities.of_net(net).refused, "asked again once a firing landed"
+        assert not ThreadLimits.of_net(net).refused, "asked again once a firing landed"
 
     @pytest.mark.asyncio
     async def test_a_thread_refused_in_a_tree_holds_the_tree_back_until_a_share_anywhere_in_it_is_given_back(
@@ -472,7 +474,7 @@ class TestTheCapacity:
             raise RuntimeError("can't start new thread")
 
         def readings(outer: Net, inner: Net) -> tuple[bool, bool]:
-            return ThreadCapacities.of_net(outer).refused, ThreadCapacities.of_net(inner).refused
+            return ThreadLimits.of_net(outer).refused, ThreadLimits.of_net(inner).refused
 
         gate = Gate()
         outer, inner = tree(double, gate.function)

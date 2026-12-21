@@ -1,6 +1,6 @@
-"""A concurrent run has a capacity in threads, its cap: ``threads``,
+"""A concurrent run has a thread limit: ``threads``,
 16 on every machine unless the program states another, one number for the net and
-every net inside it. Each call on a thread uses ``1 / per_thread`` of it, counted
+every net inside it. Each call on a thread uses ``1 / per_thread`` of a thread, counted
 exactly, from the launch of its try until its firing lands or fails or its try fails;
 an inline transition function and an async one use none. A run
 launches a firing only when its transition function can start now: one that would not
@@ -9,10 +9,11 @@ transitions back and not offered to the selector. A thread the system refuses wh
 call counts is a wait too, until a firing lands or fails; with none counting the run
 stops
 (``test_a_launch_with_no_thread_is_refused.py``). A firing the program asks for itself
-is outside the cap. Until then a run started a thread for every call it launched.
+counts against the limit too.
 """
 
 import asyncio
+import dataclasses
 import os
 import threading
 import time
@@ -34,11 +35,13 @@ from petritype import (
     RunContext,
     Runner,
     Selectors,
-    ThreadCapacities,
-    ThreadCapacity,
+    ThreadLimit,
+    ThreadLimits,
     Transition,
     WaitingForThreadError,
 )
+import petritype
+from petritype.core.firings import Launching
 from petritype.plotting.rustworkx_to_graphviz import NodeLabel
 from petritype.runner.translate import Topologies
 from tests.test_a_run_goes_by_rounds import RoundMarks
@@ -102,7 +105,7 @@ def work_net(function, tokens: int, *, per_thread: int = 1, **settings) -> Net:
     ], exposed=True, **settings)
 
 
-# --- the cap --------------------------------------------------------------------------------------
+# --- the limit ------------------------------------------------------------------------------------
 
 
 def a_machine_of(monkeypatch: pytest.MonkeyPatch, processors: int) -> None:
@@ -112,20 +115,41 @@ def a_machine_of(monkeypatch: pytest.MonkeyPatch, processors: int) -> None:
     monkeypatch.setattr(os, "sched_getaffinity", lambda pid: set(range(processors)), raising=False)
 
 
-# A machine of fewer processors than the default cap and one of more.
+# A machine of fewer processors than the default limit and one of more.
 MACHINES = pytest.mark.parametrize("processors", [1, 64], ids=["1 processor", "64 processors"])
 
 
-class TestTheCap:
+class TestTheLimit:
+
+    def test_its_names_say_thread_limit_and_threads_in_use(self):
+        """Capacity is a place's alone: the limit on the calls on threads is the thread
+        limit, and what counts against it the threads in use, in every public name."""
+        assert (petritype.ThreadLimit, petritype.ThreadLimits) == (ThreadLimit, ThreadLimits)
+        assert not {"ThreadCapacity", "ThreadCapacities"} & set(petritype.__all__)
+        assert not hasattr(petritype, "ThreadCapacity") and not hasattr(petritype, "ThreadCapacities")
+        assert [each.name for each in dataclasses.fields(ThreadLimit) if each.init] == ["limit", "in_flight", "refused"]
+        assert ThreadLimits.checked_limit(3) == 3 and not hasattr(ThreadLimits, "checked_cap")
+        net = work_net(keep, 1)
+        assert ThreadLimits.of_net(net, limit=2).limit == 2 and ThreadLimits.of_net(net).limit == 16
+        assert Launching.thread_limit(net, 5).limit == 5 and ThreadLimits.of_net(net).limit == 5, "stated, in force"
+        assert not hasattr(Launching, "capacity")
+        full = ThreadLimit(limit=1, in_flight={1: 1})
+        assert ThreadLimits.waiting(net, thread_limit=full) == ["Work"]
+        assert Firable.offer(net, thread_limit=full).waiting_for_thread[0].name == "Work"
+        refused = WaitingForThreadError("Work", "a fire", limit=1, in_use=Fraction(1))
+        assert refused.limit == 1 and not hasattr(refused, "cap")
+        assert "since 1 of the thread limit of 1 is in use" in str(refused)
+        ctx = RunContext(net=net)
+        assert ctx.thread_limit is None and not hasattr(ctx, "capacity")
 
     @MACHINES
     def test_it_is_16_whatever_the_machine_unless_the_program_states_another(self, monkeypatch, processors):
         a_machine_of(monkeypatch, processors)
         net = work_net(keep, 1)
-        assert ThreadCapacities.available() == 16
+        assert ThreadLimits.available() == 16
         assert RunContext(net=net).threads is None, "left out, a run judges by the limit in force"
         assert RunContext(net=net, threads=None).threads is None
-        assert ThreadCapacities.of_net(net).cap == 16, "before any call has stated one in the tree"
+        assert ThreadLimits.of_net(net).limit == 16, "before any call has stated one in the tree"
         assert RunContext(net=net, threads=3).threads == 3
         assert RunContext(net=net, threads=processors).threads == processors
 
@@ -140,16 +164,16 @@ class TestTheCap:
         firings = await NetOperations.step(net)
         try:
             assert len(firings) == 16
-            capacity = ThreadCapacities.of_net(net)
-            assert capacity.cap == 16 and ThreadCapacities.in_use(capacity) == 16
-            assert ThreadCapacities.waiting(net, capacity) == ["Work"] and len(net.place("In").tokens) == 4
+            thread_limit = ThreadLimits.of_net(net)
+            assert thread_limit.limit == 16 and ThreadLimits.in_use(thread_limit) == 16
+            assert ThreadLimits.waiting(net, thread_limit) == ["Work"] and len(net.place("In").tokens) == 4
         finally:
             held.release.set()
         await NetOperations.wait(net, firings)
         stated = await NetOperations.step(net, threads=2, wait=True)
-        assert len(stated) == 2 and ThreadCapacities.of_net(net).cap == 2, "the cap it states wins"
+        assert len(stated) == 2 and ThreadLimits.of_net(net).limit == 2, "the limit it states wins"
         assert await NetOperations.fire(net, "Work", wait=True) is not None
-        assert ThreadCapacities.of_net(net).cap == 2, "left out, the one in force stays"
+        assert ThreadLimits.of_net(net).limit == 2, "left out, the one in force stays"
 
     @MACHINES
     @pytest.mark.asyncio
@@ -163,7 +187,7 @@ class TestTheCap:
             await until(lambda: held.running == 16)
             await settled()
             assert held.running == 16 and len(net.place("In").tokens) == 4
-            assert ctx.capacity is not None and ctx.capacity.cap == 16
+            assert ctx.thread_limit is not None and ctx.thread_limit.limit == 16
         finally:
             held.release.set()
         summary = await asyncio.wait_for(run, 5)
@@ -171,7 +195,7 @@ class TestTheCap:
         assert sorted(net.place("Out").tokens) == list(range(20))
 
     @pytest.mark.parametrize("threads", [0, -1, 2.5, 2.0, True, "2"])
-    def test_a_cap_that_is_no_whole_number_of_1_or_more_is_refused(self, threads):
+    def test_a_limit_that_is_no_whole_number_of_1_or_more_is_refused(self, threads):
         said = rf"a run's threads is {threads!r}; it is a whole number, at least 1"
         with pytest.raises(ValueError, match=said) as refused:
             RunContext(net=work_net(keep, 1), threads=threads)  # type: ignore[arg-type]
@@ -179,7 +203,7 @@ class TestTheCap:
             "Left out, it is the one in force in the tree of nets, 16 where none was ever stated",
         )
 
-    def test_a_cap_assigned_later_is_refused_when_the_run_starts(self):
+    def test_a_limit_assigned_later_is_refused_when_the_run_starts(self):
         net = work_net(keep, 1)
         ctx = RunContext(net=net, mode=ExecutionMode.CONCURRENT, threads=1)
         ctx.threads = 0
@@ -206,7 +230,7 @@ class TestPerThread:
         with pytest.raises(ValueError) as refused:
             Transition("T", keep, per_thread=value)  # type: ignore[arg-type]
         assert (
-            "at least 1: how many calls of its transition function are counted for each thread of the run's capacity, "
+            "at least 1: how many calls of its transition function count as one thread against the thread limit, "
             "each running on a thread of its own"
         ) in str(refused.value)
         with pytest.raises(ValueError, match=rf"the auto_concurrency of transition 'T' is {value!r}"):
@@ -215,8 +239,8 @@ class TestPerThread:
     def test_a_transition_function_on_no_thread_declares_none_but_1(self):
         with pytest.raises(ValueError, match=(
             "transition 'T' declares per_thread=2, but its transition function runs inline, on the engine's own thread, "
-            "using no thread of a run and none of its capacity; per_thread says how many calls of its transition "
-            "function are counted for each thread of the run's capacity, so leave it out"
+            "using no thread and none of the thread limit; per_thread says how many calls of its transition "
+            "function count as one thread against the thread limit, so leave it out"
         )):
             Transition("T", keep, inline=True, per_thread=2)
         with pytest.raises(ValueError, match="declares per_thread=2, but its transition function runs async, on the event loop"):
@@ -237,7 +261,7 @@ class TestPerThread:
             "Fetch", "×20", "10 per thread", "priority 5", "(keep)",
         ]
         assert (
-            "10 per thread: 10 calls of its transition function are counted for each thread of the run's capacity, each "
+            "10 per thread: 10 calls of its transition function count as one thread against the thread limit, each "
             "running on a thread of its own"
         ) in NodeLabel.transition_tooltip(transition).split("\\n")
         assert [row for row, _what in NodeLabel.transition_rows(Transition("T", keep))] == ["T", "(keep)"]
@@ -247,33 +271,33 @@ class TestPerThread:
 
 
 class TestTheArithmetic:
-    """The capacity in use is a sum of fractions, compared with the cap exactly: nine
+    """The threads in use are a sum of fractions, compared with the limit exactly: nine
     calls at nine to a thread fill one thread, where adding ninths as floating point
     numbers would refuse the ninth."""
 
-    def test_calls_of_one_share_fill_the_cap_exactly(self):
+    def test_calls_of_one_share_fill_the_limit_exactly(self):
         ninth = Transition("T", keep, per_thread=9)
-        assert ThreadCapacities.fits(ThreadCapacity(cap=1, in_flight={9: 8}), ninth)
-        assert not ThreadCapacities.fits(ThreadCapacity(cap=1, in_flight={9: 9}), ninth)
-        assert ThreadCapacities.in_use(ThreadCapacity(cap=1, in_flight={9: 9})) == 1
+        assert ThreadLimits.fits(ThreadLimit(limit=1, in_flight={9: 8}), ninth)
+        assert not ThreadLimits.fits(ThreadLimit(limit=1, in_flight={9: 9}), ninth)
+        assert ThreadLimits.in_use(ThreadLimit(limit=1, in_flight={9: 9})) == 1
 
     def test_calls_of_several_shares_add_up_exactly(self):
         sixth = Transition("T", keep, per_thread=6)
-        capacity = ThreadCapacity(cap=1, in_flight={3: 2, 6: 1})
-        assert ThreadCapacities.in_use(capacity) == Fraction(5, 6)
-        assert ThreadCapacities.fits(capacity, sixth)
-        ThreadCapacities.took(capacity, sixth)
-        assert capacity.in_flight == {3: 2, 6: 2} and ThreadCapacities.in_use(capacity) == 1
-        assert not ThreadCapacities.fits(capacity, sixth)
+        thread_limit = ThreadLimit(limit=1, in_flight={3: 2, 6: 1})
+        assert ThreadLimits.in_use(thread_limit) == Fraction(5, 6)
+        assert ThreadLimits.fits(thread_limit, sixth)
+        ThreadLimits.took(thread_limit, sixth)
+        assert thread_limit.in_flight == {3: 2, 6: 2} and ThreadLimits.in_use(thread_limit) == 1
+        assert not ThreadLimits.fits(thread_limit, sixth)
 
     def test_a_transition_function_on_no_thread_always_fits_and_counts_nothing(self):
-        full = ThreadCapacity(cap=1, in_flight={1: 1}, refused=True)
+        full = ThreadLimit(limit=1, in_flight={1: 1}, refused=True)
         for quick in (Transition("T", keep, inline=True), Transition("T", keep_async)):
-            assert ThreadCapacities.fits(full, quick) and ThreadCapacities.share(quick) == 0
-            ThreadCapacities.took(full, quick)
+            assert ThreadLimits.fits(full, quick) and ThreadLimits.share(quick) == 0
+            ThreadLimits.took(full, quick)
             assert full.in_flight == {1: 1}
-        assert not ThreadCapacities.fits(full, Transition("T", keep, per_thread=100)), "a refused thread holds all back"
-        assert ThreadCapacities.fits(None, Transition("T", keep)), "outside a run there is no cap"
+        assert not ThreadLimits.fits(full, Transition("T", keep, per_thread=100)), "a refused thread holds all back"
+        assert ThreadLimits.fits(None, Transition("T", keep)), "outside a run there is no limit"
 
 
 # --- what a run launches --------------------------------------------------------------------------
@@ -283,7 +307,7 @@ class TestARunLaunchesOnlyWhatCanStartNow:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("threads, per_thread", [(1, 1), (2, 1), (1, 3), (2, 3), (1, 9)])
-    async def test_as_many_calls_as_the_capacity_allows_and_the_rest_wait_with_their_tokens(
+    async def test_as_many_calls_as_the_limit_allows_and_the_rest_wait_with_their_tokens(
         self, threads, per_thread,
     ):
         held = Held()
@@ -296,16 +320,16 @@ class TestARunLaunchesOnlyWhatCanStartNow:
             await settled()
             assert held.running == fits and FiringCounts.of_net(net) == Counts(reserved=fits, launched=fits)
             assert net.place("In").tokens == [fits, fits + 1], "the tokens of the firings not launched stay"
-            capacity = ctx.capacity
-            assert capacity is not None and (capacity.cap, capacity.in_flight) == (threads, {per_thread: fits})
-            assert ThreadCapacities.in_use(capacity) == threads
-            assert ThreadCapacities.waiting(net, capacity) == ["Work"] and Firable.of_net(net)["Work"].firable
+            thread_limit = ctx.thread_limit
+            assert thread_limit is not None and (thread_limit.limit, thread_limit.in_flight) == (threads, {per_thread: fits})
+            assert ThreadLimits.in_use(thread_limit) == threads
+            assert ThreadLimits.waiting(net, thread_limit) == ["Work"] and Firable.of_net(net)["Work"].firable
         finally:
             held.release.set()
         summary = await asyncio.wait_for(run, 5)
         assert summary.quiesced and held.most == fits
         assert sorted(net.place("Out").tokens) == list(range(fits + 2))
-        assert ctx.capacity is None, "the capacity is the run's, while it goes"
+        assert ctx.thread_limit is None, "the thread limit is the run's, while it goes"
 
     @pytest.mark.asyncio
     async def test_an_inline_or_async_transition_function_launches_whatever_is_in_use(self):
@@ -359,7 +383,7 @@ class TestARunLaunchesOnlyWhatCanStartNow:
             assert net.place("H").tokens == [2] and net.place("L").tokens == [4], "Low is held back"
             standing = Firable.of_net(net)
             assert standing["High"].firable and not standing["Low"].firable
-            assert ctx.capacity is not None and ThreadCapacities.waiting(net, ctx.capacity) == ["High"]
+            assert ctx.thread_limit is not None and ThreadLimits.waiting(net, ctx.thread_limit) == ["High"]
         finally:
             held.release.set()
         await asyncio.wait_for(run, 5)
@@ -433,9 +457,9 @@ async def test_a_thread_refused_while_a_transition_function_is_in_flight_is_a_wa
     ctx = RunContext(net=net, mode=ExecutionMode.CONCURRENT, threads=4, stop=asyncio.Event())
 
     def each_round() -> None:
-        capacity = ctx.capacity
-        if capacity is not None and capacity.refused:
-            seen.append((ThreadCapacities.waiting(net, capacity), list(net.place("In").tokens)))
+        thread_limit = ctx.thread_limit
+        if thread_limit is not None and thread_limit.refused:
+            seen.append((ThreadLimits.waiting(net, thread_limit), list(net.place("In").tokens)))
             release.set()
 
     def stop_once_both_landed(event, _path, observed: Net) -> None:
@@ -482,7 +506,7 @@ def nested(held: Held, inner_inline: bool) -> tuple[Net, Net]:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("threads, inner_inline, inner_waits", [(1, False, True), (2, False, False), (1, True, False)])
-async def test_the_cap_counts_the_calls_in_the_nets_inside(threads, inner_inline, inner_waits):
+async def test_the_limit_counts_the_calls_in_the_nets_inside(threads, inner_inline, inner_waits):
     """With one thread, taken by the outer ``Slow``, the inner ``Inner`` waits for a
     thread, its token where it is, until ``Slow`` lands; with two, or inline, it fires
     beside it."""
@@ -495,10 +519,10 @@ async def test_the_cap_counts_the_calls_in_the_nets_inside(threads, inner_inline
         if not inner_waits:
             await until(lambda: inner.place("Out").tokens == [5])
         await settled()
-        assert ctx.capacity is not None
+        assert ctx.thread_limit is not None
         if inner_waits:
             assert inner.place("In").tokens == [5] and inner.place("Out").tokens == []
-            assert ThreadCapacities.waiting(inner, ctx.capacity) == ["Inner"]
+            assert ThreadLimits.waiting(inner, ctx.thread_limit) == ["Inner"]
         else:
             assert inner.place("Out").tokens == [5]
     finally:
@@ -511,10 +535,10 @@ async def test_the_cap_counts_the_calls_in_the_nets_inside(threads, inner_inline
 
 
 @pytest.mark.asyncio
-async def test_a_firing_the_program_asks_for_counts_in_the_cap():
+async def test_a_firing_the_program_asks_for_counts_against_the_limit():
     """While ``Slow`` takes the run's one thread, the program's firing by name of
     ``Other`` is refused, waiting for a thread, whether by ``fire`` or by a ``Fire``
-    command: the cap holds for every way of launching, and what is in use is the net's,
+    command: the limit holds for every way of launching, and what is in use is the net's,
     whoever launched it. Once ``Slow`` has landed, the run launches ``Other``."""
     held = Held()
     net = construct([
@@ -532,8 +556,8 @@ async def test_a_firing_the_program_asks_for_counts_in_the_cap():
         assert net.place("Others").tokens == [2], "the run itself waits for a thread"
         with pytest.raises(WaitingForThreadError) as refused:
             await NetOperations.fire(net, "Other", threads=1)
-        assert (refused.value.transition, refused.value.cap, refused.value.in_use) == ("Other", 1, 1)
-        assert "1 of the cap of 1 threads is in use" in str(refused.value)
+        assert (refused.value.transition, refused.value.limit, refused.value.in_use) == ("Other", 1, 1)
+        assert "1 of the thread limit of 1 is in use" in str(refused.value)
         pressed = RunContext(net=net, inbox=asyncio.Queue(), strict=True, threads=1)
         pressed.inbox.put_nowait(Fire("Other"))
         with pytest.raises(WaitingForThreadError):

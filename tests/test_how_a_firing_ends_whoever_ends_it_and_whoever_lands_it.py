@@ -37,7 +37,7 @@ import pytest
 
 from petritype import (
     Arcs, Clock, ExecutionMode, Failed, FunctionReturned, Landed, ManualTime, Net, NestedNets, NetOperations,
-    NotCarriedError, PassOn, Place, ReadOnlyError, Results, RunContext, Runner, SubnetPlace, ThreadCapacities, Timings,
+    NotCarriedError, PassOn, Place, ReadOnlyError, Results, RunContext, Runner, SubnetPlace, ThreadLimits, Timings,
     Transition, TransitionFailedError, TryFailed, petri_net,
 )
 from petritype.core.firings import Flights
@@ -274,7 +274,7 @@ class Yard:
                 self.events.append(event)
             self.in_use.append((
                 type(event).__name__, getattr(event, "transition", None),
-                ThreadCapacities.in_use(ThreadCapacities.of_net(net)),
+                ThreadLimits.in_use(ThreadLimits.of_net(net)),
             ))
 
         NetOperations.observe(net, observer)
@@ -573,7 +573,7 @@ def test_a_firing_ends_once_as_what_ended_it_first(end: str, runs: str, does: st
         assert returns[0].error is None, "a change refused once abandoned is not told"
     expect_answers(yard, last)
     expect_threads(yard)
-    assert ThreadCapacities.in_use(ThreadCapacities.of_net(net)) == 0, "every share given back"
+    assert ThreadLimits.in_use(ThreadLimits.of_net(net)) == 0, "every share given back"
 
 
 def expect_threads(yard: Yard) -> None:

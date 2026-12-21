@@ -37,8 +37,8 @@ from petritype.core.net_components import (
     Place,
     ReadOnlyError,
     SubnetPlace,
-    ThreadCapacities,
-    ThreadCapacity,
+    ThreadLimits,
+    ThreadLimit,
     Transition,
     UndeclaredReachError,
 )
@@ -192,8 +192,8 @@ READS: dict[str, tuple[Callable[[Net], Any], str]] = {
     "NetCheck.enabled_binding": (
         lambda net: NetCheck.enabled_binding(idle(net), net, {}, {}), "reading the binding of a transition",
     ),
-    "ThreadCapacities.waiting": (
-        lambda net: ThreadCapacities.waiting(net, ThreadCapacity(cap=1)), "reading what waits for a thread",
+    "ThreadLimits.waiting": (
+        lambda net: ThreadLimits.waiting(net, ThreadLimit(limit=1)), "reading what waits for a thread",
     ),
     "NetOperations.recheck_in": (lambda net: NetOperations.recheck_in(net), "reading when it looks again"),
     "NetOperations.waiting": (lambda net: NetOperations.waiting(net), "reading what it waits for"),
@@ -201,8 +201,8 @@ READS: dict[str, tuple[Callable[[Net], Any], str]] = {
     "NetOperations.firings_in_flight": (lambda net: NetOperations.firings_in_flight(net), "reading the firings in flight"),
     "NetOperations.in_flight_summary": (lambda net: NetOperations.in_flight_summary(net), "reading the firings in flight"),
     "Firable.in_flight": (lambda net: Firable.in_flight(net), "reading the firings in flight"),
-    "ThreadCapacities.in_flight_of": (lambda net: ThreadCapacities.in_flight_of(net), "reading the functions it has running on threads"),
-    "ThreadCapacities.of_net": (lambda net: ThreadCapacities.of_net(net), "reading its capacity in threads"),
+    "ThreadLimits.in_flight_of": (lambda net: ThreadLimits.in_flight_of(net), "reading the functions it has running on threads"),
+    "ThreadLimits.of_net": (lambda net: ThreadLimits.of_net(net), "reading its thread limit"),
     "AbandonedFunctions.of": (lambda net: AbandonedFunctions.of(net), "reading its abandoned functions"),
     "AbandonedFunctions.in_tree": (
         lambda net: AbandonedFunctions.in_tree(net), "reading the abandoned functions of its tree",

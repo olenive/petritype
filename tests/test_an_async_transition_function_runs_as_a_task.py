@@ -1,7 +1,7 @@
 """An async transition function runs as a task of the event loop running at its launch
 (``rules/firing.md`` 14 to 18, ``rules/in-python.md`` 21 and 22): a coroutine function, or a
 callable object whose ``__call__`` is one, wherever the library asks whether a transition
-function is async. It takes no thread and none of the capacity in threads, is never inline,
+function is async. It takes no thread and none of the thread limit, is never inline,
 declares no ``per_thread`` but 1, and its launch with no loop running is refused before
 anything is taken; a reservation needs none until its launch. Each try is a task of its own,
 handed its tokens afresh.

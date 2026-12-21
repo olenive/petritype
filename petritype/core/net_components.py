@@ -753,26 +753,27 @@ class CarrierBusyError(PetritypeError, ValueError):
 
 class WaitingForThreadError(PetritypeError, RuntimeError):
     """A ``fire`` naming a transition whose transition function needs a thread when
-    the capacity in threads of its tree is reached (``ThreadCapacities``), or when the
-    system refused a thread while a transition function in the tree was on one.
-    Nothing changed; asked again once a call's share is given back, it may launch.
+    its share would take the threads in use in its tree over the thread limit
+    (``ThreadLimits``), or when the system refused a thread while a transition
+    function in the tree was on one. Nothing changed; asked again once a call's share
+    is given back, it may launch.
 
     Attributes:
         transition: The transition named.
         act: What was refused, in a few words.
-        cap: The capacity in threads the call stated.
-        in_use: The capacity the transition functions on threads use, exactly.
+        limit: The thread limit the call judged by.
+        in_use: The threads in use, exactly.
     """
 
-    def __init__(self, transition: str, act: str, cap: int, in_use: Fraction, refused: bool = False):
+    def __init__(self, transition: str, act: str, limit: int, in_use: Fraction, refused: bool = False):
         self.transition = transition
         self.act = act
-        self.cap = cap
+        self.limit = limit
         self.in_use = in_use
         said = f"{in_use.numerator}" if in_use.denominator == 1 else f"{in_use.numerator}/{in_use.denominator}"
         how = (
             "the system refused a thread while a transition function in the net's tree runs on one"
-            if refused else f"{said} of the cap of {cap} threads is in use"
+            if refused else f"{said} of the thread limit of {limit} is in use"
         )
         super().__init__(
             f"{act} is refused: transition {transition!r} waits for a thread, since {how}; it may launch once a "
@@ -1640,7 +1641,7 @@ class ThreadUnavailableError(PetritypeError, RuntimeError):
     """A launch refused because no thread could be had for its transition function.
     A synchronous transition function runs on a thread unless its transition is
     declared inline, and the thread is had before the firing takes any token
-    (``ThreadCapacities``): a thread the library cannot start refuses the launch. It is an
+    (``ThreadLimits``): a thread the library cannot start refuses the launch. It is an
     error before launch: no token is taken, no firing is recorded, no firing id is
     spent, and a run stops on it. The function is never run inline in its place. Every
     way of launching: a firing, a step, a run, the runtime's ``Fire``, and the
@@ -3282,10 +3283,10 @@ class Transition(PositionalArgsBaseModel):
             and two of them may read one token. Anything else is refused when the
             transition is built.
         per_thread: Given by keyword alone. How many calls of its transition function
-            are counted for each thread of a run's capacity, each running on a thread
+            count as one thread against the thread limit, each running on a thread
             of its own: a whole number, at least 1, 1 by default, checked as
-            ``auto_concurrency`` is. Each call on a thread uses ``1 / per_thread`` of
-            the run's capacity (``ThreadCapacities``), so ``per_thread=10`` suits a
+            ``auto_concurrency`` is. Each call on a thread uses ``1 / per_thread`` of a
+            thread of the limit (``ThreadLimits``), so ``per_thread=10`` suits a
             transition function that mostly waits on the world outside. An inline and an
             async transition function use no thread, and declaring another number for
             one is refused when it is built.
@@ -3603,12 +3604,12 @@ class Transition(PositionalArgsBaseModel):
                 f"async transition function runs on the event loop, where its limit can be kept, and cannot be "
                 f"declared inline"
             )
-        if self.per_thread != 1 and not ThreadCapacities.needs_one(self):
+        if self.per_thread != 1 and not ThreadLimits.needs_one(self):
             how = "inline, on the engine's own thread" if self.inline else "async, on the event loop"
             raise ValueError(
                 f"transition {self.name!r} declares per_thread={self.per_thread}, but its transition function runs "
-                f"{how}, using no thread of a run and none of its capacity; per_thread says how many calls of its "
-                f"transition function are counted for each thread of the run's capacity, so leave it out"
+                f"{how}, using no thread and none of the thread limit; per_thread says how many calls of its "
+                f"transition function count as one thread against the thread limit, so leave it out"
             )
         return self
 
@@ -3638,8 +3639,8 @@ class Transition(PositionalArgsBaseModel):
         if isinstance(value, bool) or not isinstance(value, int) or value < 1:
             raise ValueError(
                 f"the per_thread of transition {info.data.get('name')!r} is {value!r}; it is a whole number, at "
-                f"least 1: how many calls of its transition function are counted for each thread of the run's "
-                f"capacity, each running on a thread of its own"
+                f"least 1: how many calls of its transition function count as one thread against the thread limit, "
+                f"each running on a thread of its own"
             )
         return value
 
@@ -4086,7 +4087,7 @@ class Net(BaseModel):
     # that fails in the net or a net inside it (``Flights.watch``); every change assigns
     # a fresh list. Kept in memory only: neither saved, copied nor pickled.
     _runs: list = PrivateAttr(default_factory=list)
-    # Of the tree whose outermost net this is (``ThreadCapacities.of_net``): the cap stated by
+    # Of the tree whose outermost net this is (``ThreadLimits.of_net``): the thread limit stated by
     # the last call that launched in it, and whether the system refused a thread while a call in
     # it counted, until a call's share is given back there; both cleared as the net comes to rest
     # in a place of another net (``Containment._note``), so that a net taken out of its tree has
@@ -6003,7 +6004,7 @@ class _Running:
         # The task an async transition function runs as; ``None`` for one on a thread.
         self.task: Optional[asyncio.Future] = None
         self.on_thread = on_thread
-        # Its transition's ``per_thread``: the share of a thread a call on one counts, abandoned too (``ThreadCapacities``).
+        # Its transition's ``per_thread``: the share of a thread a call on one counts, abandoned too (``ThreadLimits``).
         self.per_thread = per_thread
         # For an async function, the real time passed (``RealTimeLimits.elapsed``) and its net's clock's reading
         # as it, and its placement function, returned or raised, taken in its task (``Flights._call_async``):
@@ -6095,7 +6096,7 @@ class _Running:
 
 class _FunctionThread:
     """A thread had for one transition function before its firing takes any token
-    (``ThreadCapacities``), waiting on ``slot`` for the call, or for ``None`` when
+    (``ThreadLimits``), waiting on ``slot`` for the call, or for ``None`` when
     there is none. ``release`` puts ``None`` there once: when the firing lets it go,
     or when this record is collected without having handed a call over."""
 
@@ -6107,31 +6108,30 @@ class _FunctionThread:
 
 
 @dataclass(eq=False)
-class ThreadCapacity:
-    """The capacity in threads of a tree, as a launching call on any net of it judges
-    by it (``ThreadCapacities.of_net``): ``cap``, how many threads the call may use, one
-    number for the outermost net and every net inside it, at any depth; ``in_flight``,
-    the tree's count (``ThreadCapacities.in_flight_of`` of the outermost net), how many
-    calls of transition functions on threads count against the cap at each
-    ``per_thread`` value, so that the capacity in use is an exact fraction
-    (``ThreadCapacities.in_use``); and
-    ``refused``, set when the system refused a thread while a call counted, which
-    holds back every transition function that needs one until a call's share is
-    given back. The call counts each launch it makes as it makes it
-    (``ThreadCapacities.took``), and reads the count from the tree again after it has
-    landed a firing or told an abandoned function's return
-    (``ThreadCapacities._recount``). ``RunContext.capacity`` while a run goes, read
+class ThreadLimit:
+    """The thread limit of a tree and its threads in use, as a launching call on any
+    net of it judges by them (``ThreadLimits.of_net``): ``limit``, how many threads the
+    call may use, one number for the outermost net and every net inside it, at any
+    depth; ``in_flight``, the tree's count (``ThreadLimits.in_flight_of`` of the
+    outermost net), how many calls of transition functions on threads count against
+    the limit at each ``per_thread`` value, so that the threads in use are an exact
+    fraction (``ThreadLimits.in_use``); and ``refused``, set when the system refused a
+    thread while a call counted, which holds back every transition function that needs
+    one until a call's share is given back. The call counts each launch it makes as it
+    makes it (``ThreadLimits.took``), and reads the count from the tree again after it
+    has landed a firing or told an abandoned function's return
+    (``ThreadLimits._recount``). ``RunContext.thread_limit`` while a run goes, read
     afresh each round."""
 
-    cap: int
+    limit: int
     in_flight: dict[int, int] = field(default_factory=dict)
     refused: bool = False
-    # The outermost net the count was read from (``ThreadCapacities.of_net``), read again by
-    # ``ThreadCapacities._recount``; ``None`` for a capacity built by hand.
+    # The outermost net the count was read from (``ThreadLimits.of_net``), read again by
+    # ``ThreadLimits._recount``; ``None`` for one built by hand.
     _net: Optional["Net"] = field(default=None, init=False, repr=False)
 
 
-class ThreadCapacities:
+class ThreadLimits:
     """Functions of the thread a synchronous transition function runs on. Where no
     thread can be had the launch is refused (``ThreadUnavailableError``), so the
     thread is had before the firing takes any token: ``make_sure`` starts one, and it
@@ -6140,35 +6140,35 @@ class ThreadCapacities:
     cancelled first. Against starting the thread with the call, this costs one more
     wake of a waiting thread a firing.
 
-    **The capacity in threads** applies to every way of launching:
-    a run, a ``step``, a ``fire``, a ``launch``, a call that launches the tries due and
-    a ``Fire`` command, on the outermost net or on any net inside it. A call may state
-    the thread limit, a number of threads (``ThreadCapacity``, ``RunContext.threads``,
-    ``threads=``), which is in force in the whole tree until another is stated; a call
-    that states none, a ``catch_up``, a ``wait`` and a run whose ``threads`` is left out
-    included, judges by the one in force, and 16 (``available``) is in force where none
-    was ever stated in the tree: a net taken out of its tree with its token forms a tree
-    of its own, in which none has been stated. What is in use is a fact about the tree, whoever launched them: each call of a
-    transition function on a thread, in the outermost net and in every net inside it,
-    uses ``1 / per_thread`` of it (``share``, ``in_flight_of``) from the launch of its
-    try until the net records how that try ended: its firing landed or failed, or its
-    try failed; and a function abandoned as its firing or its try ended, until its
-    return is told (``FunctionReturned``). So the count changes only at a launch, a
-    landing, a failure, a try's failure and an abandoned function's told return, never
-    at the instant a function happens to return; between its return and the call that
-    lands it, or tells it, a call holds its share. An inline and an async transition
-    function use none. A firing launches only when its transition function can start
-    now (``fits``): one whose function needs a thread only while the capacity in use
-    plus its share is no more than the cap, compared exactly, and a thread is had for
-    it. A transition that would launch but for the capacity waits for a thread: it
-    stays firable with its tokens in their places, holds lower transitions back and is
-    not offered to the selector (``Firable.offer``); named by a ``fire``, it is
-    refused (``WaitingForThreadError``). A thread the system refuses while a
-    call counts is a wait too, until a firing ends or a try fails
-    (``make_sure``); with none counting it is ``ThreadUnavailableError``. In
-    standard Python only one thread runs Python code at a time, whatever the cap:
-    threads overlap transition functions that wait, such as on the network or a
-    sleep."""
+    **The thread limit** applies to every way of launching: a run, a ``step``, a
+    ``fire``, a ``launch``, a call that launches the tries due and a ``Fire`` command, on
+    the outermost net or on any net inside it. A call may state the thread limit, a
+    number of threads (``ThreadLimit``, ``RunContext.threads``, ``threads=``), which is
+    in force in the whole tree until another is stated; a call that states none, a
+    ``catch_up``, a ``wait`` and a run whose ``threads`` is left out included, judges by
+    the one in force, and 16 (``available``) is in force where none was ever stated in
+    the tree: a net taken out of its tree with its token forms a tree of its own, in
+    which none has been stated. The threads in use are a fact about the tree, whoever
+    launched them: each call of a transition function on a thread, in the outermost net
+    and in every net inside it, uses ``1 / per_thread`` of a thread (``share``,
+    ``in_flight_of``) from the launch of its try until the net records how that try
+    ended: its firing landed or failed, or its try failed; and a function abandoned as
+    its firing or its try ended, until its return is told (``FunctionReturned``). So
+    the count changes only at a launch, a landing, a failure, a try's failure and an
+    abandoned function's told return, never at the instant a function happens to
+    return; between its return and the call that lands it, or tells it, a call holds
+    its share. An inline and an async transition function use none. A firing launches
+    only when its transition function can start now (``fits``): one whose function
+    needs a thread only while the threads in use plus its share are no more than the
+    limit, compared exactly, and a thread is had for it. A transition that would launch
+    but for the limit waits for a thread: it stays firable with its tokens in their
+    places, holds lower transitions back and is not offered to the selector
+    (``Firable.offer``); named by a ``fire``, it is refused (``WaitingForThreadError``).
+    A thread the system refuses while a call counts is a wait too, until a firing ends
+    or a try fails (``make_sure``); with none counting it is
+    ``ThreadUnavailableError``. In standard Python only one thread runs Python code at a
+    time, whatever the limit: threads overlap transition functions that wait, such as
+    on the network or a sleep."""
 
     @staticmethod
     def needs_one(transition: "Transition") -> bool:
@@ -6178,22 +6178,22 @@ class ThreadCapacities:
 
     @staticmethod
     def make_sure(
-        transition: "Transition", capacity: Optional[ThreadCapacity] = None,
+        transition: "Transition", thread_limit: Optional[ThreadLimit] = None,
     ) -> Optional[_FunctionThread]:
         """A thread waiting for ``transition``'s transition function, or ``None``
         for one that runs on none: a daemon thread the library starts for it, never
         one of a pool of the program's own, since a pool does not say how many
         of its threads are free. A start that raises is ``ThreadUnavailableError``,
-        with that error its cause. Where a call counts against ``capacity``
-        (``busy``), the capacity is marked ``refused`` first, so that the caller
-        takes the error as a wait for a thread."""
-        if not ThreadCapacities.needs_one(transition):
+        with that error its cause. Where a call counts against ``thread_limit``
+        (``busy``), it is marked ``refused`` first, so that the caller takes the error
+        as a wait for a thread."""
+        if not ThreadLimits.needs_one(transition):
             return None
         try:
-            return ThreadCapacities.start(transition)
+            return ThreadLimits.start(transition)
         except ThreadUnavailableError:
-            if capacity is not None and ThreadCapacities.busy(capacity):
-                capacity.refused = True
+            if thread_limit is not None and ThreadLimits.busy(thread_limit):
+                thread_limit.refused = True
             raise
 
     @staticmethod
@@ -6206,75 +6206,75 @@ class ThreadCapacities:
         return 16
 
     @staticmethod
-    def checked_cap(threads: Any) -> int:
-        """``threads``, a run's cap as the program states it, if it is a whole number,
-        at least 1; ``ValueError`` for anything else: 0, a negative, a number that is
-        not whole, a boolean, text and ``None``. There is no run without a cap."""
+    def checked_limit(threads: Any) -> int:
+        """``threads``, a thread limit as the program states it, if it is a whole
+        number, at least 1; ``ValueError`` for anything else: 0, a negative, a number
+        that is not whole, a boolean, text and ``None``."""
         if isinstance(threads, bool) or not isinstance(threads, int) or threads < 1:
             raise ValueError(
                 f"a run's threads is {threads!r}; it is a whole number, at least 1: how many threads the run's "
                 f"transition functions may use at once. Left out, it is the one in force in the tree of nets, "
-                f"{ThreadCapacities.available()} where none was ever stated"
+                f"{ThreadLimits.available()} where none was ever stated"
             )
         return threads
 
     @staticmethod
     def share(transition: "Transition") -> Fraction:
-        """The part of a run's capacity one call of ``transition``'s transition function
+        """The part of the thread limit one call of ``transition``'s transition function
         uses while it is on a thread: ``1 / per_thread`` for one on a thread, none for
         one on no thread."""
-        return Fraction(1, transition.per_thread) if ThreadCapacities.needs_one(transition) else Fraction(0)
+        return Fraction(1, transition.per_thread) if ThreadLimits.needs_one(transition) else Fraction(0)
 
     @staticmethod
-    def in_use(capacity: ThreadCapacity) -> Fraction:
-        """The capacity in use, exactly: each count of ``in_flight`` over its
+    def in_use(thread_limit: ThreadLimit) -> Fraction:
+        """The threads in use, exactly: each count of ``in_flight`` over its
         ``per_thread``, summed."""
-        return sum((Fraction(count, per_thread) for per_thread, count in capacity.in_flight.items()), Fraction(0))
+        return sum((Fraction(count, per_thread) for per_thread, count in thread_limit.in_flight.items()), Fraction(0))
 
     @staticmethod
-    def busy(capacity: ThreadCapacity) -> bool:
-        """Whether a call counts against ``capacity``."""
-        return any(capacity.in_flight.values())
+    def busy(thread_limit: ThreadLimit) -> bool:
+        """Whether a call counts against ``thread_limit``."""
+        return any(thread_limit.in_flight.values())
 
     @staticmethod
-    def fits(capacity: Optional[ThreadCapacity], transition: "Transition") -> bool:
-        """Whether a firing of ``transition`` chosen now fits the run's capacity: one
+    def fits(thread_limit: Optional[ThreadLimit], transition: "Transition") -> bool:
+        """Whether a firing of ``transition`` chosen now fits the thread limit: one
         whose transition waits for its launch always, since it is reserved and takes no
         thread until its launch; any other as its transition function does
         (``fits_function``)."""
-        return transition.waits_for_launch or ThreadCapacities.fits_function(capacity, transition)
+        return transition.waits_for_launch or ThreadLimits.fits_function(thread_limit, transition)
 
     @staticmethod
-    def fits_function(capacity: Optional[ThreadCapacity], transition: "Transition") -> bool:
+    def fits_function(thread_limit: Optional[ThreadLimit], transition: "Transition") -> bool:
         """Whether ``transition``'s transition function can start now as far as
-        ``capacity`` goes: one on no thread always; one on a thread while the
-        capacity in use plus its share is no more than the cap and no thread has been
-        refused since a call's share was last given back. Always with no capacity
+        ``thread_limit`` goes: one on no thread always; one on a thread while the
+        threads in use plus its share are no more than the limit and no thread has been
+        refused since a call's share was last given back. Always with no thread limit
         (``None``)."""
-        if capacity is None or not ThreadCapacities.needs_one(transition):
+        if thread_limit is None or not ThreadLimits.needs_one(transition):
             return True
-        if capacity.refused:
+        if thread_limit.refused:
             return False
-        return ThreadCapacities.in_use(capacity) + Fraction(1, transition.per_thread) <= capacity.cap
+        return ThreadLimits.in_use(thread_limit) + Fraction(1, transition.per_thread) <= thread_limit.limit
 
     @staticmethod
-    def took(capacity: Optional[ThreadCapacity], transition: "Transition") -> None:
+    def took(thread_limit: Optional[ThreadLimit], transition: "Transition") -> None:
         """A firing of ``transition`` launched, or its next try: its transition
-        function, on a thread, is counted in ``capacity`` as it is in the net."""
-        if capacity is not None and ThreadCapacities.needs_one(transition):
-            capacity.in_flight[transition.per_thread] = capacity.in_flight.get(transition.per_thread, 0) + 1
+        function, on a thread, is counted in ``thread_limit`` as it is in the net."""
+        if thread_limit is not None and ThreadLimits.needs_one(transition):
+            thread_limit.in_flight[transition.per_thread] = thread_limit.in_flight.get(transition.per_thread, 0) + 1
 
     @staticmethod
-    def _recount(capacity: ThreadCapacity) -> None:
-        """Read ``capacity``'s count from its net again (``in_flight_of``), as a call
+    def _recount(thread_limit: ThreadLimit) -> None:
+        """Read ``thread_limit``'s count from its net again (``in_flight_of``), as a call
         does after it has landed a firing or told an abandoned function's return and
         before it judges another launch: the share a landing, a failure, a try's failure
         or a told return gave back is free again, and a launch another caller made
-        meanwhile counts. A capacity built by hand is left as it is.
+        meanwhile counts. One built by hand is left as it is.
         Whether the system refused a thread stays as the call found it."""
-        net = capacity._net
+        net = thread_limit._net
         if net is not None:
-            capacity.in_flight = ThreadCapacities.in_flight_of(net)
+            thread_limit.in_flight = ThreadLimits.in_flight_of(net)
 
     @staticmethod
     def in_flight_of(net: "Net") -> dict[int, int]:
@@ -6302,25 +6302,25 @@ class ThreadCapacities:
         return total
 
     @staticmethod
-    def of_net(net: "Net", cap: Optional[int] = None) -> ThreadCapacity:
-        """The capacity in threads of the tree ``net`` is in, as a launching call in any
-        net of it judges by it, and as part two of step 7 reads it: ``cap``, or the
-        thread limit in force in the tree, the last a call stated there, kept by its
-        outermost net (16 where none was ever stated, ``available``); the count of the outermost net
-        (``in_flight_of``), every call in the tree; and whether the system refused a
-        thread in the tree since a call's share was last given back there (``_refused``).
-        So a call on a net inside
-        another, a scope's included, counts the calls of the nets around it too, and
-        every net of a tree reads the one count. A value: launches made with it count
+    def of_net(net: "Net", limit: Optional[int] = None) -> ThreadLimit:
+        """The thread limit of the tree ``net`` is in and its threads in use, as a
+        launching call in any net of it judges by them, and as part two of step 7 reads
+        them: ``limit``, or the thread limit in force in the tree, the last a call stated
+        there, kept by its outermost net (16 where none was ever stated, ``available``);
+        the count of the outermost net (``in_flight_of``), every call in the tree; and
+        whether the system refused a thread in the tree since a call's share was last
+        given back there (``_refused``). So a call on a net inside another, a scope's
+        included, counts the calls of the nets around it too, and every net of a tree
+        reads the one count. A value: launches made with it count
         in it (``took``) and in the net, and ``_recount`` reads the tree's count into it
         again."""
-        EncapsulatedNets.ensure_may_read(net, "reading its capacity in threads")
+        EncapsulatedNets.ensure_may_read(net, "reading its thread limit")
         tree = Containment.outermost(net)
-        if cap is None:
-            cap = tree._threads if tree._threads is not None else ThreadCapacities.available()
-        capacity = ThreadCapacity(cap=cap, in_flight=ThreadCapacities.in_flight_of(tree), refused=tree._thread_refused)
-        capacity._net = tree
-        return capacity
+        if limit is None:
+            limit = tree._threads if tree._threads is not None else ThreadLimits.available()
+        found = ThreadLimit(limit=limit, in_flight=ThreadLimits.in_flight_of(tree), refused=tree._thread_refused)
+        found._net = tree
+        return found
 
     @staticmethod
     def _refused(net: "Net", refused: bool) -> None:
@@ -6331,12 +6331,12 @@ class ThreadCapacities:
         Containment.outermost(net)._thread_refused = refused
 
     @staticmethod
-    def waiting(net: "Net", capacity: ThreadCapacity) -> list[str]:
+    def waiting(net: "Net", thread_limit: ThreadLimit) -> list[str]:
         """The transitions of ``net`` that wait for a thread now as far as
-        ``capacity`` goes, by name in declared order: firable, able to launch as far
-        as their tokens go, and kept back by the capacity (``Firable.offer``)."""
+        ``thread_limit`` goes, by name in declared order: firable, able to launch as far
+        as their tokens go, and kept back by the limit (``Firable.offer``)."""
         EncapsulatedNets.ensure_may_read(net, "reading what waits for a thread")
-        return [transition.name for transition in Firable.offer(net, capacity=capacity).waiting_for_thread]
+        return [transition.name for transition in Firable.offer(net, thread_limit=thread_limit).waiting_for_thread]
 
     @staticmethod
     def start(transition: "Transition") -> _FunctionThread:
@@ -6345,7 +6345,7 @@ class ThreadCapacities:
         slot: queue.SimpleQueue = queue.SimpleQueue()
         try:
             threading.Thread(
-                target=ThreadCapacities._wait, args=(slot,), name=f"petritype call of {transition.name!r}", daemon=True,
+                target=ThreadLimits._wait, args=(slot,), name=f"petritype call of {transition.name!r}", daemon=True,
             ).start()
         except Exception as error:
             raise ThreadUnavailableError(transition.name, error) from error
@@ -6557,7 +6557,7 @@ class AbandonedFunctions:
         """Record ``FunctionReturned`` for each of the net's abandoned functions that has
         returned (``_has_returned``), in the order they were abandoned, and forget them:
         the tokens its firing was handed are free (``HeldTokens._let_go_abandoned``), and
-        so is its share of the capacity in threads (``ThreadCapacities.in_flight_of``). One
+        so is its share of the thread limit (``ThreadLimits.in_flight_of``). One
         carried over from a net inside the net this one replaced (``_carry_over``) is
         forgotten untold."""
         if net._elsewhere and any(AbandonedFunctions._has_returned(record) for record in net._elsewhere):
@@ -8624,7 +8624,7 @@ class Offer:
     them that can launch now, in declared order, each with the binding it launches
     with in ``bindings``; ``waiting`` those that wait for a free token, each with its
     oldest binding counting tokens in use; ``waiting_for_thread`` those that could
-    launch but for a run's capacity (``ThreadCapacities.fits``), in declared order, each
+    launch but for the thread limit (``ThreadLimits.fits``), in declared order, each
     with the binding it would launch with in ``waiting_for_thread_bindings``;
     ``priorities`` the priority of every enabled transition that holds others back,
     by name: a timed transition only once due. ``due_later`` holds each timed
@@ -8657,7 +8657,7 @@ class Firable:
     priority, the highest among the enabled transitions and the firings in flight.
     A transition that waits for a free token is firable, if nothing outranks it, and
     holds lower ones back, but cannot launch; so does one that waits for a thread
-    in a concurrent run (``ThreadCapacities``). Where the firable ones all wait, nothing
+    in a concurrent run (``ThreadLimits``). Where the firable ones all wait, nothing
     launches. Firable is worked out as usual while the net refuses every launch
     (``AbandonedFunctions``).
 
@@ -8815,27 +8815,26 @@ class Firable:
         net: Net,
         maps: Optional[tuple[dict, dict, dict]] = None,
         held: Optional[Mapping[int, AbstractSet[int]]] = None,
-        capacity: Optional["ThreadCapacity"] = None,
+        thread_limit: Optional["ThreadLimit"] = None,
     ) -> Offer:
         """What ``net`` could launch now (``Offer``): the firable transitions that can
         launch, at the one priority they share, of the timed ones those that came due
         first (``TimedTransitions``). A guard, a filter, a priority function or a
         timing that fails raises here: an error before launch. A net held still
-        (``holder``) offers nothing. In a run (``capacity``), a transition whose
-        transition function would not fit the run's capacity
-        (``ThreadCapacities.fits``) waits for a
+        (``holder``) offers nothing. Given a ``thread_limit``, a transition whose
+        transition function would not fit it (``ThreadLimits.fits``) waits for a
         thread: firable, holding lower ones back, and not offered. Read from what the
         net keeps (``KeptAnswers``)."""
         EncapsulatedNets.ensure_may_read(net, "reading what it could launch")
         KeptAnswers.begin(net)
-        return Firable._offer(net, maps, held, capacity)
+        return Firable._offer(net, maps, held, thread_limit)
 
     @staticmethod
     def _offer(
         net: Net,
         maps: Optional[tuple[dict, dict, dict]] = None,
         held: Optional[Mapping[int, AbstractSet[int]]] = None,
-        capacity: Optional["ThreadCapacity"] = None,
+        thread_limit: Optional["ThreadLimit"] = None,
     ) -> Offer:
         """``offer`` within a choice that has begun (``KeptAnswers.begin``)."""
         maps = maps if maps is not None else NetOperations.maps(net)
@@ -8878,7 +8877,7 @@ class Firable:
                 offer.waiting.append((transition, binding))
             elif held_still:
                 continue
-            elif not ThreadCapacities.fits(capacity, transition):
+            elif not ThreadLimits.fits(thread_limit, transition):
                 offer.waiting_for_thread.append(transition)
                 offer.waiting_for_thread_bindings[transition.name] = binding
             else:
@@ -9084,9 +9083,9 @@ class KeptAnswers:
     carries ``reads_external_state``; a key function depends only on its token. A
     transition so marked is asked again at every choice and every reading, its answer
     kept within one alone. A function that raises leaves its transition marked, so it
-    is asked again, and raises again, at the next need. The hold, the capacity in
-    threads, the refusal while an abandoned function runs and the selector are read
-    at each choice, never kept. ``NetOperations.check_kept_answers`` makes a net
+    is asked again, and raises again, at the next need. The hold, the thread limit and
+    the threads in use, the refusal while an abandoned function runs and the selector
+    are read at each choice, never kept. ``NetOperations.check_kept_answers`` makes a net
     check what it keeps against a fresh working out at every use, for tests."""
 
     # --- what a change reaches, from the structure ---
@@ -13363,7 +13362,7 @@ class NestedNets:
         (``EncapsulatedNets.ensure_not_driven``)."""
         from petritype.core.firings import Launching, inner_firing
         EncapsulatedNets.ensure_not_driven(net, "a turn")
-        handle = await Launching.turn(net, part, ThreadCapacities.of_net(net), land=True)
+        handle = await Launching.turn(net, part, ThreadLimits.of_net(net), land=True)
         if handle is None:
             return None
         outcome = handle.outcome
@@ -19548,7 +19547,7 @@ class NetOperations:
         when nothing could fire, which is no error; refused only while a function the
         engine abandoned has not returned or the net is held still.
 
-        ``threads`` is the thread limit the call states (``ThreadCapacities``), in force
+        ``threads`` is the thread limit the call states (``ThreadLimits``), in force
         in the whole tree from then on until another call states one; left out, the call
         judges by the one in force, 16 where none was ever stated in the tree. A
         transition function on a thread launches only while what is in use in the tree
@@ -19633,7 +19632,7 @@ class NetOperations:
         It is exactly what one step of a run's launch phase launches: the
         transitions firable as it starts at the priority level fixed then, chosen in
         turn by the net's selector or tie-break, each as many times as its
-        auto-concurrency and its tokens allow, within the capacity in threads
+        auto-concurrency and its tokens allow, within the thread limit
         (``threads``, as for ``fire``). Nothing in the nets inside it launches. Nothing
         lands while it launches; inline transition functions run as they launch and land in launch
         order before it returns. With ``wait`` it returns once every firing it launched
@@ -19672,7 +19671,7 @@ class NetOperations:
         """Land whatever has returned and fail whatever is out of time, without
         blocking, in every net of the tree ``net`` is in, from the outermost down, then
         launch the tries due there, the earliest due first, within the thread limit in
-        force in the tree (``ThreadCapacities``), and hand back the firings of ``net`` it
+        force in the tree (``ThreadLimits``), and hand back the firings of ``net`` it
         ended, in that order; the others are told to their nets' observers and logs. For
         a program that draws frames and must not stop to wait."""
         from petritype.core.firings import Launching

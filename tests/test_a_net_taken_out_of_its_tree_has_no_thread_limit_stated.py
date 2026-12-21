@@ -17,7 +17,7 @@ from petritype import (
     NetOperations,
     Place,
     SubnetPlace,
-    ThreadCapacities,
+    ThreadLimits,
     Transition,
 )
 from tests.test_a_firing_s_thread_is_held_until_its_result_has_landed import Gates, double
@@ -57,32 +57,32 @@ async def test_a_net_taken_out_of_its_tree_is_judged_by_sixteen_until_a_call_sta
     own = await NetOperations.fire(garage, "Own", threads=1)
     assert own is not None
     await NetOperations.wait(garage, [own])
-    assert ThreadCapacities.of_net(garage).cap == 1
+    assert ThreadLimits.of_net(garage).limit == 1
     yard = a_yard(garage)
-    assert ThreadCapacities.of_net(garage).cap == 16, "the yard's tree: none stated there"
+    assert ThreadLimits.of_net(garage).limit == 16, "the yard's tree: none stated there"
     stamp = await NetOperations.fire(yard, "Stamp", threads=3)
     assert stamp is not None
     await NetOperations.wait(yard, [stamp])
-    assert ThreadCapacities.of_net(garage).cap == 3, "the tree's limit"
+    assert ThreadLimits.of_net(garage).limit == 3, "the tree's limit"
     if out_by == "a take":
         assert NestedNets.take(yard, "Garages") == [garage]
     else:
         scrap = await NetOperations.fire(yard, "Scrap")
         assert scrap is not None and scrap.outcome is not None and scrap.outcome.landed
         assert yard.place("Garages").tokens == []
-    assert ThreadCapacities.of_net(garage).cap == 16, "a tree of its own, where none was stated"
-    assert ThreadCapacities.of_net(yard).cap == 3, "the yard keeps its own"
+    assert ThreadLimits.of_net(garage).limit == 16, "a tree of its own, where none was stated"
+    assert ThreadLimits.of_net(yard).limit == 3, "the yard keeps its own"
     work = await NetOperations.fire(garage, "Work")
     second = await NetOperations.fire(garage, "Own")
     assert work is not None and second is not None, "judged by 16, not by one"
-    assert ThreadCapacities.of_net(garage).in_flight == {1: 2}
+    assert ThreadLimits.of_net(garage).in_flight == {1: 2}
     gates.open[1].set()
     await NetOperations.wait(garage, [work, second])
-    assert ThreadCapacities.of_net(garage).cap == 16
+    assert ThreadLimits.of_net(garage).limit == 16
     third = await NetOperations.fire(garage, "Own", threads=2)
     assert third is not None
     await NetOperations.wait(garage, [third])
-    assert ThreadCapacities.of_net(garage).cap == 2, "the limit a call on it states"
+    assert ThreadLimits.of_net(garage).limit == 2, "the limit a call on it states"
 
 
 @pytest.mark.parametrize("held_in", ["a subnet place", "a token"])
@@ -99,10 +99,10 @@ async def test_a_net_whose_net_around_is_gone_is_judged_by_sixteen(held_in):
     await NetOperations.wait(garage, [own])
     held = SubnetPlace("Room", garage) if held_in == "a subnet place" else Place("Garages", Net, [garage], nested=True)
     around = construct([held], exposed=True)
-    assert ThreadCapacities.of_net(garage).cap == 16, "the tree around it: none stated there"
+    assert ThreadLimits.of_net(garage).limit == 16, "the tree around it: none stated there"
     del around, held
     gc.collect()
-    assert ThreadCapacities.of_net(garage).cap == 16, "a tree of its own, where none was stated"
+    assert ThreadLimits.of_net(garage).limit == 16, "a tree of its own, where none was stated"
 
 
 @pytest.mark.parametrize("out_by", ["a take", "a firing that puts it nowhere"])
@@ -113,16 +113,16 @@ async def test_a_net_taken_out_of_its_tree_keeps_no_thread_the_system_refused_be
     yard and is taken out with its token. The mark was its old tree's, so a fire of
     ``Own`` launches, nothing in flight."""
     garage = a_garage(Gates(1))
-    ThreadCapacities._refused(garage, True)
-    assert ThreadCapacities.of_net(garage).refused
+    ThreadLimits._refused(garage, True)
+    assert ThreadLimits.of_net(garage).refused
     yard = a_yard(garage)
-    assert not ThreadCapacities.of_net(garage).refused, "the yard's tree: no thread refused there"
+    assert not ThreadLimits.of_net(garage).refused, "the yard's tree: no thread refused there"
     if out_by == "a take":
         assert NestedNets.take(yard, "Garages") == [garage]
     else:
         scrap = await NetOperations.fire(yard, "Scrap")
         assert scrap is not None and scrap.outcome is not None and scrap.outcome.landed
-    assert not ThreadCapacities.of_net(garage).refused, "a tree of its own, where none was refused"
+    assert not ThreadLimits.of_net(garage).refused, "a tree of its own, where none was refused"
     own = await NetOperations.fire(garage, "Own")
     assert own is not None, "not refused for a thread"
     await NetOperations.wait(garage, [own])
@@ -132,12 +132,12 @@ async def test_a_net_taken_out_of_its_tree_keeps_no_thread_the_system_refused_be
 @pytest.mark.asyncio
 async def test_a_net_whose_net_around_is_gone_keeps_no_thread_refused_before(held_in):
     garage = a_garage(Gates(1))
-    ThreadCapacities._refused(garage, True)
+    ThreadLimits._refused(garage, True)
     held = SubnetPlace("Room", garage) if held_in == "a subnet place" else Place("Garages", Net, [garage], nested=True)
     around = construct([held], exposed=True)
     del around, held
     gc.collect()
-    assert not ThreadCapacities.of_net(garage).refused
+    assert not ThreadLimits.of_net(garage).refused
     own = await NetOperations.fire(garage, "Own")
     assert own is not None, "not refused for a thread"
     await NetOperations.wait(garage, [own])

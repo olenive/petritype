@@ -76,7 +76,7 @@ from petritype import (
     Priorities,
     Selectors,
     Standing,
-    ThreadCapacities,
+    ThreadLimits,
     Timing,
     Timings,
     Transition,
@@ -93,7 +93,7 @@ from petritype import (
     Runner,
     Shared,
     SubnetPlace,
-    ThreadCapacity,
+    ThreadLimit,
     TokensBeingReadError,
     TooManyFiringsError,
     TransitionFailedError,
@@ -217,6 +217,8 @@ async def run_the_quickstart() -> None:
     )
     try:
         await NetOperations.fire(net, "Double")
+    except WaitingForThreadError as waiting:
+        print("waits for a thread:", waiting.limit, waiting.in_use)
     except refusals as refused:
         print("refused:", refused)
 
@@ -904,12 +906,14 @@ async def drive() -> RunSummary:
     NetOperations.observe(ctx.net, own, inside=False, stop_on_failure=True)
     failures: int = ctx.net.observer_failures
     print(failures)
-    capacity: Optional[ThreadCapacity] = ctx.capacity
-    if capacity is not None:
-        in_use = ThreadCapacities.in_use(capacity)
-        print(capacity.cap, capacity.in_flight, in_use, ThreadCapacities.waiting(ctx.net, capacity))
+    thread_limit: Optional[ThreadLimit] = ctx.thread_limit
+    if thread_limit is not None:
+        in_use = ThreadLimits.in_use(thread_limit)
+        print(thread_limit.limit, thread_limit.in_flight, in_use, ThreadLimits.waiting(ctx.net, thread_limit))
+    tree: ThreadLimit = ThreadLimits.of_net(ctx.net, limit=ThreadLimits.checked_limit(4))
+    print(tree.limit, tree.in_flight, tree.refused, ThreadLimits.fits(tree, ctx.net.transitions[0]))
     stated: Optional[int] = RunContext(net=scaler()).threads  # None: the thread limit in force in the tree
-    cap: int = (stated if stated is not None else 0) + ThreadCapacities.available()
+    limit: int = (stated if stated is not None else 0) + ThreadLimits.available()
     inbox.put_nowait(Extend("Input", [4]))
     inbox.put_nowait(SwitchOff("Scale"))
     inbox.put_nowait(SwitchOn("Scale"))
@@ -931,7 +935,7 @@ async def drive() -> RunSummary:
     outranked: bool = firable["Scale"].firable and firable["Scale"].priority is not None
     refusal: type[Exception] = OutrankedError
     print(applied, summary.counts.launched, summary.transition_counts, scaled.failed, ctx.n_launched)
-    print(tokens_of(ctx.net, "Output"), degree, waiting, outranked, refusal, cap)
+    print(tokens_of(ctx.net, "Output"), degree, waiting, outranked, refusal, limit)
 
     sequential = RunContext(scaler(), ExecutionMode.SEQUENTIAL, stop=asyncio.Event())
     one: Optional[Firing] = await NetOperations.fire(sequential.net, wait=True)

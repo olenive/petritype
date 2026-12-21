@@ -1,10 +1,10 @@
-"""A call of a transition function on a thread counts against the capacity in threads
+"""A call of a transition function on a thread counts against the thread limit
 from the launch of its try until the net records how that try ended: its firing landed
 or failed, or its try failed (``rules/firing.md`` 15). So a function that has returned
 holds its thread, and its transition's share of one (rule 16), until a call lands its
 result, and the count changes only at a launch, a landing, a failure and a try's
 failure, never at the instant a function happens to return. There is one count, and
-every reading says the same: ``ThreadCapacities``, a refusal for want of a thread, a
+every reading says the same: ``ThreadLimits``, a refusal for want of a thread, a
 transition's waiting for one, a run's own count and the runner's ``in_use`` and
 ``waiting_for_thread``.
 
@@ -41,7 +41,7 @@ from petritype import (
     RunContext,
     Runner,
     SubnetPlace,
-    ThreadCapacities,
+    ThreadLimits,
     Timings,
     Transition,
     TryFailed,
@@ -128,7 +128,7 @@ WHERE = pytest.mark.parametrize("where", ["subnet", "token", "two levels down"])
 
 
 def counted(net: Net) -> dict[int, int]:
-    return ThreadCapacities.of_net(net, 1).in_flight
+    return ThreadLimits.of_net(net, 1).in_flight
 
 
 # --- a function that has returned -----------------------------------------------------------------
@@ -138,7 +138,7 @@ def counted(net: Net) -> dict[int, int]:
 @pytest.mark.asyncio
 async def test_a_function_that_has_returned_holds_its_thread_until_a_call_lands_its_result(where):
     """With one thread, a call in a net inside that has returned holds it, as every
-    reading of every net around says: the count, the capacity in use, and ``Own``
+    reading of every net around says: the count, the threads in use, and ``Own``
     waiting for a thread, firable, its tokens in place. A reading lands nothing. A
     fire of ``Own`` on the net around lands the result first and launches on the
     thread it gave back."""
@@ -151,9 +151,9 @@ async def test_a_function_that_has_returned_holds_its_thread_until_a_call_lands_
     await NetOperations.until_returned(outer)
     assert inside.outcome is None, "returned, and not landed"
     for net in around:
-        capacity = ThreadCapacities.of_net(net, 1)
-        assert capacity.in_flight == {1: 1} and ThreadCapacities.in_use(capacity) == 1
-        assert ThreadCapacities.waiting(net, capacity) == ["Own"]
+        thread_limit = ThreadLimits.of_net(net, 1)
+        assert thread_limit.in_flight == {1: 1} and ThreadLimits.in_use(thread_limit) == 1
+        assert ThreadLimits.waiting(net, thread_limit) == ["Own"]
         assert Firable.of_net(net)["Own"].firable and net.place("Done").tokens == []
     assert outer.place("Jobs").tokens == [5, 6], "nothing launched, tokens in place"
     assert inside.outcome is None, "no reading landed it"
@@ -168,7 +168,7 @@ async def test_a_function_that_has_returned_holds_its_thread_until_a_call_lands_
 async def test_a_call_in_its_own_net_is_landed_first_by_a_fire_a_step_and_a_launch_there():
     """A function of the net's own that has returned holds the thread as every reading
     says, until a call on the net lands it: a fire, a step and a launch land it before
-    they judge the capacity, its landing told before the next launch."""
+    they judge the thread limit, its landing told before the next launch."""
     for act in ("fire", "step", "launch"):
         gates = Gates(5, 6)
         net = construct([
@@ -185,8 +185,8 @@ async def test_a_call_in_its_own_net_is_landed_first_by_a_fire_a_step_and_a_laun
         gates.open[5].set()
         await NetOperations.until_returned(net)
         assert first.outcome is None and counted(net) == {1: 1}
-        capacity = ThreadCapacities.of_net(net, 1)
-        assert ThreadCapacities.waiting(net, capacity) == ["Own"], act
+        thread_limit = ThreadLimits.of_net(net, 1)
+        assert ThreadLimits.waiting(net, thread_limit) == ["Own"], act
         gates.open[6].set()
         net.drain_events()
         if act == "fire":
@@ -220,7 +220,7 @@ async def test_a_try_that_failed_holds_its_thread_until_its_failure_is_recorded(
     gates.open[1].set()
     await NetOperations.until_returned(outer)
     assert inside.outcome is None and not inside.between_tries, "its try failed, and the failure is not recorded"
-    assert counted(outer) == {1: 1} and ThreadCapacities.waiting(outer, ThreadCapacities.of_net(outer, 1)) == ["Own"]
+    assert counted(outer) == {1: 1} and ThreadLimits.waiting(outer, ThreadLimits.of_net(outer, 1)) == ["Own"]
     own = await NetOperations.fire(outer, "Own", threads=1)
     assert inside.between_tries, "the fire recorded the try's failure first"
     assert own is not None and counted(outer) == {1: 1}, "between tries Work holds no thread; Own holds it"
@@ -231,7 +231,7 @@ async def test_a_try_that_failed_holds_its_thread_until_its_failure_is_recorded(
     assert inside.try_number == 2 and not inside.between_tries and counted(outer) == {1: 1}
     await NetOperations.until_returned(outer)
     assert inside.outcome is None and counted(outer) == {1: 1}, "the next try holds it until its firing lands"
-    assert ThreadCapacities.waiting(outer, ThreadCapacities.of_net(outer, 1)) == ["Own"]
+    assert ThreadLimits.waiting(outer, ThreadLimits.of_net(outer, 1)) == ["Own"]
     own = await NetOperations.fire(outer, "Own", threads=1)
     assert inside.outcome is not None and inside.outcome.landed, "the fire landed it first"
     assert own is not None and counted(outer) == {1: 1}
@@ -255,9 +255,9 @@ async def test_a_share_of_a_thread_is_held_from_its_launch_until_its_landing():
     assert len(launched) == 2 and counted(outer) == {2: 2}
     gates.open[1].set()
     await NetOperations.until_returned(outer)
-    capacity = ThreadCapacities.of_net(outer, 1)
-    assert capacity.in_flight == {2: 2} and ThreadCapacities.in_use(capacity) == 1
-    assert ThreadCapacities.waiting(outer, capacity) == ["Own"]
+    thread_limit = ThreadLimits.of_net(outer, 1)
+    assert thread_limit.in_flight == {2: 2} and ThreadLimits.in_use(thread_limit) == 1
+    assert ThreadLimits.waiting(outer, thread_limit) == ["Own"]
     own = await NetOperations.fire(outer, "Own", threads=1)
     [landed] = [each for each in launched if each.outcome is not None]
     assert landed.outcome is not None and landed.outcome.landed, "the fire landed it first"
@@ -406,9 +406,9 @@ async def test_an_abandoned_function_holds_its_thread_until_its_return_is_told(k
     [failed] = [event for event in inner.drain_events() if isinstance(event, Failed)]
     assert failed.abandoned, "its function runs on, abandoned"
     for returned in (False, True):
-        capacity = ThreadCapacities.of_net(outer, 1)
-        assert capacity.in_flight == {1: 1}, "it holds the thread"
-        assert ThreadCapacities.waiting(outer, capacity) == ["Own"] and Firable.of_net(outer)["Own"].firable
+        thread_limit = ThreadLimits.of_net(outer, 1)
+        assert thread_limit.in_flight == {1: 1}, "it holds the thread"
+        assert ThreadLimits.waiting(outer, thread_limit) == ["Own"] and Firable.of_net(outer)["Own"].firable
         assert AbandonedFunctions.in_tree(outer, sweep=False), "its return not told"
         if not returned:
             with pytest.raises(FunctionStillRunningError):
