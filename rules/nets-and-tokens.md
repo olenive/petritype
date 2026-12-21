@@ -36,7 +36,8 @@ Drawn: a dotted frame round the group's nodes, titled with its name.
    build, load or restore gives a place a token whose net rests in a
    place already, that place included, or that a firing holds, one that
    took or reads it or whose abandoned function keeps it, and one call
-   that gives a net twice is refused. A program moves a net by taking
+   that gives a net twice is refused. A call that takes tokens out of a
+   place may give their nets back to it. A program moves a net by taking
    it out of its place first; whoever wants the same data in two places
    makes a copy. A firing's landing moves a net it took: passed on
    (`arcs.md` 19), or carried by a new token its function returns.

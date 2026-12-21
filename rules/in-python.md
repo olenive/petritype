@@ -96,12 +96,11 @@ library reads each, and when it checks; `in-rust.md` is its twin.
     Python tells a net apart: every way in refuses with `ValueError` a
     token whose net rests in a place or a firing holds, and a net given
     twice (`nets-and-tokens.md` 7), and a firing whose new token carries
-    one fails as it lands. A call that takes tokens out of a place, a
-    `SetTokens` or a replacement, may give their nets back to it. Python
-    cannot tell that two tokens that are not nets are one object: put
-    as one, they are two tokens, with two ids, that share it, and since
-    a transition function is handed copies (rule 5), only the program
-    that kept the object changes both.
+    one fails as it lands. A `SetTokens` and a replacement are the calls
+    that may give a net back. Python cannot tell that two tokens that
+    are not nets are one object: put as one, they are two tokens, with
+    two ids, that share it, and since a transition function is handed
+    copies (rule 5), only the program that kept the object changes both.
 15. `PassOn(token)`, of what the transition function was handed for a
     token it took, passes on the token the engine kept; a copy that no
     longer equals it fails the firing as it lands, as does any copy of a
