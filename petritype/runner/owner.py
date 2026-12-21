@@ -2100,7 +2100,7 @@ class Owner:
         if loaded.pending:
             waiting: list[_Pending] = []
             for pending in loaded.pending:
-                if all(key in loaded.ends for key, _entry in pending.entries):
+                if all(key in loaded.ends and not self._try_waits_for_a_thread(key) for key, _entry in pending.entries):
                     out.lines.append(Lines.result(
                         pending.request_id, self._launch_result(pending.entries, pending.reserved, pending.record),
                     ))
@@ -2113,6 +2113,26 @@ class Owner:
         if failures and loaded.running:
             first = failures[0].outcome
             self._stop_failed(first.error if first is not None else None, out)
+
+    def _try_waits_for_a_thread(self, key: tuple[Optional[int], int]) -> bool:
+        """Whether an answer that waits for the firing ``key``, between tries on a
+        clock that stands still, waits on for it (``rules/firing.md`` 27): its try is
+        due and waits for a thread alone (``Flights._waits_for_thread``), which a
+        firing in flight in the tree may give back, as the library's wait waits."""
+        loaded = self._loaded
+        if loaded.ends.get(key) != {}:
+            return False
+        flying = loaded.between.get(key)
+        net = None if flying is None else flying.net
+        flight = None if net is None else net._live.get(key[1])
+        if net is None or flight is None or flight.firing_ids.next_try_ms is None:
+            return False
+        at = Retries.due_at(net, flight)
+        if at is None or at > ClockStates.reading(net._clock) or not Flights._waits_for_thread(net, flight):
+            return False
+        return any(
+            each.started for inner in Flights.tree(Containment.outermost(net)) for each in inner._live.values()
+        )
 
     def _stop_failed(self, error: Optional[BaseException], out: Outgoing) -> None:
         """A running net stops: ``execution_stopped``, ``transition_failed``, with the

@@ -1168,8 +1168,12 @@ request when it arrives.
   again, also where that failure is told after another, and its last try's
   failure is its `failed`. An F of a firing between
   tries carries no status. `wait: true` on a clock that stands still answers
-  with it between tries; on one that moves the answer waits through its tries,
-  the runner waking at each `next_try_at`, running or not. Where its transition
+  with it between tries, unless its try is due and waits for a thread that a
+  firing in flight in the tree may give back (since 2026-12-21): then the
+  answer waits until that try launches, written after its `try_launched` and
+  its end, F carrying that end, as on a clock that moves, where the answer
+  waits through its tries, the runner waking at each `next_try_at`, running
+  or not. Where its transition
   declares `switched_off_when_failed`, a failure that is not a cancel is
   followed by `switched` off in the same change, and a running net carries on:
   no `execution_stopped`. While an abandoned function runs, a running net, and
