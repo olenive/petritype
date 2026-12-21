@@ -5,16 +5,23 @@ arcs and guard described, fires 4N times in the order whose cost the figures
 measure (the default choice, the first declared), and ends in the marking
 described; and every case of the benchmark drives it to that end and checks it.
 
+The small-net cases run the echo net many times: it fires once for each token and
+ends with them all in Outputs, in order, whichever way its function runs; each case
+times its runs at two sizes, checks every run, and works out what a run and a firing
+cost.
+
 The script is not part of the package; it is loaded from its file.
 """
 
+import functools
 import importlib.util
+import json
 import sys
 from pathlib import Path
 
 import pytest
 
-from petritype import Counts, Launched, Runner, RunContext
+from petritype import Counts, Landed, Launched, NetOperations, Runner, RunContext
 
 SCRIPT = Path(__file__).resolve().parent.parent / "scripts" / "firing_benchmark.py"
 _spec = importlib.util.spec_from_file_location("firing_benchmark", SCRIPT)
@@ -72,3 +79,66 @@ async def test_the_benchmark_net_fires_and_ends_as_described_whichever_case_driv
     for case, _how in firing_benchmark.CASES:
         elapsed = await firing_benchmark.Measure.time_once(case, tokens, registry)
         assert elapsed > 0, case
+
+
+@pytest.mark.parametrize("how", ["inline", "thread", "async"])
+async def test_the_echo_net_fires_once_for_each_token_and_ends_with_them_in_order(how):
+    tokens = 3
+    net = firing_benchmark.EchoNet.build(tokens, how)
+
+    assert [(place.name, place.type, list(place.tokens)) for place in net.places] == [
+        ("Inputs", int, [0, 1, 2]), ("Outputs", int, []),
+    ]
+    [echo] = net.transitions
+    assert (
+        echo.name,
+        [(arc.name, arc.place, arc.does, arc.list_of) for arc in echo.inputs],
+        [(arc.name, arc.place, arc.at_least, arc.at_most) for arc in echo.outputs],
+        echo.function,
+        echo.inline,
+    ) == (
+        "Echo", [("value", "Inputs", "take", None)], [("echoed", "Outputs", None, "any")],
+        firing_benchmark.echo_async if how == "async" else firing_benchmark.echo, how == "inline",
+    )
+    unrun = firing_benchmark.EchoNet.build(tokens, how)
+    events: list = []
+    NetOperations.observe(net, functools.partial(firing_benchmark.SmallNets.keep, events))
+
+    summary = await Runner.run(RunContext(net=net))
+
+    assert summary.quiesced
+    assert summary.counts == Counts(reserved=3, launched=3, landed=3, failed=0)
+    assert [type(event) for event in events if isinstance(event, (Launched, Landed))] == [Launched, Landed] * 3
+    assert {place.name: list(place.tokens) for place in net.places} == {"Inputs": [], "Outputs": [0, 1, 2]}
+    firing_benchmark.EchoNet.check("small", net, summary, tokens, events)
+    with pytest.raises(firing_benchmark.BenchmarkError, match="the marking are"):
+        firing_benchmark.EchoNet.check("small", unrun, summary, tokens, None)
+    with pytest.raises(firing_benchmark.BenchmarkError, match="the launches and landings observed are"):
+        firing_benchmark.EchoNet.check("small", net, summary, tokens, events[:-1])
+
+
+async def test_every_small_net_case_times_its_runs_and_works_out_what_a_run_and_a_firing_cost(tmp_path):
+    small = tuple(firing_benchmark.SMALL_CASES)
+    assert small == ("small-inline", "small-thread", "small-async", "small-observed")
+    assert set(small) <= {case for case, _how in firing_benchmark.CASES}
+    asked = firing_benchmark.Asked(cases=small, tokens=(2,), runs=2, repeats=1, json_path=tmp_path / "figures.json")
+
+    rows = await firing_benchmark.Benchmark.run(asked)
+
+    assert [(row.case, row.tokens, row.firings, row.runs, len(row.samples)) for row in rows] == [
+        (case, tokens, tokens, 2, 1) for case in small for tokens in firing_benchmark.SMALL_TOKENS
+    ]
+    assert all(sample > 0 for row in rows for sample in row.samples)
+    costs = firing_benchmark.Figures.small_net_costs(rows)
+    assert [(cost.case, cost.runs, cost.tokens) for cost in costs] == [(case, 2, (1, 5)) for case in small]
+    for cost in costs:
+        fewer, more = (row for row in rows if row.case == cost.case)
+        assert cost.per_run + cost.per_firing == pytest.approx(fewer.samples[0] / 1000), "a run of one firing"
+        assert cost.per_run + 5 * cost.per_firing == pytest.approx(more.samples[0] * 5 / 1000), "a run of five"
+    written = json.loads(asked.json_path.read_text())
+    assert [(result["case"], result["tokens"], result["runs"]) for result in written["results"]] == [
+        (row.case, row.tokens, row.runs) for row in rows
+    ]
+    assert [(each["case"], each["runs"], each["tokens"]) for each in written["small_nets"]] == [
+        (case, 2, [1, 5]) for case in small
+    ]

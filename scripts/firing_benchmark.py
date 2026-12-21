@@ -3,21 +3,30 @@
 
 The net and the cases are those of ``dev-docs/BENCHMARK.md`` in the Rust
 library, ``../petritype-rs``, so that the two libraries' figures can be set side
-by side; Python adds one case, ``runner``, the net served by the protocol runner
-in this process. Every case takes the net from N tokens to quiescence and,
-before its time counts, checks that it fired 4N times and ended in the marking
-the document states, so a figure never comes from a net that did something else.
+by side; Python adds the case ``runner``, the net served by the protocol runner
+in this process, and the small-net cases. Every case takes the net from N tokens
+to quiescence and, before its time counts, checks that it fired 4N times and
+ended in the marking the document states, so a figure never comes from a net
+that did something else.
 
-    just bench [--case NAME] [--tokens N] [--repeats R] [--json PATH]
+The small-net cases (``small-...``) time what a program that runs many small nets
+pays: R runs of the echo net (``EchoNet``), each from as many tokens as it fires,
+1 and 5, and each checked as it ends: its firings counted, its tokens all in
+Outputs in their order and, where it is observed, one launch and one landing seen
+for each firing. From the two sizes the report works out what a run costs and
+what a firing costs, in microseconds.
 
-prints nanoseconds per firing, the median, least and most of R timed runs (9
-unless given) after 3 not timed, for N = 1 000 and 10 000 tokens unless given,
-and with ``--json`` writes the same as JSON, a relative path read from where
+    just bench [--case NAME] [--tokens N] [--runs R] [--repeats R] [--json PATH]
+
+prints nanoseconds per firing, the median, least and most of R timed samples (9
+unless given) after 3 not timed, each one run, or 200 runs of a small net unless
+``--runs`` says otherwise, for N = 1 000 and 10 000 tokens unless given, and
+with ``--json`` writes the same as JSON, a relative path read from where
 ``just`` was started. No gate runs it: its figures depend on the machine and its
 load. It needs the base install alone, and times with ``time.perf_counter_ns``.
 
 Each run is on a fresh net; building it, attaching an observer, collecting the
-garbage the run before left and checking the end are not timed.
+garbage the sample before left and checking the end are not timed.
 """
 
 from __future__ import annotations
@@ -25,6 +34,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import datetime
+import functools
 import gc
 import importlib.metadata
 import json
@@ -53,6 +63,7 @@ from petritype import (
     Results,
     RunContext,
     Runner,
+    RunSummary,
     Transition,
     TransitionStatuses,
     petri_net,
@@ -66,10 +77,15 @@ FACTOR = 3
 FIRINGS_PER_TOKEN = 4
 # The numbers of tokens measured unless --tokens names one.
 TOKENS = (1_000, 10_000)
-# Runs made and not timed before the timed ones, for each case and number.
+# Samples made and not timed before the timed ones, for each case and number.
 WARM_UP = 3
-# Runs timed for each case and number unless --repeats says otherwise.
+# Samples timed for each case and number unless --repeats says otherwise.
 REPEATS = 9
+# The tokens, and so the firings, of each run of a small-net case: two sizes, from which
+# what a run costs and what a firing costs are worked out.
+SMALL_TOKENS = (1, 5)
+# The runs of a small-net case in each sample unless --runs says otherwise.
+RUNS = 200
 # Each case's name and how it drives the net, in the order they run.
 CASES = (
     ("run", "sequential run, inline, unobserved"),
@@ -81,7 +97,13 @@ CASES = (
     ("threads", "sequential run, each function on a thread"),
     ("runner", "the protocol runner in process, start to its stop, inline"),
     ("plain", "the same arithmetic in a plain loop, no net"),
+    ("small-inline", "runs of the echo net, inline"),
+    ("small-thread", "runs of the echo net, the function on a thread"),
+    ("small-async", "runs of the echo net, an async function"),
+    ("small-observed", "runs of the echo net, inline, an observer keeping events"),
 )
+# How each small-net case runs its transition function.
+SMALL_CASES = {"small-inline": "inline", "small-thread": "thread", "small-async": "async", "small-observed": "inline"}
 # The places, and the transitions, in the order they are declared.
 PLACES = ("Source", "Settings", "Shifted", "Scaled", "Even", "Odd", "Pairs", "Done")
 TRANSITIONS = ("Shift", "Scale", "Sort", "Pair", "Halve")
@@ -119,6 +141,15 @@ def odd_total(total: int) -> bool:
 
 def halve(total: int) -> int:
     return (total - 1) // 2
+
+
+def echo(value: int) -> list[int]:
+    """The echo net's transition function: the int it takes, given back as a list."""
+    return [value]
+
+
+async def echo_async(value: int) -> list[int]:
+    return [value]
 
 
 class BenchmarkError(Exception):
@@ -204,16 +235,58 @@ class BenchmarkNet:
         Checks.equal(case, "the marking", marking, BenchmarkNet.expected_marking(tokens))
 
 
+class EchoNet:
+    """Functions that build the echo net, the small net of the small-net cases, and
+    check how a run of it ended."""
+
+    @staticmethod
+    def build(tokens: int, how: str) -> Net:
+        """Inputs, a place of ``tokens`` ints, 0 first; Outputs; and Echo, which takes
+        one int from Inputs and gives it back as a list along its arc to Outputs, its
+        function inline, on a thread or async (``how``)."""
+        return NetOperations.build([
+            Place("Inputs", int, list(range(tokens))),
+            Place("Outputs", int),
+            Transition(
+                "Echo", echo_async if how == "async" else echo, inline=how == "inline",
+                inputs=[Arcs.take("value", "Inputs")],
+                outputs=[Arcs.output("echoed", "Outputs", at_most="any")],
+            ),
+        ], expect_acyclic=True)
+
+    @staticmethod
+    def check(case: str, net: Net, summary: RunSummary, tokens: int, events: Optional[list[Any]]) -> None:
+        """Raise ``BenchmarkError`` unless the run came to rest having reserved,
+        launched and landed ``tokens`` firings and failed none, with nothing left
+        reserved, in flight, between tries or abandoned, Inputs empty and Outputs
+        holding 0, 1, ... in that order; and, for ``events`` observed, unless they
+        hold one launch and one landing for each firing."""
+        said = "the echo net's description says"
+        Checks.equal(case, "whether the run quiesced", summary.quiesced, True, said)
+        counts = summary.counts
+        Checks.equal(case, "firings reserved, launched, landed and failed",
+                     (counts.reserved, counts.launched, counts.landed, counts.failed), (tokens, tokens, tokens, 0), said)
+        held = NetOperations.in_flight_summary(net)
+        Checks.equal(case, "firings reserved, in flight, between tries and abandoned",
+                     (held.reserved, held.in_flight, held.between_tries, held.abandoned), (0, 0, 0, 0), said)
+        marking = {place.name: list(place.tokens) for place in net.places}
+        Checks.equal(case, "the marking", marking, {"Inputs": [], "Outputs": list(range(tokens))}, said)
+        if events is not None:
+            launched = sum(1 for event in events if isinstance(event, Launched))
+            landed = sum(1 for event in events if isinstance(event, Landed))
+            Checks.equal(case, "the launches and landings observed", (launched, landed), (tokens, tokens), said)
+
+
 class Checks:
     """Functions that stop the benchmark when a run ended otherwise than it should."""
 
     @staticmethod
-    def equal(case: str, what: str, found: Any, expected: Any) -> None:
+    def equal(case: str, what: str, found: Any, expected: Any, said: str = "BENCHMARK.md says") -> None:
         if found != expected:
             shown = repr(found)
             if len(shown) > 300:
                 shown = shown[:300] + "..."
-            raise BenchmarkError(f"{case}: {what} are {shown}, not as BENCHMARK.md says")
+            raise BenchmarkError(f"{case}: {what} are {shown}, not as {said}")
 
 
 class Plain:
@@ -400,18 +473,61 @@ class RunnerCase:
             Checks.equal("runner", f"the tokens of {name}", labels, [repr(token) for token in expected[name]])
 
 
+class SmallNets:
+    """Functions that time the small-net cases."""
+
+    @staticmethod
+    async def time_once(case: str, tokens: int, runs: int) -> int:
+        """``runs`` runs of the echo net, each a fresh net from ``tokens`` tokens,
+        checked as it ends: how long they took together, in nanoseconds, each from
+        its ``RunContext``'s construction to the end of its run."""
+        nets = [EchoNet.build(tokens, SMALL_CASES[case]) for _ in range(runs)]
+        gc.collect()
+        elapsed = 0
+        for net in nets:
+            events: Optional[list[Any]] = None
+            if case == "small-observed":
+                events = []
+                NetOperations.observe(net, functools.partial(SmallNets.keep, events))
+            started = time.perf_counter_ns()
+            summary = await Runner.run(RunContext(net=net))
+            elapsed += time.perf_counter_ns() - started
+            EchoNet.check(case, net, summary, tokens, events)
+        return elapsed
+
+    @staticmethod
+    def keep(events: list[Any], event: Any, path: Any, net: Any) -> None:
+        """The observer of the ``small-observed`` case, given its list: it keeps each event."""
+        events.append(event)
+
+
 class Row(BaseModel):
-    """The figures of one case at one number of tokens, in nanoseconds per firing."""
+    """The figures of one case at one number of tokens, in nanoseconds per firing:
+    ``firings`` in each run, ``runs`` runs in each sample."""
 
     case: str
     how: str
     tokens: int
     firings: int
+    runs: int
     samples: list[float]
 
 
+class SmallNetCost(BaseModel):
+    """What a run and a firing of a small-net case cost, in microseconds, worked out
+    from the medians of its rows at two sizes: the time of a run at each, and the
+    straight line through the two."""
+
+    case: str
+    how: str
+    runs: int
+    tokens: tuple[int, int]
+    per_run: float
+    per_firing: float
+
+
 class Figures:
-    """Functions over a row's samples."""
+    """Functions over the rows' samples."""
 
     @staticmethod
     def median(row: Row) -> float:
@@ -425,14 +541,34 @@ class Figures:
     def most(row: Row) -> float:
         return max(row.samples)
 
+    @staticmethod
+    def small_net_costs(rows: list[Row]) -> list[SmallNetCost]:
+        """For each small-net case with rows at two sizes, what a run and a firing cost."""
+        costs = []
+        for case in SMALL_CASES:
+            sized = {row.tokens: row for row in rows if row.case == case}
+            if len(sized) != 2:
+                continue
+            fewer, more = sorted(sized)
+            run_of_fewer = Figures.median(sized[fewer]) * sized[fewer].firings
+            run_of_more = Figures.median(sized[more]) * sized[more].firings
+            per_firing = (run_of_more - run_of_fewer) / (sized[more].firings - sized[fewer].firings)
+            costs.append(SmallNetCost(
+                case=case, how=sized[fewer].how, runs=sized[fewer].runs, tokens=(fewer, more),
+                per_run=(run_of_fewer - per_firing * sized[fewer].firings) / 1000, per_firing=per_firing / 1000,
+            ))
+        return costs
+
 
 class Measure:
     """Functions that time the cases."""
 
     @staticmethod
-    async def time_once(case: str, tokens: int, registry: Registry) -> int:
-        """One run of ``case`` from ``tokens`` tokens, checked: how long the drive
-        took, in nanoseconds."""
+    async def time_once(case: str, tokens: int, registry: Registry, runs: int = 1) -> int:
+        """One sample of ``case`` from ``tokens`` tokens, checked: how long the drive
+        took, in nanoseconds. A sample is one run, or ``runs`` runs of a small-net case."""
+        if case in SMALL_CASES:
+            return await SmallNets.time_once(case, tokens, runs)
         if case == "plain":
             source = list(range(tokens))
             gc.collect()
@@ -472,13 +608,15 @@ class Measure:
         """The observer of the ``observed`` case, which does nothing."""
 
     @staticmethod
-    async def row(case: str, how: str, tokens: int, repeats: int, registry: Registry) -> Row:
-        """Warm up, then time ``repeats`` runs of ``case`` from ``tokens`` tokens."""
-        firings = tokens * FIRINGS_PER_TOKEN
+    async def row(case: str, how: str, tokens: int, repeats: int, registry: Registry, runs: int = 1) -> Row:
+        """Warm up, then time ``repeats`` samples of ``case`` from ``tokens`` tokens,
+        each one run, or ``runs`` runs of a small-net case."""
+        runs = runs if case in SMALL_CASES else 1
+        firings = tokens if case in SMALL_CASES else tokens * FIRINGS_PER_TOKEN
         for _ in range(WARM_UP):
-            await Measure.time_once(case, tokens, registry)
-        samples = [await Measure.time_once(case, tokens, registry) / firings for _ in range(repeats)]
-        return Row(case=case, how=how, tokens=tokens, firings=firings, samples=samples)
+            await Measure.time_once(case, tokens, registry, runs)
+        samples = [await Measure.time_once(case, tokens, registry, runs) / (firings * runs) for _ in range(repeats)]
+        return Row(case=case, how=how, tokens=tokens, firings=firings, runs=runs, samples=samples)
 
 
 class Setting(BaseModel):
@@ -545,24 +683,41 @@ class Report:
     """Functions that write the figures."""
 
     @staticmethod
-    def header(setting: Setting, repeats: int) -> str:
+    def header(setting: Setting, repeats: int, runs: int) -> str:
         changes = " with uncommitted changes" if setting.uncommitted_changes else ""
         return "\n".join([
             f"petritype firing benchmark: nanoseconds per firing (microseconds in brackets), the median of "
-            f"{repeats} runs after {WARM_UP} not timed",
+            f"{repeats} samples after {WARM_UP} not timed, each one run, or {runs} runs of a small net",
             f"{setting.cpu} ({setting.os} {setting.arch}, {setting.logical_cpus} logical CPUs); {setting.toolchain}; "
             f"petritype {setting.version}; commit {setting.commit}{changes}; {setting.date}",
             "",
-            f"{'case':<11} {'how':<58} {'tokens':>7} {'firings':>8} {'median':>10} {'(µs)':>8} {'min':>10} {'max':>10}",
+            f"{'case':<14} {'how':<58} {'tokens':>7} {'firings':>8} {'runs':>5} {'median':>10} {'(µs)':>8} "
+            f"{'min':>10} {'max':>10}",
         ])
 
     @staticmethod
     def line(row: Row) -> str:
         median = Figures.median(row)
         return (
-            f"{row.case:<11} {row.how:<58} {row.tokens:>7} {row.firings:>8} {median:>10.1f} "
+            f"{row.case:<14} {row.how:<58} {row.tokens:>7} {row.firings:>8} {row.runs:>5} {median:>10.1f} "
             f"{f'({median / 1000:.2f})':>8} {Figures.least(row):>10.1f} {Figures.most(row):>10.1f}"
         )
+
+    @staticmethod
+    def small_net_costs(costs: list[SmallNetCost]) -> str:
+        """What a run and a firing of each small-net case cost; empty for none."""
+        if not costs:
+            return ""
+        sizes = " and ".join(str(tokens) for tokens in costs[0].tokens)
+        return "\n".join([
+            "",
+            f"small nets: what a run and a firing cost, in microseconds, from the medians at {sizes} firings a run",
+            f"{'case':<14} {'how':<58} {'runs':>5} {'per run':>10} {'per firing':>11}",
+            *(
+                f"{cost.case:<14} {cost.how:<58} {cost.runs:>5} {cost.per_run:>10.1f} {cost.per_firing:>11.1f}"
+                for cost in costs
+            ),
+        ])
 
     @staticmethod
     def as_json(setting: Setting, repeats: int, rows: list[Row]) -> str:
@@ -581,11 +736,18 @@ class Report:
             "unit": "nanoseconds per firing",
             "results": [
                 {
-                    "case": row.case, "how": row.how, "tokens": row.tokens, "firings": row.firings,
+                    "case": row.case, "how": row.how, "tokens": row.tokens, "firings": row.firings, "runs": row.runs,
                     "median": round(Figures.median(row), 1), "min": round(Figures.least(row), 1),
                     "max": round(Figures.most(row), 1), "samples": [round(sample, 1) for sample in row.samples],
                 }
                 for row in rows
+            ],
+            "small_nets": [
+                {
+                    "case": cost.case, "how": cost.how, "runs": cost.runs, "tokens": list(cost.tokens),
+                    "us_per_run": round(cost.per_run, 2), "us_per_firing": round(cost.per_firing, 2),
+                }
+                for cost in Figures.small_net_costs(rows)
             ],
         }, indent=2) + "\n"
 
@@ -595,6 +757,7 @@ class Asked(BaseModel):
 
     cases: tuple[str, ...]
     tokens: tuple[int, ...]
+    runs: int
     repeats: int
     json_path: Optional[Path]
 
@@ -609,8 +772,15 @@ class CommandLine:
         names = [name for name, _ in CASES]
         parser = argparse.ArgumentParser(prog="firing_benchmark", description="What one firing of a small net costs.")
         parser.add_argument("--case", choices=names, help="run this case alone")
-        parser.add_argument("--tokens", type=CommandLine.tokens, help="run with this many tokens alone, even and 2 or more")
-        parser.add_argument("--repeats", type=CommandLine.repeats, default=REPEATS, help=f"runs timed (default {REPEATS})")
+        parser.add_argument(
+            "--tokens", type=CommandLine.tokens,
+            help="run the benchmark net with this many tokens alone, even and 2 or more",
+        )
+        parser.add_argument(
+            "--runs", type=CommandLine.repeats, default=RUNS,
+            help=f"runs of a small net in each sample (default {RUNS})",
+        )
+        parser.add_argument("--repeats", type=CommandLine.repeats, default=REPEATS, help=f"samples timed (default {REPEATS})")
         parser.add_argument("--json", metavar="PATH", help="also write the figures as JSON to PATH")
         arguments = parser.parse_args(argv)
         json_path = None
@@ -621,6 +791,7 @@ class CommandLine:
         return Asked(
             cases=(arguments.case,) if arguments.case else tuple(names),
             tokens=(arguments.tokens,) if arguments.tokens else TOKENS,
+            runs=arguments.runs,
             repeats=arguments.repeats,
             json_path=json_path,
         )
@@ -650,15 +821,18 @@ class Benchmark:
     @staticmethod
     async def run(asked: Asked) -> list[Row]:
         setting = Here.setting()
-        print(Report.header(setting, asked.repeats), flush=True)
+        print(Report.header(setting, asked.repeats, asked.runs), flush=True)
         registry = RunnerCase.registry()
         hows = dict(CASES)
         rows = []
         for case in asked.cases:
-            for tokens in asked.tokens:
-                row = await Measure.row(case, hows[case], tokens, asked.repeats, registry)
+            for tokens in SMALL_TOKENS if case in SMALL_CASES else asked.tokens:
+                row = await Measure.row(case, hows[case], tokens, asked.repeats, registry, asked.runs)
                 print(Report.line(row), flush=True)
                 rows.append(row)
+        costs = Report.small_net_costs(Figures.small_net_costs(rows))
+        if costs:
+            print(costs, flush=True)
         if asked.json_path is not None:
             asked.json_path.write_text(Report.as_json(setting, asked.repeats, rows))
             print(f"\nwritten to {asked.json_path}")
