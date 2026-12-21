@@ -186,6 +186,7 @@ READS: dict[str, tuple[Callable[[Net], Any], str]] = {
     ),
     "EnablingDegrees.room": (lambda net: EnablingDegrees.room(net, idle(net)), "reading where its transitions stand"),
     "TransitionStatuses.of_net": (lambda net: TransitionStatuses.of_net(net), "reading where its transitions stand"),
+    "TransitionStatuses.of": (lambda net: TransitionStatuses.of(net, "Idle"), "reading where its transitions stand"),
     "Firable.offer": (lambda net: Firable.offer(net), "reading what it could launch"),
     "NetCheck.transition_is_enabled": (
         lambda net: NetCheck.transition_is_enabled(idle(net), net, {}, {}), "reading whether a transition is enabled",

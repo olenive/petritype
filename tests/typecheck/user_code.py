@@ -826,6 +826,8 @@ async def wait_for_the_clock() -> None:
     failed: bool = NetOperations.timing_failed(net, "Open")
     status: TransitionStatus = TransitionStatuses.of_net(net)["Ping"]
     print(since, due, next_due, failed, status.enabled_since, status.due, status.timing_failed)
+    alone: TransitionStatus = TransitionStatuses.of(net, "Ping")
+    print(alone.firable, alone.outranked_by, alone.held_back)
     try:
         await NetOperations.fire(net, "Ping")
     except NotDueError as refusal:

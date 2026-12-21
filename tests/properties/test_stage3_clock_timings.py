@@ -518,6 +518,9 @@ class SimulatedClockMachine(RuleBasedStateMachine):
 
         # Waiting transitions hold nothing of lower priority back; due transitions hold lower back (time.md 13, 14)
         statuses = TransitionStatuses.of_net(self.net)
+        assert {name: TransitionStatuses.of(self.net, name) for name in statuses} == statuses, (
+            "the status of one transition is its entry in the listing"
+        )
         timed_s = statuses["Timed"]
         low_s = statuses["Low"]
         if timed_s.enabling.enabled:

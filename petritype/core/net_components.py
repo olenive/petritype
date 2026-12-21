@@ -9140,6 +9140,94 @@ class TransitionStatuses:
         return TransitionStatuses._of_net(net)
 
     @staticmethod
+    def of(net: Net, name: str) -> TransitionStatus:
+        """The status of the transition of ``net`` named ``name`` now, its entry in
+        ``of_net``, in a piece of work of its own that asks its own functions once.
+        Whether it is firable and what outranks it turn on the rest of the net, so it
+        asks of the other transitions only those whose priority could be above its own
+        (``rules/enabling.md`` 13): none where it is not enabled or its priority
+        failed; else each whose priority is a function, and of those that declare a
+        higher number, highest first, each until the highest firable one is known.
+        Answers the net keeps are read, not asked again (``KeptAnswers``). A guard or
+        a filter that raises raises here. ``UnknownTransitionError`` for a name the
+        net has no transition by."""
+        EncapsulatedNets.ensure_may_read(net, "reading where its transitions stand")
+        transition = net.transition_named(name) if isinstance(name, str) else None
+        if transition is None:
+            raise UnknownTransitionError(name, f"a reading of {name!r}")
+        KeptAnswers.begin(net)
+        maps = NetOperations.maps(net)
+        TimedTransitions.settled(net, (name,))
+        enabling, answer = KeptAnswers.degree(net, transition, maps)
+        held_back = None if enabling.enabled else PlaceLimits._held_back_in_reading(net, transition)
+        state = net._timed.get(name) if transition.timing is not None else None
+        priority = answer.priority
+        firable, outranker = False, None
+        if enabling.enabled and priority is not None:
+            counted = TransitionStatuses._counted_above(net, transition, priority, maps)
+            # A timed transition holds nothing back until it is due.
+            due = transition.timing is None or TimedTransitions.is_due(state, ClockStates.reading(net._clock))
+            counted[name] = priority if due else None
+            ordered = {each.name: counted[each.name] for each in net.transitions if each.name in counted}
+            level = Firable._level(net, ordered.values())
+            firable = ordered[name] is not None and ordered[name] == level
+            outranker = Firable._outranker(net, ordered, level, priority)
+        return TransitionStatus(
+            enabling=enabling, priority=priority, firable=firable, outranked_by=outranker,
+            priority_failed=answer.binding is not None and answer.failure is not None, held_back=held_back,
+            enabled_since=None if state is None else ClockStates.instant(state.start),
+            due=None if state is None or state.due is None else ClockStates.instant(state.due),
+            timing_failed=state is not None and state.failure is not None,
+        )
+
+    @staticmethod
+    def _counted(net: Net, transition: Transition, maps: tuple[dict, dict, dict]) -> Optional[float]:
+        """The priority ``transition`` holds lower ones back by now, as ``of_net``
+        counts it: that of its oldest binding, ``None`` where it has none, its
+        priority function failed, or it is timed and not yet due."""
+        if transition.timing is not None:
+            TimedTransitions.settled(net, (transition.name,))
+        answer = KeptAnswers.answer(net, transition, maps)
+        if transition.timing is not None and not TimedTransitions.is_due(
+            net._timed.get(transition.name), ClockStates.reading(net._clock),
+        ):
+            return None
+        return answer.priority
+
+    @staticmethod
+    def _counted_above(
+        net: Net, transition: Transition, priority: float, maps: tuple[dict, dict, dict],
+    ) -> dict[str, Optional[float]]:
+        """What each other transition of ``net`` that could hold ``transition``, of
+        ``priority``, back counts (``_counted``), by name: each whose priority is a
+        function, then of those that declare a number above ``priority``, highest
+        first and in declared order among equals, each until one at or above it is
+        known, a transition counted earlier in declared order at that height among
+        them. The rest cannot change the highest priority above ``priority`` or the
+        first transition at it."""
+        found: dict[str, Optional[float]] = {}
+        declared: list[Transition] = []
+        for other in net.transitions:
+            if other is transition:
+                continue
+            if isinstance(other.priority, Priority):
+                found[other.name] = TransitionStatuses._counted(net, other, maps)
+            elif other.priority > priority:
+                declared.append(other)
+        place = {each.name: position for position, each in enumerate(net.transitions)}
+        for other in sorted(declared, key=lambda each: -float(each.priority)):  # stable: declared order among equals
+            level = Firable._level(net, found.values())
+            number = float(other.priority)
+            if level is not None and number < level:
+                break
+            if level is not None and number == level and any(
+                value == level and place[each] < place[other.name] for each, value in found.items()
+            ):
+                continue
+            found[other.name] = TransitionStatuses._counted(net, other, maps)
+        return found
+
+    @staticmethod
     def _of_net(
         net: Net, maps: Optional[tuple[dict, dict, dict]] = None, *, tolerant: bool = False,
     ) -> dict[str, TransitionStatus]:
@@ -10233,22 +10321,28 @@ class TimedTransitions:
     # --- reading ---
 
     @staticmethod
-    def settled(net: Net) -> None:
+    def settled(net: Net, only: Optional[Iterable[str]] = None) -> None:
         """Before a choice or a reading of ``net``: a timed transition that reads
-        external state is noted again. In the middle of a change (``event``) nothing
-        is noted: what the change reached is noted once it is whole, so a reading
-        then, an observer's as it is told, tells what was last noted. With the check
-        on (``NetOperations.check_kept_answers``), what is noted is checked against a
-        fresh working out."""
+        external state is noted again, of those named in ``only`` alone where given.
+        In the middle of a change (``event``) nothing is noted: what the change
+        reached is noted once it is whole, so a reading then, an observer's as it is
+        told, tells what was last noted. With the check on
+        (``NetOperations.check_kept_answers``), what is noted is checked against a
+        fresh working out, but for a transition that reads external state and was
+        not noted again."""
         index = net._index if net._index is not None else KeptAnswers.index(net)
         if not index.timings or _EVENT.get() is not None:
             return
         external = index.timings & index.external
+        left = frozenset()
+        if only is not None:
+            named = external & frozenset(only)
+            external, left = named, external - named
         if external:
             net._timed_marked.update(external)
         TimedTransitions.note(net)
         if net._check:
-            TimedTransitions._ensure_noted(net)
+            TimedTransitions._ensure_noted(net, left)
 
     @staticmethod
     def is_due(state: Optional[_Due], reading: int) -> bool:
@@ -10382,12 +10476,12 @@ class TimedTransitions:
     # --- the check, for tests ---
 
     @staticmethod
-    def _ensure_noted(net: Net) -> None:
-        """Raise ``KeptAnswerError`` unless what ``net`` notes of its timed transitions
-        is what a fresh working out gives: noted enabled exactly where enabled, each
-        due instant its timing's answer for its start."""
+    def _ensure_noted(net: Net, left: AbstractSet[str] = frozenset()) -> None:
+        """Raise ``KeptAnswerError`` unless what ``net`` notes of its timed transitions,
+        but those named in ``left``, is what a fresh working out gives: noted enabled
+        exactly where enabled, each due instant its timing's answer for its start."""
         for transition in net.transitions:
-            if transition.timing is None:
+            if transition.timing is None or transition.name in left:
                 continue
             try:
                 fresh = KeptAnswers._work_out(net, transition, None, None).binding is not None
