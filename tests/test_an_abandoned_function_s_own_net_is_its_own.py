@@ -5,7 +5,9 @@ the net, the transition and why its firing ended, and its readings of that tree 
 refused as before. A net it built itself, which no place of that tree holds, is in a
 tree of its own: it may put into it, take, set a parameter or a switch, fire it, step it,
 launch and cancel there, wait, catch up, run it, load it and read it. Nothing of it
-reaches the tree, since whatever the function returns is refused.
+reaches the tree, since whatever the function returns is refused, and nothing of the
+tree moves into it: a token is in one place, so the net the function was handed, which
+its firing holds or a place holds again, is refused to a net it built.
 
 ``Park``, on a thread, takes a garage, reaching its port ``Bay``. It builds ``Shelf``,
 says it has begun and waits at a gate; the test ends its firing, then lets it go on.
@@ -213,28 +215,55 @@ def test_every_change_it_asks_of_its_tree_is_still_refused_and_nothing_reaches_i
     assert net.params["lane"] == 1
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="open: a put moves a net its tree holds into a net it built, so it counts as of another tree; "
-    "whether such a move is refused needs a decision",
+# What a put of the garage into a net the function built is refused with, as the garage stood then.
+ONE_PLACE = "a token is in one place, and a net is carried by one token alone"
+PUT_WHILE_HELD = (
+    "a put into place 'Racks' is refused: a token that carries a net, net: 1, enters with a net that a firing holds, "
+    f"net 'Garage', taken with its token by firing 1 of transition 'Park' of net 'Lot': {ONE_PLACE}. Once that firing "
+    "has ended, take it out of whichever place holds it then, or use a copy, NestedNets.duplicate(token)."
 )
-def test_a_net_of_its_tree_put_into_a_net_it_built_stays_of_its_tree():
-    """Abandoned as its firing was cancelled, ``Park`` puts the garage it was handed, back
-    in ``Garages``, into a net it built, then puts a car into the garage's bay. The garage
-    is still of the tree it was fired in, so the change must be refused, and nothing
-    reaches the tree."""
-    gate, began, answers = threading.Event(), threading.Event(), {}
+PUT_ONCE_BACK = (
+    "a put into place 'Racks' is refused: a token that carries a net, net: 1, enters with a net that rests in a place, "
+    f"net 'Garage', in place 'Garages' of net 'Lot': {ONE_PLACE}. Take it out of its place first, or use a copy, "
+    "NestedNets.duplicate(token)."
+)
+
+
+@pytest.mark.parametrize("when", ["before its firing ends", "after a cancel put it back", "after its firing landed"])
+def test_a_net_of_its_tree_is_never_put_into_a_net_it_built(when):
+    """``Park`` builds ``Racks`` and puts the garage it was handed there: while its firing
+    holds the garage; abandoned, once a cancel has put the garage back in ``Garages``; and,
+    from a thread it started, once its firing has landed the garage there. A token is in
+    one place, so each put is refused and ``Racks`` stays empty. The garage stays of the
+    tree it was fired in: abandoned, the function's put into its bay is refused too, and
+    nothing reaches the tree."""
+    gate, began, done = threading.Event(), threading.Event(), threading.Event()
+    answers: dict[str, BaseException] = {}
+    racks: list[Net] = []
     held = garage()
+
+    def put_it(garage: Net, into_the_bay: bool) -> None:
+        built = NetOperations.build([Place("Racks", Net, nested=True)], exposed=True, template="Racks")
+        racks.append(built)
+        try:
+            NestedNets.put(built, "Racks", [garage])
+        except ValueError as refusal:
+            answers["racks"] = refusal
+        if into_the_bay:
+            try:
+                NestedNets.put(garage, "Bay", ["car"])
+            except ReadOnlyError as refusal:
+                answers["bay"] = refusal
+        done.set()
 
     def park(garage: Net) -> PassOn[Net]:
         began.set()
-        assert gate.wait(5), "the test never opened the gate"
-        built = NetOperations.build([Place("Racks", Net, nested=True)], exposed=True, template="Racks")
-        NestedNets.put(built, "Racks", [garage])
-        try:
-            NestedNets.put(garage, "Bay", ["car"])
-        except ReadOnlyError as refusal:
-            answers["put"] = refusal
+        if when == "after its firing landed":
+            threading.Thread(target=lambda: gate.wait(5) and put_it(garage, False)).start()
+        else:
+            if when == "after a cancel put it back":
+                assert gate.wait(5), "the test never opened the gate"
+            put_it(garage, when == "after a cancel put it back")
         return PassOn(garage)
 
     net = NetOperations.build([
@@ -244,14 +273,27 @@ def test_a_net_of_its_tree_put_into_a_net_it_built_stays_of_its_tree():
     ], template="Lot")
 
     async def go() -> None:
-        assert await NetOperations.fire(net, "Park") is not None
+        firing = await NetOperations.fire(net, "Park")
+        assert firing is not None
         assert await asyncio.to_thread(began.wait, 5), "Park never began"
-        await NetOperations.cancel_in_flight(net)
-        gate.set()
-        [record] = list(net._abandoned)
-        assert await asyncio.to_thread(record.returned.wait, 5)
-        await NetOperations.catch_up(net)
+        if when == "after a cancel put it back":
+            await NetOperations.cancel_in_flight(net)
+            gate.set()
+            [record] = list(net._abandoned)
+            assert await asyncio.to_thread(record.returned.wait, 5)
+            await NetOperations.catch_up(net)
+            assert firing.outcome is not None and firing.outcome.kind == "cancelled"
+        else:
+            [outcome] = await NetOperations.wait(net, [firing])
+            assert outcome is not None and outcome.landed
+            gate.set()
+        assert await asyncio.to_thread(done.wait, 5), "the put was never asked"
 
     asyncio.run(go())
+    refused = PUT_WHILE_HELD if when == "before its firing ends" else PUT_ONCE_BACK
+    assert isinstance(answers.get("racks"), ValueError) and str(answers["racks"]) == refused
+    [built] = racks
+    assert built.place("Racks").tokens == [] and net.place("Garages").tokens == [held]
     assert held.place("Bay").tokens == ["Old car"], "nothing reaches the tree"
-    assert isinstance(answers.get("put"), ReadOnlyError)
+    if when == "after a cancel put it back":
+        assert isinstance(answers.get("bay"), ReadOnlyError), "a change to its tree is refused"
