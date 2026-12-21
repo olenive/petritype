@@ -51,7 +51,7 @@ class WaitingHolder(BaseModel):
 class ClockWaiting(BaseModel):
     """The net waits for the clock: nothing can launch, nothing is in flight, and
     something a run wakes for is due later, the first of them (``kind`` ``"clock"``).
-    ``at``, the instant, on the tree's clock; ``due``, what is due then: ``"fire"``, a
+    ``at``, the instant, on the tree's clock; ``what``, what is due then: ``"fire"``, a
     timed transition enabled and not yet due; ``"recheck"``, a transition that reads
     external state is asked again, where that comes sooner; ``"try"``, a firing's next
     try; ``"deadline"``, a firing's net-time deadline. ``transition``, whose it is;
@@ -66,7 +66,7 @@ class ClockWaiting(BaseModel):
     kind: Literal["clock"] = "clock"
     words: str
     at: datetime.datetime
-    due: Literal["fire", "recheck", "try", "deadline"]
+    what: Literal["fire", "recheck", "try", "deadline"]
     transition: str
     firing: Optional[int] = None
     path: tuple[PathStep, ...] = ()
@@ -165,8 +165,8 @@ Waiting = Annotated[
     Field(discriminator="kind"),
 ]
 
-# What is due, as ``ClockWaiting.due`` names it, by the library's own name (``_Next``).
-_DUE = {"due": "fire", "recheck": "recheck", "try": "try", "deadline": "deadline"}
+# What is due, as ``ClockWaiting.what`` names it, by the library's own name (``_Next``).
+_WHAT = {"due": "fire", "recheck": "recheck", "try": "try", "deadline": "deadline"}
 
 
 class Waits:
@@ -339,7 +339,7 @@ class Waits:
                 words = f"firing {due.firing} of transition {name!r} reaches its net_time_deadline at {when}"
         return ClockWaiting(
             words=f"waits for the clock: {words}{Waits.where(path)}", at=ClockStates.instant(due.at),
-            due=_DUE[due.kind], transition=name, firing=due.firing, path=path, switched_off=switched_off,
+            what=_WHAT[due.kind], transition=name, firing=due.firing, path=path, switched_off=switched_off,
         )
 
     @staticmethod

@@ -65,7 +65,7 @@ def factory(name: str, nodes: Any, mode: str = "") -> Any:
 LAUNCH = {"kind": "launch", "words": "firing 1 of transition 'Hold' waits for a launch", "firing": 1,
           "transition": "Hold"}
 RING = {"kind": "clock", "words": f"waits for the clock: transition 'Ring' is due to fire at {at(10)}",
-        "at": at(10), "due": "fire", "transition": "Ring", "switched_off": False}
+        "at": at(10), "what": "fire", "transition": "Ring", "switched_off": False}
 
 
 # --- a stop -------------------------------------------------------------------------------------------
@@ -152,7 +152,7 @@ async def test_a_run_until_an_instant_that_ends_at_something_late_stops_saying_i
     found = stopped(lines)
     lot = result(await h.send("get_state"))["marking"]["places"]["Lot"]["tokens"][0]["nets"][0]
     ping = {
-        "kind": "clock", "at": at(4), "due": "fire", "transition": "Ping", "switched_off": False,
+        "kind": "clock", "at": at(4), "what": "fire", "transition": "Ping", "switched_off": False,
         "path": lot["path"], "nested_id": lot["nested_id"],
         "words": f"waits for the clock: transition 'Ping' is due to fire at {at(4)} (in the net of token "
                  f"{lot['path'][0]['token']} of place 'Lot')",
@@ -333,7 +333,7 @@ async def test_a_state_tells_a_try_due_later_by_its_firing():
     h = await loaded(factory("till", till_nodes), clock=STILL, net="till")
     await h.send("fire", {"transition": "Charge"})
     assert result(await h.send("get_state"))["waiting"] == {
-        "kind": "clock", "at": at(20), "due": "try", "transition": "Charge", "firing": 1, "switched_off": False,
+        "kind": "clock", "at": at(20), "what": "try", "transition": "Charge", "firing": 1, "switched_off": False,
         "words": f"waits for the clock: the next try of firing 1 of transition 'Charge' is due at {at(20)}",
     }
 

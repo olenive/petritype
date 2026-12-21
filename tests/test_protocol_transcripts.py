@@ -473,8 +473,6 @@ def _unsafe(value, path: str, top: bool = False, still: bool = False) -> list[st
                 continue  # a token's own JSON (get_token): the net's data, the same in both
             if key in ("controls", "style"):
                 continue  # what the net declares (§5.1), labels included: the same in both
-            if key == "due" and value.get("kind") == "clock":
-                continue  # what a net waiting for the clock waits for (§5), not an instant
             if key == "path":
                 problems.extend(_unsafe_path(item, here))
             elif key == "subnet_marking_versions":
@@ -769,17 +767,21 @@ def test_a_shared_transcript_masks_the_type_of_the_failure_a_run_stopped_on():
 
 def test_a_shared_transcript_masks_what_a_net_waits_for_but_what_is_due():
     """A ``waiting`` object's ``words`` are each runtime's sentence, masked as a label;
-    its ``at`` an instant, masked unless the clock stands still; its ``due`` says what
-    is due, kept; its token's id and the ids on its paths are captures (§5, §11)."""
+    its ``at`` an instant, masked unless the clock stands still; its ``what`` says what
+    is due, kept; its token's id and the ids on its paths are captures (§5, §11). A
+    ``due`` is an instant wherever it stands, in a clock wait too."""
     from tests.record_transcript import Masker
 
-    clock = {"kind": "clock", "words": "<label>", "at": "<time>", "due": "fire", "transition": "Ring",
+    clock = {"kind": "clock", "words": "<label>", "at": "<time>", "what": "fire", "transition": "Ring",
              "switched_off": False}
     assert not _unsafe({"waiting": clock}, "x")
     assert _unsafe({"waiting": {**clock, "words": "waits for the clock: ..."}}, "x")
     assert _unsafe({"waiting": {**clock, "at": "2026-12-12T09:00:10.000Z"}}, "x")
     assert not _unsafe({"waiting": {**clock, "at": "2026-12-12T09:00:10.000Z"}}, "x", still=True)
     assert _unsafe({"due": "fire"}, "x"), "a transition's due is an instant"
+    assert _unsafe({"waiting": {**clock, "due": "fire"}}, "x"), "and so is a due in a clock wait"
+    assert Masker().line({"method": "idle", "params": {"waiting": {**clock, "due": "fire"}}})["params"]["waiting"][
+        "due"] == "<time>"
     masker = Masker()
     stopped = masker.line({"method": "execution_stopped", "params": {
         "reason": "waiting", "marking_version": 3, "running": False, "waiting": {
@@ -790,11 +792,11 @@ def test_a_shared_transcript_masks_what_a_net_waits_for_but_what_is_due():
         }}})
     waiting = stopped["params"]["waiting"]
     assert waiting["words"] == "<label>" and waiting["token"] == {"place": "Light", "id": "<id:light>"}
-    assert waiting["clock"] == clock, "at masked on a clock that moves, due kept"
+    assert waiting["clock"] == clock, "at masked on a clock that moves, what is due kept"
     masker.still = True
     told = masker.line({"method": "idle", "params": {"idle_since": "2026-12-12T09:00:00.000Z", "waiting": {
         **clock, "words": "w", "at": "2026-12-12T09:00:10.000Z"}}})
-    assert told["params"]["waiting"]["at"] == "2026-12-12T09:00:10.000Z" and told["params"]["waiting"]["due"] == "fire"
+    assert told["params"]["waiting"]["at"] == "2026-12-12T09:00:10.000Z" and told["params"]["waiting"]["what"] == "fire"
 
 
 def test_the_recorder_names_a_hidden_inject_after_its_token():

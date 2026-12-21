@@ -1012,7 +1012,7 @@ class Waiting(Wire):
     path: Optional[list[PathStep]] = None
     nested_id: Optional[str] = None
     at: Optional[str] = None
-    due: Optional[Literal["fire", "recheck", "try", "deadline"]] = None
+    what: Optional[Literal["fire", "recheck", "try", "deadline"]] = None
     switched_off: Optional[bool] = None
     clock: Optional["Waiting"] = None
     token: Optional[WaitingToken] = None

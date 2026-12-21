@@ -1427,7 +1427,7 @@ class Owner:
             said.firing, said.transition = found.firing, found.transition
             said.clock = self._waiting(record, found.clock)
         elif found.kind == "clock":
-            said.at, said.due, said.transition = _iso(found.at), found.due, found.transition
+            said.at, said.what, said.transition = _iso(found.at), found.what, found.transition
             said.firing, said.switched_off = found.firing, found.switched_off
         elif found.kind == "switch":
             said.firing, said.transition = found.firing, found.transition

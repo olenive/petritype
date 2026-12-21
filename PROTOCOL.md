@@ -280,7 +280,7 @@ and where none of these holds; else it is the first that holds, in this order:
 | `kind` | the net waits for | fields beside `kind` and `words` |
 |---|---|---|
 | `launch` | a firing reserved, here or in a net inside, the first in walk order, to be launched (§6.3) | `firing`, `transition`, `path?`, `nested_id?`; `clock?`, a `clock` object of what it waits for on the clock beside the reservation |
-| `clock` | nothing in flight in the tree, and something a run wakes for due later: a timed transition here or in a net a deep step enters, enabled and not yet due; the next try, or the deadline, of a firing between tries in any net of the tree no firing holds still, a passive place's included; or, where it comes sooner, a transition that reads external state asked again in a net a deep step enters. The first due; of things due at one instant, the one a run does first | `at`; `due`, what is due: `"fire"`, `"recheck"`, `"try"` or `"deadline"`; `transition`; `firing?`, for a try or a deadline; `path?`, `nested_id?`; `switched_off`, true for the deadline of a firing between tries whose transition is switched off |
+| `clock` | nothing in flight in the tree, and something a run wakes for due later: a timed transition here or in a net a deep step enters, enabled and not yet due; the next try, or the deadline, of a firing between tries in any net of the tree no firing holds still, a passive place's included; or, where it comes sooner, a transition that reads external state asked again in a net a deep step enters. The first due; of things due at one instant, the one a run does first | `at`; `what`, what is due: `"fire"`, `"recheck"`, `"try"` or `"deadline"`; `transition`; `firing?`, for a try or a deadline; `path?`, `nested_id?`; `switched_off`, true for the deadline of a firing between tries whose transition is switched off |
 | `switch` | a firing between tries whose transition is switched off, with no deadline (§6.3) | `firing`, `transition`, `path?`, `nested_id?` |
 | `free_token` | a transition kept enabled, here or in a net a deep step enters, every binding of which fits a token in use (§5.2) | `transition`, `path?`, `nested_id?`; `token`, `{place, port?, id}`, the first token in use, at a place of that net; `use`, what the transition would do with it: `"take"`, `"read"`, `"handed"`, its reset arc's filter over all would be handed it, or `"at_place"`, another token at one of its places; `holder`, `{firing?, transition, path?, nested_id?, state}`, the firing that holds it, `state` `"reads"`, `"keeps"` (its function abandoned, §6.3), `"in_flight"` or `"reserved"` (in a net the token carries, at any depth) |
 | `no_binding` | a transition enabled as last asked for which a search for a launch finds no binding, no token at its places in use: a guard or filter that reads external state answered otherwise when asked again | `transition`, `path?`, `nested_id?` |
@@ -1914,9 +1914,8 @@ against the runner binary.
   `error_type` of an `execution_stopped` (§6.3), the `words` of a `waiting`
   (§5), every `duration_ms`, and every time, a clock's `now` and `next_due`, a
   transition's `enabled_since` and `due`, a firing's `due_at` and
-  `deadline_at` and a `waiting`'s `at` among them (not its `due`, which says
-  what is due), but on a clock that
-  stands still (a simulated clock at rate 0), whose instants read alike in both
+  `deadline_at` and a `waiting`'s `at` among them, but on a clock that stands
+  still (a simulated clock at rate 0), whose instants read alike in both
   runtimes and are written as they are; every `detail` is `"<any>"`. It carries a `fill` only as a hex
   value (`"#rrggbb"`, lowercase), which both runtimes write alike, and pins
   `topology.controls` (§5.1) as the net declares it, labels included. It

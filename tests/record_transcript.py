@@ -44,9 +44,8 @@ the token the ``inject`` sent. Every ``marking_version`` and
 and in a log entry), every ``error_type`` (``execution_stopped``'s) and the
 ``words`` of what a net waits for, ``"<label>"``; every ``duration_ms``
 ``"<ms>"``; every time ``"<time>"``, a clock's ``now`` and the ``at`` of a net that
-waits for the clock among them (not its ``due``, which says what is due), unless the
-clock stands still (a simulated clock at rate 0, as
-``load`` chose it, ``set_clock_rate`` set it and ``reset`` made it again), whose
+waits for the clock among them, unless the clock stands still (a simulated clock at
+rate 0, as ``load`` chose it, ``set_clock_rate`` set it and ``reset`` made it again), whose
 instants are written as they are; every
 ``detail`` ``"<any>"``. A topology's ``arcs`` stand in the runner's order, which
 both runtimes give (§5.1). ``topology.controls`` is kept as it stands, labels
@@ -361,8 +360,6 @@ class Masker:
             return {name: "<version>" for name in item}
         if key == "duration_ms":
             return "<ms>"
-        if key == "due" and parent.get("kind") == "clock":
-            return item  # what a net waiting for the clock waits for (§5), not an instant
         if (key in TIME_KEYS or key.endswith("_at") or key == "now") and isinstance(item, str):
             return item if self.still else "<time>"
         if key == "detail":

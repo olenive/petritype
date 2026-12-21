@@ -143,7 +143,7 @@ async def test_a_net_with_a_try_due_waits_for_nothing_though_something_is_due_la
     firing = await NetOperations.fire(net, "Charge")
     assert firing is not None and firing.between_tries
     found = NetOperations.waiting(net)
-    assert isinstance(found, ClockWaiting) and (found.due, found.at) == ("try", at(20))
+    assert isinstance(found, ClockWaiting) and (found.what, found.at) == ("try", at(20))
     NetOperations.advance(net, to=at(20))
     assert firing.between_tries and NetOperations.waiting(net) is None, "the try is due"
 
@@ -180,7 +180,7 @@ async def test_a_firing_reserved_waits_for_its_launch(shape: str, ring: bool):
     assert (found.firing, found.transition, found.path) == (reserved.id, "Hold", path)
     if ring:
         assert found.clock is not None and found.clock.kind == "clock"
-        assert (found.clock.at, found.clock.due, found.clock.transition, found.clock.firing, found.clock.path) == (
+        assert (found.clock.at, found.clock.what, found.clock.transition, found.clock.firing, found.clock.path) == (
             at(10), "fire", "Ring", None, path,
         )
     else:
@@ -291,7 +291,7 @@ async def test_a_net_waits_for_the_clock_naming_what_is_due_when_and_where(shape
             NetOperations.switch_off(inner, "Charge")
     found = NetOperations.waiting(outer)
     assert isinstance(found, ClockWaiting) and found.kind == "clock"
-    assert (found.at, found.due, found.transition, found.firing, found.switched_off) == fields
+    assert (found.at, found.what, found.transition, found.firing, found.switched_off) == fields
     assert found.path == path
     assert found.words == f"waits for the clock: {words}{said(path)}"
     summary = await Runner.run(RunContext(outer))
@@ -308,7 +308,7 @@ async def test_a_run_given_an_instant_that_ends_at_something_late_names_it_at_or
     summary = await Runner.run(RunContext(outer), until=at(30))
     found = summary.waiting
     assert isinstance(found, ClockWaiting)
-    assert (found.at, found.due, found.transition) == (at(10), "fire", "Ping")
+    assert (found.at, found.what, found.transition) == (at(10), "fire", "Ping")
     assert found.at <= NetOperations.now(outer) == at(10)
     assert found.path == (PathStep("Lot", outer.place_named("Lot").token_ids[0], ""),)
 

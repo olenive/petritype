@@ -851,9 +851,9 @@ def what_it_waits_for(waiting: Optional[Waiting]) -> None:
         print(firing, waiting.transition, None if beside is None else beside.at)
     elif waiting.kind == "clock":
         at: datetime = waiting.at
-        due: Literal["fire", "recheck", "try", "deadline"] = waiting.due
+        what: Literal["fire", "recheck", "try", "deadline"] = waiting.what
         tried: Optional[int] = waiting.firing
-        print(at, due, waiting.transition, tried, waiting.switched_off)
+        print(at, what, waiting.transition, tried, waiting.switched_off)
     elif waiting.kind == "switch":
         print(waiting.firing, waiting.transition)
     elif waiting.kind == "free_token":
