@@ -142,7 +142,7 @@ without parsing `message`:
 | `not_due` | a `fire` or press of a timed transition enabled and not yet due, the `message` naming it, its net and the instant it is due (§6.3) |
 | `outranked` | a `fire` or press of a transition a transition of higher priority holds back (§5.2) |
 | `tokens_being_read`, `carrier_busy` | a `fire` or press of a transition that waits for a free token: one a firing reads, or one carrying a net with a firing in flight, or reserved to an arc that does not pass on every token it takes or cancel what is reserved (§5.2); `tokens_being_read` also a press's command that removes or replaces a token a firing reads, and `carrier_busy` one that would send away a token whose net has a firing reserved or in flight, at any depth (§6.6) |
-| `waiting_for_thread` | a `fire` or press of a transition whose transition function does not fit the thread limit (§6.3) |
+| `waiting_for_thread` | a `fire` or press of a transition whose transition function does not fit the thread limit, or needs a thread while the system refuses one (§6.3) |
 | `thread_unavailable` | the system refused a thread, nothing being in flight (§6.3) |
 | `no_spawner` | a launch of an async transition function that no executor takes: the runtime was handed none, or its executor refused the task; nothing was taken (§6.3) |
 | `wait_would_block` | a request that would wait for an async transition function whose executor runs tasks only on the runtime's own thread, a `fire`, `step` or `launch` with `wait` among them; nothing changes (§6.3) |
@@ -205,8 +205,8 @@ response.
   from the net and the nets inside it as the state is read, and told
   otherwise only by an `execution_stopped` or an `idle` (§7.2). In a net inside, `waiting_for_thread` is
   right as of that net's last `enabled`; the loaded net's `threads` always
-  tells what is in use, from which a reader works out which firable
-  transitions wait (§5.2).
+  tells what is in use and whether the system refuses a thread, from which a
+  reader works out which firable transitions wait (§5.2).
 - **`running`** (boolean) says whether the net process is executing on its
   own (after `start`, until `stop` or quiescence).
 
@@ -309,7 +309,12 @@ on threads of transition functions whose transitions declare that
 firing's `launched`, or its try's `try_launched`, to its `landed`, `failed`
 or `try_failed`, however early its function returned, and an abandoned one
 (§6.3) on to its `function_returned`, so `in_use` changes only with those
-lines. Every net's state shows it.
+lines. `refused`, `true`, is sent only while the system refuses a thread in
+the tree (since 2026-12-21): from a launch it refused a thread while a call
+counted, which may tell nothing else, to the `landed`, `failed` or
+`try_failed` that next ends a try on a thread. While it holds, every firable
+transition whose function needs a thread waits for one, whatever `in_use`.
+Every net's state shows `threads`.
 
 ### 5.1 Topology
 
@@ -673,10 +678,11 @@ once per generation and lays it out.
   as the state is written: on a clock that moves a transition comes due with no
   event and no notification, so a reader that holds `due` knows from when.
 - `waiting_for_thread`: firable, its tokens free, and its transition
-  function does not fit the thread limit (§5, §6.3), so nothing launches
-  it until a call stops counting. In a net inside it is a reading (§4):
+  function does not fit the thread limit, or needs a thread while `threads`
+  is `refused` (§5, §6.3), so nothing launches it until a call stops
+  counting or the refusal ends. In a net inside it is a reading (§4):
   `enabled` tells it when the net's entries change for another cause, not
-  when only the threads in use do.
+  when only the threads in use, or the refusal, do.
 - `reserved`: its firings reserved and not launched (§6.3), in the order
   reserved, `[]` when none: each `{firing, reserved_at, due_at?, tokens,
   room_reserved?, left_behind?, times?}`, shaped as an `in_flight` entry. A
@@ -990,14 +996,18 @@ request when it arrives.
   `net_function_failed`, when a guard, filter, priority, timing or
   selector, or a copy of a token, raised before any launch. An unnamed `fire`
   and a `step` are refused only for what stops the whole net. A refusal
-  changes nothing.
+  changes nothing in the net; a `waiting_for_thread` met as the system
+  refused a thread follows the `enabled` that tells that refusal (§5).
 - **The thread limit.** `load` states the loaded net's `threads`
   (§6.2), kept by `reset`. The calls of transition functions on threads in
   the net and in every net inside it, whoever launched them, never use more:
   each uses `1 / per_thread` of a thread (§5.1) while it counts (§5), and an
   inline or async one none. A transition
   whose function does not fit waits for a thread (§5.2): `step` and the
-  net's choice pass over it, a named `fire` is refused. Every launch anywhere
+  net's choice pass over it, a named `fire` is refused. Where the system
+  refuses a thread while a call counts, that launch waits so, and so does
+  every function on a thread in the tree while the refusal holds (§5); with
+  none counting it is `thread_unavailable`. Every launch anywhere
   in the tree is judged against it, a try due included: `fire`, `step`,
   `launch`, `cancel`, a press, a wake and a run; the launch of an async
   function changes no `threads`. Each of these first lands what has
@@ -1432,7 +1442,7 @@ holds a token there, are changes of the port place, told so.
 | method | params | meaning |
 |---|---|---|
 | `reloaded` | `{generation, reason: "load" \| "reset" \| "resync"}` | the marking was replaced wholesale; refetch state. `resync` is a runtime's way of saying "something changed that I cannot describe as events". |
-| `enabled` | `{transitions: {name: {enabling_degree, waiting_for_free_token, firable, waiting_for_thread, outranked_by?, held_back?, priority_failed?, enabled_since?, due?, timing_failed?}}, threads?}` | after a batch of changes, a `launched` included, for each net at any depth any of whose transitions' entries (§5.2) differs from the last one sent: those transitions, in declaration order; and, in the loaded net's, `threads` (§5), when the threads in use differ from the last ones sent, `transitions` then perhaps `{}`; nothing when nothing differs. One no longer enabled is sent with 0 and `false` throughout. The nets are found by what changed them: a net the batch changed, a net around one, and a net a firing holds or let go; a net's before those of the nets inside it. A change of the threads in use alone is told by the loaded net's `threads`, not to the nets inside (§4) |
+| `enabled` | `{transitions: {name: {enabling_degree, waiting_for_free_token, firable, waiting_for_thread, outranked_by?, held_back?, priority_failed?, enabled_since?, due?, timing_failed?}}, threads?}` | after a batch of changes, a `launched` included, for each net at any depth any of whose transitions' entries (§5.2) differs from the last one sent: those transitions, in declaration order; and, in the loaded net's, `threads` (§5), when the threads in use, or whether the system refuses a thread, differ from those last sent, also after a call that changed nothing else, `transitions` then perhaps `{}`; nothing when nothing differs. One no longer enabled is sent with 0 and `false` throughout. The nets are found by what changed them: a net the batch changed, a net around one, and a net a firing holds or let go; a net's before those of the nets inside it. A change of the threads in use, or of the refusal, alone is told by the loaded net's `threads`, not to the nets inside (§4) |
 | `clock` | `{now, rate, next_due?}` | after an `advance` or a `set_clock_rate` that was done, a run's advance among them: the loaded net's clock, its reading, rate and `next_due` (§5), so that every viewer follows (§6.3) |
 | `idle` | `{idle_since, next_due?, waiting?}` | a `"24/7"` net found nothing to fire; once per idle spell; `next_due` while anything is due in its tree, `waiting` what it waits for (§5), where it waits |
 | `execution_stopped` | `{reason, error_type?, message?, next_due?, waiting?}` | the net stopped running on its own: `reason` `"transition_failed"`, `"waiting"`, with `waiting` (§5) and, where that is the clock, `next_due`, `"no_enabled_transitions"`, nothing waiting, or `"until_reached"` (§6.3) |

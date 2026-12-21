@@ -582,8 +582,10 @@ class _Loaded:
     # them, watching the net for this generation (``Flights.watch``).
     failures: list[Firing] = field(default_factory=list)
     told: Optional[_RunWatch] = None
-    # The threads in use as ``enabled`` last told them (§7.2).
+    # The threads in use, and whether the system refuses a thread, as ``enabled`` last
+    # told them (§7.2).
     last_in_use: list[tuple[int, int]] = field(default_factory=list)
+    last_refused: bool = False
     # The firings ended abandoned, by ``(nested id or None, firing)``, until their
     # functions are told returned: what they hold changes then (§12.7).
     keeping: dict[tuple[Optional[int], int], _Flying] = field(default_factory=dict)
@@ -979,7 +981,8 @@ class Owner:
         outer.last_waiting = self._waiting_for_thread(outer, outer.last_enabled)
         outer.last_held_back = self._held_back(outer, outer.last_enabled)
         # What is in use as the net is built: a function abandoned in the net it replaced counts until its return is told.
-        self._loaded.last_in_use = self._in_use()
+        built = self._threads_told()
+        self._loaded.last_in_use, self._loaded.last_refused = built.in_use, built.refused is True
         # The inner nets the factory seeded, and every subnet, are known from the
         # load: their baselines too.
         self._know_new()
@@ -1388,7 +1391,7 @@ class Owner:
                 )
                 for found in AbandonedFunctions.of(record.net)
             ],
-            threads=self._threads_told(self._in_use()),
+            threads=self._threads_told(),
             template=record.net.template if not record.is_outer else None,
             held_by=self._held_by(record),
             # A reading of the same reading: the transition states began it in the net asked.
@@ -1886,20 +1889,22 @@ class Owner:
 
     def _thread_limit_now(self) -> ThreadLimit:
         """The loaded net's thread limit and threads in use as the wire tells them: the
-        limit in force in its tree, which ``load`` stated, and the library's count over
-        it and every net inside it (``ThreadLimits.of_net``), which changes only at
-        moments the lines tell, a launch, a landing, a failure and a try's failure."""
+        limit in force in its tree, which ``load`` stated, the library's count over
+        it and every net inside it, which changes only at moments the lines tell, a
+        launch, a landing, a failure and a try's failure, and whether the system
+        refuses a thread there (``ThreadLimits.of_net``)."""
         return ThreadLimits.of_net(self._loaded.outer.net)
 
-    def _threads_told(self, in_use: list[tuple[int, int]]) -> wire.ThreadLimit:
-        """``threads`` as a state and an ``enabled`` carry it (§5): the limit in force
-        in the loaded net's tree, with ``in_use`` (``_in_use``)."""
-        return wire.ThreadLimit(limit=self._thread_limit_now().limit, in_use=in_use)
-
-    def _in_use(self) -> list[tuple[int, int]]:
-        """The threads in use, ``(per_thread, count)`` pairs in ascending ``per_thread``,
-        each count above 0 (§5)."""
-        return sorted(self._thread_limit_now().in_flight.items())
+    def _threads_told(self) -> wire.ThreadLimit:
+        """``threads`` as a state and an ``enabled`` carry it (§5), from one reading
+        (``_thread_limit_now``): the limit in force in the loaded net's tree; the
+        threads in use, ``(per_thread, count)`` pairs in ascending ``per_thread``, each
+        count above 0; and ``refused``, true while the system refuses a thread in the
+        tree, left out otherwise."""
+        found = self._thread_limit_now()
+        return wire.ThreadLimit(
+            limit=found.limit, in_use=sorted(found.in_flight.items()), refused=True if found.refused else None,
+        )
 
     def _waiting_for_thread(self, record: _NetRecord, standings: dict[str, Standing]) -> set[str]:
         """The transitions of ``record`` that wait for a thread (§5.2): firable, their
@@ -2780,7 +2785,10 @@ class Owner:
         (``_live_inner``), and the baselines of the nets that came into the tree
         (``_know_new``). A change of a port place raises the version
         of the net across the port too (``_cross``); a net's ``enabled`` comes before
-        those of the nets inside it (§12.4, §12.7). Returns the events."""
+        those of the nets inside it (§12.4, §12.7). With no event, the loaded net's
+        ``enabled`` is told where the system began or ended a refusal of a thread,
+        which a launch that launched nothing can begin (``_refusal_moved``). Returns the
+        events."""
         loaded = self._loaded
         outer = loaded.outer
         events = outer.net.drain_events()
@@ -2845,7 +2853,17 @@ class Owner:
             # The nets inside the tokens that arrived are known from here (§12.3).
             self._know_new()
             self._prune_inner(live)
+        elif self._refusal_moved():
+            self._report_enabled(outer, out)
         return events
+
+    def _refusal_moved(self) -> bool:
+        """Whether the system began or ended a refusal of a thread in the loaded net's
+        tree since ``enabled`` last told ``threads`` (§5, §7.2). It begins at a launch
+        the system refuses a thread while a call counts, which may be all a call does:
+        a step or an unnamed fire that launches nothing, a fire or a launch by name
+        refused ``waiting_for_thread``, and a try due that waits."""
+        return self._thread_limit_now().refused != self._loaded.last_refused
 
     def _tell_held(self, note: _HeldNote, out: Outgoing) -> _NetRecord:
         """The ``held`` line of ``note`` on the stream of the net it names, wrapped in
@@ -3232,8 +3250,8 @@ class Owner:
         has been enabled, when it is due or whether its timing failed, changed since
         the last one told, or the baseline (§7.2): those
         transitions alone, in declaration order; and, for the loaded net, the
-        ``threads`` when the threads in use changed since the last one told, then
-        ``transitions`` perhaps ``{}``."""
+        ``threads`` when the threads in use, or whether the system refuses a thread,
+        changed since the last one told, then ``transitions`` perhaps ``{}``."""
         now = self._enablings(record)
         waiting = self._waiting_for_thread(record, now)
         held_back = self._held_back(record, now)
@@ -3260,10 +3278,11 @@ class Owner:
         record.last_enabled, record.last_waiting, record.last_held_back = now, waiting, held_back
         threads: Optional[wire.ThreadLimit] = None
         if record.is_outer:
-            in_use = self._in_use()
-            if in_use != self._loaded.last_in_use:
-                self._loaded.last_in_use = in_use
-                threads = self._threads_told(in_use)
+            loaded = self._loaded
+            found = self._threads_told()
+            if (found.in_use, found.refused is True) != (loaded.last_in_use, loaded.last_refused):
+                loaded.last_in_use, loaded.last_refused = found.in_use, found.refused is True
+                threads = found
         if changed or threads is not None:
             self._emit(record, wire.Enabled(
                 transitions=changed, threads=threads,

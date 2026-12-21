@@ -71,6 +71,7 @@ The protocol becomes version 4, and a reader of version 4 does not read version 
 - **`Standing.held_back`** says why a place's limit alone holds a transition back, so the listing `Firable.of_net` gives carries everything about a transition from one reading.
 - **A command the runtime rejects keeps the error it was rejected for as its cause.**
 - **`ThreadLimits.set(net, limit)` states the thread limit and launches nothing**, checked and refused as a launching call's `threads=` is. The runner states `load`'s `threads` with it as it builds the net, at a `reset` too, so the limit is in force before anything launches.
+- **The wire's `threads` says while the system refuses a thread**: `refused: true`, sent only while the refusal holds, so a reader works out from `threads` alone which firable transitions wait for a thread. The loaded net's `enabled` tells it as the refusal begins and ends, also after a step, a fire or a named fire's `waiting_for_thread` that told nothing else; `petritype.runner.protocol.ThreadLimit.refused` (PROTOCOL.md §5, §7.2; `rules/firing.md` 15).
 
 ### Fixes
 

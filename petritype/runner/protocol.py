@@ -955,14 +955,16 @@ class AbandonedFiring(Wire):
 
 
 class ThreadLimit(Wire):
-    """The loaded net's ``threads`` (§5): ``limit``, the thread limit ``load`` set, and
+    """The loaded net's ``threads`` (§5): ``limit``, the thread limit ``load`` set;
     ``in_use``, the threads in use, ``[per_thread, count]`` pairs in ascending
     ``per_thread``, ``count`` the calls on threads of transition functions whose
     transitions declare that ``per_thread``, above 0, counted over the loaded net and
-    every net inside it."""
+    every net inside it; and ``refused``, true while the system refuses a thread in
+    the tree, sent only then."""
 
     limit: int
     in_use: list[tuple[int, int]]
+    refused: Optional[Literal[True]] = None
 
 
 class ClockReading(Wire):
@@ -1498,7 +1500,8 @@ class EnablingEntry(Wire):
 
 class Enabled(Notification):
     """The transitions whose entry changed since the last one told, in declaration
-    order, and the loaded net's ``threads`` when the threads in use changed (§7.2)."""
+    order, and the loaded net's ``threads`` when the threads in use, or whether the
+    system refuses a thread, changed (§7.2)."""
 
     method: ClassVar[str] = "enabled"
 

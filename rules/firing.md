@@ -107,9 +107,11 @@ Drawn: `waits for launch` in the transition's box.
     its own, in which none has been stated. A firing launches only when
     its function fits within the limit; otherwise a fire that names its
     transition is refused, and in a step or a run the transition waits,
-    firable, its tokens in their places. An async firing takes no thread
-    of the library's and counts against nothing but its transition's
-    auto-concurrency.
+    firable, its tokens in their places. Where the machine gives no thread
+    while a call counts, no function that needs one fits in the tree until
+    the net next records how a try on a thread ended. An async firing
+    takes no thread of the library's and counts against nothing but its
+    transition's auto-concurrency.
 16. A transition may count each call of its transition function as a
     share of a thread, so that several run for each thread counted; each
     still runs on a thread of its own. A share declared for an async
