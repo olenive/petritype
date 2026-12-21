@@ -19,7 +19,7 @@ A Petri net has two kinds of nodes connected by directed arcs:
 - **Places** (blue ovals) — typed containers that hold tokens
 - **Transitions** (green rectangles) — functions that consume tokens from input places and produce tokens into output places
 
-A transition is **enabled** when it is switched on, a **binding** exists (a choice of tokens for its input arcs that their filters and its guard accept), its firing fits its places' limits, and fewer of its firings are reserved or in flight than its auto-concurrency, 1 unless declared. When it fires, it takes the tokens its input arcs take, calls its **transition function**, and puts the result along its output arcs. The tokens across all places, the **marking**, are the state of the system.
+A transition is **enabled** when it is switched on, a **binding** exists (a choice of tokens for its input arcs that their filters and its guard accept), its firing fits its places' limits, and fewer of its firings are reserved, in flight or between tries than its auto-concurrency, 1 unless declared. When it fires, it takes the tokens its input arcs take, calls its **transition function**, and puts the result along its output arcs. The tokens across all places, the **marking**, are the state of the system.
 
 Petritype adds a type system on top: each place declares the Python type it accepts, and every token is checked against it. The net itself then encodes the shape of your pipeline — what types flow where, what each function expects, and where different outcomes end up.
 

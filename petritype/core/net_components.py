@@ -8438,8 +8438,8 @@ class EnablingDegrees:
     """Functions over whether a transition is enabled and its enabling degree.
 
     A transition is **enabled** when it is switched on, its arcs are satisfied, its
-    guard passes, and fewer of its firings are reserved or in flight than its
-    ``auto_concurrency`` (``NetCheck.transition_is_enabled``). Its **enabling
+    guard passes, and fewer of its firings are reserved, in flight or between tries
+    than its ``auto_concurrency`` (``NetCheck.transition_is_enabled``). Its **enabling
     degree** is how many more firings it could start this instant: the engine's own
     search for a binding (``Bindings``), oldest tokens first, repeated, each firing
     found setting aside the tokens it would take and holding those it would read, as
@@ -8459,7 +8459,7 @@ class EnablingDegrees:
     @staticmethod
     def room(net: Net, transition: Transition) -> int:
         """How many more firings of ``transition`` auto-concurrency allows now: its
-        ``auto_concurrency`` less its firings reserved or in flight
+        ``auto_concurrency`` less its firings reserved, in flight or between tries
         (``FiringCounts.unended``): a reservation counts against it as a launch does."""
         EncapsulatedNets.ensure_may_read(net, "reading where its transitions stand")
         return transition.auto_concurrency - FiringCounts.unended(net, transition.name)
