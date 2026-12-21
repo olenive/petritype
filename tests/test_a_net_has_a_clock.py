@@ -20,6 +20,7 @@ from pydantic import PrivateAttr
 from petritype import (
     Arcs, Clock, ClockNotSimulatedError, FiringCounts, FiringInfo, HeldByFiringError, ManualTime, Net, NetJson,
     NetOperations, NotCarriedError, Place, ReadOnlyError, RealTime, SubnetPlace, Templates, Transition,
+    TransitionStatuses,
 )
 from petritype.core.net_components import NestedNets
 
@@ -249,7 +250,7 @@ def test_advance_by_nothing_or_to_the_reading_is_allowed_when_a_due_instant_is_e
     now = NetOperations.advance(net)
     assert now == NINE + datetime.timedelta(milliseconds=500)
     NestedNets.set_param(net, "delay", datetime.timedelta(0))
-    assert NetOperations.due(net, "T") == NINE
+    assert TransitionStatuses.of(net, "T").due == NINE
     assert NetOperations.advance(net, by=datetime.timedelta(0)) == now
     assert NetOperations.advance(net, to=now) == now
 

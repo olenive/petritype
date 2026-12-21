@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 
-from petritype import Counts, Guards, PassOn, Results, petri_net
+from petritype import Counts, Guards, PassOn, Results, TransitionStatuses, petri_net
 from petritype.core.events import ArcToken, Failed, Landed, Launched, LaunchedToken, Port
 from petritype.core.filters import Filters, Parameter
 from petritype.core.keys import Key
@@ -21,7 +21,6 @@ from petritype.core.net_components import (
     Arcs,
     NestedNets,
     Net,
-    NetCheck,
     NetOperations,
     NetParams,
     Place,
@@ -113,8 +112,7 @@ def taken(*tokens):
 
 
 def enabled(net, name) -> bool:
-    places, incoming, reads = NetOperations.maps(net)
-    return NetCheck.transition_is_enabled(net.transition_named(name), net, incoming, places, reads)
+    return TransitionStatuses.of(net, name).enabling.enabled
 
 
 # --- the take form, and tokens put back --------------------------------------------------------------

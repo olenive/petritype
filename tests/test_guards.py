@@ -14,7 +14,7 @@ from typing import Optional
 import pytest
 from pydantic import BaseModel
 
-from petritype import Arcs, Counts, Guard, Guards, Net, NetCheck, NetOperations, Place, Transition, petri_net
+from petritype import Arcs, Counts, Guard, Guards, Net, NetOperations, Place, Transition, TransitionStatuses, petri_net
 from petritype.core.filters import Filters, GuardJson
 from petritype.core.net_components import NestedNets, NetParams, ReadOnlyError
 from petritype.runner.owner import Owner
@@ -61,10 +61,7 @@ def tokens(net: Net, place: str) -> list:
 
 
 def enabled(net: Net, name: str) -> bool:
-    places, incoming, reads = NetOperations.maps(net)
-    transition = net.transition_named(name)
-    assert transition is not None
-    return NetCheck.transition_is_enabled(transition, net, incoming, places, reads)
+    return TransitionStatuses.of(net, name).enabling.enabled
 
 
 def fire_all(net: Net) -> int:

@@ -22,9 +22,9 @@ import pytest
 
 from petritype import (
     Arcs, Clock, DeadlinePassedError, DueFirstError, ExecutionMode, ExternalState, Failed, FiringInfo,
-    FunctionStillRunningError, Guards, HeldByFiringError, Launched, ManualTime, Net, NetOperations, Parameter, Place,
-    Reserved, RunContext, Runner, SubnetPlace, TimedOutError, Timings, Transition, TransitionFailedError, TryFailed,
-    petri_net,
+    FunctionStillRunningError, Guards, HeldByFiringError, Launched, ManualTime, Net, NetOperations, Parameter,
+    Place, Reserved, RunContext, Runner, SubnetPlace, TimedOutError, Timings, Transition, TransitionFailedError,
+    TransitionStatuses, TryFailed, petri_net,
 )
 from petritype.runtime import Extend, Replace, SetTokens
 from petritype.core.net_components import AbandonedFunctions, Containment, NestedNets, NetParams
@@ -863,7 +863,7 @@ def test_among_equal_instants_in_one_net_due_instants_come_first_then_rechecks_t
         firings = [await NetOperations.fire(net, "Work") for _ in range(kinds.count("deadline"))]
         await gate.entered_by(len(firings))
         if "recheck" in kinds:
-            NetOperations.priority_failed(net, "Look")  # a reading asks it, at nine
+            TransitionStatuses.of(net, "Look")  # a reading asks it, at nine
         with pytest.raises(DueFirstError) as tie:
             NetOperations.advance(net, by=6 * MINUTE)
         assert (tie.value.transition, tie.value.due) == (first, NINE + 5 * MINUTE)

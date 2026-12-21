@@ -138,7 +138,6 @@ from petritype.core.net_components import (
     HeldByFiringError,
     HeldTokens,
     Net,
-    NetCheck,
     NetEvents,
     NetHeldError,
     NetOperations,
@@ -1689,19 +1688,6 @@ class Owner:
         )
 
     # --- transition states and selection ---
-
-    def _is_enabled(self, record: _NetRecord, transition: Transition) -> bool:
-        """Whether ``transition`` of ``record`` is enabled now (§5.2). A guard or a
-        filter that raises, one that asked to change a net (``ReadOnlyError``) among
-        them, raises here: it is an error, never a no, so whatever asks the net to
-        choose meets it."""
-        return NetCheck.transition_is_enabled(
-            transition=transition,
-            net=record.net,
-            transition_names_to_incoming_arcs=record.incoming,
-            place_names_to_nodes=record.place_nodes,
-            transition_names_to_read_arcs=record.read,
-        )
 
     def _enablings(self, record: _NetRecord) -> dict[str, TransitionStatus]:
         """The status of each transition of ``record`` as a state and ``enabled``

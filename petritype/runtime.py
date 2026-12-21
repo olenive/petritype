@@ -1304,7 +1304,7 @@ def _check_fuse(ctx: RunContext, begun: list[Net]) -> None:
             continue  # its firing would be reserved, not launched
         if transition.timing is not None and not TimedTransitions.due_now(net, transition):
             continue  # it waits out its delay: no runaway
-        if KeptAnswers.answer(net, transition).binding is not None:  # enabled (``NetCheck.transition_is_enabled``)
+        if KeptAnswers.answer(net, transition).binding is not None:  # enabled
             _blow_fuse(ctx, transition.name)
     if nested and NestedNets._any_enabled(net, "behind", reserving=False, begun=begun):
         _blow_fuse(ctx, "an inner net")

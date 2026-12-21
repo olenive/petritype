@@ -322,7 +322,7 @@ class Timings:
 
     A bad argument is refused where the timing is declared, with ``TypeError`` or
     ``ValueError``; a parameter's value is checked when it is read, and a value
-    that is no such argument fails the timing (``NetOperations.timing_failed``).
+    that is no such argument fails the timing (``TransitionStatus.timing_failed``).
     ``Timings.length_words`` writes a length as a drawing does: ``5min``."""
 
     @staticmethod

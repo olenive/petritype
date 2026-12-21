@@ -12,7 +12,7 @@ from typing import Any, Optional
 import pytest
 
 from petritype import (
-    Arcs, ExternalState, NestedNets, Net, NetOperations, Place, PlaceLimits, Timings, Transition, TransitionStatuses,
+    Arcs, ExternalState, NestedNets, Net, NetOperations, Place, Timings, Transition, TransitionStatuses,
     petri_net,
 )
 from petritype.core.filters import Filters, Guards
@@ -149,9 +149,9 @@ async def test_a_state_asks_each_function_once_where_a_place_limit_holds_its_tra
 async def test_why_a_place_limit_holds_a_transition_back_is_one_reading():
     asked: Counter = Counter()
     net = full(asked)
-    assert PlaceLimits.held_back(net, "Look") == HeldBack(limit="room", arc="out", place="Out")
+    assert TransitionStatuses.of(net, "Look").held_back == HeldBack(limit="room", arc="out", place="Out")
     assert asked == ONCE
-    assert PlaceLimits.held_back(net, "Look") is not None and asked == ONCE + ONCE, "a reading of its own"
+    assert TransitionStatuses.of(net, "Look").held_back is not None and asked == ONCE + ONCE, "a reading of its own"
 
 
 async def test_the_listing_carries_why_a_place_limit_holds_a_transition_back_in_its_one_reading():
@@ -231,6 +231,7 @@ async def test_the_search_that_counts_tokens_in_use_asks_nothing_the_search_for_
     answers.extend([False, True])
     assert NetOperations.waiting(posts(None)) is None and answers == [True]
     answers[:] = [False, True]
-    assert PlaceLimits.held_back(posts(1), "Grab") is None and answers == [True], "its tokens hold it back"
+    assert TransitionStatuses.of(posts(1), "Grab").held_back is None and answers == [True], "its tokens hold it back"
     answers[:] = [True, False]
-    assert PlaceLimits.held_back(posts(1), "Grab") == HeldBack(limit="room", arc="n", place="Out") and answers == [False]
+    assert TransitionStatuses.of(posts(1), "Grab").held_back == HeldBack(limit="room", arc="n", place="Out")
+    assert answers == [False]

@@ -17,7 +17,8 @@ import pytest
 from pydantic import BaseModel
 
 from petritype import (
-    Arcs, Counts, FiringCounts, Guards, InputArc, Net, NetCheck, NetOperations, Place, Transition, petri_net,
+    Arcs, Counts, FiringCounts, Guards, InputArc, Net, NetCheck, NetOperations, Place, Transition,
+    TransitionStatuses, petri_net,
 )
 from petritype.core.events import Added, ArcToken, Failed, Landed, Launched, LaunchedToken, Port
 from petritype.core.filters import Filter, Filters
@@ -61,8 +62,7 @@ def fire_all(net: Net, limit: int | None = None) -> int:
 
 
 def enabled(net: Net, name: str) -> bool:
-    places, incoming, read = NetOperations.maps(net)
-    return NetCheck.transition_is_enabled(net.transition_named(name), net, incoming, places, read)
+    return TransitionStatuses.of(net, name).enabling.enabled
 
 
 def tokens(net: Net, place) -> list:

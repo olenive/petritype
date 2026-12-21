@@ -28,7 +28,6 @@ from hypothesis.stateful import RuleBasedStateMachine, initialize, invariant, ru
 from petritype import (
     Arcs,
     Clock,
-    EnablingDegrees,
     EncapsulatedNetError,
     FiringCounts,
     HeldByFiringError,
@@ -49,6 +48,7 @@ from petritype import (
     SubnetPlace,
     Timings,
     Transition,
+    TransitionStatuses,
     UndeclaredReachError,
 )
 
@@ -252,7 +252,7 @@ def test_reach_writes_are_all_or_nothing_and_roll_back_on_failure_or_retry(
 
     orig_bus_ids = depot.place("Buses").token_ids
     has_room = capacity is None or len(bays_init) + 1 <= capacity
-    en = EnablingDegrees.of(depot, depot.transition_named("Park"))  # type: ignore[arg-type]
+    en = TransitionStatuses.of(depot, "Park").enabling
     assert en.enabled == has_room
     if not has_room:
         # Carrier lacks room in Bays for the reach put -> passed over!
@@ -554,10 +554,10 @@ def test_cancels_reserved_cancels_inner_on_landing_and_keeps_on_failure(
 
     if not pass_on_carrier:
         # Without cancels_reserved (when consuming carrier), busy carrier waits for free token (enabling.md 8)
-        en_no = EnablingDegrees.of(outer, outer.transition_named("TakeNoCancel"))  # type: ignore[arg-type]
+        en_no = TransitionStatuses.of(outer, "TakeNoCancel").enabling
         assert en_no.enabled and en_no.enabling_degree == 0 and en_no.waiting_for_free_token
 
-    en_claim = EnablingDegrees.of(outer, outer.transition_named("Claim"))  # type: ignore[arg-type]
+    en_claim = TransitionStatuses.of(outer, "Claim").enabling
     assert en_claim.enabled and en_claim.enabling_degree == 1
 
     firing = asyncio.run(NetOperations.fire(outer, "Claim", wait=True))
@@ -636,31 +636,31 @@ def test_moving_net_across_trees_switches_clock_and_restarts_waits_while_same_tr
     )
 
     assert NetOperations.now(carried) == start_a
-    assert NetOperations.enabled_since(carried, "Tick") == start_a
-    assert NetOperations.due(carried, "Tick") == start_a + delay
+    tick = TransitionStatuses.of(carried, "Tick")
+    assert (tick.enabled_since, tick.due) == (start_a, start_a + delay)
 
     # Advance tree_a partially (< delay) and move carried WITHIN tree_a -> keeps its wait!
     NetOperations.advance(tree_a, by=datetime.timedelta(milliseconds=advance_a_ms))
     moved = asyncio.run(NetOperations.fire(tree_a, "MoveWithin", wait=True))
     assert moved is not None and moved.outcome is not None and moved.outcome.landed
     assert NetOperations.now(carried) == start_a + datetime.timedelta(milliseconds=advance_a_ms)
-    assert NetOperations.enabled_since(carried, "Tick") == start_a
-    assert NetOperations.due(carried, "Tick") == start_a + delay
+    tick = TransitionStatuses.of(carried, "Tick")
+    assert (tick.enabled_since, tick.due) == (start_a, start_a + delay)
 
     # Take carried out of tree_a -> standalone tree with copy of clock A, keeping its wait!
     (taken_out,) = NestedNets.take(tree_a, "B", 1)
     assert taken_out is carried
     assert NetOperations.now(carried) == start_a + datetime.timedelta(milliseconds=advance_a_ms)
-    assert NetOperations.enabled_since(carried, "Tick") == start_a
-    assert NetOperations.due(carried, "Tick") == start_a + delay
+    tick = TransitionStatuses.of(carried, "Tick")
+    assert (tick.enabled_since, tick.due) == (start_a, start_a + delay)
 
     # Advance tree_b and put carried into tree_b -> switches to tree_b's clock AND restarts its wait!
     NetOperations.advance(tree_b, by=datetime.timedelta(milliseconds=advance_b_ms))
     now_b = NetOperations.now(tree_b)
     NestedNets.put(tree_b, "Drop", [carried])
     assert NetOperations.now(carried) == now_b
-    assert NetOperations.enabled_since(carried, "Tick") == now_b
-    assert NetOperations.due(carried, "Tick") == now_b + delay
+    tick = TransitionStatuses.of(carried, "Tick")
+    assert (tick.enabled_since, tick.due) == (now_b, now_b + delay)
 
 
 # --- 6. Stepping rules (nets-inside-nets.md 22-23) ---------------------------------------------

@@ -31,7 +31,6 @@ from petritype import (
     Clock,
     Counts,
     Enabling,
-    EnablingDegrees,
     ExecutionMode,
     Fire,
     FiringCounts,
@@ -48,6 +47,7 @@ from petritype import (
     TimedOutError,
     Transition,
     TransitionFailedError,
+    TransitionStatuses,
     TryFailed,
     TryLaunched,
 )
@@ -350,13 +350,13 @@ class TestItIsStopped:
         assert isinstance(cause, TimedOutError) and cause.abandoned
         assert [(found.transition, found.firing) for found in AbandonedFunctions.of(net)] == [("Work", 1)]
         assert net.place("In").tokens == [1], "back in its place"
-        assert EnablingDegrees.of(net, wipe) == WAITING, "and in use"
+        assert TransitionStatuses.of(net, wipe.name).enabling == WAITING, "and in use"
         with pytest.raises(FunctionStillRunningError):
             await NetOperations.fire(net, "Wipe")
         function.release.set()
         await until(lambda: function.ended == 1)
         await NetOperations.catch_up(net)  # the next call tells its return
-        assert AbandonedFunctions.of(net) == () and EnablingDegrees.of(net, wipe) == ONE
+        assert AbandonedFunctions.of(net) == () and TransitionStatuses.of(net, wipe.name).enabling == ONE
         assert [event for event in net.drain_events() if isinstance(event, FunctionReturned)] == [
             FunctionReturned(firing=1, transition="Work"),
         ]

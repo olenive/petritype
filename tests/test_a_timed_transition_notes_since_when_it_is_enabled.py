@@ -46,11 +46,11 @@ def waiting(tokens=(), *, clock=None, **transition) -> Net:
 
 
 def since(net: Net, name: str = "Wait"):
-    return NetOperations.enabled_since(net, name)
+    return TransitionStatuses.of(net, name).enabled_since
 
 
 def due(net: Net, name: str = "Wait"):
-    return NetOperations.due(net, name)
+    return TransitionStatuses.of(net, name).due
 
 
 def at(seconds: float) -> datetime.datetime:
@@ -116,7 +116,9 @@ def test_a_guard_that_raises_as_its_transition_is_noted_leaves_it_noted_not_enab
     ], clock=Clock.simulated(NINE), params={"mode": "fine"})
     NetOperations.advance(net, by=3 * SECOND)
     NetParams.set(net, "mode", "broken")  # noted at once: the noting raises nothing
-    assert (since(net), due(net)) == (None, None), "noted not enabled: its start cleared"
+    assert NetOperations.next_due(net) is None, "noted not enabled: its start cleared, nothing due"
+    with pytest.raises(RuntimeError, match="the guard broke"):
+        TransitionStatuses.of(net, "Wait")
     with pytest.raises(RuntimeError, match="the guard broke"):
         TransitionStatuses.of_net(net)
     with pytest.raises(RuntimeError, match="the guard broke"):

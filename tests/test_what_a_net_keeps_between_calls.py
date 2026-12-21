@@ -20,12 +20,10 @@ from petritype.core.filters import Filters, Guards, Parameter
 from petritype.core.firings import Launching
 from petritype.core.net_components import (
     Arcs,
-    EnablingDegrees,
     Firable,
     Key,
     NestedNets,
     Net,
-    NetCheck,
     NetOperations,
     NetParams,
     Place,
@@ -82,14 +80,12 @@ def readings(net: Net) -> None:
     """Every public reading of a net once, and a choice: what a program, a run and the
     runner ask of it."""
     TransitionStatuses.of_net(net)
-    EnablingDegrees.of_net(net)
     Firable.offer(net)
     NetOperations.waiting(net)
     NestedNets.can_fire(net)
     NestedNets.any_enabled(net)
-    maps = NetOperations.maps(net)
     for transition in net.transitions:
-        NetCheck.transition_is_enabled(transition, net, maps[1], maps[0], maps[2])
+        TransitionStatuses.of(net, transition.name)
     run(NetOperations.fire(net))
 
 
@@ -224,7 +220,7 @@ class TestWithinOneNet:
         TransitionStatuses.of_net(net)
         asked.clear()
         firing = run(NetOperations.fire(net, "Look"))
-        assert EnablingDegrees.of(net, net.transition_named("Take")).waiting_for_free_token
+        assert TransitionStatuses.of(net, "Take").enabling.waiting_for_free_token
         assert asked == Counter({"Take": 1}), "asked at the launch, the token now read"
         for _ in range(3):
             TransitionStatuses.of_net(net)
@@ -232,7 +228,7 @@ class TestWithinOneNet:
         assert asked == Counter({"Take": 1}), "and not between"
         gate.set()
         run(NetOperations.wait(net, [firing]))
-        assert EnablingDegrees.of(net, net.transition_named("Take")).enabling_degree == 1
+        assert TransitionStatuses.of(net, "Take").enabling.enabling_degree == 1
         assert asked == Counter({"Take": 2}), "asked again at the landing, the token free"
 
     def test_a_guard_that_fails_is_asked_again_and_fails_again(self):
@@ -501,7 +497,6 @@ class TestWhatStartsWithNothingKept:
                        real_time_limit=0.03),
             Transition("Take", keep, inputs=[Arcs.take("x", "Shelf")], outputs=[Arcs.output("y", "Out")]),
         ], clock=Clock.real(source))
-        take = net.transition_named("Take")
 
         async def go():
             firing = await NetOperations.fire(net, "Read")
@@ -511,15 +506,17 @@ class TestWhatStartsWithNothingKept:
                 await asyncio.sleep(0.01)
                 await NetOperations.catch_up(net)
             assert not firing.outcome.landed
-            assert EnablingDegrees.of(net, take).waiting_for_free_token, "the token is still in use"
+            assert TransitionStatuses.of(net, "Take").enabling.waiting_for_free_token, "the token is still in use"
             gate.set()
             (record,) = net._abandoned
             record.returned.wait(5)
-            assert EnablingDegrees.of(net, take).waiting_for_free_token, "returned, and the net has not noticed"
+            assert TransitionStatuses.of(net, "Take").enabling.waiting_for_free_token, (
+                "returned, and the net has not noticed"
+            )
             await asyncio.sleep(0.01)  # the loop runs on, and tells the net nothing
-            assert EnablingDegrees.of(net, take).waiting_for_free_token, "no call yet: still in use"
+            assert TransitionStatuses.of(net, "Take").enabling.waiting_for_free_token, "no call yet: still in use"
             await NetOperations.catch_up(net)  # the next call on the net tells it
-            assert EnablingDegrees.of(net, take).enabling_degree == 1, "noticed: free"
+            assert TransitionStatuses.of(net, "Take").enabling.enabling_degree == 1, "noticed: free"
 
         run(go())
 

@@ -44,6 +44,7 @@ from petritype import (
     Timings,
     Transition,
     TransitionFailedError,
+    TransitionStatuses,
 )
 from petritype.core.filters import Filters
 from petritype.core.net_components import AbandonedFunctions, HeldTokens
@@ -436,9 +437,7 @@ class TestTheWholeTree:
 
 
 def standing(net: Net, name: str) -> Enabling:
-    transition = net.transition_named(name)
-    assert transition is not None
-    return EnablingDegrees.of(net, transition)
+    return TransitionStatuses.of(net, name).enabling
 
 
 WAITING = Enabling(enabled=True, waiting_for_free_token=True)

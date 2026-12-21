@@ -22,9 +22,8 @@ from typing import Any, Callable
 import pytest
 
 from petritype import (
-    Arcs, Clock, EnablingDegrees, ExecutionMode, ExternalState, Filters, Guards, Key, Net, NetOperations, Place,
-    PlaceLimits, Placement, Priorities, RunContext, Runner, Selectors, Timings, TooManyFiringsError, Transition,
-    TransitionStatuses, petri_net,
+    Arcs, Clock, ExecutionMode, ExternalState, Filters, Guards, Key, Net, NetOperations, Place, Placement, Priorities,
+    RunContext, Runner, Selectors, Timings, TooManyFiringsError, Transition, TransitionStatuses, petri_net,
 )
 from tests.test_runner_owner import Harness
 
@@ -202,11 +201,11 @@ ACTS = (
 
 async def asked_by(act: str, name: str) -> list[str]:
     """What ``act`` asks in the situation ``name``, on a net of its own: ``build``; the
-    ``listing`` a program reads and then the questions about ``T`` alone; an unnamed
-    ``fire``; a ``step``; a ``run`` to rest; a run to rest with a fuse, in either mode,
-    the fuse spent or not (``FUSED_RUNS``), which a spent fuse may end with
-    ``TooManyFiringsError``; and the runner's ``load``, ``get_state``, ``step`` and
-    ``start``. All but the two that build begin once the net is built, and in
+    ``listing`` a program reads, then the status of ``T`` alone and what the net waits
+    for; an unnamed ``fire``; a ``step``; a ``run`` to rest; a run to rest with a
+    fuse, in either mode, the fuse spent or not (``FUSED_RUNS``), which a spent fuse
+    may end with ``TooManyFiringsError``; and the runner's ``load``, ``get_state``,
+    ``step`` and ``start``. All but the two that build begin once the net is built, and in
     ``token_in_use`` once ``Reader`` holds its token, with nothing asked yet."""
     asked = Asked()
     situation, declared = name.removesuffix("_declared"), name.endswith("_declared")
@@ -235,9 +234,7 @@ async def asked_by(act: str, name: str) -> list[str]:
         inner = net.place("Units").tokens[0] if situation.endswith("_inside") else net
         TransitionStatuses.of_net(inner)
         asked.next_call()
-        EnablingDegrees.of(inner, inner.transition_named("T"))
-        asked.next_call()
-        PlaceLimits.held_back(inner, "T")
+        TransitionStatuses.of(inner, "T")
         asked.next_call()
         NetOperations.waiting(net)
     elif act == "fire":
@@ -273,7 +270,7 @@ def repeats_marked(calls: list[str], declared: bool) -> str:
 ASKED: dict[str, dict[str, str]] = {
     "can_launch": {
         "build": "key(1) key(2)",
-        "listing": "filter(1) guard(1) priority(1) | | |",
+        "listing": "filter(1) guard(1) priority(1) | |",
         "fire": "filter(1) guard(1) priority(1) selector([T]) deadline(09:00:00) function(1) placement(1)",
         "step": "filter(1) guard(1) priority(1) selector([T]) deadline(09:00:00) function(1) placement(1)",
         "run": "filter(1) guard(1) priority(1) selector([T]) deadline(09:00:00) function(1) placement(1) filter(2) guard(2) priority(2) selector([T]) deadline(09:00:00) function(2) placement(2)",
@@ -288,7 +285,7 @@ ASKED: dict[str, dict[str, str]] = {
     },
     "can_launch_declared": {
         "build": "key(1) key(2)",
-        "listing": "filter(1) guard(1) priority(1) | filter(1) guard(1) priority(1) | | filter(1) guard(1) priority(1)",
+        "listing": "filter(1) guard(1) priority(1) | filter(1) guard(1) priority(1) | filter(1) guard(1) priority(1)",
         "fire": "filter(1) guard(1) priority(1) selector([T]) deadline(09:00:00) function(1) placement(1)",
         "step": "filter(1) guard(1) priority(1) selector([T]) deadline(09:00:00) function(1) placement(1)",
         "run": "filter(1) guard(1) priority(1) selector([T]) deadline(09:00:00) function(1) placement(1) filter(2) guard(2) priority(2) selector([T]) deadline(09:00:00) function(2) placement(2)",
@@ -303,7 +300,7 @@ ASKED: dict[str, dict[str, str]] = {
     },
     "second_token_accepted": {
         "build": "key(1) key(2)",
-        "listing": "filter(1) guard(1) filter(2) guard(2) priority(2) | | |",
+        "listing": "filter(1) guard(1) filter(2) guard(2) priority(2) | |",
         "fire": "filter(1) guard(1) filter(2) guard(2) priority(2) function(2) wait(09:00:00, 1)",
         "step": "filter(1) guard(1) filter(2) guard(2) priority(2) function(2) wait(09:00:00, 1)",
         "run": "filter(1) guard(1) filter(2) guard(2) priority(2) function(2) wait(09:00:00, 1)",
@@ -318,7 +315,7 @@ ASKED: dict[str, dict[str, str]] = {
     },
     "guard_says_no": {
         "build": "key(1) key(2)",
-        "listing": "filter(1) guard(1) filter(2) guard(2) | | |",
+        "listing": "filter(1) guard(1) filter(2) guard(2) | |",
         "fire": "filter(1) guard(1) filter(2) guard(2)",
         "step": "filter(1) guard(1) filter(2) guard(2)",
         "run": "filter(1) guard(1) filter(2) guard(2)",
@@ -333,7 +330,7 @@ ASKED: dict[str, dict[str, str]] = {
     },
     "guard_says_no_declared": {
         "build": "key(1) key(2)",
-        "listing": "filter(1) guard(1) filter(2) guard(2) | filter(1) guard(1) filter(2) guard(2) | | filter(1) guard(1) filter(2) guard(2)",
+        "listing": "filter(1) guard(1) filter(2) guard(2) | filter(1) guard(1) filter(2) guard(2) | filter(1) guard(1) filter(2) guard(2)",
         "fire": "filter(1) guard(1) filter(2) guard(2)",
         "step": "filter(1) guard(1) filter(2) guard(2)",
         "run": "filter(1) guard(1) filter(2) guard(2)",
@@ -348,7 +345,7 @@ ASKED: dict[str, dict[str, str]] = {
     },
     "token_in_use": {
         "build": "key(1) key(2)",
-        "listing": "filter(1) guard(1) filter(2) guard(2) priority(2) | | |",
+        "listing": "filter(1) guard(1) filter(2) guard(2) priority(2) | |",
         "fire": "filter(1) guard(1) filter(2) guard(2) priority(2)",
         "step": "filter(1) guard(1) filter(2) guard(2) priority(2)",
         "run": "filter(1) guard(1) filter(2) guard(2) priority(2)",
@@ -363,7 +360,7 @@ ASKED: dict[str, dict[str, str]] = {
     },
     "token_in_use_declared": {
         "build": "key(1) key(2)",
-        "listing": "filter(1) guard(1) filter(2) guard(2) priority(2) | filter(1) guard(1) filter(2) guard(2) priority(2) | | filter(1) guard(1) filter(2) guard(2) priority(2)",
+        "listing": "filter(1) guard(1) filter(2) guard(2) priority(2) | filter(1) guard(1) filter(2) guard(2) priority(2) | filter(1) guard(1) filter(2) guard(2) priority(2)",
         "fire": "filter(1) guard(1) filter(2) guard(2) priority(2)",
         "step": "filter(1) guard(1) filter(2) guard(2) priority(2)",
         "run": "filter(1) guard(1) filter(2) guard(2) priority(2)",
@@ -378,7 +375,7 @@ ASKED: dict[str, dict[str, str]] = {
     },
     "output_place_full": {
         "build": "key(1) key(2)",
-        "listing": "inhibitor(5) filter(1) guard(1) over_all([3, 4]) | | |",
+        "listing": "inhibitor(5) filter(1) guard(1) over_all([3, 4]) | |",
         "fire": "inhibitor(5) filter(1) guard(1) over_all([3, 4])",
         "step": "inhibitor(5) filter(1) guard(1) over_all([3, 4])",
         "run": "inhibitor(5) filter(1) guard(1) over_all([3, 4])",
@@ -393,7 +390,7 @@ ASKED: dict[str, dict[str, str]] = {
     },
     "two_arcs": {
         "build": "key(1) key(2)",
-        "listing": "filter(1) guard(1, 10) guard(1, 20) filter(2) guard(2, 10) priority(2, 10) | | |",
+        "listing": "filter(1) guard(1, 10) guard(1, 20) filter(2) guard(2, 10) priority(2, 10) | |",
         "fire": "filter(1) guard(1, 10) guard(1, 20) filter(2) guard(2, 10) priority(2, 10) function(2, 10)",
         "step": "filter(1) guard(1, 10) guard(1, 20) filter(2) guard(2, 10) priority(2, 10) function(2, 10)",
         "run": "filter(1) guard(1, 10) guard(1, 20) filter(2) guard(2, 10) priority(2, 10) function(2, 10) filter(1) guard(1, 20)",
@@ -408,7 +405,7 @@ ASKED: dict[str, dict[str, str]] = {
     },
     "auto_concurrency_two": {
         "build": "key(1) key(2) key(3)",
-        "listing": "filter(1) guard(1) priority(1) filter(2) guard(2) | | |",
+        "listing": "filter(1) guard(1) priority(1) filter(2) guard(2) | |",
         "fire": "filter(1) guard(1) priority(1) function(1)",
         "step": "filter(1) guard(1) priority(1) function(1) filter(2) guard(2) priority(2) function(2)",
         "run": "filter(1) guard(1) priority(1) function(1) filter(2) guard(2) priority(2) function(2) filter(3) guard(3) priority(3) function(3)",
@@ -423,7 +420,7 @@ ASKED: dict[str, dict[str, str]] = {
     },
     "timed": {
         "build": "key(1) key(2) filter(1) guard(1) priority(1) timing(09:00:00)",
-        "listing": "| | |",
+        "listing": "| |",
         "fire": "",
         "step": "",
         "run": "",
@@ -438,7 +435,7 @@ ASKED: dict[str, dict[str, str]] = {
     },
     "net_inside": {
         "build": "key(1) key(2)",
-        "listing": "filter(1) guard(1) priority(1) | | |",
+        "listing": "filter(1) guard(1) priority(1) | |",
         "fire": "filter(1) guard(1) priority(1) function(1)",
         "step": "",
         "run": "filter(1) guard(1) priority(1) function(1) filter(2) guard(2) priority(2) function(2)",
@@ -453,7 +450,7 @@ ASKED: dict[str, dict[str, str]] = {
     },
     "guard_says_no_inside": {
         "build": "key(1) key(2)",
-        "listing": "filter(1) guard(1) filter(2) guard(2) | | |",
+        "listing": "filter(1) guard(1) filter(2) guard(2) | |",
         "fire": "filter(1) guard(1) filter(2) guard(2)",
         "step": "",
         "run": "filter(1) guard(1) filter(2) guard(2)",
@@ -468,7 +465,7 @@ ASKED: dict[str, dict[str, str]] = {
     },
     "guard_says_no_inside_declared": {
         "build": "key(1) key(2)",
-        "listing": "filter(1) guard(1) filter(2) guard(2) | filter(1) guard(1) filter(2) guard(2) | | filter(1) guard(1) filter(2) guard(2)",
+        "listing": "filter(1) guard(1) filter(2) guard(2) | filter(1) guard(1) filter(2) guard(2) | filter(1) guard(1) filter(2) guard(2)",
         "fire": "filter(1) guard(1) filter(2) guard(2)",
         "step": "",
         "run": "filter(1) guard(1) filter(2) guard(2)",

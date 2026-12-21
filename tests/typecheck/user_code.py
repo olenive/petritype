@@ -194,8 +194,9 @@ async def run_the_quickstart() -> None:
         print(flying.firing, flying.transition, flying.launched_at.isoformat(), [(t.arc, t.id, t.does) for t in tokens], values)
     holders: tuple[Holder, ...] = NetOperations.token_held_by(net, "Input", 1)
     held: tuple[Holder, ...] = NetOperations.net_held_by(net)
-    outranker: Optional[Outranker] = NetOperations.outranked_by(net, "Double")
-    failing: bool = NetOperations.priority_failed(net, "Double")
+    double: TransitionStatus = TransitionStatuses.of(net, "Double")
+    outranker: Optional[Outranker] = double.outranked_by
+    failing: bool = double.priority_failed
     print([(each.firing, each.transition, each.net.net_id) for each in (*holders, *held)], outranker, failing)
     if outranker is not None:
         print(outranker.transition, outranker.priority, outranker.firing)
@@ -820,14 +821,14 @@ async def wait_for_the_clock() -> None:
         Transition("Report", lambda beat: beat, inputs=[Arcs.read("beat", "Beat")], outputs=[],
                    timing=Timings.daily_at("08:00", "+01:00")),
     ], params={"opens": 9}, clock=Clock.simulated(datetime(2026, 12, 12, 9, 0).astimezone()))
-    since: Optional[datetime] = NetOperations.enabled_since(net, "Ping")
-    due: Optional[datetime] = NetOperations.due(net, "Ping")
+    pinging: TransitionStatus = TransitionStatuses.of(net, "Ping")
+    since: Optional[datetime] = pinging.enabled_since
+    due: Optional[datetime] = pinging.due
     next_due: Optional[datetime] = NetOperations.next_due(net)
-    failed: bool = NetOperations.timing_failed(net, "Open")
+    failed: bool = TransitionStatuses.of(net, "Open").timing_failed
     status: TransitionStatus = TransitionStatuses.of_net(net)["Ping"]
     print(since, due, next_due, failed, status.enabled_since, status.due, status.timing_failed)
-    alone: TransitionStatus = TransitionStatuses.of(net, "Ping")
-    print(alone.firable, alone.outranked_by, alone.held_back)
+    print(pinging.firable, pinging.outranked_by, pinging.held_back)
     try:
         await NetOperations.fire(net, "Ping")
     except NotDueError as refusal:
@@ -930,10 +931,10 @@ async def drive() -> RunSummary:
     if not summary.quiesced:
         summary = await Runner.run(ctx)
     scaled: Counts = FiringCounts.of_transition(ctx.net, "Scale")
-    standing: dict[str, Enabling] = EnablingDegrees.of_net(ctx.net)
-    degree: int = standing["Scale"].enabling_degree + EnablingDegrees.room(ctx.net, ctx.net.transitions[0])
-    waiting: bool = EnablingDegrees.of(ctx.net, ctx.net.transitions[0]).waiting_for_free_token
     firable: dict[str, TransitionStatus] = TransitionStatuses.of_net(ctx.net)
+    enabling: Enabling = firable["Scale"].enabling
+    degree: int = enabling.enabling_degree + EnablingDegrees.room(ctx.net, ctx.net.transitions[0])
+    waiting: bool = TransitionStatuses.of(ctx.net, ctx.net.transitions[0].name).enabling.waiting_for_free_token
     outranked: bool = firable["Scale"].firable and firable["Scale"].priority is not None
     held_back = firable["Scale"].held_back
     limited: Optional[str] = None if held_back is None else f"{held_back.limit} of {held_back.place} by {held_back.arc}"

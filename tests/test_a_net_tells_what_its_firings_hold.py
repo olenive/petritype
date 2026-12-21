@@ -13,7 +13,7 @@ working none of it out itself (PROTOCOL.md §5.2, §5.3, §7.1).
   write into a held net is refused naming each of them.
 - Holders are listed oldest launched first, then the firing of the net nearer the
   outermost net, then by firing id.
-- ``NetOperations.outranked_by`` and ``priority_failed``: what holds an enabled
+- ``TransitionStatus.outranked_by`` and ``priority_failed``: what holds an enabled
   transition back by priority, the one the ``OutrankedError`` refusal names.
 - ``Failed.abandoned``, and the record of an abandoned function with its ``kind`` and
   ``launched_at``.
@@ -37,6 +37,7 @@ import pytest
 
 from petritype import (
     Arcs, Clock, ManualTime, Net, NetOperations, PassOn, Place, Priorities, SubnetPlace, Timings, Transition,
+    TransitionStatuses,
 )
 from petritype.core.events import (
     Added, Failed, FunctionReturned, Launched, LaunchedToken, Nested, PathStep, Port, Removed,
@@ -516,30 +517,30 @@ def test_an_outranked_transition_names_what_outranks_it_as_the_refusal_does():
     net = ranked(gate)
 
     async def go():
-        assert NetOperations.outranked_by(net, "Low") == Outranker(transition="Mid", priority=1.0)
-        assert NetOperations.outranked_by(net, "Mid") is None, "firable"
-        assert NetOperations.outranked_by(net, "High") is None, "not enabled"
+        assert TransitionStatuses.of(net, "Low").outranked_by == Outranker(transition="Mid", priority=1.0)
+        assert TransitionStatuses.of(net, "Mid").outranked_by is None, "firable"
+        assert TransitionStatuses.of(net, "High").outranked_by is None, "not enabled"
         with pytest.raises(OutrankedError) as refused:
             await NetOperations.fire(net, "Low", threads=4)
         assert "transition 'Mid', of priority 1, is firable" in str(refused.value)
         NestedNets.put(net, "B", [5])
-        assert NetOperations.outranked_by(net, "Mid") == Outranker(transition="High", priority=2.0)
+        assert TransitionStatuses.of(net, "Mid").outranked_by == Outranker(transition="High", priority=2.0)
         await NetOperations.fire(net, "High", threads=4)
         outranker = Outranker(transition="High", priority=2.0, firing=1)
-        assert NetOperations.outranked_by(net, "Mid") == outranker, "a firing in flight outranks"
-        assert NetOperations.outranked_by(net, "Low") == outranker
+        assert TransitionStatuses.of(net, "Mid").outranked_by == outranker, "a firing in flight outranks"
+        assert TransitionStatuses.of(net, "Low").outranked_by == outranker
         with pytest.raises(OutrankedError) as refused:
             await NetOperations.fire(net, "Mid", threads=4)
         assert "a firing of transition 'High', of priority 2, is in flight" in str(refused.value)
         NestedNets.put(net, "P", [6])
-        assert NetOperations.outranked_by(net, "Mid") == Outranker(transition="Peer", priority=2.0), (
+        assert TransitionStatuses.of(net, "Mid").outranked_by == Outranker(transition="Peer", priority=2.0), (
             "a firable transition is named before a firing in flight at the same priority"
         )
         with pytest.raises(OutrankedError) as refused:
             await NetOperations.fire(net, "Mid", threads=4)
         assert "transition 'Peer', of priority 2, is firable" in str(refused.value)
         with pytest.raises(UnknownTransitionError):
-            NetOperations.outranked_by(net, "Nowhere")
+            TransitionStatuses.of(net, "Nowhere")
         gate.open.set()
         await NetOperations.cancel_in_flight(net)
 
@@ -548,12 +549,10 @@ def test_an_outranked_transition_names_what_outranks_it_as_the_refusal_does():
 
 def test_a_transition_whose_priority_function_failed_says_so_and_names_no_outranker():
     net = ranked(Gate(), failing=True)
-    assert NetOperations.priority_failed(net, "Odd") is True
-    assert NetOperations.outranked_by(net, "Odd") is None
-    assert NetOperations.priority_failed(net, "Low") is False
-    assert NetOperations.outranked_by(net, "Low") == Outranker(transition="Mid", priority=1.0), (
-        "a failed priority holds nothing back"
-    )
+    odd, low = TransitionStatuses.of(net, "Odd"), TransitionStatuses.of(net, "Low")
+    assert odd.priority_failed is True and odd.outranked_by is None
+    assert low.priority_failed is False
+    assert low.outranked_by == Outranker(transition="Mid", priority=1.0), "a failed priority holds nothing back"
 
 
 # --- a transition function's write into a net its token carries ----------------------------
@@ -633,7 +632,7 @@ def test_the_wait_at_a_return_does_not_end_over_and_over_for_a_held_nets_answer_
     ], clock=Clock.real(source))
 
     async def go():
-        NetOperations.priority_failed(inner, "Look")  # a reading: the answer is kept, for a microsecond
+        TransitionStatuses.of(inner, "Look")  # a reading: the answer is kept, for a microsecond
         source.move_on(datetime.timedelta(seconds=1))
         assert NetOperations.recheck_in(inner) == datetime.timedelta(0), "its time has passed"
         await NetOperations.fire(net, "Inspect", threads=4)
@@ -658,7 +657,7 @@ def test_a_net_in_a_place_that_takes_no_turn_sets_no_time_to_look_again(stepping
     ])
     net = NetOperations.build([Place("Shelf", Net, [inner], nested=True, stepping=stepping)],
                               clock=Clock.simulated(ONE_INSTANT))
-    NetOperations.priority_failed(inner, "Look")  # a reading: the answer is kept, for a minute
+    TransitionStatuses.of(inner, "Look")  # a reading: the answer is kept, for a minute
     minute = datetime.timedelta(minutes=1)
     assert NetOperations.recheck_in(inner) == minute
     assert NetOperations.recheck_in(net) == (minute if counted else None), "only a net a step of the net enters counts"

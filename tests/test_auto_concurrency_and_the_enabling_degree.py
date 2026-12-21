@@ -18,7 +18,6 @@ from petritype import (
     Arcs,
     Counts,
     Enabling,
-    EnablingDegrees,
     ExecutionMode,
     Fire,
     FiringCounts,
@@ -26,7 +25,6 @@ from petritype import (
     Guards,
     Key,
     Net,
-    NetCheck,
     NetJson,
     NetOperations,
     NotEnabledError,
@@ -38,6 +36,7 @@ from petritype import (
     SubnetPlace,
     SwitchOn,
     Transition,
+    TransitionStatuses,
     petri_net,
 )
 from petritype.core.net_components import Bindings, NestedNets
@@ -84,9 +83,7 @@ def worker(auto_concurrency: int = 1, tokens=(1, 2, 3, 4, 5), function=keep, **a
 
 
 def standing(net: Net, name: str = "Work") -> Enabling:
-    transition = net.transition_named(name)
-    assert transition is not None
-    return EnablingDegrees.of(net, transition)
+    return TransitionStatuses.of(net, name).enabling
 
 
 async def until(condition, timeout: float = 2.0) -> None:
@@ -129,8 +126,7 @@ class TestTheEnablingDegree:
     def test_as_many_firings_as_the_tokens_allow_up_to_auto_concurrency(self, auto_concurrency, tokens, expected):
         net = worker(auto_concurrency, range(tokens))
         assert standing(net) == expected
-        place_nodes, incoming, read = NetOperations.maps(net)
-        assert NetCheck.transition_is_enabled(net.transitions[0], net, incoming, place_nodes, read) is expected.enabled
+        assert TransitionStatuses.of(net, "Work").enabling.enabled is expected.enabled
 
     def test_each_firing_counted_sets_aside_what_it_takes(self):
         assert standing(worker(5, range(5), function=counted, list_of=2)) == degree(2), "two pairs of five"
@@ -199,7 +195,7 @@ class TestTheEnablingDegree:
                        auto_concurrency=4),
             Transition("A", keep, inputs=[Arcs.take("x", "Out")], outputs=[Arcs.output("out", "In")]),
         ])
-        found = EnablingDegrees.of_net(net)
+        found = {name: status.enabling for name, status in TransitionStatuses.of_net(net).items()}
         assert list(found) == ["B", "A"] and found == {"B": degree(2), "A": NOT_ENABLED}
 
     @pytest.mark.parametrize("auto_concurrency, tokens, searches", [
@@ -367,7 +363,7 @@ class TestWaitingForAFreeToken:
         assert standing(net, "Take") == WAITING
         place_nodes, incoming, read = NetOperations.maps(net)
         take = net.transitions[1]
-        assert NetCheck.transition_is_enabled(take, net, incoming, place_nodes, read), "a token being read is in its place"
+        assert TransitionStatuses.of(net, take.name).enabling.enabled, "a token being read is in its place"
         NestedNets.put(net, "P", ["b"])
         assert standing(net, "Take") == degree(1), "a free token counts, the one being read does not"
         gate.set()

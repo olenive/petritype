@@ -32,6 +32,7 @@ from pydantic import BaseModel
 
 from petritype import (
     Counts, FiringCounts, HeldByFiringError, NotEnabledError, PassOn, Placement, Results, TokensBeingReadError,
+    TransitionStatuses,
 )
 from petritype.core.events import (
     Added, ArcToken, Failed, InnerFiring, Landed, Launched, LaunchedToken, Nested, PathStep, Port, Removed,
@@ -40,7 +41,6 @@ from petritype.core.net_components import (
     Arcs,
     EncapsulatedNetError,
     Net,
-    NetCheck,
     NetOperations,
     Transition,
     Place,
@@ -1377,12 +1377,9 @@ def test_the_levels_follow_their_stated_run():
     def enabled() -> list[str]:
         names_ = []
         for where in (None, "Level 1", "Level 2"):
-            net = net_of(where)
-            places, incoming, reads = NetOperations.maps(net)
             names_ += [
-                transition.name if where is None else f"{where}: {transition.name}"
-                for transition in net.transitions
-                if NetCheck.transition_is_enabled(transition, net, incoming, places, reads)
+                name if where is None else f"{where}: {name}"
+                for name, status in TransitionStatuses.of_net(net_of(where)).items() if status.enabling.enabled
             ]
         return names_
 

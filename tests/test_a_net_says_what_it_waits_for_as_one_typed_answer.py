@@ -16,8 +16,8 @@ import pytest
 
 from petritype import (
     AbandonedFunctions, Arcs, Clock, ClockWaiting, ExternalState, Filters, FreeTokenWaiting, Guards, HeldWaiting,
-    LaunchWaiting, Net, NetOperations, PathStep, Place, Port, RunContext, Runner, SubnetPlace,
-    SwitchWaiting, Timings, Transition, Waiting, WaitingHolder, WaitingToken,
+    LaunchWaiting, Net, NetOperations, PathStep, Place, Port, RunContext, Runner, SubnetPlace, SwitchWaiting,
+    Timings, Transition, TransitionStatuses, Waiting, WaitingHolder, WaitingToken,
 )
 from petritype.core.net_components import EnablingDegrees, HeldTokens
 
@@ -710,10 +710,10 @@ def test_a_reading_of_what_a_net_waits_for_asks_external_state_again():
         Transition("Grab", lambda post: 1, guard=Guards.function(door), inputs=[Arcs.take("post", "Posts")],
                    outputs=[Arcs.output("n", "Out")], reads_external_state=ExternalState(what="a door")),
     ], exposed=True)
-    assert NetOperations.waiting(net) is None and EnablingDegrees.of(net, net.transition_named("Grab")).enabled
+    assert NetOperations.waiting(net) is None and TransitionStatuses.of(net, "Grab").enabling.enabled
     answers.extend([False, False])
     assert NetOperations.waiting(net) is None and answers == [False], "asked again, once"
-    assert not EnablingDegrees.of(net, net.transition_named("Grab")).enabled and answers == []
+    assert not TransitionStatuses.of(net, "Grab").enabling.enabled and answers == []
 
 
 # --- held still ---------------------------------------------------------------------------------------

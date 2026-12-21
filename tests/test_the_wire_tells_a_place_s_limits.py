@@ -18,8 +18,8 @@ import pytest
 from pydantic import BaseModel, ValidationError
 
 from petritype import (
-    Arcs, ControlSpec, Results, HeldBack, NestedNets, Net, NetOperations, PassOn, Place, PlaceLimits, SubnetPlace, Transition,
-    UnknownTransitionError, petri_net,
+    Arcs, ControlSpec, Results, HeldBack, NestedNets, Net, NetOperations, PassOn, Place, PlaceLimits, SubnetPlace,
+    Transition, TransitionStatuses, UnknownTransitionError, petri_net,
 )
 from petritype.core.events import CarriedPlace, PathStep, Port
 from petritype.runner import protocol as wire
@@ -558,12 +558,12 @@ class TestHeldBackAsAValue:
 
     def test_names_the_limit_the_arc_and_the_place(self):
         net = build_pantry()
-        assert PlaceLimits.held_back(net, "Stack") is None, "enabled"
+        assert TransitionStatuses.of(net, "Stack").held_back is None, "enabled"
         asyncio.run(NetOperations.fire(net, "Stack"))
-        assert PlaceLimits.held_back(net, "Stack") == HeldBack(limit="minimum", arc="items", place="Stock")
+        assert TransitionStatuses.of(net, "Stack").held_back == HeldBack(limit="minimum", arc="items", place="Stock")
         asyncio.run(NetOperations.fire(net, "Pour"))
         asyncio.run(NetOperations.fire(net, "Pour"))
-        assert PlaceLimits.held_back(net, "Pour") == HeldBack(limit="room", arc="cup", place="Cup")
+        assert TransitionStatuses.of(net, "Pour").held_back == HeldBack(limit="room", arc="cup", place="Cup")
         assert PlaceLimits.why_held_back(net, net.transition_named("Pour"), NetOperations.maps(net)) == (
             "no room in place 'Cup': it has room for 0 and the firing needs 1"
         ), "the words stay"
@@ -573,20 +573,20 @@ class TestHeldBackAsAValue:
         asyncio.run(NetOperations.fire(net, "Pour"))
         asyncio.run(NetOperations.fire(net, "Pour"))
         NetOperations.switch_off(net, "Pour")
-        assert PlaceLimits.held_back(net, "Pour") is None, "switched off"
+        assert TransitionStatuses.of(net, "Pour").held_back is None, "switched off"
         NetOperations.switch_on(net, "Pour")
-        assert PlaceLimits.held_back(net, "Pour") is not None
-        assert PlaceLimits.held_back(net, "Spill") is None, "no binding: Cup is empty"
+        assert TransitionStatuses.of(net, "Pour").held_back is not None
+        assert TransitionStatuses.of(net, "Spill").held_back is None, "no binding: Cup is empty"
         net = NetOperations.build([
             Place("Jug", int, [1]), Place("Cup", int, capacity=1),
             Transition("Pour", one, inputs=[Arcs.take("x", "Jug")], outputs=[Arcs.output("c", "Cup", passes_on="x")],
                        waits_for_launch=True),
         ])
         asyncio.run(NetOperations.fire(net, "Pour"))
-        assert PlaceLimits.held_back(net, "Pour") is None, "its auto-concurrency reached"
-        assert PlaceLimits.held_back(build_garage().place_named("Garage").subnet, "Leave") is None
+        assert TransitionStatuses.of(net, "Pour").held_back is None, "its auto-concurrency reached"
+        assert TransitionStatuses.of(build_garage().place_named("Garage").subnet, "Leave").held_back is None
         with pytest.raises(UnknownTransitionError):
-            PlaceLimits.held_back(net, "Nowhere")
+            TransitionStatuses.of(net, "Nowhere")
 
     def test_a_carried_net_s_place_is_named_by_the_path_of_the_oldest_token(self):
         from tests.protocol_nets.trays import trays
@@ -596,7 +596,7 @@ class TestHeldBackAsAValue:
         NestedNets.put(net, "Orders", ["a"])
         asyncio.run(NetOperations.fire(net, "Hand Over", wait=True))
         NestedNets.put(net, "Orders", ["b"])
-        assert PlaceLimits.held_back(net, "Hand Over") == HeldBack(
+        assert TransitionStatuses.of(net, "Hand Over").held_back == HeldBack(
             limit="room", arc="unit", place=CarriedPlace((PathStep("Field", unit_id, ""),), "Orders In"),
         )
 

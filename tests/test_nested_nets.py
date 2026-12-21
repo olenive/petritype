@@ -26,7 +26,7 @@ from examples.tokens_as_nets import transit  # noqa: E402
 from examples.tokens_as_nets.transit import (  # noqa: E402
     PASSENGERS, WAITING, Vehicle, build_cabin, build_city, everyone_arrived, journey, step,
 )
-from petritype import Counts, FiringCounts, PassOn  # noqa: E402
+from petritype import Counts, FiringCounts, PassOn, TransitionStatuses  # noqa: E402
 from petritype.core.events import (  # noqa: E402
     Added, ArcToken, Failed, InnerFiring, Landed, Launched, LaunchedToken, Nested, ParamChanged, PathStep,
     Removed,
@@ -34,7 +34,6 @@ from petritype.core.events import (  # noqa: E402
 from petritype.core.net_components import (  # noqa: E402
     Arcs,
     Net,
-    NetCheck,
     NetOperations,
     Transition,
     Place,
@@ -68,9 +67,7 @@ async def until(net: Net, name, budget: int = 100) -> list:
 
 def enabled(net: Net) -> list[str]:
     """The names of the transitions of ``net`` itself that can fire now."""
-    place_nodes, incoming, read = NetOperations.maps(net)
-    return [t.name for t in net.transitions
-            if NetCheck.transition_is_enabled(t, net, incoming, place_nodes, read)]
+    return [name for name, status in TransitionStatuses.of_net(net).items() if status.enabling.enabled]
 
 
 def tokens(net: Net, place: str) -> list:

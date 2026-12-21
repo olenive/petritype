@@ -21,8 +21,8 @@ from typing import Any, Optional
 import pytest
 
 from petritype import (
-    Arcs, Counts, Enabling, EnablingDegrees, ExecutionMode, FreeTokenWaiting, LaunchWaiting, Net, NetOperations, Place,
-    RunContext, Runner, Transition,
+    Arcs, Counts, Enabling, ExecutionMode, FreeTokenWaiting, LaunchWaiting, Net, NetOperations, Place, RunContext,
+    Runner, Transition, TransitionStatuses,
 )
 from petritype.core.firings import Firing
 from petritype.core.net_components import Firable, NetHeldError
@@ -82,9 +82,7 @@ def held_by(net: Net) -> str:
 
 
 def standing(net: Net, name: str) -> Enabling:
-    transition = net.transition_named(name)
-    assert transition is not None
-    return EnablingDegrees.of(net, transition)
+    return TransitionStatuses.of(net, name).enabling
 
 
 async def in_flight_and_reserved(work: Net) -> tuple[Firing, Firing]:

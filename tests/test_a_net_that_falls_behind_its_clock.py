@@ -100,7 +100,8 @@ def holds_one_due_time_each_and_nothing_more(net: Net, when: str) -> dict:
     reading; nothing in flight or reserved; nothing firable, so nothing waits to be
     made up. Hands back what the net holds, to compare two moments."""
     now = NetOperations.now(net)
-    dues = {name: NetOperations.due(net, name) for name in ("Ping", "Tick")}
+    statuses = TransitionStatuses.of_net(net)
+    dues = {name: statuses[name].due for name in ("Ping", "Tick")}
     for name, due in dues.items():
         assert due is not None and due > now, f"5: {when}, {name} has one due time, after the clock's reading"
     assert NetOperations.next_due(net) == min(due for due in dues.values() if due is not None), (
@@ -108,7 +109,6 @@ def holds_one_due_time_each_and_nothing_more(net: Net, when: str) -> dict:
     )
     assert NetOperations.firings_in_flight(net) == (), f"5: {when}, nothing is in flight"
     assert NetOperations.firings_reserved(net) == (), f"5: {when}, nothing is reserved"
-    statuses = TransitionStatuses.of_net(net)
     firable = sorted(name for name, status in statuses.items() if status.firable)
     assert firable == [], f"5: {when}, nothing is firable: nothing waits to be made up"
     return {
@@ -273,17 +273,18 @@ def test_a_transition_function_slower_than_its_cadence(kind):
     async def go() -> list[Look]:
         looks: list[Look] = []
         for _ in range(6):
-            due = NetOperations.due(net, "Ping")
+            due = TransitionStatuses.of(net, "Ping").due
             assert due is not None, "between its firings Ping is enabled and due at an instant"
             source.move_on(due - NetOperations.now(net))
             each = await look(net)
             launches_one_ping_on_time(each, "auto-concurrency 1")
             looks.append(each)
             source.move_on(FUNCTION_TAKES)
-            assert NetOperations.enabled_since(net, "Ping") is None and NetOperations.due(net, "Ping") is None, (
+            ping = TransitionStatuses.of_net(net)["Ping"]
+            assert ping.enabled_since is None and ping.due is None, (
                 "while its firing is in flight Ping is not enabled, so the grid points that pass are never due"
             )
-            assert not TransitionStatuses.of_net(net)["Ping"].firable, "while its firing is in flight Ping is not firable"
+            assert not ping.firable, "while its firing is in flight Ping is not firable"
             gates[each.fired[0].id].set()
             outcome = (await NetOperations.wait(net, each.fired))[0]
             assert outcome is not None and outcome.landed, "the gate opens and the firing lands"
@@ -307,7 +308,7 @@ def test_a_transition_function_slower_than_its_cadence(kind):
     assert NetOperations.firings_in_flight(net) == () and NetOperations.firings_reserved(net) == (), (
         "nothing piles up: nothing is in flight or reserved at the end"
     )
-    due = NetOperations.due(net, "Ping")
+    due = TransitionStatuses.of(net, "Ping").due
     assert due is not None and due > NetOperations.now(net), "nothing piles up: one due time, after the reading"
 
     # With auto-concurrency 3 the same net keeps every grid point: time moves to each due
@@ -322,7 +323,7 @@ def test_a_transition_function_slower_than_its_cadence(kind):
         flying: list[tuple[datetime.datetime, Firing]] = []
         most_in_flight = 0
         while len(looks3) < 9:
-            due = NetOperations.due(net3, "Ping")
+            due = TransitionStatuses.of(net3, "Ping").due
             opens = flying[0][0] if flying else None
             if due is not None and (opens is None or due < opens):
                 source3.move_on(due - NetOperations.now(net3))

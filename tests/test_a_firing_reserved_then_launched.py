@@ -25,9 +25,8 @@ import pytest
 
 from petritype import (
     Arcs, CarrierBusyError, Clock, ControlSpec, Counts, ExecutionMode, FiringCounts, FiringReserved, Guards, Launch,
-    LaunchWaiting,
-    Net, NetOperations, ManualTime, NotReservedError, PassOn, Place, Priorities, RunContext, Runner, SubnetPlace,
-    TooManyFiringsError, Transition,
+    LaunchWaiting, Net, NetOperations, ManualTime, NotReservedError, PassOn, Place, Priorities, RunContext, Runner,
+    SubnetPlace, TooManyFiringsError, Transition, TransitionStatuses,
 )
 from petritype.core.events import Failed, Landed, Launched, LaunchedToken, Nested, Reserved
 
@@ -397,7 +396,7 @@ def test_a_reservation_counts_against_the_auto_concurrency():
         assert EnablingDegrees.room(net, net.transition_named("Approve")) == 0
         with pytest.raises(NotEnabledError, match="auto-concurrency, 1, is reached"):
             await NetOperations.fire(net, "Approve")
-        assert EnablingDegrees.of(net, net.transition_named("Approve")).enabling_degree == 0
+        assert TransitionStatuses.of(net, "Approve").enabling.enabling_degree == 0
 
     asyncio.run(go())
 
@@ -413,9 +412,9 @@ def test_a_reservation_holds_no_lower_priority_back_until_its_launch():
 
     async def go():
         await NetOperations.fire(net, "Approve")
-        assert NetOperations.outranked_by(net, "Work") is None, "a reservation outranks nothing"
+        assert TransitionStatuses.of(net, "Work").outranked_by is None, "a reservation outranks nothing"
         await NetOperations.launch(net, "Approve")
-        outranker = NetOperations.outranked_by(net, "Work")
+        outranker = TransitionStatuses.of(net, "Work").outranked_by
         assert outranker is not None and outranker.transition == "Approve" and outranker.firing == 1
         gate.open.set()
         while NetOperations.firings_in_flight(net):
@@ -758,7 +757,7 @@ def test_a_copy_treats_a_reservation_and_a_firing_in_flight_as_never_made():
             assert FiringCounts.of_net(copied) == Counts(), "the copy's counts do not count them"
             assert [EnablingDegrees.room(copied, each) for each in copied.transitions] == [1, 1], "the room is right"
             NetOperations.switch_off(copied, "Work")
-            assert NetOperations.outranked_by(copied, "Approve") is None, "no firing in flight outranks it"
+            assert TransitionStatuses.of(copied, "Approve").outranked_by is None, "no firing in flight outranks it"
         assert net.place("Orders").tokens == ["b", "c"] and net.in_flight == {"Work"}, "the original is as it was"
         assert FiringCounts.of_net(net) == Counts(reserved=2, launched=1, landed=0, failed=0)
         assert work is not None and work.outcome is None

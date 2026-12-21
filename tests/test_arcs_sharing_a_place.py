@@ -20,7 +20,8 @@ from dataclasses import dataclass
 import pytest
 
 from petritype import (
-    EnablingDegrees, Guards, HeldBack, NotEnabledError, PassOn, Placement, PlaceLimits, Results, TokensBeingReadError,
+    Guards, HeldBack, NotEnabledError, PassOn, Placement, PlaceLimits, Results, TokensBeingReadError,
+    TransitionStatuses,
 )
 from petritype.core.filters import Filters
 from petritype.core.net_components import (
@@ -29,7 +30,6 @@ from petritype.core.net_components import (
     InputArc,
     NestedNets,
     Net,
-    NetCheck,
     NetOperations,
     Transition,
     Place,
@@ -57,7 +57,7 @@ def test_multiple_consuming_arcs_same_place_require_enough_tokens():
     places, incoming, reads = NetOperations.maps(net)
     transition = net.transitions[0]
 
-    assert not NetCheck.transition_is_enabled(transition, net, incoming, places, reads)
+    assert not TransitionStatuses.of(net, transition.name).enabling.enabled
     # Taking the tokens directly must raise without popping or losing the single token.
     with pytest.raises(ValueError):
         NetOperations._stage_1_extract_argument_tokens_from_places(
@@ -67,7 +67,7 @@ def test_multiple_consuming_arcs_same_place_require_enough_tokens():
 
     # With a second token, it becomes enabled and consumes both in FIFO order.
     NestedNets.put(net, "P", [25])
-    assert NetCheck.transition_is_enabled(transition, net, incoming, places, reads)
+    assert TransitionStatuses.of(net, transition.name).enabling.enabled
     fired = asyncio.run(fire_and_land(net, times=1))
     assert fired == 1
     assert net.place_named("P").tokens == []
@@ -232,7 +232,7 @@ def test_take_plus_weight_same_place_needs_a_token_for_each():
     )
     places, incoming, reads = NetOperations.maps(net)
     transition = net.transitions[0]
-    assert not NetCheck.transition_is_enabled(transition, net, incoming, places, reads)
+    assert not TransitionStatuses.of(net, transition.name).enabling.enabled
     with pytest.raises(ValueError):
         NetOperations._stage_1_extract_argument_tokens_from_places(
             transition, incoming, places, transition_names_to_read_arcs=reads, net_params=net.params
@@ -240,7 +240,7 @@ def test_take_plus_weight_same_place_needs_a_token_for_each():
     assert net.place_named("P").tokens == [1]
 
     NestedNets.put(net, "P", [2, 3])
-    assert NetCheck.transition_is_enabled(transition, net, incoming, places, reads)
+    assert TransitionStatuses.of(net, transition.name).enabling.enabled
     binding = NetOperations.bind_stage_1(transition, incoming, places, reads, net.params)
     assert binding is not None
     assert [(tuple(item.indices), len(item.indices)) for item in binding.incoming] == [((0,), 1), ((1, 2), 2)]
@@ -395,7 +395,7 @@ def test_a_reset_arc_held_back_by_the_minimum_is_told_with_what_the_take_beside_
         Place("P", int, [1, 2, 3, 4, 5], minimum=2),
         Transition("T", function, inputs=[Arcs.take("one", "P"), Arcs.take("rest", "P", list_of="all", at_least=3)]),
     ])
-    assert PlaceLimits.held_back(net, "T") == HeldBack(limit="minimum", arc="rest", place="P")
+    assert TransitionStatuses.of(net, "T").held_back == HeldBack(limit="minimum", arc="rest", place="P")
     with pytest.raises(NotEnabledError, match=re.escape(
         "place 'P' keeps 2: 5 are present and the firing would take 4"
     )):
@@ -519,11 +519,11 @@ def test_the_enabling_degree_counts_no_firing_whose_only_token_another_counted_f
     ])
     transition = net.transition_named("T")
     assert transition is not None
-    assert EnablingDegrees.of(net, transition).enabling_degree == 2
+    assert TransitionStatuses.of(net, transition.name).enabling.enabling_degree == 2
     for _ in range(2):
         firing = asyncio.run(NetOperations.fire(net, "T"))
         assert firing is not None and firing.reserved
-    assert not EnablingDegrees.of(net, transition).enabled
+    assert not TransitionStatuses.of(net, transition.name).enabling.enabled
     with pytest.raises(NotEnabledError):
         asyncio.run(NetOperations.fire(net, "T"))
 
@@ -547,7 +547,7 @@ def test_two_arcs_on_one_place_of_nets_find_the_binding_that_fits_whatever_the_o
     ], exposed=True)
     transition = net.transition_named("T")
     assert transition is not None
-    assert EnablingDegrees.of(net, transition).enabled
+    assert TransitionStatuses.of(net, transition.name).enabling.enabled
     fire(net, "T")
     assert net.place_named("Rank").tokens == []
 
@@ -788,8 +788,9 @@ def test_output_arcs_into_one_place_need_room_for_the_sum_of_their_mosts_less_wh
     """Room for 2 less the 1 taken: there is none at capacity 2, so it is not
     enabled, and the refusal names the place, its capacity and the first arc."""
     net = room_for(2)
-    assert not EnablingDegrees.of(net, net.transition_named("T"), NetOperations.maps(net)).enabled
-    assert PlaceLimits.held_back(net, "T") == HeldBack(limit="room", arc="back", place="P")
+    status = TransitionStatuses.of(net, "T")
+    assert not status.enabling.enabled
+    assert status.held_back == HeldBack(limit="room", arc="back", place="P")
     with pytest.raises(NotEnabledError, match=re.escape("no room in place 'P': it has room for 0 and the firing needs 1")):
         asyncio.run(NetOperations.fire(net, "T"))
     assert net.place_named("P").tokens == [1, 2]
@@ -864,7 +865,7 @@ def test_a_reset_arc_held_back_by_its_share_of_a_place_is_told_with_the_whole_pl
             Arcs.output("c", "Out", count=Arcs.as_many_as("r")),
         ]),
     ])
-    assert PlaceLimits.held_back(net, "T") == HeldBack(limit="room", arc="a", place="Out")
+    assert TransitionStatuses.of(net, "T").held_back == HeldBack(limit="room", arc="a", place="Out")
     with pytest.raises(NotEnabledError, match=re.escape("no room in place 'Out': it has room for 5 and the firing needs 7")):
         asyncio.run(NetOperations.fire(net, "T"))
 
@@ -960,7 +961,7 @@ def test_a_reset_arc_whose_filter_is_over_all_waits_while_a_token_it_is_not_hand
         "take": ([Arcs.take("one", "P"), reset], taking),
         "survey": ([reset, Arcs.read("left", "P", list_of="all")], surveying),
     }[beside])
-    found = EnablingDegrees.of(net, net.transition_named("T"), NetOperations.maps(net))
+    found = TransitionStatuses.of(net, "T").enabling
     assert found.enabled and found.waiting_for_free_token
     with pytest.raises(TokensBeingReadError) as refused:
         asyncio.run(NetOperations.fire(net, "T"))
@@ -1013,7 +1014,7 @@ def test_a_reset_arc_whose_filter_is_over_all_waits_under_a_limit_while_any_toke
     ])
     held = asyncio.run(NetOperations.fire(net, "Hold"))
     assert held is not None and held.reserved
-    found = EnablingDegrees.of(net, net.transition_named("T"), NetOperations.maps(net))
+    found = TransitionStatuses.of(net, "T").enabling
     assert found.enabled and found.waiting_for_free_token
     handed.clear()
     places, incoming, reads = NetOperations.maps(net)

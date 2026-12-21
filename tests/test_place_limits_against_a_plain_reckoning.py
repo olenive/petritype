@@ -32,8 +32,9 @@ from typing import Any, Callable, Optional
 import pytest
 
 from petritype import (
-    Arcs, BelowMinimumError, Filters, Guards, HeldByFiringError, Net, NetOperations, NestedNets, NotEnabledError, PassOn, Place,
-    PlaceFullError, PlaceLimits, Placement, PlacementFunction, Placements, Results, TokensBeingReadError, Transition,
+    Arcs, BelowMinimumError, Filters, Guards, HeldByFiringError, Net, NetOperations, NestedNets, NotEnabledError,
+    PassOn, Place, PlaceFullError, PlaceLimits, Placement, PlacementFunction, Placements, Results,
+    TokensBeingReadError, Transition, TransitionStatuses,
 )
 from petritype.core.net_components import EnablingDegrees, FiringCounts
 
@@ -670,17 +671,17 @@ def _compare(
     assert told == rooms, f"{where}: the room each firing reserved"
     found: dict[str, Optional[dict[str, tuple[int, ...]]]] = {}
     waiting: list[str] = []
-    standing = EnablingDegrees.of_net(net)
+    statuses = TransitionStatuses.of_net(net)
     use = in_use(net)
     for name, spec in specs.items():
         free = FiringCounts.of_transition(net, name).unended < spec.auto
         reckoned = reckon(net, spec, holds) if free else None
         found[name] = reckoned
-        assert standing[name].enabled == (reckoned is not None), f"{where}: {name} enabled"
+        assert statuses[name].enabling.enabled == (reckoned is not None), f"{where}: {name} enabled"
         if reckoned is None:
             continue
         degree = reckon_degree(net, spec, holds, use)
-        assert standing[name].enabling_degree == degree, f"{where}: {name}'s degree"
+        assert statuses[name].enabling.enabling_degree == degree, f"{where}: {name}'s degree"
         transition = net.transition_named(name)
         assert transition is not None
         binding, launchable = EnablingDegrees.oldest(net, transition)

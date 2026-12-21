@@ -7521,7 +7521,7 @@ class Holding(BaseModel):
 
 
 class HeldBack(BaseModel):
-    """Why a place's limit alone holds a transition back (``PlaceLimits.held_back``),
+    """Why a place's limit alone holds a transition back (``TransitionStatus.held_back``),
     the reason ``why_held_back`` words. ``limit``: ``"minimum"``, a place it takes
     from would keep fewer than its minimum, or ``"room"``, a place has no room for
     what the firing would reserve there. ``arc``: the transition's arc whose limit it
@@ -8176,33 +8176,20 @@ class PlaceLimits:
         return f"{_place_words(why.place)} keeps {why.keeps}: {present} present and the firing would take {why.needs}"
 
     @staticmethod
-    def held_back(net: Net, transition: str) -> Optional["HeldBack"]:
-        """Why a place's limit alone holds the transition of ``net`` named
-        ``transition`` back now (``HeldBack``), or ``None``: where it is enabled,
-        switched off or at its auto-concurrency, where no binding exists even without
-        the limits, so that a shortage of tokens holds it back, and where none of its
-        arcs touches a limit, which costs no more than a look at the net's plan. The
-        same reason ``why_held_back`` words and a refusal to fire it gives. One reading
-        (``KeptAnswers.begin``) where a limit bears. ``UnknownTransitionError`` for a
-        name that is no transition of the net."""
-        found = net.transition_named(transition) if isinstance(transition, str) else None
-        if found is None:
-            raise UnknownTransitionError(transition, "reading why a transition is held back")
-        return PlaceLimits._held_back_in_reading(net, found, begin=True)
-
-    @staticmethod
-    def _held_back_in_reading(net: Net, transition: Transition, begin: bool = False) -> Optional["HeldBack"]:
-        """``held_back`` in the reading of ``net`` its caller began, whose answers it
-        reads and adds to (``KeptAnswers``), so that a state that tells it with what
-        is enabled and what the net waits for asks each function once; or, with
-        ``begin``, in one it begins where a limit bears. The reason is kept with the
-        transition's answer (``KeptAnswers.why``)."""
+    def _held_back_in_reading(net: Net, transition: Transition) -> Optional["HeldBack"]:
+        """Why a place's limit alone holds ``transition`` of ``net`` back now
+        (``HeldBack``), or ``None``: where it is enabled, switched off or at its
+        auto-concurrency, where no binding exists even without the limits, so that a
+        shortage of tokens holds it back, and where none of its arcs touches a limit,
+        which costs no more than a look at the net's plan. The same reason
+        ``why_held_back`` words and a refusal to fire it gives. Worked out in the
+        piece of work of ``net`` its caller began, whose answers it reads and adds to
+        (``KeptAnswers``), and kept with the transition's answer
+        (``KeptAnswers.why``)."""
         if PlaceLimits._plan(net, transition) is None:
             return None
         if transition.name in net.switched_off or EnablingDegrees.room(net, transition) <= 0:
             return None
-        if begin:
-            KeptAnswers.begin(net)
         maps = NetOperations.maps(net)
         if KeptAnswers.degree(net, transition, maps)[0].enabled:
             return None
@@ -8216,7 +8203,8 @@ class PlaceLimits:
         of tokens is what holds it back, told as it was. Read from what the net keeps
         of the transition (``KeptAnswers.why``): the search without the limits is a
         stage of its working out, made when first asked, and asks nothing an earlier
-        stage asked. ``held_back`` gives the same reason as a value."""
+        stage asked. ``TransitionStatus.held_back`` gives the same reason as a
+        value."""
         why = KeptAnswers.why(net, transition, maps)
         return None if why is None else PlaceLimits._words(why)
 
@@ -8410,10 +8398,11 @@ class PlaceLimits:
 
 
 class Enabling(BaseModel):
-    """Where a transition stands now (``EnablingDegrees``): whether it is
-    ``enabled``; its ``enabling_degree``, how many more firings it could start this
-    instant; and whether it is ``waiting_for_free_token``, enabled with only tokens in
-    use to fire with. A frozen value."""
+    """Whether a transition is enabled now (``EnablingDegrees``,
+    ``TransitionStatus.enabling``): whether it is ``enabled``; its
+    ``enabling_degree``, how many more firings it could start this instant; and
+    whether it is ``waiting_for_free_token``, enabled with only tokens in use to fire
+    with. A frozen value."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -8447,13 +8436,19 @@ class TransitionStatus(BaseModel):
     ``priority``, worked out from its oldest binding, ``None`` when it has no binding
     or its priority function failed; whether it is ``firable``; ``outranked_by``,
     what holds it back when it is enabled and outranked (``Outranker``);
-    ``priority_failed``, whether its priority function failed; ``held_back``, why a
-    place's limit alone holds it back where it is not enabled (``HeldBack``,
-    ``PlaceLimits.held_back``), ``None`` otherwise; and, for a timed transition that
-    is enabled (``TimedTransitions``), ``enabled_since``, its start, and ``due``, the
-    instant it is due, both on the net's clock and ``None`` otherwise, and
-    ``timing_failed``, whether its timing failed. All of one reading, so each
-    function is asked once for it. A frozen value."""
+    ``priority_failed``, whether its priority function raised, or answered what is
+    no finite number; ``held_back``, why a place's limit alone holds it back where it
+    is not enabled (``HeldBack``), ``None`` otherwise; and, for a timed transition
+    that is enabled (``TimedTransitions``), ``enabled_since``, its start, the
+    reading of the net's clock when it was noted enabled, or last chosen to fire
+    while it stayed enabled, and ``due``, the instant it is due, its timing's answer
+    for that start, before which a firing by name is refused with ``NotDueError``,
+    both ``None`` otherwise and ``due`` also where its timing failed; and
+    ``timing_failed``, whether its timing raised, or answered what is no aware
+    datetime, for its start, or a parameter it names holds what is no such argument.
+    A transition whose priority or timing failed is not firable and holds nothing
+    back. All of one piece of work, so each function is asked once for it. A frozen
+    value."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -8473,7 +8468,7 @@ class EnablingDegrees:
 
     A transition is **enabled** when it is switched on, its arcs are satisfied, its
     guard passes, and fewer of its firings are reserved, in flight or between tries
-    than its ``auto_concurrency`` (``NetCheck.transition_is_enabled``). Its **enabling
+    than its ``auto_concurrency``. Its **enabling
     degree** is how many more firings it could start this instant: the engine's own
     search for a binding (``Bindings``), oldest tokens first, repeated, each firing
     found setting aside the tokens it would take and holding those it would read, as
@@ -8497,20 +8492,6 @@ class EnablingDegrees:
         (``FiringCounts.unended``): a reservation counts against it as a launch does."""
         EncapsulatedNets.ensure_may_read(net, "reading where its transitions stand")
         return transition.auto_concurrency - FiringCounts.unended(net, transition.name)
-
-    @staticmethod
-    def of(
-        net: Net,
-        transition: Transition,
-        maps: Optional[tuple[dict, dict, dict]] = None,
-        held: Optional[Mapping[int, AbstractSet[int]]] = None,
-    ) -> Enabling:
-        """Where ``transition`` of ``net`` stands now. ``maps`` are the net's
-        (``NetOperations.maps``) and ``held`` the tokens in use
-        (``HeldTokens.by_place``), when the caller has them. A guard or a filter
-        that raises raises here. Read from what the net keeps (``KeptAnswers``)."""
-        EncapsulatedNets.ensure_may_read(net, "reading where its transitions stand")
-        return EnablingDegrees.with_binding(net, transition, maps, held)[0]
 
     @staticmethod
     def oldest(
@@ -8585,20 +8566,16 @@ class EnablingDegrees:
         maps: Optional[tuple[dict, dict, dict]] = None,
         held: Optional[Mapping[int, AbstractSet[int]]] = None,
     ) -> tuple[Enabling, Optional["Stage1Binding"]]:
-        """Where ``transition`` stands now (``of``), with its oldest binding
-        (``oldest``), the one its priority is asked of. Its enabling degree is worked
-        out when first asked and kept (``KeptAnswers.degree``)."""
+        """Whether ``transition`` is enabled now, with its enabling degree
+        (``Enabling``), and its oldest binding (``oldest``), the one its priority is
+        asked of. ``maps`` are the net's (``NetOperations.maps``) and ``held`` the
+        tokens in use (``HeldTokens.by_place``), when the caller has them. A guard or
+        a filter that raises raises here. Its enabling degree is worked out when
+        first asked and kept (``KeptAnswers.degree``)."""
         EncapsulatedNets.ensure_may_read(net, "reading where its transitions stand")
         KeptAnswers.begin(net)
         enabling, answer = KeptAnswers.degree(net, transition, maps, held)
         return enabling, answer.binding
-
-    @staticmethod
-    def of_net(net: Net, maps: Optional[tuple[dict, dict, dict]] = None) -> dict[str, Enabling]:
-        """Where each transition of ``net`` stands now, by name, in declaration order."""
-        EncapsulatedNets.ensure_may_read(net, "reading where its transitions stand")
-        KeptAnswers.begin(net)
-        return {transition.name: KeptAnswers.degree(net, transition, maps)[0] for transition in net.transitions}
 
     @staticmethod
     def _may_be_in_use(transition: Transition, place_nodes: dict, held: Mapping[int, AbstractSet[int]]) -> bool:
@@ -15867,24 +15844,6 @@ class NetCheck:
         )
 
     @staticmethod
-    def transition_is_enabled(
-        transition: Transition,
-        net: Net,
-        transition_names_to_incoming_arcs: dict[str, tuple[InputArc, ...]],
-        place_names_to_nodes: dict[str, Place],
-        transition_names_to_read_arcs: Optional[dict[str, tuple[InputArc, ...]]] = None,
-    ) -> bool:
-        """Enabled: switched on (not in the net's ``switched_off``), fewer firings
-        reserved, in flight or between tries than its ``auto_concurrency``, and a binding exists
-        (``NetOperations.bind_stage_1``, which asks the guard), read from what the net
-        keeps (``KeptAnswers``), as every reading and choice is; the maps are the
-        net's. A token being read is still in its place, so it counts here
-        (``HeldTokens``)."""
-        EncapsulatedNets.ensure_may_read(net, "reading whether a transition is enabled")
-        KeptAnswers.begin(net)
-        return KeptAnswers.answer(net, transition).binding is not None
-
-    @staticmethod
     def enabled_binding(
         transition: Transition,
         net: Net,
@@ -15894,8 +15853,8 @@ class NetCheck:
         held: Optional[Mapping[int, AbstractSet[int]]] = None,
     ) -> Optional["Stage1Binding"]:
         """The binding a firing of ``transition`` would take now, or ``None`` when it
-        is not enabled (``transition_is_enabled``); with ``held`` given, the one it can
-        launch with now, passing over the tokens in use, or ``None``. Read from what
+        is not enabled (``TransitionStatus.enabling``); with ``held`` given, the one it
+        can launch with now, passing over the tokens in use, or ``None``. Read from what
         the net keeps (``KeptAnswers``, ``EnablingDegrees.oldest``): the binding a
         launch would take where there is one, else the one that makes it enabled; the
         maps and the tokens in use are the net's. A transition that can launch is
@@ -18887,60 +18846,11 @@ class NetOperations:
         return tuple(HeldTokens.net_holders(net))
 
     @staticmethod
-    def outranked_by(net: Net, transition: str) -> Optional[Outranker]:
-        """What holds back the enabled transition named ``transition`` by priority
-        (``Outranker``), the transition the ``OutrankedError`` refusal names, or
-        ``None`` when nothing does: it is firable, not enabled, or its priority function
-        failed (``priority_failed``). Read from what the net keeps (``KeptAnswers``); a
-        guard or a filter that raises shows its transition not enabled.
-        ``UnknownTransitionError`` for a name the net has no transition by."""
-        EncapsulatedNets.ensure_may_read(net, "reading what outranks a transition")
-        return NetOperations._status(net, transition).outranked_by
-
-    @staticmethod
-    def priority_failed(net: Net, transition: str) -> bool:
-        """Whether the priority function of the enabled transition named
-        ``transition`` raises, or answers what is no finite number, for its oldest
-        binding: such a transition is not firable and holds nothing back. Read as
-        ``outranked_by`` is."""
-        EncapsulatedNets.ensure_may_read(net, "reading whether a priority failed")
-        return NetOperations._status(net, transition).priority_failed
-
-    @staticmethod
-    def timing_failed(net: Net, transition: str) -> bool:
-        """Whether the timing of the enabled timed transition named ``transition``
-        (``Transition.timing``) raised, or answered what is no aware datetime, for its
-        start, or a parameter it names holds what is no such argument: such a
-        transition is not firable and holds nothing back, as one whose priority
-        failed. Read as ``outranked_by`` is."""
-        EncapsulatedNets.ensure_may_read(net, "reading whether a timing failed")
-        return NetOperations._status(net, transition).timing_failed
-
-    @staticmethod
-    def enabled_since(net: Net, transition: str) -> Optional[datetime.datetime]:
-        """The start of the timed transition named ``transition``
-        (``TimedTransitions``): the reading of the net's clock when it was noted
-        enabled, or last chosen to fire while it stayed enabled; ``None`` for an
-        untimed transition and one not enabled. Read as ``outranked_by`` is."""
-        EncapsulatedNets.ensure_may_read(net, "reading since when a transition is enabled")
-        return NetOperations._status(net, transition).enabled_since
-
-    @staticmethod
-    def due(net: Net, transition: str) -> Optional[datetime.datetime]:
-        """The instant on the net's clock at which the timed transition named
-        ``transition`` is due, its timing's answer for its start
-        (``enabled_since``); ``None`` for an untimed transition, one not enabled and
-        one whose timing failed. Before the clock reads it, a firing by name is
-        refused with ``NotDueError``. Read as ``outranked_by`` is."""
-        EncapsulatedNets.ensure_may_read(net, "reading when a transition is due")
-        return NetOperations._status(net, transition).due
-
-    @staticmethod
     def next_due(net: Net) -> Optional[datetime.datetime]:
         """The earliest instant anything is due in ``net`` and every net inside it, at
         any depth, on the clock of its tree, or ``None``: the due instant of a timed
-        transition that is enabled and has not been chosen to fire for it (``due``),
-        the instant a transition that reads external state is asked again
+        transition that is enabled and has not been chosen to fire for it
+        (``TransitionStatus.due``), the instant a transition that reads external state is asked again
         (``recheck_in``), the net-time deadline of a firing in flight or between
         tries, and the next try of a firing between tries whose transition is
         switched on (``KeptAnswers.due``). Every net inside counts, a passive place's
@@ -18969,12 +18879,6 @@ class NetOperations:
         EncapsulatedNets.ensure_may_read(net, "reading what it waits for")
         from petritype.core.waiting import Waits
         return Waits.now(net)
-
-    @staticmethod
-    def _status(net: Net, transition: str) -> TransitionStatus:
-        if net.transition_named(transition) is None:
-            raise UnknownTransitionError(transition, f"a reading of {transition!r}")
-        return TransitionStatuses._of_net(net, tolerant=True)[transition]
 
     @staticmethod
     def switch_on(net: Net, transition: str) -> None:

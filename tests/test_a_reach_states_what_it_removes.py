@@ -28,7 +28,6 @@ from pydantic import ValidationError
 from petritype import (
     Arcs,
     CarrierBusyError,
-    EnablingDegrees,
     HeldByFiringError,
     NestedNets,
     Net,
@@ -36,12 +35,12 @@ from petritype import (
     PassOn,
     Place,
     PlaceFullError,
-    PlaceLimits,
     Remove,
     RunContext,
     Runner,
     SetTokens,
     Transition,
+    TransitionStatuses,
     UndeclaredReachError,
 )
 from petritype.core.net_components import NetOperations
@@ -113,7 +112,7 @@ def fire(net: Net, name: str = "Change shift"):
 
 
 def enabled(net: Net, name: str = "Change shift") -> bool:
-    return EnablingDegrees.of_net(net)[name].enabled
+    return TransitionStatuses.of(net, name).enabling.enabled
 
 
 def tokens(net: Net, place: str) -> list:
@@ -132,7 +131,7 @@ class TestASwapAtAFullPlace:
         the_taxi = taxi()
         net = rank(changing("remove Driver", "put Driver"), SWAP, the_taxi)
         assert enabled(net)
-        assert PlaceLimits.held_back(net, "Change shift") is None
+        assert TransitionStatuses.of(net, "Change shift").held_back is None
         assert fire(net).landed
         assert tokens(the_taxi, "Driver") == ["Bo"] and tokens(net, "Depot") == []
 
@@ -166,7 +165,7 @@ class TestASwapAtAFullPlace:
         """Row 4. As before: no room, told as the place's limit."""
         net = rank(changing("put Driver"), [Arcs.reach("Driver", count=1)], taxi())
         assert not enabled(net)
-        held = PlaceLimits.held_back(net, "Change shift")
+        held = TransitionStatuses.of(net, "Change shift").held_back
         assert held is not None and held.limit == "room" and held.place.place == "Driver"
 
     def test_a_driver_swapped_where_the_place_keeps_one_lands(self):
@@ -265,7 +264,7 @@ class TestTheTokensToRemoveAreThere:
         """Row 8. Nothing to remove: not enabled, and no place's limit holds it back."""
         net = rank(changing("remove Driver", "put Driver"), SWAP, taxi(driver=()))
         assert not enabled(net)
-        assert PlaceLimits.held_back(net, "Change shift") is None
+        assert TransitionStatuses.of(net, "Change shift").held_back is None
         with pytest.raises(NotEnabledError) as refused:
             fire(net)
         assert refused.value.why == "no binding", "as a filter refuses a token, not a place's limit"
@@ -290,7 +289,7 @@ class TestTheTokensToRemoveAreThere:
             reservation = await NetOperations.fire(the_taxi, "Clock Off")
             assert reservation is not None and reservation.reserved
             assert not enabled(net)
-            assert PlaceLimits.held_back(net, "Change shift") is None
+            assert TransitionStatuses.of(net, "Change shift").held_back is None
             with pytest.raises(NotEnabledError):
                 await NetOperations.fire(net, "Change shift", wait=True)
 
@@ -480,7 +479,7 @@ class TestATokenAFiringOfTheTaxiHolds:
             inner = asyncio.ensure_future(NetOperations.fire(the_taxi, "Clock Off", wait=True))
             while "Clock Off" not in the_taxi.in_flight:
                 await asyncio.sleep(0)
-            state = EnablingDegrees.of_net(net)["Change shift"]
+            state = TransitionStatuses.of(net, "Change shift").enabling
             assert state.enabled and state.enabling_degree == 0 and state.waiting_for_free_token
             with pytest.raises(CarrierBusyError):
                 await NetOperations.fire(net, "Change shift", wait=True)
@@ -504,7 +503,7 @@ class TestRoomCountsTheRemoval:
         entry = [Arcs.reach("Seats", at_most=2, removes_at_least=1)]
         full = rank(changing("remove Seats", "put Seats", "put Seats"), entry, taxi(seats=(1, 2, 3, 4)))
         assert not enabled(full)
-        held = PlaceLimits.held_back(full, "Change shift")
+        held = TransitionStatuses.of(full, "Change shift").held_back
         assert held is not None and held.limit == "room" and held.place.place == "Seats"
         with pytest.raises(NotEnabledError) as refused:
             fire(full)

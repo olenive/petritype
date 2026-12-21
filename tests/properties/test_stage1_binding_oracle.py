@@ -18,7 +18,6 @@ from hypothesis import example, given, strategies as st
 from petritype import (
     Arcs,
     Enabling,
-    EnablingDegrees,
     Filter,
     Filters,
     Guard,
@@ -32,6 +31,7 @@ from petritype import (
     Query,
     Results,
     Transition,
+    TransitionStatuses,
 )
 from petritype.core.events import Launched
 
@@ -632,7 +632,7 @@ def test_input_arcs_sharing_a_place_match_oracle(case: dict[str, Any]) -> None:
 
     t = net.transition_named("T")
     assert t is not None
-    assert EnablingDegrees.of(net, t) == expected_enabling
+    assert TransitionStatuses.of(net, t.name).enabling == expected_enabling
 
     # If launchable, fire once and check the exact tokens each arc is handed, and their ids.
     if oracle_bindings:
@@ -826,7 +826,7 @@ def test_same_key_and_all_of_guards_match_oracle(case: dict[str, Any]) -> None:
 
     t = net.transition_named("T")
     assert t is not None
-    assert EnablingDegrees.of(net, t) == expected
+    assert TransitionStatuses.of(net, t.name).enabling == expected
 
     if oracle_bindings:
         firing = asyncio.run(NetOperations.fire(net, "T", wait=True))
@@ -989,7 +989,7 @@ def test_reset_survey_and_inhibitor_arcs_match_oracle(case: dict[str, Any]) -> N
 
     t = net.transition_named("T")
     assert t is not None
-    assert EnablingDegrees.of(net, t) == expected
+    assert TransitionStatuses.of(net, t.name).enabling == expected
 
     if oracle_chosen is not None:
         firing = asyncio.run(NetOperations.fire(net, "T", wait=True))
@@ -1269,7 +1269,7 @@ def test_batch_times_and_bounds_match_oracle(case: dict[str, Any]) -> None:
 
     t = net.transition_named("Batch")
     assert t is not None
-    assert EnablingDegrees.of(net, t) == expected
+    assert TransitionStatuses.of(net, t.name).enabling == expected
 
     if oracle_batches:
         firing = asyncio.run(NetOperations.fire(net, "Batch", wait=True))
@@ -1428,7 +1428,7 @@ def test_a_batch_whose_arcs_share_a_place_matches_oracle(case: dict[str, Any]) -
         expected = Enabling(enabled=False, enabling_degree=0, waiting_for_free_token=False)
     t = net.transition_named("Batch")
     assert t is not None
-    assert EnablingDegrees.of(net, t) == expected
+    assert TransitionStatuses.of(net, t.name).enabling == expected
 
     if launch is not None:
         firing = asyncio.run(NetOperations.fire(net, "Batch", wait=True))

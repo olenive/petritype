@@ -84,7 +84,7 @@ def test_being_outranked_does_not_stop_the_delay_of_a_timed_transition():
     ], clock=Clock.simulated(NINE))
     NetOperations.advance(net, by=5 * SECOND)
     assert firable(net) == {"Timed": False, "Busy": True}
-    assert NetOperations.due(net, "Timed") == at(5), "its start and due instant stand while it is outranked"
+    assert TransitionStatuses.of(net, "Timed").due == at(5), "its start and due instant stand while it is outranked"
     fired = asyncio.run(NetOperations.fire(net))
     assert fired is not None and fired.transition == "Busy"
     fired = asyncio.run(NetOperations.fire(net))
@@ -104,7 +104,7 @@ def test_a_firing_by_name_before_the_due_instant_is_refused_naming_the_net_the_t
         f"#{net.net_id}", "Ping", at(5), "firing 'Ping' by name",
     )
     assert "2026-12-12T09:00:05.000Z" in str(error) and "not yet due" in str(error)
-    assert NetOperations.now(net) == NINE and NetOperations.due(net, "Ping") == at(5), "nothing changed"
+    assert NetOperations.now(net) == NINE and TransitionStatuses.of(net, "Ping").due == at(5), "nothing changed"
 
 
 def test_not_due_tells_the_net_the_transition_and_the_due_instant_as_due_first_does_and_nothing_else():
@@ -362,7 +362,7 @@ def test_late_on_a_clock_that_moves_it_fires_once_telling_both_instants_and_wait
     source.move_on(95 * SECOND)  # nine due instants pass with nobody looking
     fired = asyncio.run(NetOperations.step(net))
     assert [(firing.due_at, NetOperations.now(net)) for firing in fired] == [(at(10), at(95))], "once, not nine times"
-    assert NetOperations.due(net, "Ping") == at(100), "the grid point after the instant it was chosen"
+    assert TransitionStatuses.of(net, "Ping").due == at(100), "the grid point after the instant it was chosen"
     assert asyncio.run(NetOperations.step(net)) == [], "nothing is made up"
 
 

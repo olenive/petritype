@@ -11,10 +11,10 @@ import pytest
 
 from petritype.core.net_components import (
     Arcs,
-    NetCheck,
     NetOperations,
     Transition,
     Place,
+    TransitionStatuses,
 )
 
 
@@ -49,11 +49,9 @@ def test_asking_whether_an_arc_on_every_token_can_fire_lists_none_of_them(arc):
     # The place's own list, which the engine reads, swapped for one that refuses to
     # be listed: a place's tokens are read-only to a program, so this goes past them.
     net.place_named("In").tokens._list = Unlisted(range(200_000))
-    places, incoming, reads = NetOperations.maps(net)
-    transition = net.transitions[0]
     started = time.perf_counter()
     for _ in range(50):
-        assert NetCheck.transition_is_enabled(transition, net, incoming, places, reads)
+        assert TransitionStatuses.of(net, "Count").enabling.enabled
     elapsed = time.perf_counter() - started
     # About 0.2 ms; listing every index, as the binding once did, took about 250 ms.
     assert elapsed < 0.025, f"50 checks took {elapsed * 1000:.1f} ms"

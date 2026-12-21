@@ -72,13 +72,12 @@ from __future__ import annotations
 
 import asyncio
 
-from petritype import FiringInfo, Guards, PassOn, petri_net
+from petritype import FiringInfo, Guards, PassOn, TransitionStatuses, petri_net
 from petritype.runtime import ControlSpec, PlaceStyle
 from petritype.core.net_components import (
     Arcs,
     Net,
     NestedNets,
-    NetCheck,
     NetOperations,
     Transition,
     Place,
@@ -238,11 +237,7 @@ def put(net: Net, tokens: dict[str, list[str]]) -> None:
 
 def enabled(net: Net) -> list[str]:
     """The transitions that could fire now, in declaration order."""
-    place_nodes, incoming, read = NetOperations.maps(net)
-    return [
-        transition.name for transition in net.transitions
-        if NetCheck.transition_is_enabled(transition, net, incoming, place_nodes, read)
-    ]
+    return [name for name, status in TransitionStatuses.of_net(net).items() if status.enabling.enabled]
 
 
 def step(net: Net) -> int:

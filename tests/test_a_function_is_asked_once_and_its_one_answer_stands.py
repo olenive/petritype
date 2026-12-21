@@ -91,7 +91,7 @@ async def test_a_transition_that_declares_nothing_keeps_its_answer_until_a_chang
     assert said == [False] and summary.quiesced and summary.waiting is None
     assert summary.counts.launched == 1 and list(net.place("Spent").tokens) == [1]
     NestedNets.put(net, "Posts", [letter_post()])
-    assert EnablingDegrees.of(net, net.transition_named("Grab")).enabled and said == [False, True], "asked afresh"
+    assert TransitionStatuses.of(net, "Grab").enabling.enabled and said == [False, True], "asked afresh"
 
 
 @pytest.mark.parametrize("batch", [False, True])

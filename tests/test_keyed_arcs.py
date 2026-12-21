@@ -17,12 +17,12 @@ from petritype.core.net_components import (  # noqa: E402
     Key,
     Arcs,
     NestedNets,
-    NetCheck,
     NetOperations,
     Transition,
     Place,
     NetParams,
     TransitionFailedError,
+    TransitionStatuses,
 )
 from petritype.core.filters import Filters, Parameter  # noqa: E402
 from petritype.runner.owner import Owner  # noqa: E402
@@ -64,13 +64,12 @@ class TestATakeWithAFilter:
     def test_enabled_only_with_a_matching_token(self):
         net = build_wildlife()
         NetParams.set(net, "season", "Autumn")
-        migrate = net.transition_named("Migrate Forest Wetland")
-        maps = NetOperations.maps(net)
-        assert NetCheck.transition_is_enabled(migrate, net, maps[1], maps[0], maps[2])
+        assert TransitionStatuses.of(net, "Migrate Forest Wetland").enabling.enabled
         species = NestedNets.take(net, "Forest", len(net.place_named("Forest").tokens))
         NestedNets.put(net, "Forest", [s for s in species if s.class_ != "Bird"])
-        assert not NetCheck.transition_is_enabled(migrate, net, maps[1], maps[0], maps[2]), \
+        assert not TransitionStatuses.of(net, "Migrate Forest Wetland").enabling.enabled, (
             "a fox and a deer: present, but matching nothing"
+        )
 
     def test_the_guard_still_decides(self):
         net = build_wildlife()

@@ -26,7 +26,7 @@ import pytest
 from pydantic import BaseModel
 
 from petritype import (
-    Arcs, Clock, EnablingDegrees, Enabling, Filters, FiringInfo, Guards, Net, NetOperations, NotEnabledError,
+    Arcs, Clock, Enabling, Filters, FiringInfo, Guards, Net, NetOperations, NotEnabledError,
     PassOn, Place, PlaceLimits, Results, Timings, TokensBeingReadError, Transition, TransitionStatuses,
 )
 from petritype.core.events import Launched, Reserved
@@ -84,7 +84,7 @@ def fire(net: Net, transition: str = "React") -> Any:
 
 
 def enabling(net: Net, transition: str = "React") -> Enabling:
-    return EnablingDegrees.of(net, net.transition_named(transition))
+    return TransitionStatuses.of(net, transition).enabling
 
 
 # --- examples 1 to 5: how many times ---------------------------------------------------------------
@@ -107,7 +107,7 @@ def test_one_firing_takes_and_puts_what_its_times_would_and_calls_its_function_o
 def test_where_no_time_fits_it_is_not_enabled_and_the_refusal_names_the_place_and_its_limit():
     net = chemistry(water=9)
     assert enabling(net) == Enabling()
-    held_back = PlaceLimits.held_back(net, "React")
+    held_back = TransitionStatuses.of(net, "React").held_back
     assert held_back is not None and (held_back.limit, held_back.place) == ("room", "Water")
     with pytest.raises(NotEnabledError) as refused:
         fire(net)
@@ -133,7 +133,7 @@ def test_a_most_of_1_does_it_once_and_leaves_the_transition_enabled_to_fire_agai
 def test_below_its_least_it_is_not_enabled_and_where_the_least_fits_it_does_its_least():
     net = chemistry(batch_at_least=3)
     assert enabling(net) == Enabling()
-    held_back = PlaceLimits.held_back(net, "React")
+    held_back = TransitionStatuses.of(net, "React").held_back
     assert held_back is not None and (held_back.limit, held_back.arc, held_back.place) == ("room", "w", "Water")
     with pytest.raises(NotEnabledError) as refused:
         fire(net)
@@ -154,7 +154,7 @@ def test_below_its_least_it_is_not_enabled_and_where_the_least_fits_it_does_its_
 
 def test_below_its_least_for_want_of_tokens_it_is_refused_as_with_no_binding():
     net = chemistry(o2=2, water=0, batch_at_least=3)
-    assert enabling(net) == Enabling() and PlaceLimits.held_back(net, "React") is None
+    assert enabling(net) == Enabling() and TransitionStatuses.of(net, "React").held_back is None
     with pytest.raises(NotEnabledError) as refused:
         fire(net)
     assert refused.value.why == "no binding"
@@ -556,7 +556,9 @@ def test_where_its_least_fits_only_counting_tokens_in_use_it_waits_for_a_free_to
 def test_where_its_tokens_alone_give_fewer_times_than_its_least_no_limit_is_told_as_holding_it_back():
     net = chemistry(o2=1, water=9, batch_at_least=2)
     assert enabling(net) == Enabling()
-    assert PlaceLimits.held_back(net, "React") is None, "one time's tokens, below the least, whatever the room"
+    assert TransitionStatuses.of(net, "React").held_back is None, (
+        "one time's tokens, below the least, whatever the room"
+    )
     with pytest.raises(NotEnabledError) as refused:
         fire(net)
     assert refused.value.why == "no binding"

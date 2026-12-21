@@ -55,10 +55,10 @@ def ticking(
 def due_from(timing: Timing, start: datetime.datetime, params: Optional[dict[str, Any]] = None) -> datetime.datetime:
     """When ``timing`` says Tick is due, enabled at ``start``."""
     net = ticking(timing, at=start, params=params)
-    assert NetOperations.enabled_since(net, "Tick") == start
-    due = NetOperations.due(net, "Tick")
-    assert due is not None, "the timing did not fail"
-    return due
+    tick = TransitionStatuses.of(net, "Tick")
+    assert tick.enabled_since == start
+    assert tick.due is not None, "the timing did not fail"
+    return tick.due
 
 
 def beside_idle(timing: Optional[Timing], params: Optional[dict[str, Any]] = None, priority: Any = 1) -> Net:
@@ -116,8 +116,7 @@ def test_an_untimed_transition_has_no_start_and_no_due_instant_and_fires_by_name
     assert net.transition_named("Tick").timing is None
     status = TransitionStatuses.of_net(net)["Tick"]
     assert (status.firable, status.enabled_since, status.due, status.timing_failed) == (True, None, None, False)
-    assert NetOperations.enabled_since(net, "Tick") is None and NetOperations.due(net, "Tick") is None
-    assert not NetOperations.timing_failed(net, "Tick")
+    assert TransitionStatuses.of(net, "Tick") == status, "alone, its status is its entry"
     assert NetOperations.next_due(net) is None
     asyncio.run(NetOperations.fire(net, "Tick", wait=True))
     assert net.place_named("Out").tokens == [1]
@@ -131,7 +130,7 @@ def test_a_copy_and_a_pickle_of_the_net_keep_the_timing(timing, due):
     net = ticking(timing)
     for kept in (copy.deepcopy(net), pickle.loads(pickle.dumps(net))):
         assert kept.transition_named("Tick").timing == timing
-        assert NetOperations.due(kept, "Tick") == due
+        assert TransitionStatuses.of(kept, "Tick").due == due
 
 
 def test_a_copy_of_the_transition_keeps_its_timing():
@@ -165,8 +164,9 @@ def test_a_designers_timing_is_handed_the_start_and_the_parameters_its_other_arg
     assert set(asked) == {(NINE + 3 * SECOND, 30 * SECOND, "early")}, "the start it became enabled, and two parameters"
     start = asked[0][0]
     assert start.utcoffset() == datetime.timedelta(0), "an aware datetime in UTC"
-    assert start == NetOperations.enabled_since(net, "Tick")
-    assert NetOperations.due(net, "Tick") == NINE + 33 * SECOND
+    tick = TransitionStatuses.of(net, "Tick")
+    assert start == tick.enabled_since
+    assert tick.due == NINE + 33 * SECOND
 
 
 def test_a_designers_timing_reads_no_token_so_one_that_asks_for_an_arc_is_refused_when_built():
@@ -219,8 +219,9 @@ def test_a_designers_timing_is_asked_as_a_question_so_a_change_it_makes_is_refus
         return start + SECOND
 
     net = ticking(Timings.function(meddling))
-    assert NetOperations.timing_failed(net, "Tick"), "refused, and raised again once it returns"
-    assert NetOperations.due(net, "Tick") is None
+    tick = TransitionStatuses.of(net, "Tick")
+    assert tick.timing_failed, "refused, and raised again once it returns"
+    assert tick.due is None
     assert other.params == {"n": 0} and other.place_named("Box").tokens == [], "nothing changed"
     with pytest.raises(ReadOnlyError, match="the timing of transition 'Tick' asked for it"):
         asyncio.run(NetOperations.fire(net))
@@ -252,7 +253,7 @@ def test_after_is_due_at_the_start_plus_its_length(start, length):
 
 def test_after_a_length_of_nothing_is_due_at_the_start_so_it_is_firable_at_once():
     net = ticking(Timings.after(datetime.timedelta(0)))
-    assert NetOperations.due(net, "Tick") == NINE
+    assert TransitionStatuses.of(net, "Tick").due == NINE
     assert TransitionStatuses.of_net(net)["Tick"].firable
     asyncio.run(NetOperations.fire(net, "Tick", wait=True))
     assert net.place_named("Out").tokens == [1]
@@ -424,7 +425,7 @@ def test_a_designers_answer_between_two_milliseconds_is_taken_up_to_the_later(an
 @pytest.mark.parametrize("before", [US, SECOND, datetime.timedelta(days=1)])
 def test_a_designers_answer_before_the_start_is_due_at_the_start(before):
     net = ticking(Timings.function(lambda start: start - before, name="early"), at=NINE + 3 * SECOND)
-    assert NetOperations.due(net, "Tick") == NINE + 3 * SECOND
+    assert TransitionStatuses.of(net, "Tick").due == NINE + 3 * SECOND
     assert TransitionStatuses.of_net(net)["Tick"].firable
 
 
@@ -454,7 +455,7 @@ def test_one_function_may_be_the_timing_of_two_transitions():
         Transition("Tick", keep, timing=timing, inputs=[Arcs.take("x", "In")]),
         Transition("Tock", keep, timing=Timings.function(at_the_next_minute), inputs=[Arcs.take("x", "In")]),
     ], clock=Clock.simulated(NINE))
-    assert NetOperations.due(net, "Tick") == NetOperations.due(net, "Tock") == NINE + MINUTE
+    assert TransitionStatuses.of(net, "Tick").due == TransitionStatuses.of(net, "Tock").due == NINE + MINUTE
 
 
 @pytest.mark.parametrize("timing, function", [
@@ -488,7 +489,7 @@ def test_a_guard_or_a_filter_may_be_named_as_a_standard_timing():
         Transition("Tick", keep, guard=Guards.function(every), timing=Timings.every(10 * SECOND),
                    inputs=[Arcs.take("x", "In", filter=Filters.function(every))], outputs=[Arcs.output("y", "Out")]),
     ], clock=Clock.simulated(NINE))
-    assert NetOperations.due(net, "Tick") == NINE + 10 * SECOND
+    assert TransitionStatuses.of(net, "Tick").due == NINE + 10 * SECOND
 
 
 @pytest.mark.parametrize("timing", [Timings.after(Parameter("grace")), Timings.function(graced)], ids=["standard", "designer"])
@@ -496,10 +497,11 @@ def test_setting_a_parameter_the_timing_asks_for_works_its_due_instant_out_again
     net = ticking(timing, params={"grace": 30 * SECOND})
     NetOperations.advance(net, by=10 * SECOND)
     NetParams.set(net, "grace", 60 * SECOND)
-    assert NetOperations.enabled_since(net, "Tick") == NINE, "the start stays"
-    assert NetOperations.due(net, "Tick") == NINE + 60 * SECOND, "from the start, not from the reading"
+    tick = TransitionStatuses.of(net, "Tick")
+    assert tick.enabled_since == NINE, "the start stays"
+    assert tick.due == NINE + 60 * SECOND, "from the start, not from the reading"
     NetParams.set(net, "grace", 5 * SECOND)
-    assert NetOperations.due(net, "Tick") == NINE + 5 * SECOND
+    assert TransitionStatuses.of(net, "Tick").due == NINE + 5 * SECOND
     assert TransitionStatuses.of_net(net)["Tick"].firable, "due before the reading: firable now"
 
 
@@ -507,7 +509,8 @@ def test_setting_a_parameter_the_timing_does_not_ask_for_changes_nothing():
     net = ticking(Timings.function(graced), params={"grace": 30 * SECOND, "colour": "red"})
     NetOperations.advance(net, by=10 * SECOND)
     NetParams.set(net, "colour", "blue")
-    assert (NetOperations.enabled_since(net, "Tick"), NetOperations.due(net, "Tick")) == (NINE, NINE + 30 * SECOND)
+    tick = TransitionStatuses.of(net, "Tick")
+    assert (tick.enabled_since, tick.due) == (NINE, NINE + 30 * SECOND)
 
 
 @pytest.mark.counts_calls
@@ -522,10 +525,10 @@ def test_a_timing_is_not_asked_again_for_a_parameter_it_does_not_ask_for():
     NetOperations.advance(net, by=10 * SECOND)
     assert asked == [NINE]
     NetParams.set(net, "colour", "blue")
-    assert NetOperations.due(net, "Tick") == NINE + 30 * SECOND
+    assert TransitionStatuses.of(net, "Tick").due == NINE + 30 * SECOND
     assert asked == [NINE], "set, a parameter it does not ask for reaches it not"
     NetParams.set(net, "grace", 20 * SECOND)
-    assert NetOperations.due(net, "Tick") == NINE + 20 * SECOND
+    assert TransitionStatuses.of(net, "Tick").due == NINE + 20 * SECOND
     assert asked == [NINE, NINE], "asked again, from the same start"
 
 
@@ -563,10 +566,9 @@ FAILURES = [
 @pytest.mark.parametrize("timing, params, raised, said", FAILURES)
 def test_a_timing_that_fails_leaves_its_transition_not_firable_and_holding_nothing_back(timing, params, raised, said):
     net = beside_idle(timing, params)
-    assert NetOperations.timing_failed(net, "Tick")
-    assert NetOperations.due(net, "Tick") is None
     statuses = TransitionStatuses.of_net(net)
-    assert statuses["Tick"].enabling.enabled and statuses["Tick"].timing_failed and not statuses["Tick"].firable
+    assert statuses["Tick"].timing_failed and statuses["Tick"].due is None
+    assert statuses["Tick"].enabling.enabled and not statuses["Tick"].firable
     assert not statuses["Tick"].priority_failed
     assert statuses["Idle"].firable and statuses["Idle"].outranked_by is None, "it holds no lower priority back"
     with pytest.raises(raised, match=said):
@@ -603,11 +605,11 @@ def test_a_choice_and_a_run_raise_what_a_failing_timing_raised_as_for_a_failing_
 def test_a_parameter_set_right_makes_a_failed_timing_firable_again_from_the_same_start():
     net = beside_idle(Timings.after(Parameter("grace")), {"grace": -SECOND})
     NetOperations.advance(net, by=SECOND)
-    assert NetOperations.timing_failed(net, "Tick")
+    assert TransitionStatuses.of(net, "Tick").timing_failed
     NetParams.set(net, "grace", datetime.timedelta(0))
-    assert not NetOperations.timing_failed(net, "Tick")
-    assert (NetOperations.enabled_since(net, "Tick"), NetOperations.due(net, "Tick")) == (NINE, NINE)
     statuses = TransitionStatuses.of_net(net)
+    assert not statuses["Tick"].timing_failed
+    assert (statuses["Tick"].enabled_since, statuses["Tick"].due) == (NINE, NINE)
     assert statuses["Tick"].firable
     assert not statuses["Idle"].firable and statuses["Idle"].outranked_by is not None
     assert statuses["Idle"].outranked_by.transition == "Tick", "due, it holds the lower priority back again"

@@ -451,16 +451,16 @@ class SimulatedClockMachine(RuleBasedStateMachine):
     def change_delay_param(self, new_delay_ms: int) -> None:
         """Changing a parameter recomputes ``due`` from the same ``enabled_since`` start (time.md 12)."""
         assert self.net is not None
-        since_before = NetOperations.enabled_since(self.net, "Timed")
+        since_before = TransitionStatuses.of(self.net, "Timed").enabled_since
         new_delay = datetime.timedelta(milliseconds=new_delay_ms)
         NestedNets.set_param(self.net, "delay", new_delay)
-        since_after = NetOperations.enabled_since(self.net, "Timed")
-        assert since_after == since_before
-        if since_after is not None:
+        after = TransitionStatuses.of(self.net, "Timed")
+        assert after.enabled_since == since_before
+        if after.enabled_since is not None:
             expected_due = ClockStates.instant(
-                Timings.standard_due(Timings.after(new_delay), _to_ms(since_after), {}, "Timed")
+                Timings.standard_due(Timings.after(new_delay), _to_ms(after.enabled_since), {}, "Timed")
             )
-            assert NetOperations.due(self.net, "Timed") == expected_due
+            assert after.due == expected_due
 
     @rule(
         retry_wait_ms=st.sampled_from((500, 1500, 3000)),

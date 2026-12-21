@@ -42,7 +42,6 @@ from pydantic import BaseModel
 
 from petritype import (
     Arcs,
-    EnablingDegrees,
     ExecutionMode,
     FiringCounts,
     Guards,
@@ -55,6 +54,7 @@ from petritype import (
     RunContext,
     Runner,
     Transition,
+    TransitionStatuses,
     petri_net,
 )
 from petritype.runner.process import Process, ProtocolStream
@@ -198,7 +198,7 @@ class BenchmarkNet:
         held = NetOperations.in_flight_summary(net)
         Checks.equal(case, "firings reserved, in flight, between tries and abandoned",
                      (held.reserved, held.in_flight, held.between_tries, held.abandoned), (0, 0, 0, 0))
-        enabled = [name for name, enabling in EnablingDegrees.of_net(net).items() if enabling.enabled]
+        enabled = [name for name, status in TransitionStatuses.of_net(net).items() if status.enabling.enabled]
         Checks.equal(case, "the transitions enabled", enabled, [])
         marking = {place.name: list(place.tokens) for place in net.places}
         Checks.equal(case, "the marking", marking, BenchmarkNet.expected_marking(tokens))

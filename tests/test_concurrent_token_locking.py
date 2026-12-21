@@ -12,7 +12,7 @@ from typing import Awaitable, Callable, Union
 import pytest
 
 from petritype import (
-    CarrierBusyError, ExternalState, Firing, FreeTokenWaiting, Results, TokensBeingReadError,
+    CarrierBusyError, ExternalState, Firing, FreeTokenWaiting, Results, TokensBeingReadError, TransitionStatuses,
 )
 from petritype.core.net_components import (
     Key,
@@ -21,7 +21,6 @@ from petritype.core.net_components import (
     FiringCounts,
     HeldByFiringError,
     Net,
-    NetCheck,
     NetOperations,
     NetParams,
     Transition,
@@ -1033,9 +1032,7 @@ def watch_sweeps(monkeypatch) -> list[list[str]]:
 
 
 def is_enabled(net: Net, name: str) -> bool:
-    places, incoming, read = NetOperations.maps(net)
-    transition = next(t for t in net.transitions if t.name == name)
-    return NetCheck.transition_is_enabled(transition, net, incoming, places, read)
+    return TransitionStatuses.of(net, name).enabling.enabled
 
 
 @pytest.mark.asyncio

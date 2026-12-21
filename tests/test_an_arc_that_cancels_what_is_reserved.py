@@ -22,7 +22,6 @@ from petritype import (
     Arcs,
     CarrierBusyError,
     Enabling,
-    EnablingDegrees,
     NestedNets,
     Net,
     NetOperations,
@@ -32,6 +31,7 @@ from petritype import (
     SubnetPlace,
     Transition,
     TransitionFailedError,
+    TransitionStatuses,
     petri_net,
 )
 from petritype.core.events import Failed, Landed, Nested, PathStep, Port
@@ -103,9 +103,7 @@ def move() -> Transition:
 
 
 def standing(net: Net, name: str) -> Enabling:
-    transition = net.transition_named(name)
-    assert transition is not None
-    return EnablingDegrees.of(net, transition)
+    return TransitionStatuses.of(net, name).enabling
 
 
 def cancelled(firing: Any) -> bool:

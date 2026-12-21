@@ -22,9 +22,9 @@ from typing import Any, Optional
 import pytest
 
 from petritype import (
-    AbandonedFunctions, Arcs, Clock, DeadlinePassedError, EnablingDegrees, ExecutionMode, Failed, Firing, FiringInfo,
+    AbandonedFunctions, Arcs, Clock, DeadlinePassedError, ExecutionMode, Failed, Firing, FiringInfo,
     FunctionReturned, FunctionStillRunningError, ManualTime, Net, NetOperations, Place, RunContext, Runner,
-    ThreadLimits, TimedOutError, Timings, Transition, TryFailed,
+    ThreadLimits, TimedOutError, Timings, Transition, TransitionStatuses, TryFailed,
 )
 from firing_helpers import HeldStarts, land_in_flight
 
@@ -127,9 +127,13 @@ def ended_and_abandoned(net: Net, firing: Firing, kind: str, function: Function)
     assert function.called == [], "the function was never called"
     assert [(record.transition, record.firing) for record in AbandonedFunctions.of(net)] == [("Work", firing.id)]
     assert net.place("Jobs").tokens == [1], "the job is back"
-    degrees = EnablingDegrees.of_net(net)
-    assert degrees["Work"].enabling_degree == 0 and degrees["Work"].waiting_for_free_token, "the job is in use"
-    assert degrees["Store"].enabling_degree == 0 and degrees["Store"].waiting_for_free_token, "the tool is in use"
+    statuses = TransitionStatuses.of_net(net)
+    assert statuses["Work"].enabling.enabling_degree == 0 and statuses["Work"].enabling.waiting_for_free_token, (
+        "the job is in use"
+    )
+    assert statuses["Store"].enabling.enabling_degree == 0 and statuses["Store"].enabling.waiting_for_free_token, (
+        "the tool is in use"
+    )
 
 
 async def refused_until_its_thread_lets_go(net: Net, held: HeldStarts, function: Function, first: Firing) -> None:
@@ -229,8 +233,10 @@ def test_a_run_cancelled_before_the_function_was_called_abandons_it(monkeypatch:
         assert (failed.kind, failed.abandoned) == ("cancelled", True)
         assert function.called == [] and [record.firing for record in AbandonedFunctions.of(net)] == [failed.firing]
         assert net.place("Jobs").tokens == [1]
-        degrees = EnablingDegrees.of_net(net)
-        assert degrees["Work"].waiting_for_free_token and degrees["Store"].waiting_for_free_token, "job, tool in use"
+        statuses = TransitionStatuses.of_net(net)
+        assert statuses["Work"].enabling.waiting_for_free_token and statuses["Store"].enabling.waiting_for_free_token, (
+            "job, tool in use"
+        )
         with pytest.raises(FunctionStillRunningError):
             await NetOperations.fire(net, "Work")
         held.open.set()
@@ -347,8 +353,8 @@ async def ended_called_or_not(monkeypatch: pytest.MonkeyPatch, kind: str, called
         "summary": NetOperations.in_flight_summary(net),
         "threads in use": (thread_limit.limit, thread_limit.in_flight, thread_limit.refused),
         "tool held by": NetOperations.token_held_by(net, "Tools", tool),
-        "degrees": {name: (each.enabling_degree, each.waiting_for_free_token)
-                    for name, each in EnablingDegrees.of_net(net).items()},
+        "degrees": {name: (each.enabling.enabling_degree, each.enabling.waiting_for_free_token)
+                    for name, each in TransitionStatuses.of_net(net).items()},
         "refused": [
             await refusal(lambda: NetOperations.fire(net, "Work")),
             await refusal(lambda: NetOperations.fire(net, "Store")),
@@ -583,8 +589,8 @@ def test_a_transition_function_that_had_begun_is_abandoned_as_before(monkeypatch
         assert (failed.kind, failed.abandoned) == ("cancelled", True)
         assert [(each.transition, each.firing) for each in AbandonedFunctions.of(net)] == [("Work", firing.id)]
         assert net.place("Jobs").tokens == [1], "the job is back"
-        degrees = EnablingDegrees.of_net(net)
-        assert degrees["Store"].waiting_for_free_token and degrees["Store"].enabling_degree == 0, "the tool in use"
+        store = TransitionStatuses.of(net, "Store").enabling
+        assert store.waiting_for_free_token and store.enabling_degree == 0, "the tool in use"
         with pytest.raises(FunctionStillRunningError):
             await NetOperations.fire(net, "Work")
         function.go.set()
@@ -592,7 +598,7 @@ def test_a_transition_function_that_had_begun_is_abandoned_as_before(monkeypatch
         assert await NetOperations.catch_up(net) == []
         [told] = [event for event in net.drain_events() if isinstance(event, FunctionReturned)]
         assert told.firing == firing.id
-        assert AbandonedFunctions.of(net) == () and EnablingDegrees.of_net(net)["Store"].enabling_degree == 1
+        assert AbandonedFunctions.of(net) == () and TransitionStatuses.of(net, "Store").enabling.enabling_degree == 1
         assert function.called == [firing.id], "it ran, abandoned"
 
     asyncio.run(go())

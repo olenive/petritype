@@ -21,8 +21,8 @@ from typing import Optional
 import pytest
 
 from petritype import (
-    Arcs, CarrierBusyError, Enabling, EnablingDegrees, Filters, Net, NetOperations, Place, RunContext, Runner,
-    Transition,
+    Arcs, CarrierBusyError, Enabling, Filters, Net, NetOperations, Place, RunContext, Runner, Transition,
+    TransitionStatuses,
 )
 from petritype.core.filters import Filter
 from petritype.core.firings import Firing
@@ -121,9 +121,7 @@ def held_by(net: Net) -> str:
 
 
 def standing(net: Net) -> Enabling:
-    transition = net.transition_named("Sweep")
-    assert transition is not None
-    return EnablingDegrees.of(net, transition)
+    return TransitionStatuses.of(net, "Sweep").enabling
 
 
 async def busy(work: Net) -> Firing:

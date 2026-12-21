@@ -22,7 +22,7 @@ from petritype import (
     RunContext, Runner, SetTokens, SubnetPlace, TokensBeingReadError, Transition, TransitionFailedError,
     TransitionStatuses,
 )
-from petritype.core.net_components import EnablingDegrees, KeptAnswers
+from petritype.core.net_components import KeptAnswers
 
 from firing_helpers import landed
 
@@ -57,11 +57,11 @@ def build(*nodes: Any, **settings: Any) -> Net:
 
 
 def enabled(net: Net, name: str) -> bool:
-    return EnablingDegrees.of(net, net.transitions[[t.name for t in net.transitions].index(name)]).enabled
+    return TransitionStatuses.of(net, name).enabling.enabled
 
 
 def degree(net: Net, name: str) -> int:
-    return EnablingDegrees.of_net(net)[name].enabling_degree
+    return TransitionStatuses.of(net, name).enabling.enabling_degree
 
 
 def refusal(net: Net, name: str) -> str:
@@ -953,7 +953,7 @@ class TestTheTakeOfAll:
             )
             looking = await NetOperations.fire(net, "Look")
             waits = limit is None or read == 1
-            standing = EnablingDegrees.of(net, net.transitions[1])
+            standing = TransitionStatuses.of(net, net.transitions[1].name).enabling
             assert standing.enabled and standing.waiting_for_free_token == waits
             if waits:
                 with pytest.raises(TokensBeingReadError, match="reads a token it would take"):
@@ -1005,11 +1005,12 @@ class TestHeldBack:
                        inputs=[Arcs.take("x", "In")], outputs=[Arcs.output("x", "Out")]),
             clock=Clock.simulated(nine),
         )
-        assert NetOperations.enabled_since(net, "Ping") is None
+        assert TransitionStatuses.of(net, "Ping").enabled_since is None
         NetOperations.advance(net, by=datetime.timedelta(seconds=10))
         NestedNets.take(net, "Out")
-        assert NetOperations.enabled_since(net, "Ping") == nine + datetime.timedelta(seconds=10)
-        assert NetOperations.due(net, "Ping") == nine + datetime.timedelta(seconds=15)
+        ping = TransitionStatuses.of(net, "Ping")
+        assert ping.enabled_since == nine + datetime.timedelta(seconds=10)
+        assert ping.due == nine + datetime.timedelta(seconds=15)
 
     def test_the_enabling_degree_counts_room(self):
         net = build(

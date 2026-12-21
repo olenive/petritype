@@ -23,7 +23,6 @@ from petritype import (
     Cancel,
     CarrierBusyError,
     Enabling,
-    EnablingDegrees,
     HeldByFiringError,
     Fire,
     Launch,
@@ -37,6 +36,7 @@ from petritype import (
     Runner,
     Transition,
     TransitionFailedError,
+    TransitionStatuses,
     petri_net,
 )
 from petritype.core.net_components import PassingOn
@@ -104,9 +104,7 @@ def move(**declared: Any) -> Transition:
 
 
 def standing(net: Net, name: str) -> Enabling:
-    transition = net.transition_named(name)
-    assert transition is not None
-    return EnablingDegrees.of(net, transition)
+    return TransitionStatuses.of(net, name).enabling
 
 
 async def landed(net: Net, name: str) -> None:

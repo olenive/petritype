@@ -178,8 +178,6 @@ READS: dict[str, tuple[Callable[[Net], Any], str]] = {
     # what is enabled and why not
     "NestedNets.can_fire": (lambda net: NestedNets.can_fire(net), "reading whether it can fire"),
     "NestedNets.any_enabled": (lambda net: NestedNets.any_enabled(net), "reading whether a net inside it can fire"),
-    "EnablingDegrees.of_net": (lambda net: EnablingDegrees.of_net(net), "reading where its transitions stand"),
-    "EnablingDegrees.of": (lambda net: EnablingDegrees.of(net, idle(net)), "reading where its transitions stand"),
     "EnablingDegrees.oldest": (lambda net: EnablingDegrees.oldest(net, idle(net)), "reading where its transitions stand"),
     "EnablingDegrees.with_binding": (
         lambda net: EnablingDegrees.with_binding(net, idle(net)), "reading where its transitions stand",
@@ -188,9 +186,6 @@ READS: dict[str, tuple[Callable[[Net], Any], str]] = {
     "TransitionStatuses.of_net": (lambda net: TransitionStatuses.of_net(net), "reading where its transitions stand"),
     "TransitionStatuses.of": (lambda net: TransitionStatuses.of(net, "Idle"), "reading where its transitions stand"),
     "Firable.offer": (lambda net: Firable.offer(net), "reading what it could launch"),
-    "NetCheck.transition_is_enabled": (
-        lambda net: NetCheck.transition_is_enabled(idle(net), net, {}, {}), "reading whether a transition is enabled",
-    ),
     "NetCheck.enabled_binding": (
         lambda net: NetCheck.enabled_binding(idle(net), net, {}, {}), "reading the binding of a transition",
     ),
@@ -219,10 +214,6 @@ READS: dict[str, tuple[Callable[[Net], Any], str]] = {
     "Firable.holding_it": (lambda net: Firable.holding_it(net), "reading who holds it"),
     "NestedNets.held_subnets": (lambda net: NestedNets.held_subnets(net), "reading who holds its subnets"),
     # outranking and priorities
-    "NetOperations.outranked_by": (lambda net: NetOperations.outranked_by(net, "Idle"), "reading what outranks a transition"),
-    "NetOperations.priority_failed": (
-        lambda net: NetOperations.priority_failed(net, "Idle"), "reading whether a priority failed",
-    ),
     "Firable.outranked": (lambda net: Firable.outranked(net, None, idle(net)), "reading what outranks a transition"),
     "Firable.priority": (lambda net: Firable.priority(net, idle(net), None), "reading a priority"),
     # counts
@@ -567,7 +558,10 @@ def test_a_refused_reading_keeps_nothing(kind: str):
         for name, net in (("sibling", tree.sibling), ("other", other)):
             KeptAnswers.forget(net)
             before = (dict(net._kept), net._tree, net._quiet)
-            for reading in (TransitionStatuses.of_net, EnablingDegrees.of_net, NestedNets.can_fire, Firable.offer):
+            for reading in (
+                TransitionStatuses.of_net, lambda net: TransitionStatuses.of(net, "Idle"), NestedNets.can_fire,
+                Firable.offer,
+            ):
                 try:
                     reading(net)
                 except NotCarriedError:

@@ -30,7 +30,8 @@ import pytest
 
 from petritype import (
     Arcs, CarriedPlace, EnablingDegrees, Filters, HeldByFiringError, Launched, LeftBehind, Net, NetOperations,
-    NestedNets, NotEnabledError, PassOn, PathStep, Place, PlaceFullError, PlaceLimits, Reserved, Results, Transition,
+    NestedNets, NotEnabledError, PassOn, PathStep, Place, PlaceFullError, PlaceLimits, Reserved, Results,
+    Transition, TransitionStatuses,
 )
 from petritype.core.events import LaunchedToken
 
@@ -296,9 +297,9 @@ def _compare(net: Net, specs: dict[str, Spec], where: str) -> tuple[State, dict[
     """``_holds``, and which transitions are enabled, with which garage and how many buses."""
     now = _holds(net, specs, where)
     found = {name: reckon(net, spec, now) for name, spec in specs.items()}
-    standing = EnablingDegrees.of_net(net)
+    statuses = TransitionStatuses.of_net(net)
     for name, (choice, _why) in found.items():
-        assert standing[name].enabled == (choice is not None), f"{where}: {name} enabled"
+        assert statuses[name].enabling.enabled == (choice is not None), f"{where}: {name} enabled"
         if choice is None:
             continue
         transition = net.transition_named(name)

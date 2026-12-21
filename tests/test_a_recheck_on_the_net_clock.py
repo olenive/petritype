@@ -14,7 +14,7 @@ import pytest
 
 from petritype import (
     Arcs, Clock, DueFirstError, ExecutionMode, ExternalState, Guards, ManualTime, Net, NetOperations, Place,
-    RunContext, Runner, Timings, Transition,
+    RunContext, Runner, Timings, Transition, TransitionStatuses,
 )
 from petritype.core.net_components import NestedNets
 from firing_helpers import until
@@ -55,7 +55,7 @@ def watching(sky: Sky, clock: Clock, every: datetime.timedelta = 30 * SECOND) ->
 
 def ask(net: Net) -> None:
     """A reading of the net, which asks the transition again and keeps its answer."""
-    NetOperations.priority_failed(net, "Look")
+    TransitionStatuses.of(net, "Look")
 
 
 # --- D1: the answer holds until an instant on the net's clock -------------------------------------
@@ -352,7 +352,7 @@ def test_among_equal_instants_the_net_comes_first_then_the_nets_inside_in_walk_o
     ], clock=Clock.simulated(NINE))
     for net in (second, first):
         for name in ("Second", "First"):
-            NetOperations.priority_failed(net, name)
+            TransitionStatuses.of(net, name)
     with pytest.raises(DueFirstError) as due:
         NetOperations.advance(outer, by=datetime.timedelta(minutes=1))
     assert (due.value.net, due.value.transition) == (f"#{first.net_id}", "First"), "the first place, the first declared"

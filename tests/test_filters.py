@@ -11,8 +11,9 @@ import pytest
 from pydantic import BaseModel
 
 from petritype import (
-    Arcs, AsManyAs, ExecutionMode, Filter, Filters, Guard, Guards, InputArc, Key, NestedNets, Net, NetCheck,
-    NetOperations, Parameter, Place, Port, ReadOnlyError, RunContext, Runner, SubnetPlace, Transition, petri_net,
+    Arcs, AsManyAs, ExecutionMode, Filter, Filters, Guard, Guards, InputArc, Key, NestedNets, Net, NetOperations,
+    Parameter, Place, Port, ReadOnlyError, RunContext, Runner, SubnetPlace, Transition, TransitionStatuses,
+    petri_net,
 )
 from petritype.core.filters import FilterJson
 from petritype.core.priorities import Priority, Selector
@@ -645,11 +646,8 @@ class TestTheConformanceDepot:
         NestedNets.put(net, "Dock", [DepotParcel(id="p7", weight=8.0, zone=3, courier="Di")])
         asyncio.run(fire_and_land(net, times=1))
         NestedNets.put(net, "Dock", [DepotParcel(id="rush", weight=25.0, zone=9)])
-        places, incoming, read = NetOperations.maps(net)
-
         def enabled() -> list[str]:
-            return [transition.name for transition in net.transitions
-                    if NetCheck.transition_is_enabled(transition, net, incoming, places, read)]
+            return [name for name, status in TransitionStatuses.of_net(net).items() if status.enabling.enabled]
 
         assert enabled() == ["weigh_heavy"], "the rush parcel at the dock holds load_truck back"
         asyncio.run(fire_and_land(net, times=1))

@@ -15,7 +15,8 @@ import pytest
 
 from petritype import (
     Arcs, Clock, DueFirstError, ExecutionMode, Extend, ExternalState, FreeTokenWaiting, Guards, LaunchWaiting,
-    ManualTime, Net, NetOperations, Place, RunContext, Runner, Timings, Transition, Waiting, petri_net,
+    ManualTime, Net, NetOperations, Place, RunContext, Runner, Timings, Transition, TransitionStatuses, Waiting,
+    petri_net,
 )
 from petritype import runtime
 from petritype.runner.owner import Owner
@@ -104,7 +105,7 @@ def test_next_due_counts_a_recheck_and_may_be_before_the_reading():
                    outputs=[Arcs.output("y", "Seen")],
                    reads_external_state=ExternalState(what="the sky", recheck_every=30 * SECOND)),
     ], clock=Clock.real(source))
-    NetOperations.priority_failed(net, "Look")  # asked: kept until 09:00:30
+    TransitionStatuses.of(net, "Look")  # asked: kept until 09:00:30
     assert NetOperations.next_due(net) == at(30)
     late = pinging(Clock.real(source))
     source.move_on(25 * SECOND)
@@ -232,10 +233,10 @@ def test_a_run_that_goes_on_is_idle_until_the_clock_is_advanced(mode):
     async def go() -> None:
         run = asyncio.ensure_future(Runner.run_indefinitely(RunContext(net, mode=mode, stop=stop)))
         await turns()
-        assert NetOperations.due(net, "Ping") == at(10) and not run.done(), "idle: nothing fired, nothing ended"
+        assert TransitionStatuses.of(net, "Ping").due == at(10) and not run.done(), "idle: nothing fired, nothing ended"
         NetOperations.advance(net)
         await turns()
-        assert NetOperations.due(net, "Ping") == at(20), "woken by the advance, it fired"
+        assert TransitionStatuses.of(net, "Ping").due == at(20), "woken by the advance, it fired"
         stop.set()
         await run
 
@@ -253,13 +254,15 @@ def test_a_run_that_ends_sleeps_until_the_next_due_instant_and_goes_on(mode):
     async def go() -> None:
         run = asyncio.ensure_future(Runner.run(RunContext(net, mode=mode), stop_after_n_firings=2))
         await turns()
-        assert not run.done() and NetOperations.due(net, "Ping") == at(10), "it waits for the clock: not at rest"
+        assert not run.done() and TransitionStatuses.of(net, "Ping").due == at(10), (
+            "it waits for the clock: not at rest"
+        )
         source.move_on(6 * SECOND)
         await turns()
-        assert not run.done() and NetOperations.due(net, "Ping") == at(10)
+        assert not run.done() and TransitionStatuses.of(net, "Ping").due == at(10)
         source.move_on(4 * SECOND)
         await turns()
-        assert NetOperations.due(net, "Ping") == at(20), "woken at the instant, it fired"
+        assert TransitionStatuses.of(net, "Ping").due == at(20), "woken at the instant, it fired"
         source.move_on(10 * SECOND)
         summary = await run
         assert summary.counts.launched == 2
@@ -681,7 +684,7 @@ def test_until_on_a_clock_that_stands_still_ends_waiting_for_the_clock_at_a_rech
     ], clock=Clock.real())
     outer = NetOperations.build([Place("Dock", Net, [inner], nested=True, stepping="passive")],
                                 clock=Clock.simulated(NINE))
-    NetOperations.priority_failed(inner, "Look")  # asked: kept until 09:00:03
+    TransitionStatuses.of(inner, "Look")  # asked: kept until 09:00:03
     summary = asyncio.run(Runner.run(RunContext(outer), until=at(10)))
     assert (summary.quiesced, words(summary.waiting)) == (False, due(
         "transition 'Look' is due to be asked again at 2026-12-12T09:00:03.000Z (in the net of token 1 of place 'Dock')"

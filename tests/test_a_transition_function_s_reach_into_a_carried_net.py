@@ -25,7 +25,6 @@ from pydantic import BaseModel, ValidationError
 from petritype import (
     Arcs,
     CarriedPlace,
-    EnablingDegrees,
     EncapsulatedNetError,
     Extend,
     Failed,
@@ -50,6 +49,7 @@ from petritype import (
     Templates,
     TokensBeingReadError,
     Transition,
+    TransitionStatuses,
     UndeclaredReachError,
 )
 from petritype.core.net_components import NetOperations, _Refusals
@@ -546,7 +546,7 @@ class TestRoomInACarriedNet:
     def test_where_no_token_fits_the_transition_is_not_enabled_and_is_told_why(self):
         full, also_full = garage(1, capacity=1, template="Full"), garage(1, 2, capacity=3, template="Nearly")
         net = depot(putting(5, 6), [Arcs.reach("Bays", count=2)], full, also_full)
-        assert not EnablingDegrees.of_net(net)["Park"].enabled
+        assert not TransitionStatuses.of(net, "Park").enabling.enabled
         with pytest.raises(NotEnabledError) as refused:
             fire(net)
         assert refused.value.why == "no room in place 'Bays' of net 'Full': it has room for 0 and the firing needs 2"
@@ -596,7 +596,7 @@ class TestRoomInACarriedNet:
         ], exposed=True)
         held = asyncio.run(NetOperations.fire(net, "Hold"))
         assert held is not None and held.reserved
-        found = EnablingDegrees.of(net, net.transition_named("Park"), NetOperations.maps(net))
+        found = TransitionStatuses.of(net, "Park").enabling
         assert found.enabled and found.waiting_for_free_token and found.enabling_degree == 0
         with pytest.raises(TokensBeingReadError, match="firing 1 of transition 'Hold' reads a token it would take"):
             fire(net)
@@ -712,7 +712,7 @@ class TestAnEntryThatPutsNone:
     def test_the_transition_function_removes_from_a_full_place_no_room_reserved_and_the_oldest_token_taken(self):
         full, roomy = garage(1, 2, capacity=2, template="Full"), garage(capacity=2, template="Roomy")
         net = depot(take_a_bay, PUTS_NONE, full, roomy, waits=True)
-        assert EnablingDegrees.of_net(net)["Park"].enabled, "a full place does not hold the transition back"
+        assert TransitionStatuses.of(net, "Park").enabling.enabled, "a full place does not hold the transition back"
         full_id = net.place("Garages").token_ids[0]
 
         async def go() -> None:
@@ -770,7 +770,7 @@ class TestAnEntryThatPutsNone:
     def test_a_most_of_a_number_above_0_still_reserves_its_room(self):
         """The control: the same full garage with a most of 1 holds the transition back."""
         net = depot(take_a_bay, [Arcs.reach("Bays", at_most=1)], garage(1, 2, capacity=2, template="Full"))
-        assert not EnablingDegrees.of_net(net)["Park"].enabled
+        assert not TransitionStatuses.of(net, "Park").enabling.enabled
 
 
 ARRIVAL_WORDS = (
