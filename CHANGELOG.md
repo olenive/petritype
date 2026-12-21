@@ -88,6 +88,7 @@ The protocol becomes version 4, and a reader of version 4 does not read version 
 - `NetOperations.advance` by nothing is allowed on a clock that stands still, and `catch_up` hands back every firing of its net that ends during the call.
 - A return annotation is read through a type alias and `Annotated` for each arm of a union.
 - A try due in a net held still waits; a firing between tries whose deadline has passed fails at once; an abandoned function keeps the kind it was abandoned for.
+- A run's check of a spent fuse (`error_after_n_firings`) and the choice after it are one piece of work, so a transition that reads external state is asked once there, in the net run and in a net inside, in either mode (`rules/nets-and-tokens.md` 14).
 
 ## 0.7.0, 2026-12-15
 

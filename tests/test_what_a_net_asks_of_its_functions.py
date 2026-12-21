@@ -22,8 +22,9 @@ from typing import Any, Callable
 import pytest
 
 from petritype import (
-    Arcs, Clock, EnablingDegrees, ExternalState, Firable, Filters, Guards, Key, Net, NetOperations, Place,
-    PlaceLimits, Placement, Priorities, RunContext, Runner, Selectors, Timings, Transition, petri_net,
+    Arcs, Clock, EnablingDegrees, ExecutionMode, ExternalState, Firable, Filters, Guards, Key, Net, NetOperations,
+    Place, PlaceLimits, Placement, Priorities, RunContext, Runner, Selectors, Timings, TooManyFiringsError, Transition,
+    petri_net,
 )
 from tests.test_runner_owner import Harness
 
@@ -64,7 +65,10 @@ def net_of(situation: str, asked: Asked, declared: bool, start: datetime = NINE)
     """The net of ``situation``: ``T`` takes ``x`` from ``P`` and puts it in ``Q``, with
     a key on ``P``, a filter on the arc, a guard and a priority, and what the situation
     adds; ``declared`` says ``T`` reads external state. Its clock stands still at
-    ``start``."""
+    ``start``. A situation ending ``_inside`` is the one before it, ``net`` the first,
+    in the net a token carries."""
+    inside = situation.endswith("_inside")
+    situation = situation.removesuffix("_inside")
     accepted = {"second_token_accepted": {2}, "guard_says_no": set(), "token_in_use": {2}}.get(situation, {1, 2, 3})
 
     @asked.records
@@ -172,8 +176,8 @@ def net_of(situation: str, asked: Asked, declared: bool, start: datetime = NINE)
         Transition("T", function, inputs=inputs, outputs=[Arcs.output("y", "Q")], inline=True,
                    guard=Guards.function(guard), priority=Priorities.function(priority),
                    reads_external_state=ExternalState() if declared else None, **more),
-    ], clock=None if situation == "net_inside" else Clock.simulated(start), exposed=True, **net_more)
-    if situation != "net_inside":
+    ], clock=None if inside else Clock.simulated(start), exposed=True, **net_more)
+    if not inside:
         return net
     return NetOperations.build([Place("Units", Net, [net], nested=True)], clock=Clock.simulated(start), exposed=True)
 
@@ -181,17 +185,29 @@ def net_of(situation: str, asked: Asked, declared: bool, start: datetime = NINE)
 SITUATIONS = (
     "can_launch", "can_launch_declared", "second_token_accepted", "guard_says_no", "guard_says_no_declared",
     "token_in_use", "token_in_use_declared", "output_place_full", "two_arcs", "auto_concurrency_two", "timed",
-    "net_inside",
+    "net_inside", "guard_says_no_inside", "guard_says_no_inside_declared",
 )
-ACTS = ("build", "listing", "fire", "step", "run", "runner_load", "runner_state", "runner_step", "runner_run")
+# A run to rest with a fuse (``error_after_n_firings``), by act: its mode and the fuse, 0 spent from the start.
+FUSED_RUNS = {
+    "run_fuse_not_spent": (ExecutionMode.SEQUENTIAL, 10),
+    "run_fuse_spent": (ExecutionMode.SEQUENTIAL, 0),
+    "concurrent_run_fuse_not_spent": (ExecutionMode.CONCURRENT, 10),
+    "concurrent_run_fuse_spent": (ExecutionMode.CONCURRENT, 0),
+}
+ACTS = (
+    "build", "listing", "fire", "step", "run", *FUSED_RUNS, "runner_load", "runner_state", "runner_step",
+    "runner_run",
+)
 
 
 async def asked_by(act: str, name: str) -> list[str]:
     """What ``act`` asks in the situation ``name``, on a net of its own: ``build``; the
     ``listing`` a program reads and then the questions about ``T`` alone; an unnamed
-    ``fire``; a ``step``; a ``run`` to rest; and the runner's ``load``, ``get_state``,
-    ``step`` and ``start``. All but the two that build begin once the net is built,
-    and in ``token_in_use`` once ``Reader`` holds its token, with nothing asked yet."""
+    ``fire``; a ``step``; a ``run`` to rest; a run to rest with a fuse, in either mode,
+    the fuse spent or not (``FUSED_RUNS``), which a spent fuse may end with
+    ``TooManyFiringsError``; and the runner's ``load``, ``get_state``, ``step`` and
+    ``start``. All but the two that build begin once the net is built, and in
+    ``token_in_use`` once ``Reader`` holds its token, with nothing asked yet."""
     asked = Asked()
     situation, declared = name.removesuffix("_declared"), name.endswith("_declared")
     if act.startswith("runner"):
@@ -216,7 +232,7 @@ async def asked_by(act: str, name: str) -> list[str]:
         await NetOperations.fire(net, "Reader")
     asked.calls.clear()
     if act == "listing":
-        inner = net.place("Units").tokens[0] if situation == "net_inside" else net
+        inner = net.place("Units").tokens[0] if situation.endswith("_inside") else net
         Firable.of_net(inner)
         asked.next_call()
         EnablingDegrees.of(inner, inner.transition_named("T"))
@@ -228,8 +244,14 @@ async def asked_by(act: str, name: str) -> list[str]:
         await NetOperations.fire(net)
     elif act == "step":
         await NetOperations.step(net)
-    else:
+    elif act == "run":
         await Runner.run(RunContext(net=net))
+    else:
+        mode, fuse = FUSED_RUNS[act]
+        try:
+            await Runner.run(RunContext(net=net, mode=mode, error_after_n_firings=fuse))
+        except TooManyFiringsError:
+            assert fuse == 0, "only a spent fuse ends a run here"
     return asked.calls
 
 
@@ -255,6 +277,10 @@ ASKED: dict[str, dict[str, str]] = {
         "fire": "filter(1) guard(1) priority(1) selector([T]) deadline(09:00:00) function(1) placement(1)",
         "step": "filter(1) guard(1) priority(1) selector([T]) deadline(09:00:00) function(1) placement(1)",
         "run": "filter(1) guard(1) priority(1) selector([T]) deadline(09:00:00) function(1) placement(1) filter(2) guard(2) priority(2) selector([T]) deadline(09:00:00) function(2) placement(2)",
+        "run_fuse_not_spent": "filter(1) guard(1) priority(1) selector([T]) deadline(09:00:00) function(1) placement(1) filter(2) guard(2) priority(2) selector([T]) deadline(09:00:00) function(2) placement(2)",
+        "run_fuse_spent": "filter(1) guard(1) priority(1)",
+        "concurrent_run_fuse_not_spent": "filter(1) guard(1) priority(1) selector([T]) deadline(09:00:00) function(1) placement(1) filter(2) guard(2) priority(2) selector([T]) deadline(09:00:00) function(2) placement(2)",
+        "concurrent_run_fuse_spent": "filter(1) guard(1) priority(1) selector([T])",
         "runner_load": "key(1) key(2) filter(1) guard(1) priority(1)",
         "runner_state": "",
         "runner_step": "selector([T]) deadline(09:00:00) function(1) placement(1) filter(2) guard(2) priority(2)",
@@ -266,6 +292,10 @@ ASKED: dict[str, dict[str, str]] = {
         "fire": "filter(1) guard(1) priority(1) selector([T]) deadline(09:00:00) function(1) placement(1)",
         "step": "filter(1) guard(1) priority(1) selector([T]) deadline(09:00:00) function(1) placement(1)",
         "run": "filter(1) guard(1) priority(1) selector([T]) deadline(09:00:00) function(1) placement(1) filter(2) guard(2) priority(2) selector([T]) deadline(09:00:00) function(2) placement(2)",
+        "run_fuse_not_spent": "filter(1) guard(1) priority(1) selector([T]) deadline(09:00:00) function(1) placement(1) filter(2) guard(2) priority(2) selector([T]) deadline(09:00:00) function(2) placement(2)",
+        "run_fuse_spent": "filter(1) guard(1) priority(1)",
+        "concurrent_run_fuse_not_spent": "filter(1) guard(1) priority(1) selector([T]) deadline(09:00:00) function(1) placement(1) filter(2) guard(2) priority(2) selector([T]) deadline(09:00:00) function(2) placement(2)",
+        "concurrent_run_fuse_spent": "filter(1) guard(1) priority(1) selector([T])",
         "runner_load": "key(1) key(2) filter(1) guard(1) priority(1)",
         "runner_state": "filter(1) guard(1) priority(1)",
         "runner_step": "filter(1) guard(1) priority(1) selector([T]) deadline(09:00:00) function(1) placement(1) filter(2) guard(2) priority(2)",
@@ -277,6 +307,10 @@ ASKED: dict[str, dict[str, str]] = {
         "fire": "filter(1) guard(1) filter(2) guard(2) priority(2) function(2) wait(09:00:00, 1)",
         "step": "filter(1) guard(1) filter(2) guard(2) priority(2) function(2) wait(09:00:00, 1)",
         "run": "filter(1) guard(1) filter(2) guard(2) priority(2) function(2) wait(09:00:00, 1)",
+        "run_fuse_not_spent": "filter(1) guard(1) filter(2) guard(2) priority(2) function(2) wait(09:00:00, 1)",
+        "run_fuse_spent": "filter(1) guard(1) filter(2) guard(2) priority(2)",
+        "concurrent_run_fuse_not_spent": "filter(1) guard(1) filter(2) guard(2) priority(2) function(2) wait(09:00:00, 1)",
+        "concurrent_run_fuse_spent": "filter(1) guard(1) filter(2) guard(2) priority(2)",
         "runner_load": "key(1) key(2) filter(1) guard(1) filter(2) guard(2) priority(2)",
         "runner_state": "",
         "runner_step": "function(2) wait(09:00:00, 1)",
@@ -288,6 +322,10 @@ ASKED: dict[str, dict[str, str]] = {
         "fire": "filter(1) guard(1) filter(2) guard(2)",
         "step": "filter(1) guard(1) filter(2) guard(2)",
         "run": "filter(1) guard(1) filter(2) guard(2)",
+        "run_fuse_not_spent": "filter(1) guard(1) filter(2) guard(2)",
+        "run_fuse_spent": "filter(1) guard(1) filter(2) guard(2)",
+        "concurrent_run_fuse_not_spent": "filter(1) guard(1) filter(2) guard(2)",
+        "concurrent_run_fuse_spent": "filter(1) guard(1) filter(2) guard(2)",
         "runner_load": "key(1) key(2) filter(1) guard(1) filter(2) guard(2)",
         "runner_state": "",
         "runner_step": "",
@@ -299,6 +337,10 @@ ASKED: dict[str, dict[str, str]] = {
         "fire": "filter(1) guard(1) filter(2) guard(2)",
         "step": "filter(1) guard(1) filter(2) guard(2)",
         "run": "filter(1) guard(1) filter(2) guard(2)",
+        "run_fuse_not_spent": "filter(1) guard(1) filter(2) guard(2)",
+        "run_fuse_spent": "filter(1) guard(1) filter(2) guard(2)",
+        "concurrent_run_fuse_not_spent": "filter(1) guard(1) filter(2) guard(2)",
+        "concurrent_run_fuse_spent": "filter(1) guard(1) filter(2) guard(2)",
         "runner_load": "key(1) key(2) filter(1) guard(1) filter(2) guard(2)",
         "runner_state": "filter(1) guard(1) filter(2) guard(2)",
         "runner_step": "filter(1) guard(1) filter(2) guard(2)",
@@ -310,6 +352,10 @@ ASKED: dict[str, dict[str, str]] = {
         "fire": "filter(1) guard(1) filter(2) guard(2) priority(2)",
         "step": "filter(1) guard(1) filter(2) guard(2) priority(2)",
         "run": "filter(1) guard(1) filter(2) guard(2) priority(2)",
+        "run_fuse_not_spent": "filter(1) guard(1) filter(2) guard(2) priority(2)",
+        "run_fuse_spent": "filter(1) guard(1) filter(2) guard(2) priority(2)",
+        "concurrent_run_fuse_not_spent": "filter(1) guard(1) filter(2) guard(2) priority(2)",
+        "concurrent_run_fuse_spent": "filter(1) guard(1) filter(2) guard(2) priority(2)",
         "runner_load": "key(1) key(2) filter(1) guard(1) filter(2) guard(2) priority(2)",
         "runner_state": "",
         "runner_step": "",
@@ -321,6 +367,10 @@ ASKED: dict[str, dict[str, str]] = {
         "fire": "filter(1) guard(1) filter(2) guard(2) priority(2)",
         "step": "filter(1) guard(1) filter(2) guard(2) priority(2)",
         "run": "filter(1) guard(1) filter(2) guard(2) priority(2)",
+        "run_fuse_not_spent": "filter(1) guard(1) filter(2) guard(2) priority(2)",
+        "run_fuse_spent": "filter(1) guard(1) filter(2) guard(2) priority(2)",
+        "concurrent_run_fuse_not_spent": "filter(1) guard(1) filter(2) guard(2) priority(2)",
+        "concurrent_run_fuse_spent": "filter(1) guard(1) filter(2) guard(2) priority(2)",
         "runner_load": "key(1) key(2) filter(1) guard(1) filter(2) guard(2) priority(2)",
         "runner_state": "filter(1) guard(1) filter(2) guard(2) priority(2)",
         "runner_step": "filter(1) guard(1) filter(2) guard(2) priority(2)",
@@ -332,6 +382,10 @@ ASKED: dict[str, dict[str, str]] = {
         "fire": "inhibitor(5) filter(1) guard(1) over_all([3, 4])",
         "step": "inhibitor(5) filter(1) guard(1) over_all([3, 4])",
         "run": "inhibitor(5) filter(1) guard(1) over_all([3, 4])",
+        "run_fuse_not_spent": "inhibitor(5) filter(1) guard(1) over_all([3, 4])",
+        "run_fuse_spent": "inhibitor(5) filter(1) guard(1) over_all([3, 4])",
+        "concurrent_run_fuse_not_spent": "inhibitor(5) filter(1) guard(1) over_all([3, 4])",
+        "concurrent_run_fuse_spent": "inhibitor(5) filter(1) guard(1) over_all([3, 4])",
         "runner_load": "key(1) key(2) inhibitor(5) filter(1) guard(1) over_all([3, 4])",
         "runner_state": "",
         "runner_step": "",
@@ -343,6 +397,10 @@ ASKED: dict[str, dict[str, str]] = {
         "fire": "filter(1) guard(1, 10) guard(1, 20) filter(2) guard(2, 10) priority(2, 10) function(2, 10)",
         "step": "filter(1) guard(1, 10) guard(1, 20) filter(2) guard(2, 10) priority(2, 10) function(2, 10)",
         "run": "filter(1) guard(1, 10) guard(1, 20) filter(2) guard(2, 10) priority(2, 10) function(2, 10) filter(1) guard(1, 20)",
+        "run_fuse_not_spent": "filter(1) guard(1, 10) guard(1, 20) filter(2) guard(2, 10) priority(2, 10) function(2, 10) filter(1) guard(1, 20)",
+        "run_fuse_spent": "filter(1) guard(1, 10) guard(1, 20) filter(2) guard(2, 10) priority(2, 10)",
+        "concurrent_run_fuse_not_spent": "filter(1) guard(1, 10) guard(1, 20) filter(2) guard(2, 10) priority(2, 10) function(2, 10) filter(1) guard(1, 20)",
+        "concurrent_run_fuse_spent": "filter(1) guard(1, 10) guard(1, 20) filter(2) guard(2, 10) priority(2, 10)",
         "runner_load": "key(1) key(2) filter(1) guard(1, 10) guard(1, 20) filter(2) guard(2, 10) priority(2, 10)",
         "runner_state": "",
         "runner_step": "function(2, 10) filter(1) guard(1, 20)",
@@ -354,6 +412,10 @@ ASKED: dict[str, dict[str, str]] = {
         "fire": "filter(1) guard(1) priority(1) function(1)",
         "step": "filter(1) guard(1) priority(1) function(1) filter(2) guard(2) priority(2) function(2)",
         "run": "filter(1) guard(1) priority(1) function(1) filter(2) guard(2) priority(2) function(2) filter(3) guard(3) priority(3) function(3)",
+        "run_fuse_not_spent": "filter(1) guard(1) priority(1) function(1) filter(2) guard(2) priority(2) function(2) filter(3) guard(3) priority(3) function(3)",
+        "run_fuse_spent": "filter(1) guard(1) priority(1)",
+        "concurrent_run_fuse_not_spent": "filter(1) guard(1) priority(1) function(1) filter(2) guard(2) priority(2) function(2) filter(3) guard(3) priority(3) function(3)",
+        "concurrent_run_fuse_spent": "filter(1) guard(1) priority(1)",
         "runner_load": "key(1) key(2) key(3) filter(1) guard(1) priority(1) filter(2) guard(2)",
         "runner_state": "",
         "runner_step": "function(1) filter(2) guard(2) priority(2) function(2) filter(3) guard(3) priority(3)",
@@ -365,6 +427,10 @@ ASKED: dict[str, dict[str, str]] = {
         "fire": "",
         "step": "",
         "run": "",
+        "run_fuse_not_spent": "",
+        "run_fuse_spent": "",
+        "concurrent_run_fuse_not_spent": "",
+        "concurrent_run_fuse_spent": "",
         "runner_load": "key(1) key(2) filter(1) guard(1) priority(1) timing(08:00:00) timing(09:00:00)",
         "runner_state": "",
         "runner_step": "",
@@ -376,10 +442,44 @@ ASKED: dict[str, dict[str, str]] = {
         "fire": "filter(1) guard(1) priority(1) function(1)",
         "step": "",
         "run": "filter(1) guard(1) priority(1) function(1) filter(2) guard(2) priority(2) function(2)",
+        "run_fuse_not_spent": "filter(1) guard(1) priority(1) function(1) filter(2) guard(2) priority(2) function(2)",
+        "run_fuse_spent": "filter(1) guard(1) priority(1)",
+        "concurrent_run_fuse_not_spent": "filter(1) guard(1) priority(1) function(1) filter(2) guard(2) priority(2) function(2)",
+        "concurrent_run_fuse_spent": "filter(1) guard(1) priority(1)",
         "runner_load": "key(1) key(2) filter(1) guard(1) priority(1)",
         "runner_state": "",
         "runner_step": "",
         "runner_run": "function(1) filter(2) guard(2) priority(2) function(2)",
+    },
+    "guard_says_no_inside": {
+        "build": "key(1) key(2)",
+        "listing": "filter(1) guard(1) filter(2) guard(2) | | |",
+        "fire": "filter(1) guard(1) filter(2) guard(2)",
+        "step": "",
+        "run": "filter(1) guard(1) filter(2) guard(2)",
+        "run_fuse_not_spent": "filter(1) guard(1) filter(2) guard(2)",
+        "run_fuse_spent": "filter(1) guard(1) filter(2) guard(2)",
+        "concurrent_run_fuse_not_spent": "filter(1) guard(1) filter(2) guard(2)",
+        "concurrent_run_fuse_spent": "filter(1) guard(1) filter(2) guard(2)",
+        "runner_load": "key(1) key(2) filter(1) guard(1) filter(2) guard(2)",
+        "runner_state": "",
+        "runner_step": "",
+        "runner_run": "",
+    },
+    "guard_says_no_inside_declared": {
+        "build": "key(1) key(2)",
+        "listing": "filter(1) guard(1) filter(2) guard(2) | filter(1) guard(1) filter(2) guard(2) | | filter(1) guard(1) filter(2) guard(2)",
+        "fire": "filter(1) guard(1) filter(2) guard(2)",
+        "step": "",
+        "run": "filter(1) guard(1) filter(2) guard(2)",
+        "run_fuse_not_spent": "filter(1) guard(1) filter(2) guard(2)",
+        "run_fuse_spent": "filter(1) guard(1) filter(2) guard(2)",
+        "concurrent_run_fuse_not_spent": "filter(1) guard(1) filter(2) guard(2)",
+        "concurrent_run_fuse_spent": "filter(1) guard(1) filter(2) guard(2)",
+        "runner_load": "key(1) key(2) filter(1) guard(1) filter(2) guard(2)",
+        "runner_state": "filter(1) guard(1) filter(2) guard(2)",
+        "runner_step": "",
+        "runner_run": "filter(1) guard(1) filter(2) guard(2)",
     },
 }
 
@@ -398,6 +498,7 @@ DIFFERENT_TOKENS = {
     "auto_concurrency_two": "the second firing is asked of the tokens the first leaves",
     "timed": "the load sets the clock, so the runner notes the start again, at another instant",
     "net_inside": "as can_launch, in the net the token carries",
+    "guard_says_no_inside": "as guard_says_no, in the net the token carries",
 }
 
 
@@ -416,7 +517,8 @@ async def test_no_act_repeats_a_call_with_the_same_arguments_in_one_piece_of_wor
     exception, of a transition that reads external state alone, is a new piece of
     work that the calls recorded cannot tell apart (``JUSTIFIED``), named with its
     reason. A run's last round, its check before it ends and what it says it waits for
-    are one piece of work."""
+    are one piece of work, and so are a round's check of a spent fuse and its choice, in
+    the net run and in a net inside, in either mode."""
     declared = name.endswith("_declared")
     repeated = [call for call in repeats_marked(await asked_by(act, name), declared).split() if call.endswith("~")]
     assert not repeated or (declared and name in JUSTIFIED and "+" in ASKED[name][act]), repeated

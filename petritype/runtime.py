@@ -1281,7 +1281,7 @@ def _blow_fuse(ctx: RunContext, transition_name: str) -> None:
     )
 
 
-def _check_fuse(ctx: RunContext, place_nodes: dict, incoming: dict, read: dict) -> None:
+def _check_fuse(ctx: RunContext, begun: list[Net]) -> None:
     """Sequential-path fuse check: raise iff the fuse is spent *and* a launch would be
     attempted (some switched-on transition is enabled, and due if it is timed, here or
     in an inner net a deep step enters, that does not wait for its launch, at any
@@ -1289,27 +1289,24 @@ def _check_fuse(ctx: RunContext, place_nodes: dict, incoming: dict, read: dict) 
     deep step would try first: an inner net ahead of the outer net's own turn, then
     the outer net's first enabled transition, then an inner net behind it. Priority
     is not consulted. (The concurrent loops check the fuse right before each launch
-    and each inner turn.)"""
+    and each inner turn.) Each reading it begins is noted in ``begun``, and the
+    round's choice goes on with it: the check and the choice are one piece of work,
+    which asks nothing twice (``Launching.own_choice``)."""
     if not _fuse_spent(ctx):
         return
     net = ctx.net
     nested = NestedNets.any_nested(net)
-    if nested and NestedNets._any_enabled(net, "ahead", reserving=False):
+    if nested and NestedNets._any_enabled(net, "ahead", reserving=False, begun=begun):
         _blow_fuse(ctx, "an inner net")
+    KeptAnswers.begin(net, begun)
     for transition in net.transitions:
         if transition.waits_for_launch:
             continue  # its firing would be reserved, not launched
         if transition.timing is not None and not TimedTransitions.due_now(net, transition):
             continue  # it waits out its delay: no runaway
-        if NetCheck.transition_is_enabled(
-            transition=transition,
-            net=net,
-            transition_names_to_incoming_arcs=incoming,
-            place_names_to_nodes=place_nodes,
-            transition_names_to_read_arcs=read,
-        ):
+        if KeptAnswers.answer(net, transition).binding is not None:  # enabled (``NetCheck.transition_is_enabled``)
             _blow_fuse(ctx, transition.name)
-    if nested and NestedNets._any_enabled(net, "behind", reserving=False):
+    if nested and NestedNets._any_enabled(net, "behind", reserving=False, begun=begun):
         _blow_fuse(ctx, "an inner net")
 
 
@@ -1721,11 +1718,13 @@ async def _fire_inner(
     (``_land_inner``). Counted by the inner net, and by the run as it is counted
     there (``_counted``), a cancel while its transition function runs included. Its
     function counts against the run's thread limit (``ctx.thread_limit``). Each net
-    whose choice it begins is noted in ``begun``. Returns True iff something fired."""
+    whose reading the fuse check or whose choice the turn begins is noted in
+    ``begun``, and a choice goes on with the check's reading, one piece of work.
+    Returns True iff something fired."""
     net = ctx.net
     if not NestedNets.any_nested(net):
         return False
-    if _fuse_spent(ctx) and NestedNets._any_enabled(net, part, reserving=False):
+    if _fuse_spent(ctx) and NestedNets._any_enabled(net, part, reserving=False, begun=begun):
         _blow_fuse(ctx, "an inner net")
     thread_limit = ctx.thread_limit
     assert thread_limit is not None
@@ -2328,7 +2327,6 @@ class Runner:
         may remain), or with the reason."""
         net = ctx.net
         maps = _prepare(net)
-        place_nodes, incoming, read = maps
         threads = None if ctx.threads is None else ThreadLimits.checked_limit(ctx.threads)
         held: list[Command] = []
         later: list[_Flight] = []
@@ -2344,7 +2342,7 @@ class Runner:
                 last = _until_reached(net, until)
                 started = net._clock.source.elapsed()
                 ctx._looked_at = ClockStates.reading(net._clock)
-                begun: list[Net] = []  # the nets whose choice the round begins, whose answers its end reads
+                begun: list[Net] = []  # the nets whose fuse check or choice the round begins, whose answers its end reads
                 landed = await _land_returned(ctx, first=True)
                 ctx.thread_limit = Launching.thread_limit(net, threads)
                 took = _take_input(ctx, held)
@@ -2354,7 +2352,7 @@ class Runner:
                 fired = False
                 if not waiting_on and not Flights.in_flight(net) \
                         and _launches_left(ctx, stop_after_n_firings, at_start) != 0:
-                    _check_fuse(ctx, place_nodes, incoming, read)
+                    _check_fuse(ctx, begun)
                     found = await Launching.choice(net, ctx.thread_limit, land=True, begun=begun)
                     if found is not None:
                         fired = True
@@ -2448,7 +2446,7 @@ class Runner:
                 last = _until_reached(net, until)
                 started = net._clock.source.elapsed()
                 ctx._looked_at = ClockStates.reading(net._clock)
-                begun: list[Net] = []  # the nets whose choice the round begins, whose answers its end reads
+                begun: list[Net] = []  # the nets whose fuse check or choice the round begins, whose answers its end reads
                 first = await _land_returned(ctx, first=True)
                 ctx.thread_limit = Launching.thread_limit(net, threads)
                 took = _take_input(ctx, held)

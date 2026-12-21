@@ -2391,11 +2391,14 @@ class Launching:
         """The net's own turn: its selector's choice among the transitions it offers,
         launched with its transition function started, its ring's cursor moved to it;
         ``None`` when it offers nothing. A net held still makes no choice. ``net`` is
-        noted in ``begun`` as its choice begins (``KeptAnswers.begin``)."""
+        noted in ``begun`` as its choice begins (``KeptAnswers.begin``); one noted there
+        already, whose reading a run's fuse check began just before, goes on with that
+        reading, one piece of work, asking nothing again."""
         if Firable.holding_it(net) is not None:
             return None
         maps = NetOperations.maps(net)
-        KeptAnswers.begin(net, begun)
+        if begun is None or not any(each is net for each in begun):
+            KeptAnswers.begin(net, begun)
         while True:
             offer = Firable._offer(net, maps, thread_limit=thread_limit)
             Firable._hold(net, offer)

@@ -13832,13 +13832,14 @@ class NestedNets:
         return NestedNets._can_fire(net, reserving=True)
 
     @staticmethod
-    def _can_fire(net: Net, reserving: bool, begin: bool = True) -> bool:
+    def _can_fire(net: Net, reserving: bool, begin: bool = True, begun: Optional[list[Net]] = None) -> bool:
         """``can_fire``. Without ``reserving``, a transition that waits for its launch
         is passed over, since its firing would be reserved and not launched: the
         question a run's fuse asks. Without ``begin``, read in a reading a caller
-        began (``Waits.begin``)."""
+        began (``Waits.begin``). The reading it begins is noted in ``begun`` where
+        given, for the choice after it to go on with (``Launching.own_choice``)."""
         if begin:
-            KeptAnswers.begin(net)
+            KeptAnswers.begin(net, begun)
         maps = NetOperations.maps(net)
         held: Optional[Mapping[int, AbstractSet[int]]] = None
         for transition in net.transitions:
@@ -13868,16 +13869,18 @@ class NestedNets:
     @staticmethod
     def _any_enabled(
         net: Net, part: Optional[Literal["ahead", "behind"]], reserving: bool, begin: bool = True,
+        begun: Optional[list[Net]] = None,
     ) -> bool:
         """``any_enabled``. Without ``reserving``, a transition that waits for its
         launch is passed over at every depth (``_can_fire``): the question a run's
-        fuse asks. Without ``begin``, read in readings a caller began."""
+        fuse asks. Without ``begin``, read in readings a caller began. Each reading it
+        begins is noted in ``begun`` where given."""
         members = NestedNets.members(net) if part is None else NestedNets.turns(net, part)
         return any(
             not KeptAnswers.quiet(member.net)
             and (
-                NestedNets._can_fire(member.net, reserving, begin)
-                or NestedNets._any_enabled(member.net, None, reserving, begin)
+                NestedNets._can_fire(member.net, reserving, begin, begun)
+                or NestedNets._any_enabled(member.net, None, reserving, begin, begun)
             )
             for member in members
         )
