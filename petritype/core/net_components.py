@@ -3919,9 +3919,9 @@ class Transition(PositionalArgsBaseModel):
         """Batch firing (``Batches``): ``batch=True`` or either bound alone declares
         it, and a batch transition reads ``batch=True`` and its least, 1 unless
         declared. Refused: a least above the most, and a bound beside ``batch=False``.
-        On a batch transition, refused too: an arc that takes all, a reach entry, an
-        arc that takes a number and declares no list, and no arc that takes a number
-        at all."""
+        On a batch transition, refused too: a binding function, an arc that takes all,
+        a reach entry, an arc that takes a number and declares no list, and no arc that
+        takes a number at all."""
         bounds = [
             f"{name}={getattr(self, name)}" for name in ("batch_at_least", "batch_at_most")
             if getattr(self, name) is not None
@@ -3944,6 +3944,11 @@ class Transition(PositionalArgsBaseModel):
         if least is None:
             self.__dict__["batch_at_least"] = 1
         said = f"transition {self.name!r} fires in batches"
+        if self.binding_function is not None:
+            raise ValueError(
+                f"{said} and declares the binding function {self.binding_function.function!r}; a batch transition "
+                f"declares none: each time of a batch firing takes a number of tokens, and no arc of it takes all"
+            )
         for arc in self.inputs:
             if arc.does != "take":
                 continue
@@ -15046,16 +15051,144 @@ class NetCheck:
     @staticmethod
     def ensure_binding_functions_are_sound(net: Net) -> None:
         """Raise ``ValueError`` for a binding function its transition cannot ask as
-        declared, naming the transition and the function: one whose arguments carry
-        no type hint the library reads, a ``functools.partial`` or a callable object
-        among them (``BindingFunctions.hints``). Its hints are read here, once, and
-        say which arcs it decides (``BindingFunctions.decides``)."""
+        declared, naming the transition and the function:
+
+        - one whose arguments carry no type hint the library reads, a
+          ``functools.partial`` or a callable object among them
+          (``BindingFunctions.hints``); its hints are read here, once, and say which
+          arcs it decides (``BindingFunctions.decides``);
+        - an argument that names neither an arc of the transition nor a parameter of
+          the net; one that names both an input arc and an output arc into another
+          place, or both an output arc and a parameter, which could be handed either;
+        - an argument that names an inhibitor arc, which hands nothing;
+        - ``Candidates`` asked of anything but an input arc that takes all: a read or
+          survey arc, whose tokens the engine picks or the firing's takes leave; an
+          arc that takes a number, whose tokens the engine picks for now; an output
+          arc or a parameter;
+        - an input arc that takes all asked for other than as ``Candidates``, since
+          what the default would hand depends on the function's own answer;
+        - an arc it decides with a filter over all, which would choose its tokens
+          too, or whose number a reach entry follows, which no level judges;
+        - a survey arc it reads on a place where an arc of all of its transition
+          takes, whose tokens depend on what the function's answer takes there.
+
+        A binding function on a batch transition is refused as the transition is
+        built (``Transition.check_batch``)."""
         for transition in net.transitions:
             binding_function = transition.binding_function
             if binding_function is None:
                 continue
             said = f"the binding function {binding_function.function!r} of transition {transition.name!r}"
-            BindingFunctions.decides(binding_function, said)
+            decides = BindingFunctions.decides(binding_function, said)
+            inputs = {arc.name: arc for arc in transition.inputs}
+            outputs = {arc.name: arc for arc in transition.outputs}
+            for name in binding_function.asks:
+                NetCheck._ensure_binding_asks(
+                    transition, inputs.get(name), outputs.get(name), name, name in decides, net.params, said,
+                )
+
+    @staticmethod
+    def _ensure_binding_asks(
+        transition: Transition, arc: Optional[InputArc], output: Optional[OutputArc], name: str, candidates: bool,
+        params: Mapping[str, Any], said: str,
+    ) -> None:
+        """Raise ``ValueError`` unless the argument ``name`` of the binding function of
+        ``transition``, named by ``said``, names what the function may be handed:
+        ``arc`` and ``output`` are its input arc and output arc of that name, if any,
+        and ``candidates`` whether it is annotated ``Candidates``
+        (``ensure_binding_functions_are_sound``)."""
+        asks = f"{said} asks for {name!r}"
+        if arc is None and output is None:
+            if name in params:
+                if candidates:
+                    raise ValueError(
+                        f"{asks}, a parameter of the net, as Candidates; only an input arc that takes all is handed "
+                        f"candidates: annotate it with the parameter's type"
+                    )
+                return
+            fixed = (
+                "; a keyword the transition fixes for its transition function is not handed to a binding function"
+                if name in (transition.kwargs or {}) else ""
+            )
+            raise ValueError(
+                f"{asks}, which is neither an arc of the transition nor a parameter of the net{fixed}"
+            )
+        if arc is None:
+            assert output is not None
+            if name in params:
+                raise ValueError(
+                    f"{asks}, which names both output arc {name!r}, into {_place_words(output.place)}, and a "
+                    f"parameter of the net, so it could be handed either: name the arc or the parameter otherwise"
+                )
+            if candidates:
+                raise ValueError(
+                    f"{asks}, output arc {name!r} into {_place_words(output.place)}, as Candidates; an output arc hands "
+                    f"the Level of its place, and only an input arc that takes all is handed candidates"
+                )
+            return
+        if output is not None and output.place != arc.place:
+            raise ValueError(
+                f"{asks}, which names both input arc {name!r}, from {_place_words(arc.place)}, and output arc "
+                f"{name!r}, into {_place_words(output.place)}, so it could be handed either: name the two arcs apart"
+            )
+        if arc.does == "inhibit":
+            raise ValueError(
+                f"{asks}{' as Candidates' if candidates else ''}, an inhibitor arc, which hands nothing; a binding "
+                f"function is handed the tokens of the arcs that take or read, the candidates of the arcs of all it "
+                f"decides, the levels of the places of the arcs it names and the net's parameters"
+            )
+        if arc.does == "read":
+            survey = arc.list_of == "all"
+            if candidates:
+                what = (
+                    "a survey arc, which reads what the firing's takes leave" if survey
+                    else "a read arc, which reads the tokens the engine picks"
+                )
+                raise ValueError(
+                    f"{asks} as Candidates, but it is {what}: a binding function decides only arcs that take all. "
+                    f"Annotate it with the arc's own type"
+                )
+            if survey:
+                taking = next(
+                    (each for each in transition.inputs if each.does == "take" and each.list_of == "all"
+                     and each.place == arc.place),
+                    None,
+                )
+                if taking is not None:
+                    raise ValueError(
+                        f"{asks}, a survey arc on {_place_words(arc.place)}, where input arc {taking.name!r} takes all: "
+                        f"the survey reads what the firing's takes leave, and so what the function's own answer "
+                        f"leaves, which it cannot be handed before it answers"
+                    )
+            return
+        if arc.list_of != "all":
+            if candidates:
+                raise ValueError(
+                    f"{asks} as Candidates, but input arc {name!r} takes {Arcs.weight(arc)}: a binding function does not "
+                    f"yet choose the tokens of an arc that takes a number, which the engine picks. Annotate it as a "
+                    f"guard's argument for the arc, {'list[T]' if NetCheck.hands_a_list(arc) else 'T'} for the place's T"
+                )
+            return
+        if not candidates:
+            raise ValueError(
+                f"{asks}, input arc {name!r}, which takes all, as other than Candidates; a binding function decides "
+                f"each arc of all it names, handed its candidates, since what the arc would take otherwise depends on "
+                f"the function's own answer: annotate it Candidates[T]"
+            )
+        if arc.filter is not None and arc.filter.over is not None:
+            raise ValueError(
+                f"input arc {name!r} of transition {transition.name!r} has the filter over all {arc.filter.function!r}, "
+                f"and {said} decides it; only one of them chooses the arc's tokens: give the arc a filter of one "
+                f"token, or leave the choice to the binding function"
+            )
+        for each in transition.inputs:
+            for reach in each.reaches:
+                if Arcs.counted_by(reach) == name:
+                    raise ValueError(
+                        f"{said} decides input arc {name!r}, whose number the reach of {reach.place!r} on input arc "
+                        f"{each.name!r} follows; a binding function decides no arc of all whose number a reach entry "
+                        f"follows, since it is handed no level in a carried net"
+                    )
 
     @staticmethod
     def hands_a_list(arc: InputArc) -> bool:
