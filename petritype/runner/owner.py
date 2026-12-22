@@ -570,9 +570,10 @@ class _Loaded:
     ends: dict[tuple[Optional[int], int], dict] = field(default_factory=dict)
     # The future that ends the wake handed out early, while one is out (``Launch``).
     wake: Optional[asyncio.Future] = None
-    # The instant, on the net's clock in milliseconds, that the last wake of a running
-    # net was handed out for (``_hand_out``): a due instant, a recheck or ``until``. A
-    # wake comes once for each.
+    # The instant, on the net's clock in milliseconds, that wake is handed out for, a
+    # due instant, a recheck, a try or ``until``, ``None`` for none (``_hand_out``); and
+    # the last such instant a wake came at, since one comes once for each.
+    wake_at: Optional[int] = None
     timed_at: Optional[int] = None
     # The instant a run goes until (``start``'s ``until``), in milliseconds on the net's
     # clock, while one is running; and, on a clock that moves, once the run's turn at
@@ -712,8 +713,10 @@ class Owner:
             loaded.turn_due = False
         else:
             if landing.wake is not loaded.wake:
-                return out  # handed back already
-            loaded.wake = None
+                return out  # handed back already, or another handed out in its place
+            if loaded.wake_at is not None and ClockStates.reading(loaded.outer.net._clock) >= loaded.wake_at:
+                loaded.timed_at = loaded.wake_at
+            loaded.wake = loaded.wake_at = None
             await self._catch_up(out)
         await self._after(out)
         return out
@@ -770,25 +773,25 @@ class Owner:
         firing in flight. A net running on a clock that moves wakes too at the
         earliest instant in its tree that something comes due (``_timer``), once for
         each, so that its next turn launches it; a net not running, and a net on a
-        clock that stands still, sets no such timer."""
+        clock that stands still, sets no such timer. A wake out that would come later
+        than that instant, handed out before a ``start`` or a change brought it
+        nearer, is ended and another handed out in its place."""
         loaded = self._loaded
         if loaded is None:
             return
-        if loaded.wake is None:
-            at = self._timer()
-            tries = self._tries_timer()
-            if tries is not None and (at is None or tries < at):
-                at = tries
-            if loaded.flying or at is not None:
-                if at is not None:
-                    loaded.timed_at = at
-                loaded.wake = asyncio.get_running_loop().create_future()
-                out.launches.append(Launch(_until_returned(loaded.outer.net, loaded.wake, self.generation, at)))
+        at = min((each for each in (self._timer(), self._tries_timer()) if each is not None), default=None)
+        if loaded.wake is not None and at is not None and (loaded.wake_at is None or at < loaded.wake_at):
+            if not loaded.wake.done():
+                loaded.wake.set_result(None)  # what it hands back changes nothing (``completed``)
+            loaded.wake = None
+        if loaded.wake is None and (loaded.flying or at is not None):
+            loaded.wake, loaded.wake_at = asyncio.get_running_loop().create_future(), at
+            out.launches.append(Launch(_until_returned(loaded.outer.net, loaded.wake, self.generation, at)))
         self._watch(out)
 
     def _timer(self) -> Optional[int]:
         """The instant a running net on a clock that moves is next woken at, in
-        milliseconds on its clock, later than the last one (``_Loaded.timed_at``), or
+        milliseconds on its clock, later than the last it woke at (``_Loaded.timed_at``), or
         ``None``: the earliest of the due instants of the timed transitions waiting in
         its tree (``TimedTransitions.earliest``), the instants a transition that reads
         external state is asked again (``KeptAnswers.earliest``), and the run's
