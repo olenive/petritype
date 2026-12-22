@@ -2,7 +2,8 @@
 then and not launched, in the fields a stop on a clock that stands still has
 (PROTOCOL.md §6.3), as the library's run ends (rules/time.md 20, 21): what is due in a net
 no run fires in, and a try or a timed transition a function abandoned in the tree holds
-up. With a firing in flight, or nothing left due, it stops ``until_reached``. No test
+up. With a firing in flight it stops at once, ``until_reached``, naming in the same
+fields what was due; with nothing left due, ``until_reached`` alone. No test
 sleeps or polls: the clock reads a source moved by hand, and transition functions wait at
 gates."""
 
@@ -12,14 +13,14 @@ from typing import Any, Optional
 import pytest
 
 from petritype import (
-    Arcs, ExternalState, Guards, ManualTime, Net, NetOperations, Place, Timings, Transition, petri_net,
+    Arcs, ExternalState, Guards, ManualTime, Net, NetOperations, Place, Port, SubnetPlace, Timings, Transition, petri_net,
 )
 from tests.test_a_run_at_its_instant_says_what_it_waits_for_alike_on_either_clock import JUDGED
 from tests.test_a_run_that_ends_at_its_instant_names_what_it_left_due import HELD_BY, Held, desk
-from tests.test_a_run_until_an_instant_ends_alike_on_either_clock import MOVING, NINE, SECOND, tokens
+from tests.test_a_run_until_an_instant_ends_alike_on_either_clock import MOVING, NINE, SECOND, Declined, tokens
 from tests.test_runner_owner import Harness, result
 from tests.test_the_wire_tells_the_clock import STILL, at
-from tests.test_the_wire_tells_what_a_net_waits_for import lot_nodes, same, stopped
+from tests.test_the_wire_tells_what_a_net_waits_for import hold_nodes, lot_nodes, ring_nodes, same, stopped
 
 pytestmark = pytest.mark.asyncio
 
@@ -101,32 +102,259 @@ async def test_a_started_net_whose_last_turn_fires_says_what_it_left_due_once_th
     assert (found["reason"], found["waiting"]["transition"], found["next_due"]) == ("waiting", "Ping", at(4))
 
 
-async def test_a_started_net_with_a_firing_in_flight_at_until_stops_at_once_until_reached():
-    """``Work``, launched by a request, is in flight as the clock reads the instant:
-    the net stops at once, and names nothing, since what lands may let what is due
-    launch."""
-    held = Held()
+def judge_nodes(what: str) -> list[Any]:
+    """``Move``, inline, due 10 seconds past nine, whose token enables ``Judge``, one of
+    whose functions, ``what``, raises."""
+    judged = dict(JUDGED[what])
+    return [
+        Place("Raw", int, [1]), Place("Moved", int), Place("Judged", int),
+        Transition("Move", same, inputs=[Arcs.take("x", "Raw")], outputs=[Arcs.output("moved", "Moved")], inline=True,
+                   timing=Timings.after(10 * SECOND)),
+        Transition("Judge", lambda moved: moved,
+                   inputs=[Arcs.take("moved", "Moved", filter=judged.pop("filter", None))],
+                   outputs=[Arcs.output("judged", "Judged")], inline=True, **judged),
+    ]
 
-    def build() -> Net:
-        return NetOperations.build([
-            *lot_nodes(False)(), Place("Jobs", int, [1]), Place("Done", int),
-            Transition("Work", held.function, inputs=[Arcs.take("job", "Jobs")], outputs=[Arcs.output("done", "Done")],
-                       real_time_limit=600, waits_for_launch=True),
-        ], exposed=True)
 
-    h = Harness(factory("lot", build), real_time=ManualTime(NINE))
-    assert "result" in (await h.send("load", {"net": "lot", "params": {}, "threads": 4, "clock": MOVING}))[-1]
-    await h.send("fire", {"transition": "Work"})
-    await h.send("start", {"until": at(10)}, land=False)
-    lines = await h.send("launch", {"transition": "Work"}, land=False)
+def busy(held: Held, *more: Any) -> Any:
+    """``Mix``, on a thread, at a gate; and ``more``."""
+    return lambda: NetOperations.build([
+        Place("Jobs", int, [1]), Place("Done", int),
+        Transition("Mix", held.function, inputs=[Arcs.take("job", "Jobs")], outputs=[Arcs.output("done", "Done")],
+                   real_time_limit=600),
+        *more,
+    ], exposed=True)
+
+
+async def stopped_in_flight(held: Held, build: Any, *, threads: int = 1, reserve: bool = False, until: int = 10) -> dict:
+    """What the ``execution_stopped`` said of a net started until ``until`` seconds past
+    nine with ``Mix``, launched by a request, in flight from nine on; ``Hold`` reserved
+    first where ``reserve``. ``Mix`` lands after the stop."""
+    h = Harness(factory("shop", build), real_time=ManualTime(NINE))
+    assert "result" in (await h.send("load", {"net": "shop", "params": {}, "threads": threads, "clock": MOVING}))[-1]
+    if reserve:
+        await h.send("fire", {"transition": "Hold"})
+    await h.send("fire", {"transition": "Mix"}, land=False)
+    lines = await h.send("start", {"until": at(until)}, land=False)
     try:
-        assert "launched" in [line.get("method") for line in lines]
+        h.real_time.move_on(until * SECOND)
+        while not (found := [line for line in lines if line.get("method") == "execution_stopped"]):
+            lines += await asyncio.wait_for(h.land(again=False), 5)
+        assert tokens(h.owner._loaded.outer.net, "Done") == [], "it waited for no landing"
+    finally:
+        held.gate.set()
+    landed = [line.get("method") for line in await h.land()]
+    assert landed[0] == "landed" and "launched" not in landed, "stopped, it launches nothing more"
+    [stop] = found
+    return stop["params"]
+
+
+def bake(**more: Any) -> list[Any]:
+    """``Bake``, on a thread, due 5 seconds past nine."""
+    return [
+        Place("In", int, [1]), Place("Out", int),
+        Transition("Bake", same, inputs=[Arcs.take("x", "In")], outputs=[Arcs.output("y", "Out")],
+                   timing=Timings.after(5 * SECOND), **more),
+    ]
+
+
+BAKE_DUE = {
+    "kind": "clock", "at": at(5), "what": "fire", "transition": "Bake", "switched_off": False,
+    "words": f"waits for the clock: transition 'Bake' has been due to fire since {at(5)}",
+}
+
+
+@pytest.mark.parametrize("reserved", [False, True], ids=["alone", "beside a reservation"])
+async def test_a_started_net_with_a_firing_in_flight_at_until_stops_at_once_naming_what_was_due(reserved: bool):
+    """``Bake`` waits for the one thread, which ``Mix`` has: the net stops at once,
+    ``until_reached``, since a turn more once ``Mix`` lands could launch ``Bake``, and
+    names it in the fields a stop ``waiting`` has. It named nothing."""
+    held = Held()
+    found = await stopped_in_flight(held, busy(held, *bake(), *(hold_nodes() if reserved else [])), reserve=reserved)
+    hold = {
+        "kind": "launch", "words": "firing 1 of transition 'Hold' waits for a launch", "firing": 1,
+        "transition": "Hold", "clock": BAKE_DUE,
+    }
+    assert found == {
+        "reason": "until_reached", "waiting": hold if reserved else BAKE_DUE,
+        **({} if reserved else {"next_due": at(5)}), "marking_version": 2 if reserved else 1, "running": False,
+    }
+
+
+@pytest.mark.parametrize("beside", ["nothing", "a reservation", "something due later", "a deadline of the firing's own"])
+async def test_a_started_net_with_a_firing_in_flight_and_nothing_left_due_names_nothing_at_until(beside: str):
+    """As before: ``until_reached`` and no more. ``Mix``'s own deadline, later than the
+    instant, is no launch left due."""
+    held = Held()
+    build = {
+        "nothing": busy(held), "a reservation": busy(held, *hold_nodes()), "something due later": busy(held, *bake()),
+        "a deadline of the firing's own": lambda: NetOperations.build([
+            Place("Jobs", int, [1]), Place("Done", int),
+            Transition("Mix", held.function, inputs=[Arcs.take("job", "Jobs")], outputs=[Arcs.output("done", "Done")],
+                       real_time_limit=600, net_time_deadline=Timings.after(11 * SECOND)),
+        ], exposed=True),
+    }[beside]
+    until = 3 if beside == "something due later" else 10
+    found = await stopped_in_flight(held, build, reserve=beside == "a reservation", until=until)
+    assert found == {
+        "reason": "until_reached", "marking_version": 2 if beside == "a reservation" else 1, "running": False,
+    }
+
+
+async def test_a_started_net_with_a_firing_in_flight_names_a_try_due_that_waits_for_its_thread():
+    """``Charge``'s second try, due at 5, waits for the thread ``Mix`` has."""
+    held, calls = Held(), []
+
+    def charge(order: int) -> int:
+        calls.append(order)
+        if len(calls) == 1:
+            raise Declined("declined")
+        return order
+
+    h = Harness(factory("shop", busy(
+        held, Place("Orders", int, [7]), Place("Paid", int),
+        Transition("Charge", charge, inputs=[Arcs.take("order", "Orders")], outputs=[Arcs.output("paid", "Paid")],
+                   tries=2, wait_between_tries=Timings.after(5 * SECOND)),
+    )), real_time=ManualTime(NINE))
+    await h.send("load", {"net": "shop", "params": {}, "threads": 1, "clock": MOVING})
+    await h.send("fire", {"transition": "Charge"}, land=False)
+    await h.land(again=False)
+    lines = await h.send("fire", {"transition": "Mix"}, land=False)
+    lines += await h.send("start", {"until": at(10)}, land=False)
+    try:
         h.real_time.move_on(10 * SECOND)
-        lines = await h.land(again=False)
-        assert stopped(lines)["reason"] == "until_reached" and "waiting" not in stopped(lines)
+        while not [line for line in lines if line.get("method") == "execution_stopped"]:
+            lines += await asyncio.wait_for(h.land(again=False), 5)
     finally:
         held.gate.set()
     await h.land()
+    found = stopped(lines)
+    assert (found["reason"], found["next_due"]) == ("until_reached", at(5))
+    assert found["waiting"] == {
+        "kind": "clock", "at": at(5), "what": "try", "transition": "Charge", "firing": 1, "switched_off": False,
+        "words": f"waits for the clock: the next try of firing 1 of transition 'Charge' has been due since {at(5)}",
+    }
+
+
+async def test_a_started_net_with_a_firing_in_flight_names_what_a_net_no_run_fires_in_left_due():
+    """``Ping``, in a passive place's net, which ``Mix``'s landing would not launch:
+    the reason is ``until_reached`` still, since a firing is in flight."""
+    held = Held()
+    found = await stopped_in_flight(held, busy(held, *lot_nodes(False)()), threads=4)
+    assert (found["reason"], found["next_due"]) == ("until_reached", at(4))
+    assert (found["waiting"]["transition"], found["waiting"]["path"][0]["place"]) == ("Ping", "Lot")
+
+
+@pytest.mark.parametrize("port", [False, True], ids=["from its own place", "from a port of a subnet"])
+async def test_a_started_net_names_what_is_due_in_a_net_its_firing_in_flight_took(port: bool):
+    """``Mix``, in flight at the instant, took the token whose net has ``Ping`` due: the
+    stop says where that token was taken from, and the net's nested id."""
+    held, nested = Held(), []
+
+    def mix(job: Net) -> Net:
+        held.function(0)
+        return job
+
+    def build() -> Net:
+        inner = NetOperations.build([
+            Place("Pings", int, [1]),
+            Transition("Ping", same, inputs=[Arcs.take("x", "Pings")], outputs=[Arcs.output("y", "Pings")],
+                       inline=True, timing=Timings.every(4 * SECOND)),
+        ], exposed=True)
+        nested.append(str(inner.net_id))
+        jobs = Place("Jobs", Net, [inner], nested=True, stepping="passive", port=port)
+        return NetOperations.build([
+            SubnetPlace("Hall", NetOperations.build([jobs, *ring_nodes(60)], exposed=True)) if port else jobs,
+            Place("Done", Net, nested=True, stepping="passive"),
+            Transition("Mix", mix, inputs=[Arcs.take("job", Port("Hall", "Jobs") if port else "Jobs")],
+                       outputs=[Arcs.output("done", "Done")], real_time_limit=600),
+        ], exposed=True)
+
+    found = await stopped_in_flight(held, build)
+    assert (found["reason"], found["next_due"]) == ("until_reached", at(4))
+    hall = " (in the net of the subnet place 'Hall')" if port else ""
+    assert found["waiting"] == {
+        "kind": "clock", "at": at(4), "what": "fire", "transition": "Ping", "switched_off": False,
+        "path": [*([{"place": "Hall"}] if port else []), {"place": "Jobs", "token": "1", "net": ""}],
+        "nested_id": nested[-1],
+        "words": f"waits for the clock: transition 'Ping' has been due to fire since {at(4)} (in the net of token 1 of "
+                 f"place 'Jobs'){hall}",
+    }
+
+
+async def test_a_deadline_that_passes_as_the_last_turn_looks_is_nothing_left_due():
+    """``Look``'s guard, asked in the last turn, takes a second, in which ``Mix``'s own
+    deadline passes: ``Mix`` was launched, and the stop names nothing."""
+    held, slow = Held(), []
+
+    def clear(x: int) -> bool:
+        if slow:
+            h.real_time.move_on(slow.pop() * SECOND)
+        return False
+
+    h = Harness(factory("shop", lambda: NetOperations.build([
+        Place("Jobs", int, [1]), Place("Done", int), Place("Sky", int, [1]), Place("Seen", int),
+        Transition("Mix", held.function, inputs=[Arcs.take("job", "Jobs")], outputs=[Arcs.output("done", "Done")],
+                   real_time_limit=600, net_time_deadline=Timings.after(11 * SECOND)),
+        Transition("Look", same, guard=Guards.function(clear), inputs=[Arcs.take("x", "Sky")],
+                   outputs=[Arcs.output("y", "Seen")], inline=True, reads_external_state=ExternalState(what="the sky")),
+    ], exposed=True)), real_time=ManualTime(NINE))
+    assert "result" in (await h.send("load", {"net": "shop", "params": {}, "threads": 1, "clock": MOVING}))[-1]
+    await h.send("fire", {"transition": "Mix"}, land=False)
+    await h.send("start", {"until": at(10)}, land=False)
+    try:
+        assert await h.land(again=False) == [], "the wait another took the place of"
+        slow.append(1)
+        h.real_time.move_on(10 * SECOND)
+        found = stopped(await asyncio.wait_for(h.land(again=False), 5))
+        assert not slow and found == {"reason": "until_reached", "marking_version": 1, "running": False}
+    finally:
+        held.gate.set()
+        await h.land()
+        if h.returning:
+            await h.returned()
+
+
+@pytest.mark.parametrize("left", [False, True], ids=["nothing left due", "something left due"])
+async def test_a_stop_with_a_firing_in_flight_asks_the_functions_its_last_turn_asked_nothing_again(left: bool):
+    """``Look``'s guard reads the sky, which the net does not hold: the last turn asks
+    it once, and the stop, with ``Bake`` left due or not, nothing more."""
+    held, asked = Held(), []
+
+    def clear(x: int) -> bool:
+        asked.append(x)
+        return False
+
+    h = Harness(factory("shop", busy(
+        held, *(bake() if left else []), Place("Sky", int, [1]), Place("Seen", int),
+        Transition("Look", same, guard=Guards.function(clear), inputs=[Arcs.take("x", "Sky")],
+                   outputs=[Arcs.output("y", "Seen")], inline=True, reads_external_state=ExternalState(what="the sky")),
+    )), real_time=ManualTime(NINE))
+    assert "result" in (await h.send("load", {"net": "shop", "params": {}, "threads": 1, "clock": MOVING}))[-1]
+    await h.send("fire", {"transition": "Mix"}, land=False)
+    await h.send("start", {"until": at(10)}, land=False)
+    try:
+        assert await h.land(again=False) == [], "the wait another took the place of"
+        if left:
+            h.real_time.move_on(5 * SECOND)
+            assert await asyncio.wait_for(h.land(again=False), 5) == []
+        asked.clear()
+        h.real_time.move_on((5 if left else 10) * SECOND)
+        found = stopped(await asyncio.wait_for(h.land(again=False), 5))
+        assert (found["reason"], "waiting" in found, len(asked)) == ("until_reached", left, 1)
+    finally:
+        held.gate.set()
+    await h.land()
+
+
+@pytest.mark.parametrize("what", list(JUDGED))
+async def test_an_error_a_started_net_meets_at_until_with_a_firing_in_flight_stops_it(what: str):
+    """``Move``, due at the instant, is the last turn's firing, and enables ``Judge``,
+    whose function raises: the stop says it, a firing in flight or not. It said
+    ``until_reached``."""
+    held = Held()
+    found = await stopped_in_flight(held, busy(held, *judge_nodes(what)))
+    assert (found["reason"], found["error_type"]) == ("transition_failed", "Unreadable")
 
 
 @pytest.mark.parametrize("what", [*HELD_BY, None])
@@ -175,15 +403,7 @@ async def test_an_error_a_started_net_meets_at_until_stops_it_on_either_clock(mo
     whose function raises: the net stops with that error, as the library's run raises
     it. On a clock that moves it stopped ``until_reached``."""
     def build() -> Net:
-        judged = dict(JUDGED[what])
-        return NetOperations.build([
-            Place("In", int, [1]), Place("Moved", int), Place("Judged", int),
-            Transition("Move", same, inputs=[Arcs.take("x", "In")], outputs=[Arcs.output("moved", "Moved")], inline=True,
-                       timing=Timings.after(10 * SECOND)),
-            Transition("Judge", lambda moved: moved,
-                       inputs=[Arcs.take("moved", "Moved", filter=judged.pop("filter", None))],
-                       outputs=[Arcs.output("judged", "Judged")], inline=True, **judged),
-        ], exposed=True)
+        return NetOperations.build(judge_nodes(what), exposed=True)
 
     h = Harness(factory("judge", build), real_time=ManualTime(NINE))
     found = await started(h, "judge", moving, 10)

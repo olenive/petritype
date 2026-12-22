@@ -1572,11 +1572,8 @@ class Owner:
             path = (*prefix, *Paths.of_steps(steps))
             if not path:
                 return None, None
-            try:
-                net = NestedNets.resolve(record.net, steps)
-            except LookupError:
-                return list(path), None
-            return list(path), str(net.net_id)
+            net = Containment.at(record.net, steps)
+            return list(path), None if net is None else str(net.net_id)
 
         def token(place: Any, token_id: int) -> wire.WaitingToken:
             if isinstance(place, Port):
@@ -2377,8 +2374,8 @@ class Owner:
         self, reason: str, out: Outgoing, next_due: Optional[str] = None, waiting: Optional[wire.Waiting] = None,
     ) -> None:
         """A running net stops on its own, at rest or at its ``until``:
-        ``execution_stopped`` with ``reason``, ``waiting`` for one that waits, and
-        ``next_due`` for one that waits for the clock."""
+        ``execution_stopped`` with ``reason``, ``waiting``, what it waits for, and
+        ``next_due`` where that is the clock."""
         loaded = self._loaded
         loaded.running = False
         loaded.until = None
@@ -2547,17 +2544,20 @@ class Owner:
         then that a turn more would not bring about (``Waits.left_due``),
         ``"waiting"``, with what it waits for and ``next_due``, as on a clock that
         stands still (``_at_rest``); else ``"until_reached"``. With a firing in flight
-        it stops at once, naming nothing: what lands may let what is due launch. Read on
-        the turn's answers, the nets in ``begun`` asked nothing again. What a guard, a
-        filter, a priority or a timing raises here stops it as a failed choice."""
+        it stops at once, ``"until_reached"``, since what lands may let what is due
+        launch, and names in the same fields what was due by then and did not launch
+        (``Waits.due_by_now``). Read on the turn's answers, the nets in ``begun`` asked
+        nothing again. What a guard, a filter, a priority or a timing raises here stops
+        it as a failed choice."""
         loaded = self._loaded
         net = loaded.outer.net
-        if loaded.flying:
-            self._stopped("until_reached", out)
-            return
         try:
             Waits.begin(net, begun)
-            _launches, stuck = Waits.left_due(net)
+            if loaded.flying:
+                Waits.would_launch(net)  # read for the error it may meet
+                stuck = Waits.due_by_now(net)
+            else:
+                _launches, stuck = Waits.left_due(net)
             found = None if stuck is None else Waits.first(net, stuck=stuck, name=self._net_named)
         except Exception as error:
             self._failed_choice(error, out)
@@ -2565,13 +2565,14 @@ class Owner:
         if found is None:
             self._stopped("until_reached", out)
         else:
-            self._stops_waiting(found, out)
+            self._stops_waiting(found, out, "until_reached" if loaded.flying else "waiting")
 
-    def _stops_waiting(self, found: Waiting, out: Outgoing) -> None:
-        """A running net stops, ``"waiting"``, with ``found``, what it waits for, and
-        ``next_due`` where that is the clock."""
+    def _stops_waiting(self, found: Waiting, out: Outgoing, reason: str = "waiting") -> None:
+        """A running net stops with ``found``, what it waits for, and ``next_due``
+        where that is the clock: ``"waiting"``, or ``"until_reached"`` where a firing
+        in flight at its ``until`` may let what is due launch (``_ends_at_until``)."""
         next_due = self._next_due() if isinstance(found, ClockWaiting) else None
-        self._stopped("waiting", out, next_due, self._waiting(self._loaded.outer, found))
+        self._stopped(reason, out, next_due, self._waiting(self._loaded.outer, found))
 
     def _failed_choice(self, error: Exception, out: Outgoing) -> None:
         """A running net whose turn's choice failed, or met a refusal of the whole net,

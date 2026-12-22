@@ -1618,7 +1618,8 @@ class Idle(Notification):
 
 
 class ExecutionStopped(Notification):
-    """``execution_stopped`` (§7.2): ``waiting`` with the reason ``"waiting"``; ``data``
+    """``execution_stopped`` (§7.2): ``waiting`` with the reason ``"waiting"``, and with
+    ``"until_reached"`` where a firing was in flight and something due was left; ``data``
     with the reason ``"key_failed"``, the key, its place and the token as the error
     ``key_failed`` names them (§13.1)."""
 

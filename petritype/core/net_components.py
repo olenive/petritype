@@ -10823,7 +10823,7 @@ class KeptAnswers:
         return found
 
     @staticmethod
-    def due(net: Net) -> Optional["_Next"]:
+    def due(net: Net, in_flight: bool = True) -> Optional["_Next"]:
         """The next time anything is due in ``net``'s tree, for ``NetOperations.advance``
         and its refusal and ``NetOperations.next_due`` (``_Next``): the earliest due
         instant of a timed transition noted enabled (``TimedTransitions``), which has
@@ -10838,7 +10838,8 @@ class KeptAnswers:
         equal instants, the first in the order the tree is walked (``depth_first`` over
         ``_inside``); within a net, the due instants of timed transitions in the order
         declared, then the rechecks in the order declared, then the deadlines by
-        firing id."""
+        firing id. With ``in_flight`` off, no deadline of a firing in flight: what is
+        due that no firing has launched for."""
         found: Optional[_Next] = None
 
         def enters(inner: Net) -> bool:
@@ -10862,7 +10863,7 @@ class KeptAnswers:
                 firing_ids = flight.firing_ids
                 between = firing_ids.next_try_ms is not None
                 at = firing_ids.deadline_ms
-                if at is not None and (between or not flight.reserved) and (found is None or at < found.at):
+                if at is not None and (between or in_flight and not flight.reserved) and (found is None or at < found.at):
                     found = _Next(at, current, flight.transition.name, "deadline", firing)
                 at = Retries.due_at(current, flight)
                 if at is not None and (found is None or at < found.at):
@@ -11740,21 +11741,61 @@ class Containment:
         return None
 
     @staticmethod
-    def way(net: Net, where: Net, partial: bool = False) -> Optional[tuple[PathStep, ...]]:
+    def way(net: Net, where: Net) -> Optional[tuple[PathStep, ...]]:
         """The way down from ``net`` to ``where``, ``net`` itself or a net inside it, as
         ``around_with_step`` names each step, outermost first: none for ``net`` itself.
         ``None`` where the way up from ``where`` does not come to ``net``, a net that
-        rests in no place on the way, or one ``net`` is not around; with ``partial``,
-        the steps found up to there instead."""
+        rests in no place on the way, or one ``net`` is not around."""
         steps: list[PathStep] = []
         current = where
         while current is not net:
             found = Containment.around_with_step(current)
             if found is None:
-                return tuple(reversed(steps)) if partial else None
+                return None
             current, step = found
             steps.append(step)
         return tuple(reversed(steps))
+
+    @staticmethod
+    def taken_step(net: Net) -> Optional[tuple[Net, PathStep]]:
+        """The net a net is held inside while a firing in flight, or one reserved, has
+        the token that carries it, and the step to where that token was taken from, its
+        place, its id there and the net's name in it; ``None`` where no firing has it. A
+        port's token may be a firing's of the net around the subnet."""
+        inside = net._inside
+        outer = Containment.around(net)
+        if inside is None or outer is None:
+            return None
+        name = inside[1]
+        beyond = Containment.around(outer)
+        looked: list[tuple[Net, PlaceKey]] = [(outer, name)]
+        if beyond is not None and outer._inside is not None:
+            looked.append((beyond, Port(outer._inside[1], name)))
+        for holder, place in looked:
+            for flight in list(holder._live.values()):
+                firing_ids = flight.firing_ids
+                for arc, (key, ids) in list(firing_ids.consumed.items()):
+                    if key != place:
+                        continue
+                    for token_id, token in zip(ids, firing_ids.taken.get(arc, ())):
+                        if any(each is net for each in Containment.carried(token)):
+                            return outer, PathStep(name, token_id, Containment.name_in(token, net))
+        return None
+
+    @staticmethod
+    def at(net: Net, path: tuple[PathStep, ...]) -> Optional[Net]:
+        """The net ``path`` leads to from ``net``, as ``Waits.path`` names it, one whose
+        token a firing has among them; ``None`` where none is there."""
+        def leads(inner: Net, step: PathStep) -> bool:
+            found = Containment.around_with_step(inner) or Containment.taken_step(inner)
+            return found is not None and found[1] == step
+
+        current: Optional[Net] = net
+        for step in path:
+            current = next((inner for inner in KeptAnswers._inside(current) if leads(inner, step)), None)
+            if current is None:
+                return None
+        return current
 
     @staticmethod
     def where(path: Optional[tuple[PathStep, ...]]) -> str:

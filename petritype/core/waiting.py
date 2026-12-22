@@ -328,8 +328,15 @@ class Waits:
             AbandonedFunctions._has_returned(record) for record in AbandonedFunctions.in_tree(net, sweep=False)
         ):
             return True, None
-        found = KeptAnswers.due(net)
-        return launches, found if found is not None and found.at <= ClockStates.reading(net._clock) else None
+        return launches, Waits.due_by_now(net)
+
+    @staticmethod
+    def due_by_now(net: Net) -> Optional[_Next]:
+        """The first thing due at or before the clock's reading that has not launched
+        (``KeptAnswers.due``), in a reading begun already (``begin``), whether or not a
+        round more would launch it; ``None`` where nothing is."""
+        found = KeptAnswers.due(net, in_flight=False)
+        return found if found is not None and found.at <= ClockStates.reading(net._clock) else None
 
     # --- the kinds ---
 
@@ -528,9 +535,16 @@ class Waits:
 
     @staticmethod
     def path(net: Net, where: Net) -> tuple[PathStep, ...]:
-        """The way from ``net`` down to ``where`` (``Containment.way``), as far as it
-        goes where a net on the way rests in no place."""
-        found = Containment.way(net, where, partial=True)
-        assert found is not None
-        return found
+        """The way from ``net`` down to ``where``, as ``Containment.way`` gives it, a net
+        whose token a firing has by where that token was taken from
+        (``Containment.taken_step``), as far as it goes where a net on the way rests in
+        no place."""
+        steps: list[PathStep] = []
+        while where is not net:
+            found = Containment.around_with_step(where) or Containment.taken_step(where)
+            if found is None:
+                break
+            where, step = found
+            steps.append(step)
+        return tuple(reversed(steps))
 
