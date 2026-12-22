@@ -13204,6 +13204,12 @@ class NetEvents:
         ), _Refusals.twin(exception)), exception, later))
 
     @staticmethod
+    def _with_cause(error: BaseException) -> str:
+        """An error in a note on another, its cause beside it."""
+        cause = error.__cause__
+        return f"{error}" if cause is None else f"{error} ({type(cause).__name__}: {cause})"
+
+    @staticmethod
     def error_words(exception: BaseException, later: Optional[Union[LaterFailure, "_FailedTry"]] = None) -> str:
         """An error as an event tells it (``Failed``, ``TryFailed``,
         ``FunctionReturned``): ``"TypeName: message"``; with ``later``, a failure

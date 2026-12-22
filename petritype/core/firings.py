@@ -2741,18 +2741,31 @@ class Launching:
         transition function has returned and that no call has landed
         (``Flights._still_to_land``): an inline one, and one on a thread or async that
         has. It waits for no function still running and launches nothing more, as a
-        run's round that meets a failure. What an observer raises as one lands is noted
-        on ``error``, the first raised (``NetEvents.note_raised``), the landing whole;
+        run's round that meets a failure. Each firing the call launched that failed, as
+        it landed here or before, is noted on ``error``, in launch order, its cause
+        beside it, as a run notes one, so that the caller, who gets no handle, sees both;
+        then what an observer raised as one landed (``NetEvents.note_raised``), the
+        landing whole;
         a key that a landing's change fails is noted on it as the call's change ends
         (``_KeptKeys.change``). The events of the nets inside are gathered into the
         outermost net's log."""
+        observers_raised: list[Exception] = []
         for flight in launched:
             if not Flights._still_to_land(flight):
                 continue
             try:
                 Flights.land(flight)
             except Exception as raised:  # an observer's, the landing whole
-                NetEvents.note_raised(error, raised)
+                observers_raised.append(raised)
+        for flight in launched:
+            outcome = flight.handle.outcome
+            if outcome is not None and outcome.error is not None:
+                error.add_note(
+                    f"petritype: {flight.transition.name!r}, which the call launched, failed too: "
+                    f"{NetEvents._with_cause(outcome.error)}"
+                )
+        for raised in observers_raised:
+            NetEvents.note_raised(error, raised)
         NestedNets.drain(Containment.outermost(net))
 
     @staticmethod

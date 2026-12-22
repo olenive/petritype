@@ -1568,10 +1568,9 @@ async def _land_in_flight(ctx: RunContext, later: list[_Flight], ending_with: Op
         for as_it_ended, name, error in told:
             if error is ending_with:
                 continue
-            if as_it_ended:
-                ending_with.add_note(f"petritype: {name!r}, in flight as the run ended, failed as it landed: {_said(error)}")
-            else:
-                ending_with.add_note(f"petritype: {name!r} failed too, before the run ended: {_said(error)}")
+            how = ", in flight as the run ended, failed as it landed" if as_it_ended \
+                else " failed too, before the run ended"
+            ending_with.add_note(f"petritype: {name!r}{how}: {NetEvents._with_cause(error)}")
         for name, error in raised:
             ending_with.add_note(_observer_note(name, error, "ended"))
         return
@@ -1598,12 +1597,6 @@ def _error_of(handle: Firing) -> Exception:
     outcome = handle.outcome
     assert outcome is not None and outcome.error is not None
     return outcome.error
-
-
-def _said(error: BaseException) -> str:
-    """An error in a note, its cause beside it."""
-    cause = error.__cause__
-    return f"{error}" if cause is None else f"{error} ({type(cause).__name__}: {cause})"
 
 
 async def _end_run(ctx: RunContext, later: list[_Flight], ending_with: Optional[BaseException]) -> None:
@@ -1647,7 +1640,8 @@ def _land_what_has_returned(ctx: RunContext, later: list[_Flight], ending_with: 
     _land_inner(ctx, later, observer_raised)
     for handle in failures[before:]:
         ending_with.add_note(
-            f"petritype: {handle.transition!r}, in flight as the run ended, failed as it landed: {_said(_error_of(handle))}"
+            f"petritype: {handle.transition!r}, in flight as the run ended, failed as it landed: "
+            f"{NetEvents._with_cause(_error_of(handle))}"
         )
     for name, error in raised:
         ending_with.add_note(_observer_note(name, error, "ended"))
