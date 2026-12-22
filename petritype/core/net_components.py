@@ -8459,6 +8459,21 @@ class PlaceLimits:
         return max(most - PlaceLimits._took(entry, counts), 0)
 
     @staticmethod
+    def _minimums_kept(limits: _Limits, aside: Optional[Mapping[int, AbstractSet[int]]] = None) -> bool:
+        """Whether each place of ``limits`` that keeps a minimum keeps it once the
+        transition's arcs of a number have taken from it, the tokens set aside for
+        firings counted before (``aside``) gone: what the search judges before it asks
+        anything (``NetOperations.bind_stage_1``), the take being one whichever tokens
+        are chosen. What an arc of all takes is judged as it is chosen."""
+        for entry in limits.places:
+            minimum = entry.place.minimum
+            if minimum:
+                fixed = PlaceLimits._fixed(entry)
+                if fixed and PlaceLimits._present(entry.place, aside) - fixed < minimum:
+                    return False
+        return True
+
+    @staticmethod
     def _held_back(
         limits: _Limits,
         counts: Mapping[str, int],
@@ -20923,7 +20938,10 @@ class NetOperations:
         without ``net``, worked out from ``place_names_to_nodes``; ``limited=False``
         leaves them out, but not the tokens a reach entry removes, which pass over a
         token as a filter does (``Bindings.search``). ``reserved`` is what firings counted before hold in each
-        place with a capacity, by its ``id`` (``EnablingDegrees``).
+        place with a capacity, by its ``id`` (``EnablingDegrees``). Without a binding
+        function, each place its arcs of a number take from keeps its minimum, judged
+        first, before an inhibitor arc or a designer's function is asked: it depends on
+        how many tokens they take, not which (``PlaceLimits._minimums_kept``).
 
         An arc of ``list_of="all"`` with no filter, where no other arc chose a token
         of its place, is given every token there as one ``_EveryIndex``, whose
@@ -20951,16 +20969,18 @@ class NetOperations:
         incoming_arcs: tuple[InputArc, ...] = transition_names_to_incoming_arcs.get(transition.name, tuple())
         read_arcs: tuple[InputArc, ...] = (transition_names_to_read_arcs or {}).get(transition.name, ())
         params = net_params if net_params is not None else {}
-
-        for arc in transition.inputs if inhibitors else ():
-            if arc.does == "inhibit" and NetCheck.inhibits(arc, place_names_to_nodes[arc.place], params, answers):
-                return None
-
         plan = (
             PlaceLimits._plan(net, transition) if net is not None
             else PlaceLimits._plan_of(transition, place_names_to_nodes)
         )
         limits: Optional[_Limits] = plan if limited else None
+        if limits is not None and transition.binding_function is None and not PlaceLimits._minimums_kept(limits, aside):
+            return None
+
+        for arc in transition.inputs if inhibitors else ():
+            if arc.does == "inhibit" and NetCheck.inhibits(arc, place_names_to_nodes[arc.place], params, answers):
+                return None
+
         if limits is None:
             # Without the limits a token whose nets lack the tokens to remove is still passed over.
             removing = plan.reaching if plan is not None else ()

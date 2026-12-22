@@ -15,9 +15,11 @@
    token where a later arc or the guard finds nothing, or a limit that
    depends on the tokens chosen refuses them (`places.md`). It takes the
    first binding it finds. A token in use is passed over for as long as
-   it stays in use. With a binding function it searches the arcs the
-   function does not decide, and asks the function at each choice (rule
-   20).
+   it stays in use. Without a binding function, where what its arcs of a
+   number take would leave a place below its minimum, it asks nothing,
+   an inhibitor arc's filter included. With a binding function it
+   searches the arcs the function does not decide, and asks the function
+   at each choice (rule 20).
 4. A guard is a function handed the tokens of the input arcs it names, as
    each hands the transition function (`arcs.md`), and the net parameters
    it names, never the net.
