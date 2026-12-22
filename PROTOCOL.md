@@ -1041,7 +1041,11 @@ request when it arrives.
   net's choice pass over it, a named `fire` is refused. Where the system
   refuses a thread while a call counts, that launch waits so, and so does
   every function on a thread in the tree while the refusal holds (§5); with
-  none counting it is `thread_unavailable`. Every launch anywhere
+  none counting it is `thread_unavailable`. So is the answer that waits for a
+  firing whose try comes due at a wake or a run's turn and gets none, the
+  firing staying between tries, and a running net stops on it, reason
+  `transition_failed` (since 2026-12-22); with neither, no line tells it, and
+  the try stays due until a later call lands. Every launch anywhere
   in the tree is judged against it, a try due included: `fire`, `step`,
   `launch`, `cancel`, a press, a wake and a run; the launch of an async
   function changes no `threads`. Each of these first lands what has

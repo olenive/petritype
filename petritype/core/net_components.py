@@ -1813,10 +1813,11 @@ class ThreadUnavailableError(PetritypeError, RuntimeError):
 
     def __init__(
         self, transition: str, error: BaseException, path: Optional[tuple[PathStep, ...]] = (), *,
-        _so: str = "nothing was taken and no firing was recorded",
+        _so: str = "nothing was taken and no firing was recorded", _firing: Optional[tuple[int, int]] = None,
     ):
         self.transition = transition
         self.path = path
+        self._firing = _firing  # the net's id and the firing's, where one reserved or between tries was to launch
         super().__init__(
             f"transition {transition!r}{Containment.where(path)} did not launch: no thread could be had for its "
             f"transition function ({type(error).__name__}: {error}), so {_so}; "
@@ -6516,6 +6517,7 @@ class ThreadLimits:
             stays = "reserved" if firing_ids.next_try_ms is None else "between tries, its next try due"
             raise ThreadUnavailableError(
                 transition.name, error, path, _so=f"its firing {firing_ids.firing} stays {stays}",
+                _firing=None if net is None or firing_ids.firing is None else (net.net_id, firing_ids.firing),
             ) from error
 
     @staticmethod
