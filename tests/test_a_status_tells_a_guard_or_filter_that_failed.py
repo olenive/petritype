@@ -3,11 +3,14 @@ in its status, ``enabling_failed``, and never raised from a status, one or the
 whole listing. Where it raised before a binding was found, the transition is not
 enabled, not firable, holds nothing back and is held back by nothing
 (``TransitionStatus``), and a fire, a step and a run still raise the function's
-error; where it raised as the enabling degree was counted, the transition is enabled
-with the firings counted before it, firable as for its binding
-(``tests/test_a_transition_with_a_lawful_binding_is_enabled_though_its_enabling_degree_failed.py``). The status read keeps what the function raised for its piece
-of work, so a choice in that piece of work raises the same error without asking
-again, and the next piece of work asks again the call that failed alone: what the
+error; where it raised as why a place's limit holds the transition back was worked
+out, the status and a named fire's refusal, which ask why, tell it, and a choice,
+which does not, goes on; where it raised as the enabling degree was counted, the
+transition is enabled with the firings counted before it, firable as for its binding
+(``tests/test_a_transition_with_a_lawful_binding_is_enabled_though_its_enabling_degree_failed.py``).
+The status read keeps what the function raised for its piece of work, so what needs
+that answer there raises the same error without asking again, and the next piece of
+work asks again the call that failed alone: what the
 other calls answered stands (``rules/nets-and-tokens.md`` 13, 14).
 On the wire a state and ``enabled`` carry ``enabling_failed: true`` while it holds
 (PROTOCOL.md §5.2, §7.2)."""
@@ -18,6 +21,8 @@ from petritype import (
     Arcs, Counts, Enabling, Filters, Firable, FiringCounts, Guards, Net, NetOperations, Outranker, Place, RunContext,
     Runner, Transition, TransitionStatus, TransitionStatuses, petri_net,
 )
+from petritype.core.firings import Launching
+from petritype.core.net_components import PlaceLimits, ThreadLimits
 from tests.test_runner_owner import Harness, result
 
 pytestmark = pytest.mark.asyncio
@@ -288,6 +293,83 @@ async def test_after_a_later_stage_failed_the_next_piece_of_work_asks_again_only
     assert (high.enabling.enabling_degree, high.held_back is not None) == ((2, False) if stage == "degree" else (0, True))
     broken.asked.clear()
     assert TransitionStatuses.of_net(net)["High"] == high and broken.asked == [], "kept"
+
+
+WHY = ["box_filter([1])", "box_guard([1])"]  # the search for a launch; then the one that says why
+
+
+def listed(net: Net) -> list[str]:
+    """What a listing's piece of work tells: ``High`` failed, ``Low`` firable."""
+    statuses = TransitionStatuses.of_net(net)
+    assert statuses["High"] == FAILED and statuses["Low"].firable
+    return ["High", "Low"]
+
+
+@pytest.mark.counts_calls
+async def test_a_choice_in_the_piece_of_work_of_a_listing_is_not_ended_by_a_failure_of_why():
+    """A choice never asks why a limit holds ``High`` back: whether it can fire was
+    answered before the guard failed. In the listing's own piece of work the choice
+    offers ``Low`` and launches it, asking nothing, while who asks why there again
+    meets the failure, not asked again."""
+    broken = Broken("box_guard")
+    net = packing(broken)
+    listed(net)
+    assert broken.asked == WHY
+    assert [transition.name for transition in Firable._offer(net).offered] == ["Low"]
+    with pytest.raises(RuntimeError) as raised:
+        PlaceLimits.why_held_back(net, net.transition_named("High"), NetOperations.maps(net))
+    assert raised.value is broken.error
+    # As a run's round chooses in the reading its fuse's check began.
+    flight = Launching.own_choice(net, ThreadLimits.of_net(net), begun=[net])
+    assert flight is not None and flight.transition.name == "Low"
+    assert broken.asked == WHY, "nothing asked again"
+
+
+@pytest.mark.counts_calls
+@pytest.mark.parametrize("act", ["fire", "step", "run"])
+@pytest.mark.parametrize("listing_first", [True, False], ids=["listing_first", "act_first"])
+async def test_a_choice_and_a_listing_in_turn_ask_only_what_each_needs(act: str, listing_first: bool):
+    """The choice asks the filter alone, and a listing the guard too, whichever comes
+    first; the choice fires ``Low`` in either order."""
+    broken = Broken("box_guard")
+    net = packing(broken)
+
+    async def choose() -> None:
+        if act == "fire":
+            assert await NetOperations.fire(net) is not None
+        elif act == "step":
+            assert [firing.transition for firing in await NetOperations.step(net)] == ["Low"]
+        else:
+            await Runner.run(RunContext(net=net))
+        assert FiringCounts.by_transition(net)["Low"].landed == 1
+
+    if listing_first:
+        listed(net)
+        assert broken.asked == WHY
+        await choose()
+        assert broken.asked == WHY, "the choice asks nothing"
+    else:
+        await choose()
+        assert broken.asked == WHY[:1], "the choice asks the search alone"
+    assert TransitionStatuses.of_net(net)["High"] == FAILED
+    assert broken.asked == [*WHY, *(WHY[1:] if listing_first else [])], "the listing asks why"
+
+
+@pytest.mark.counts_calls
+async def test_a_named_fire_s_refusal_that_says_why_meets_the_failure():
+    """A fire of ``High`` by name asks why it is refused, and so raises the guard's
+    error, the next as well, asking that call alone; a fire of ``Low`` by name meets
+    nothing of it."""
+    broken = Broken("box_guard")
+    net = packing(broken)
+    for asked in (WHY, WHY[1:]):
+        broken.asked.clear()
+        with pytest.raises(RuntimeError) as raised:
+            await NetOperations.fire(net, "High")
+        assert raised.value is broken.error and broken.asked == asked
+    broken.asked.clear()
+    assert await NetOperations.fire(net, "Low") is not None
+    assert broken.asked == []
 
 
 async def test_a_net_inside_tells_its_own_failure():

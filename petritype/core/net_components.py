@@ -9789,9 +9789,10 @@ class _Answer:
     again from the notes (``KeptAnswers.counted``). ``why`` is why a place's limit
     holds it back, once asked (``KeptAnswers.why``), and ``later`` what a guard or a
     filter raised as that was worked out, with the choice or reading it was raised in:
-    raised again there, and dropped in the next, which asks that stage again, the
-    stages before it and the notes standing (``KeptAnswers._keep_raised``). Notes and
-    stages are dropped with the answer."""
+    raised again there to whoever asks why, never to a choice, whose answer was given
+    before that stage; the next choice or reading that asks why works that stage out
+    again, the stages before it and the notes standing (``KeptAnswers._keep_raised``).
+    Notes and stages are dropped with the answer."""
 
     binding: Optional["Stage1Binding"]
     launchable: bool
@@ -10234,7 +10235,9 @@ class KeptAnswers:
         choice or reading under way, and in the next the call that failed alone is asked
         again, the search made again from the notes kept or the priority alone
         (``_priority_again``), what that finds compared with a fresh working out where
-        the net checks what it keeps (``_Answer.failed_in``, ``_Answer.later``)."""
+        the net checks what it keeps (``_Answer.failed_in``). What a guard or a filter
+        raised as a later stage was worked out is not raised here, the answer being
+        given without that stage: ``counted`` and ``why`` tell it to their callers."""
         kept = net._kept.get(transition.name)
         again = False
         if kept is not None and KeptAnswers._holds(net, kept):
@@ -10245,11 +10248,6 @@ class KeptAnswers:
             else:
                 if kept.raised is not None:
                     raise kept.raised
-                if kept.later is not None:
-                    epoch, error = kept.later
-                    if epoch == net._epoch:
-                        raise error
-                    kept = net._kept[transition.name] = dataclasses.replace(kept, later=None)
                 if net._check and kept.epoch is None and kept.failure is None:
                     KeptAnswers._compare(net, transition, kept, maps)
                 return kept
@@ -10429,9 +10427,12 @@ class KeptAnswers:
         """Why a place's limit holds ``transition`` back now (``PlaceLimits._why``),
         or ``None``: a stage of its working out, made when first asked, with the notes
         of the stages before, and then kept with its answer. A guard or a filter that
-        raises raises here."""
+        raises raises here, and again here without being asked in the same choice or
+        reading (``_Answer.later``); a choice, which never asks why, does not meet it."""
         maps = maps if maps is not None else NetOperations.maps(net)
         answer = KeptAnswers.answer(net, transition, maps)
+        if answer.later is not None and answer.later[0] == net._epoch:
+            raise answer.later[1]
         if answer.why is not _NOT_ASKED:
             if net._check and answer.epoch is None:
                 fresh = PlaceLimits._why(net, transition, maps, {})
@@ -10445,7 +10446,7 @@ class KeptAnswers:
             KeptAnswers._keep_raised(net, transition, answer, before, error)
             raise
         if net._gen == before and net._kept.get(transition.name) is answer:
-            net._kept[transition.name] = dataclasses.replace(answer, why=why)
+            net._kept[transition.name] = dataclasses.replace(answer, why=why, later=None)
         return why
 
     @staticmethod
@@ -10453,7 +10454,7 @@ class KeptAnswers:
         """What a guard or a filter raised as what a place's limit holds ``transition``
         back by was worked out (``why``), whose ``answer`` the net kept, ``before`` its
         count of changes then: kept with the answer, unless the net changed meanwhile,
-        and raised in place of it for the piece of work under way alone
+        and raised to whoever asks why again in the piece of work under way
         (``_Answer.later``). The next asks that stage again, what the stages before it
         found and asked standing: what failed is asked again, and nothing that
         answered."""
@@ -10669,7 +10670,7 @@ class KeptAnswers:
             return False
         for transition in net.transitions:
             kept = net._kept.get(transition.name)
-            if kept is None or kept.binding is not None or kept.raised is not None or kept.later is not None:
+            if kept is None or kept.binding is not None or kept.raised is not None:
                 return False
         return all(member.net._quiet is True for member in NestedNets.members(net))
 
