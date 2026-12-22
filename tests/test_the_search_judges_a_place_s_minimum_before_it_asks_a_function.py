@@ -5,8 +5,9 @@ does. Where a firing would leave a place below its minimum, no guard or filter i
 asked in the search for a binding; what a place's limit holds the transition back by
 is worked out by the search without the limits, which asks them, as before
 (``rules/enabling.md`` 3, ``rules/places.md`` 13). Where the take depends on an
-answer, that of an arc of all or of a binding function, the functions are asked
-first, as before.
+answer, that of an arc of all or of an arc a binding function decides, the functions
+are asked first; beside a binding function, a place that only arcs of a number it does
+not decide take from is judged first all the same.
 
 ``Take`` takes from ``Stock``, which keeps 2 and holds 2, through a filter, its guard
 asked of what it takes, and while ``Gate`` holds no token its filter accepts; each
@@ -18,7 +19,8 @@ from typing import Any, Optional
 import pytest
 
 from petritype import (
-    Arcs, BindingFunctions, Candidates, Filters, Guards, HeldBack, Net, NetOperations, NotEnabledError, Place,
+    Arcs, BindingFunctions, Candidates, Filters, Guards, HeldBack, NestedNets, Net, NetOperations, NotEnabledError,
+    Place,
     RunContext, Runner, Transition, TransitionStatuses,
 )
 
@@ -74,15 +76,16 @@ UNLIMITED = ["gate(9)", "filter(1)", "guard(1)"]
 ASKED = {"listing": UNLIMITED, "one": UNLIMITED, "named fire": UNLIMITED, "fire": [], "step": [], "run": []}
 
 
-async def asked_by(act: str, net: Net) -> Optional[HeldBack]:
-    """Do ``act`` on ``net``, handing back what holds ``Take`` back where it says."""
+async def asked_by(act: str, net: Net, name: str = "Take") -> Optional[HeldBack]:
+    """Do ``act`` on ``net``, handing back what holds its transition ``name`` back where
+    it says."""
     if act == "listing":
-        return TransitionStatuses.of_net(net)["Take"].held_back
+        return TransitionStatuses.of_net(net)[name].held_back
     if act == "one":
-        return TransitionStatuses.of(net, "Take").held_back
+        return TransitionStatuses.of(net, name).held_back
     if act == "named fire":
         with pytest.raises(NotEnabledError, match="place 'Stock' keeps 2: 2 are present and the firing would take 1"):
-            await NetOperations.fire(net, "Take")
+            await NetOperations.fire(net, name)
         return HELD
     if act == "fire":
         assert await NetOperations.fire(net) is None
@@ -120,6 +123,95 @@ def test_where_an_arc_of_all_takes_the_functions_are_asked_first(binding: bool):
     net = taking(asked, "all", binding)
     assert asyncio.run(NetOperations.step(net)) == []
     assert asked == ["gate(9)", "filter(1)", "filter(2)", *(["bind([1, 2])"] if binding else [])]
+
+
+def packing(asked: list[str], stock: str) -> Net:
+    """``Pack`` takes ``x`` from ``Stock``, which holds 1 and 2 and keeps 2, and the
+    parcels its binding function chooses from ``Parcels``, 5 and 6, each arc with a
+    filter, ``x`` with a guard too, while ``Gate`` holds no token its filter accepts.
+    What takes from ``Stock``: ``engine``, one token along ``x`` alone, which the
+    engine picks; ``decided``, that arc decided by the function; ``beside decided``,
+    ``x`` and ``p`` both, ``p`` the function's; ``beside all``, ``x`` and ``rest``, an
+    arc of all left to the default. ``Pack`` may fire twice at once."""
+
+    def keeps(token: int) -> bool:
+        asked.append(f"filter({token})")
+        return True
+
+    def blocks(token: int) -> bool:
+        asked.append(f"gate({token})")
+        return False
+
+    def fits(x: int) -> bool:
+        asked.append(f"guard({x})")
+        return True
+
+    def bind(p: Candidates[int]) -> dict[str, list[int]]:
+        asked.append(f"bind({list(p)})")
+        return {"p": list(p)[:1]}
+
+    def bind_both(x: Candidates[int], p: Candidates[int]) -> dict[str, list[int]]:
+        asked.append(f"bind({list(x)}, {list(p)})")
+        return {"x": list(x)[:1], "p": list(p)[:1]}
+
+    def pack(x: int, p: list[int]) -> int:
+        return x
+
+    def pack_rest(x: int, p: list[int], rest: list[int]) -> int:
+        return x
+
+    kept = Filters.function(keeps)
+    parcels = "Stock" if stock == "beside decided" else "Parcels"
+    rest = [Arcs.take("rest", "Stock", list_of="all", at_least=0)] if stock == "beside all" else []
+    return NetOperations.build([
+        Place("Stock", int, [1, 2], minimum=2), Place("Parcels", int, [5, 6]), Place("Gate", int, [9]), Place("Out", int),
+        Transition(
+            "Pack", pack_rest if rest else pack, inline=True, auto_concurrency=2, guard=Guards.function(fits),
+            binding_function=BindingFunctions.function(bind_both if stock == "decided" else bind),
+            inputs=[Arcs.inhibit("gate", "Gate", filter=Filters.function(blocks)),
+                    Arcs.take("x", "Stock", filter=kept),
+                    Arcs.take("p", parcels, list_of=1, filter=kept), *rest],
+            outputs=[Arcs.output("y", "Out")],
+        ),
+    ], exposed=True)
+
+
+# What the search without the limits asks, for a status and a refusal, which say why.
+UNLIMITED_PACK = ["gate(9)", "filter(1)", "guard(1)", "filter(5)", "filter(6)", "bind([5, 6])"]
+
+
+@pytest.mark.parametrize("act", ["listing", "one", "fire", "step", "run"])
+def test_beside_a_binding_function_a_place_only_the_engine_s_arcs_take_from_is_judged_first(act: str):
+    """The function's answer cannot change what ``x`` takes from ``Stock``: nothing is
+    asked, the binding function included, but by what says why."""
+    asked: list[str] = []
+    net = packing(asked, "engine")
+    held = asyncio.run(asked_by(act, net, "Pack"))
+    assert asked == (UNLIMITED_PACK if act in ("listing", "one") else [])
+    assert held == (HELD if act in ("listing", "one") else None)
+
+
+@pytest.mark.parametrize(("stock", "calls"), [
+    ("decided", ["gate(9)", "filter(1)", "filter(2)", "filter(5)", "filter(6)", "bind([1, 2], [5, 6])"]),
+    ("beside decided", ["gate(9)", "filter(1)", "guard(1)", "filter(2)", "bind([2])", "guard(2)", "bind([1])"]),
+    ("beside all", [*UNLIMITED_PACK, "filter(2)", "guard(2)"]),
+])
+def test_where_an_arc_the_function_decides_or_an_arc_of_all_takes_there_they_are_asked_first(stock: str, calls: list[str]):
+    asked: list[str] = []
+    net = packing(asked, stock)
+    assert asyncio.run(NetOperations.step(net)) == []
+    assert asked == calls
+
+
+def test_beside_a_binding_function_the_enabling_degree_asks_nothing_of_a_firing_below_the_minimum():
+    """``Stock`` holds 3 and keeps 2: one firing fits, and the count of a second asks
+    nothing."""
+    asked: list[str] = []
+    net = packing(asked, "engine")
+    NestedNets.put(net, "Stock", [3])
+    status = TransitionStatuses.of(net, "Pack")
+    assert (status.enabling.enabled, status.enabling.enabling_degree) == (True, 1)
+    assert asked == UNLIMITED_PACK
 
 
 def test_a_batch_firing_s_next_time_is_judged_before_it_asks():

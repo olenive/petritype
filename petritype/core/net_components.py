@@ -8472,15 +8472,24 @@ class PlaceLimits:
         return max(most - PlaceLimits._took(entry, counts), 0)
 
     @staticmethod
-    def _minimums_kept(limits: _Limits, aside: Optional[Mapping[int, AbstractSet[int]]] = None) -> bool:
-        """Whether each place of ``limits`` that keeps a minimum keeps it once the
-        transition's arcs of a number have taken from it, the tokens set aside for
+    def _minimums_kept(
+        transition: Transition, limits: _Limits, aside: Optional[Mapping[int, AbstractSet[int]]] = None,
+    ) -> bool:
+        """Whether each place of ``limits`` that keeps a minimum keeps it once the arcs
+        of a number of ``transition`` have taken from it, the tokens set aside for
         firings counted before (``aside``) gone: what the search judges before it asks
         anything (``NetOperations.bind_stage_1``), the take being one whichever tokens
-        are chosen. What an arc of all takes is judged as it is chosen."""
+        are chosen. What an arc of all takes is judged as it is chosen. With a binding
+        function, only a place that arcs of a number it does not decide alone take
+        from is judged here: any other is judged with its answer."""
+        decided = None if transition.binding_function is None else BindingFunctions.arcs_of(transition)
         for entry in limits.places:
             minimum = entry.place.minimum
             if minimum:
+                if decided is not None and any(
+                    arc.name in decided or not isinstance(Arcs.weight(arc), int) for arc in entry.takes
+                ):
+                    continue
                 fixed = PlaceLimits._fixed(entry)
                 if fixed and PlaceLimits._present(entry.place, aside) - fixed < minimum:
                     return False
@@ -20958,10 +20967,11 @@ class NetOperations:
         without ``net``, worked out from ``place_names_to_nodes``; ``limited=False``
         leaves them out, but not the tokens a reach entry removes, which pass over a
         token as a filter does (``Bindings.search``). ``reserved`` is what firings counted before hold in each
-        place with a capacity, by its ``id`` (``EnablingDegrees``). Without a binding
-        function, each place its arcs of a number take from keeps its minimum, judged
-        first, before an inhibitor arc or a designer's function is asked: it depends on
-        how many tokens they take, not which (``PlaceLimits._minimums_kept``).
+        place with a capacity, by its ``id`` (``EnablingDegrees``). Each place its arcs
+        of a number take from keeps its minimum, judged first, before an inhibitor arc
+        or a designer's function is asked: it depends on how many tokens they take, not
+        which; with a binding function, only a place no other arc takes from, and none
+        the function decides (``PlaceLimits._minimums_kept``).
 
         An arc of ``list_of="all"`` with no filter, where no other arc chose a token
         of its place, is given every token there as one ``_EveryIndex``, whose
@@ -20994,7 +21004,7 @@ class NetOperations:
             else PlaceLimits._plan_of(transition, place_names_to_nodes)
         )
         limits: Optional[_Limits] = plan if limited else None
-        if limits is not None and transition.binding_function is None and not PlaceLimits._minimums_kept(limits, aside):
+        if limits is not None and not PlaceLimits._minimums_kept(transition, limits, aside):
             return None
 
         for arc in transition.inputs if inhibitors else ():
