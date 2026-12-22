@@ -8526,7 +8526,7 @@ class PlaceLimits:
         if transition.name in net.switched_off or EnablingDegrees.room(net, transition) <= 0:
             return None
         maps = NetOperations.maps(net)
-        if KeptAnswers.degree(net, transition, maps)[0].enabled:
+        if KeptAnswers.counted(net, transition, maps)[0].enabled:
             return None
         why = KeptAnswers.why(net, transition, maps)
         return None if why is None else HeldBack(limit=why.limit, arc=why.arc, place=why.place)
@@ -8797,8 +8797,11 @@ class TransitionStatus(BaseModel):
     or its priority function failed; whether it is ``firable``; ``outranked_by``,
     what holds it back when it is enabled and outranked (``Outranker``);
     ``enabling_failed``, whether its guard or one of its filters raised as its
-    enabling was worked out, which shows it not enabled, not firable, holding nothing
-    back and held back by nothing;
+    enabling was worked out: where that was before any binding was found, it shows it
+    not enabled, not firable, holding nothing back and held back by nothing; where a
+    binding was found and the count of its enabling degree met the failure, it shows
+    it enabled, its degree the firings counted before the failure, and firable,
+    holding back and held back as for that binding;
     ``priority_failed``, whether its priority function raised, or answered what is
     no finite number; ``binding_failed``, whether its binding function raised, or
     answered what is no lawful answer, as its enabling was worked out, which shows it
@@ -8937,9 +8940,10 @@ class EnablingDegrees:
         """Whether ``transition`` is enabled now, with its enabling degree
         (``Enabling``), and its oldest binding (``oldest``), the one its priority is
         asked of. ``maps`` are the net's (``NetOperations.maps``) and ``held`` the
-        tokens in use (``HeldTokens.by_place``), when the caller has them. A guard or
-        a filter that raises raises here. Its enabling degree is worked out when
-        first asked and kept (``KeptAnswers.degree``)."""
+        tokens in use (``HeldTokens.by_place``), when the caller has them. A guard, a
+        filter or a binding function that raises raises here, as the enabling degree
+        is counted too, where a status tells it (``TransitionStatuses``). Its enabling
+        degree is worked out when first asked and kept (``KeptAnswers.degree``)."""
         EncapsulatedNets.ensure_may_read(net, "reading where its transitions stand")
         KeptAnswers.begin(net)
         enabling, answer = KeptAnswers.degree(net, transition, maps, held)
@@ -9483,15 +9487,17 @@ class TransitionStatuses:
         """The status of each transition of ``net`` now, by name in declared order,
         read from what the net keeps (``KeptAnswers``). A guard or a filter that
         raises as a transition's enabling is worked out marks it ``enabling_failed``,
-        not enabled, not firable, holding nothing back and held back by nothing in this
-        piece of work, and a binding function that fails marks it ``binding_failed`` in
-        the same way; a priority function that fails is left out, its transition
-        marked ``priority_failed``, not firable and holding nothing back; so is a timing
-        that fails, marked ``timing_failed``, and a timed transition not yet due holds
-        nothing back (``TimedTransitions``). What a function raised is kept for the
-        piece of work, never raised here. What a place's limit holds a transition back
-        by (``TransitionStatus.held_back``) is worked out here and kept with its answer
-        (``KeptAnswers.why``)."""
+        and a binding function that fails ``binding_failed``: not enabled, not firable,
+        holding nothing back and held back by nothing in this piece of work where no
+        binding was found before the failure, and enabled, its enabling degree the
+        firings counted before it, firable as for its binding, where the failure
+        stopped that count (``KeptAnswers.counted``); a priority function that fails
+        is left out, its transition marked ``priority_failed``, not firable and holding
+        nothing back; so is a timing that fails, marked ``timing_failed``, and a timed
+        transition not yet due holds nothing back (``TimedTransitions``). What a
+        function raised is kept for the piece of work, never raised here. What a
+        place's limit holds a transition back by (``TransitionStatus.held_back``) is
+        worked out here and kept with its answer (``KeptAnswers.why``)."""
         EncapsulatedNets.ensure_may_read(net, "reading where its transitions stand")
         return TransitionStatuses._of_net(net)
 
@@ -9504,8 +9510,8 @@ class TransitionStatuses:
         (``rules/enabling.md`` 13): none where it is not enabled or its priority
         failed; else each whose priority is a function, and of those that declare a
         higher number, highest first, each until the highest firable one is known. Of
-        each it asks its binding and priority and, where those would count, its
-        enabling degree, as ``of_net`` does (``_counted``).
+        each it asks its binding and priority, never its enabling degree, which holds
+        nothing back (``_counted``).
         Answers the net keeps are read, not asked again (``KeptAnswers``), and a
         function that fails is told as ``of_net`` tells it, never raised here.
         ``UnknownTransitionError`` for a name the net has no transition by."""
@@ -9519,7 +9525,7 @@ class TransitionStatuses:
         worked = TransitionStatuses._enabling(net, transition, maps)
         if isinstance(worked, TransitionStatus):
             return worked
-        enabling, answer, held_back = worked
+        enabling, answer, held_back, stopped = worked
         state = net._timed.get(name) if transition.timing is not None else None
         priority = answer.priority
         firable, outranker = False, None
@@ -9538,30 +9544,37 @@ class TransitionStatuses:
             enabled_since=None if state is None else ClockStates.instant(state.start),
             due=None if state is None or state.due is None else ClockStates.instant(state.due),
             timing_failed=state is not None and state.failure is not None,
+            **TransitionStatuses._marks(stopped),
         )
+
+    @staticmethod
+    def _marks(stopped: Optional[Exception]) -> dict[str, bool]:
+        """The mark of what stopped the count of an enabled transition's enabling
+        degree (``KeptAnswers.counted``): ``binding_failed`` for its binding function,
+        else ``enabling_failed``; none where nothing did."""
+        if stopped is None:
+            return {}
+        return {"binding_failed": True} if _Refusals.is_of_binding(stopped) else {"enabling_failed": True}
 
     @staticmethod
     def _counted(net: Net, transition: Transition, maps: tuple[dict, dict, dict]) -> Optional[float]:
         """The priority ``transition`` holds lower ones back by now, as ``of_net``
-        counts it: that of its oldest binding, ``None`` where it has none, its guard,
-        a filter, its binding function or its priority function failed, or it is
-        timed and its timing failed or it is not yet due. Its enabling degree is asked
-        where it would count, since a guard, a filter or a binding function that fails
-        only there, its oldest binding lawful, fails its transition in ``of_net``
-        too."""
+        counts it: that of its oldest binding, ``None`` where it has none, its search
+        for a binding or its priority function failed, or it is timed and its timing
+        failed or it is not yet due. Its enabling degree is not asked: whatever the
+        count meets, a transition with a binding is enabled (``KeptAnswers.counted``)."""
         if transition.timing is not None:
             TimedTransitions.settled(net, (transition.name,))
         try:
             answer = KeptAnswers.answer(net, transition, maps)
-            if answer.priority is None or (transition.timing is not None and not TimedTransitions.is_due(
-                net._timed.get(transition.name), ClockStates.reading(net._clock),
-            )):
-                return None
-            KeptAnswers.degree(net, transition, maps)
         except KeptAnswerError:
             raise
         except Exception:
             return None  # kept for the piece of work (``KeptAnswers.answer``)
+        if answer.priority is None or (transition.timing is not None and not TimedTransitions.is_due(
+            net._timed.get(transition.name), ClockStates.reading(net._clock),
+        )):
+            return None
         return answer.priority
 
     @staticmethod
@@ -9600,16 +9613,17 @@ class TransitionStatuses:
     @staticmethod
     def _enabling(
         net: Net, transition: Transition, maps: Optional[tuple[dict, dict, dict]],
-    ) -> Union[tuple[Enabling, "_Answer", Optional[HeldBack]], TransitionStatus]:
+    ) -> Union[tuple[Enabling, "_Answer", Optional[HeldBack], Optional[Exception]], TransitionStatus]:
         """Whether ``transition`` of ``net`` is enabled and its enabling degree, its
-        answer (``KeptAnswers.degree``), and what a place's limit holds it back by
-        where it is not enabled; where its guard or one of its filters raised as that
-        was worked out, its status, ``enabling_failed``, and where its binding function
-        failed, ``binding_failed`` (``_Refusals.of_binding``): what failed is kept for
-        the piece of work (``KeptAnswers``). A check of what the net keeps that fails is
-        raised."""
+        answer, what a place's limit holds it back by where it is not enabled, and
+        what stopped the count of its enabling degree, if anything did
+        (``KeptAnswers.counted``); where its guard or one of its filters raised before a
+        binding was found, its status, ``enabling_failed``, and where its binding
+        function failed so, ``binding_failed`` (``_Refusals.of_binding``): what failed
+        is kept for the piece of work (``KeptAnswers``). A check of what the net keeps
+        that fails is raised."""
         try:
-            enabling, answer = KeptAnswers.degree(net, transition, maps)
+            enabling, answer, stopped = KeptAnswers.counted(net, transition, maps)
             held_back = None if enabling.enabled else PlaceLimits._held_back_in_reading(net, transition)
         except KeptAnswerError:
             raise
@@ -9617,7 +9631,7 @@ class TransitionStatuses:
             if _Refusals.is_of_binding(error):
                 return TransitionStatus(binding_failed=True)
             return TransitionStatus(enabling_failed=True)
-        return enabling, answer, held_back
+        return enabling, answer, held_back, stopped
 
     @staticmethod
     def _of_net(net: Net, maps: Optional[tuple[dict, dict, dict]] = None) -> dict[str, TransitionStatus]:
@@ -9626,7 +9640,9 @@ class TransitionStatuses:
         TimedTransitions.settled(net)
         timed = net._timed
         reading = ClockStates.reading(net._clock) if timed else 0
-        found: dict[str, Union[tuple[Enabling, Optional[float], bool, Optional[_Due]], TransitionStatus]] = {}
+        found: dict[
+            str, Union[tuple[Enabling, Optional[float], bool, Optional[_Due], Optional[Exception]], TransitionStatus],
+        ] = {}
         counted: dict[str, Optional[float]] = {}
         held_back: dict[str, Optional[HeldBack]] = {}
         for transition in net.transitions:
@@ -9636,11 +9652,13 @@ class TransitionStatuses:
                 found[name] = worked
                 counted[name] = None
                 continue
-            enabling, answer, held_back[name] = worked
+            enabling, answer, held_back[name], stopped = worked
             # What was last noted (``TimedTransitions.settled``): what holds now but in
             # the middle of a change.
             state = timed.get(name) if transition.timing is not None else None
-            found[name] = (enabling, answer.priority, answer.binding is not None and answer.failure is not None, state)
+            found[name] = (
+                enabling, answer.priority, answer.binding is not None and answer.failure is not None, state, stopped,
+            )
             # A timed transition holds nothing back until it is due.
             due = transition.timing is None or TimedTransitions.is_due(state, reading)
             counted[name] = answer.priority if due else None
@@ -9654,13 +9672,13 @@ class TransitionStatuses:
 
     @staticmethod
     def _status(
-        net: Net, name: str, found: tuple[Enabling, Optional[float], bool, Optional["_Due"]],
+        net: Net, name: str, found: tuple[Enabling, Optional[float], bool, Optional["_Due"], Optional[Exception]],
         counted: dict[str, Optional[float]], level: Optional[float], held_back: Optional[HeldBack],
     ) -> TransitionStatus:
         """The status of the transition ``name`` of ``net`` in ``of_net``'s listing, its
         enabling worked out (``found``), with what each transition counts and the
         highest priority among them, ``level``."""
-        enabling, priority, failed, state = found
+        enabling, priority, failed, state, stopped = found
         return TransitionStatus(
             enabling=enabling, priority=priority,
             firable=enabling.enabled and counted[name] is not None and counted[name] == level,
@@ -9669,6 +9687,7 @@ class TransitionStatuses:
             enabled_since=None if state is None else ClockStates.instant(state.start),
             due=None if state is None or state.due is None else ClockStates.instant(state.due),
             timing_failed=state is not None and state.failure is not None,
+            **TransitionStatuses._marks(stopped),
         )
 
 
@@ -9695,13 +9714,16 @@ class _Answer:
     ``notes`` are its working notes, what each of its filters, guards and binding
     function answered as it was worked out (``_Asks``): every later stage of the
     working out, for the tokens in use, the enabling degree and what holds it back,
-    reads them and asks only what no stage asked before. ``why`` is why a place's
-    limit holds it back, once asked (``KeptAnswers.why``). ``later`` is what a guard
-    or a filter raised in a later stage, the enabling degree or what holds it back,
-    with the choice or reading it was raised in: raised again there, and dropped in
-    the next, which asks that stage again, the stages before it and the notes
-    standing (``KeptAnswers._keep_raised``). Notes and stages are dropped with the
-    answer."""
+    reads them and asks only what no stage asked before. ``stopped`` is what a guard,
+    a filter or the binding function raised as the enabling degree was counted, with
+    the choice or reading it was raised in, ``degree`` then the firings counted before
+    it: the transition is enabled all the same, and the next choice or reading counts
+    again from the notes (``KeptAnswers.counted``). ``why`` is why a place's limit
+    holds it back, once asked (``KeptAnswers.why``), and ``later`` what a guard or a
+    filter raised as that was worked out, with the choice or reading it was raised in:
+    raised again there, and dropped in the next, which asks that stage again, the
+    stages before it and the notes standing (``KeptAnswers._keep_raised``). Notes and
+    stages are dropped with the answer."""
 
     binding: Optional["Stage1Binding"]
     launchable: bool
@@ -9715,6 +9737,7 @@ class _Answer:
     raised: Optional[BaseException] = None
     later: Optional[tuple[int, BaseException]] = None
     failed_in: Optional[int] = None
+    stopped: Optional[tuple[int, Exception]] = None
 
 
 @dataclass(frozen=True)
@@ -10276,27 +10299,62 @@ class KeptAnswers:
         held: Optional[Mapping[int, AbstractSet[int]]] = None,
     ) -> tuple[Enabling, _Answer]:
         """Where ``transition`` stands now, its enabling degree worked out when first
-        asked and then kept with its answer (``EnablingDegrees``)."""
+        asked and then kept with its answer (``EnablingDegrees``); what a function
+        raised as the degree was counted is raised (``counted``)."""
+        enabling, answer, stopped = KeptAnswers.counted(net, transition, maps, held)
+        if stopped is not None:
+            raise stopped
+        return enabling, answer
+
+    @staticmethod
+    def counted(
+        net: Net,
+        transition: Transition,
+        maps: Optional[tuple[dict, dict, dict]] = None,
+        held: Optional[Mapping[int, AbstractSet[int]]] = None,
+    ) -> tuple[Enabling, _Answer, Optional[Exception]]:
+        """Where ``transition`` stands now, its enabling degree worked out when first
+        asked and then kept with its answer, and what a guard, a filter or its binding
+        function raised as the degree was counted, ``None`` where nothing did. A
+        transition with a binding is enabled whatever the count meets: a failure stops
+        the count, the degree the firings counted before it, and is kept for the choice
+        or reading under way, the next counting again from the notes, so asking the
+        call that failed alone (``_Answer.stopped``). What the search for a binding
+        raises is raised here (``answer``)."""
         answer = KeptAnswers.answer(net, transition, maps, held)
         if answer.binding is None:
-            return _NOT_ENABLED, answer
+            return _NOT_ENABLED, answer, None
         if not answer.launchable:
-            return _WAITING, answer
-        if answer.degree is not None:
+            return _WAITING, answer, None
+        stopped = answer.stopped
+        if answer.degree is not None and (stopped is None or stopped[0] == net._epoch):
+            if stopped is not None:
+                return Enabling(enabled=True, enabling_degree=answer.degree), answer, stopped[1]
             if net._check and answer.epoch is None:
-                fresh = KeptAnswers._degree_of(net, transition, answer.binding, maps)
-                if fresh != answer.degree:
-                    KeptAnswers._differs(net, transition, f"its enabling degree, kept {answer.degree}, is {fresh}")
-            return Enabling(enabled=True, enabling_degree=answer.degree), answer
+                KeptAnswers._compare_degree(net, transition, answer, maps)
+            return Enabling(enabled=True, enabling_degree=answer.degree), answer, None
         before = net._gen
-        try:
-            degree = KeptAnswers._degree_of(net, transition, answer.binding, maps, held, answer.notes)
-        except Exception as error:
-            KeptAnswers._keep_raised(net, transition, answer, before, error)
-            raise
+        degree, error = KeptAnswers._degree_of(net, transition, answer.binding, maps, held, answer.notes)
         if net._gen == before and net._kept.get(transition.name) is answer:
-            net._kept[transition.name] = dataclasses.replace(answer, degree=degree)
-        return Enabling(enabled=True, enabling_degree=degree), answer
+            kept = net._kept[transition.name] = dataclasses.replace(
+                answer, degree=degree, stopped=None if error is None else (net._epoch, error),
+            )
+            if stopped is not None and error is None and net._check and answer.epoch is None:
+                KeptAnswers._compare_degree(net, transition, kept, maps)
+        return Enabling(enabled=True, enabling_degree=degree), answer, error
+
+    @staticmethod
+    def _compare_degree(
+        net: Net, transition: Transition, answer: _Answer, maps: Optional[tuple[dict, dict, dict]],
+    ) -> None:
+        """Raise ``KeptAnswerError`` unless the enabling degree kept in ``answer`` is the
+        one a count afresh gives."""
+        assert answer.binding is not None
+        fresh, error = KeptAnswers._degree_of(net, transition, answer.binding, maps)
+        if error is not None:
+            KeptAnswers._differs(net, transition, f"its enabling degree, kept {answer.degree}, now meets {error!r}")
+        if fresh != answer.degree:
+            KeptAnswers._differs(net, transition, f"its enabling degree, kept {answer.degree}, is {fresh}")
 
     @staticmethod
     def why(net: Net, transition: Transition, maps: Optional[tuple[dict, dict, dict]] = None) -> Optional["_Why"]:
@@ -10324,12 +10382,13 @@ class KeptAnswers:
 
     @staticmethod
     def _keep_raised(net: Net, transition: Transition, answer: _Answer, before: int, error: Exception) -> None:
-        """What a guard or a filter raised in a later stage of the working out of
-        ``transition``, whose ``answer`` the net kept, ``before`` its count of changes
-        then: kept with the answer, unless the net changed meanwhile, and raised in
-        place of it for the piece of work under way alone (``_Answer.later``). The next
-        asks that stage afresh, what the stages before it found and asked standing:
-        what failed is asked again, and nothing that answered."""
+        """What a guard or a filter raised as what a place's limit holds ``transition``
+        back by was worked out (``why``), whose ``answer`` the net kept, ``before`` its
+        count of changes then: kept with the answer, unless the net changed meanwhile,
+        and raised in place of it for the piece of work under way alone
+        (``_Answer.later``). The next asks that stage again, what the stages before it
+        found and asked standing: what failed is asked again, and nothing that
+        answered."""
         if net._gen == before and net._kept.get(transition.name) is answer:
             net._kept[transition.name] = dataclasses.replace(answer, later=(net._epoch, error))
 
@@ -10341,14 +10400,16 @@ class KeptAnswers:
         maps: Optional[tuple[dict, dict, dict]] = None,
         held: Optional[Mapping[int, AbstractSet[int]]] = None,
         notes: Optional[dict] = None,
-    ) -> int:
+    ) -> tuple[int, Optional[Exception]]:
         """The enabling degree of ``transition``, which can launch with ``first``: the
         search repeated, each firing found setting aside what it would take and
         holding what it would read, up to the room auto-concurrency leaves. Of a
         batch transition it counts batch firings, each doing its transition at
         least its least times (``Batches``). A stage of the transition's working
         out: with ``notes``, those of its answer, it asks nothing an earlier stage
-        asked; without, everything afresh."""
+        asked; without, everything afresh. With it, what a guard, a filter or the
+        binding function raised as the search for a further firing went on, which
+        stops the count there, ``None`` where nothing did."""
         notes = notes if notes is not None else {}
         place_nodes, incoming, read = maps if maps is not None else NetOperations.maps(net)
         if held is None:
@@ -10366,27 +10427,32 @@ class KeptAnswers:
                 PlaceLimits._set_aside(
                     limits, {item.arc.name: len(item.indices) for item in binding.incoming}, reserved, binding.times,
                 )
-            binding = NetOperations.bind_stage_1(
-                transition=transition,
-                transition_names_to_incoming_arcs=incoming,
-                place_names_to_nodes=place_nodes,
-                transition_names_to_read_arcs=read,
-                net_params=net.params,
-                held=reading,
-                aside=aside,
-                net=net,
-                reserved=reserved,
-                answers=notes,
-            )
-            if binding is not None and transition.batch:
-                binding = Batches._extend(
-                    net, transition, (place_nodes, incoming, read), binding, reading, aside, reserved, notes=notes,
-                )[0]
-                if binding.times < Batches.least(transition):
-                    binding = None
+            try:
+                binding = NetOperations.bind_stage_1(
+                    transition=transition,
+                    transition_names_to_incoming_arcs=incoming,
+                    place_names_to_nodes=place_nodes,
+                    transition_names_to_read_arcs=read,
+                    net_params=net.params,
+                    held=reading,
+                    aside=aside,
+                    net=net,
+                    reserved=reserved,
+                    answers=notes,
+                )
+                if binding is not None and transition.batch:
+                    binding = Batches._extend(
+                        net, transition, (place_nodes, incoming, read), binding, reading, aside, reserved, notes=notes,
+                    )[0]
+                    if binding.times < Batches.least(transition):
+                        binding = None
+            except KeptAnswerError:
+                raise
+            except Exception as error:
+                return degree, error
             if binding is not None:
                 degree += 1
-        return degree
+        return degree, None
 
     # --- the check, for tests ---
 

@@ -1,8 +1,11 @@
 """A guard or a filter that raises as a transition's enabling is worked out is told
 in its status, ``enabling_failed``, and never raised from a status, one or the
-whole listing: the transition is not enabled, not firable, holds nothing back and
-is held back by nothing (``TransitionStatus``). A fire, a step and a run still raise
-the function's error. The status read keeps what the function raised for its piece
+whole listing. Where it raised before a binding was found, the transition is not
+enabled, not firable, holds nothing back and is held back by nothing
+(``TransitionStatus``), and a fire, a step and a run still raise the function's
+error; where it raised as the enabling degree was counted, the transition is enabled
+with the firings counted before it, firable as for its binding
+(``tests/test_a_transition_with_a_lawful_binding_is_enabled_though_its_enabling_degree_failed.py``). The status read keeps what the function raised for its piece
 of work, so a choice in that piece of work raises the same error without asking
 again, and the next piece of work asks again the call that failed alone: what the
 other calls answered stands (``rules/nets-and-tokens.md`` 13, 14).
@@ -12,8 +15,8 @@ On the wire a state and ``enabled`` carry ``enabling_failed: true`` while it hol
 import pytest
 
 from petritype import (
-    Arcs, Counts, Enabling, Filters, Firable, FiringCounts, Guards, Net, NetOperations, Place, RunContext, Runner,
-    Transition, TransitionStatus, TransitionStatuses, petri_net,
+    Arcs, Counts, Enabling, Filters, Firable, FiringCounts, Guards, Net, NetOperations, Outranker, Place, RunContext,
+    Runner, Transition, TransitionStatus, TransitionStatuses, petri_net,
 )
 from tests.test_runner_owner import Harness, result
 
@@ -139,6 +142,10 @@ def failing_at(stage: str, where: str) -> tuple[Broken, Net]:
 
 
 FAILED = TransitionStatus(enabling=Enabling(), enabling_failed=True)
+# ``High`` where the count of its enabling degree met the failure: enabled with token 1, one firing counted.
+COUNT_STOPPED = TransitionStatus(
+    enabling=Enabling(enabled=True, enabling_degree=1), priority=5.0, firable=True, enabling_failed=True,
+)
 
 
 @pytest.mark.parametrize("where", WHERE)
@@ -159,30 +166,40 @@ async def test_a_status_of_one_tells_the_failure_and_raises_nothing(where: str):
 
 async def test_a_function_that_raises_as_the_enabling_degree_is_worked_out_is_told_so_too():
     """The guard passes the oldest token and raises on the next, which only the
-    enabling degree asks of: the transition is not enabled either."""
+    enabling degree asks of: the transition is enabled with the one firing counted
+    before the failure, firable, and marked."""
     broken = Broken("guard", raises_from=2)
     net = net_of(broken, auto_concurrency=2)
-    assert TransitionStatuses.of_net(net)["High"] == FAILED
+    assert TransitionStatuses.of_net(net)["High"] == COUNT_STOPPED
     assert broken.asked == ["inhibitor(9)", "filter(1)", "guard(1)", "over_all([3])", "filter(2)", "guard(2)"]
-    assert TransitionStatuses.of(net_of(Broken("guard", raises_from=2), auto_concurrency=2), "High") == FAILED
+    assert TransitionStatuses.of(net_of(Broken("guard", raises_from=2), auto_concurrency=2), "High") == COUNT_STOPPED
 
 
 @pytest.mark.parametrize(("stage", "where"), STAGES, ids=[f"{stage}-{where}" for stage, where in STAGES])
 async def test_the_status_of_one_transition_is_its_entry_in_the_listing_whatever_stage_failed(stage: str, where: str):
-    """``Low``'s status asks of ``High``, whose priority is above its own, every stage
-    the listing asks: ``High`` failed, and holds ``Low`` back in neither."""
+    """``Low``'s status asks of ``High``, whose priority is above its own, what holds
+    ``Low`` back: where ``High`` failed before a binding was found, it holds ``Low``
+    back in neither; where the count of its enabling degree met the failure, it is
+    firable with its binding and holds ``Low`` back in both."""
     listing = TransitionStatuses.of_net(failing_at(stage, where)[1])
-    assert listing["High"] == FAILED
-    assert listing["Low"].firable and listing["Low"].outranked_by is None
+    if stage == "degree":
+        assert listing["High"] == COUNT_STOPPED
+        assert not listing["Low"].firable and listing["Low"].outranked_by == Outranker(transition="High", priority=5.0)
+    else:
+        assert listing["High"] == FAILED
+        assert listing["Low"].firable and listing["Low"].outranked_by is None
     for name in ("High", "Low"):
         assert TransitionStatuses.of(failing_at(stage, where)[1], name) == listing[name], name
 
 
 @pytest.mark.counts_calls
-async def test_the_status_of_a_lower_transition_asks_the_enabling_degree_of_one_above_it_once():
+async def test_the_status_of_a_lower_transition_asks_the_binding_of_one_above_it_and_not_its_enabling_degree():
+    """``High`` holds ``Low`` back with its binding whatever its enabling degree's count
+    meets, so ``Low``'s status asks nothing of token 2."""
     broken = Broken("guard", raises_from=2)
-    assert TransitionStatuses.of(net_of(broken, auto_concurrency=2), "Low").firable
-    assert broken.asked == ["inhibitor(9)", "filter(1)", "guard(1)", "over_all([3])", "filter(2)", "guard(2)"]
+    low = TransitionStatuses.of(net_of(broken, auto_concurrency=2), "Low")
+    assert not low.firable and low.outranked_by == Outranker(transition="High", priority=5.0)
+    assert broken.asked == ["inhibitor(9)", "filter(1)", "guard(1)", "over_all([3])"]
 
 
 async def test_a_transition_that_succeeds_says_nothing_failed():
@@ -211,19 +228,23 @@ async def test_a_fire_a_step_and_a_run_still_raise_the_function_s_error(where: s
 
 @pytest.mark.counts_calls
 @pytest.mark.parametrize(("raises_from", "again"), [(1, ["guard(1)"]), (2, ["guard(2)"])])
-async def test_a_choice_in_the_piece_of_work_of_the_status_raises_what_it_kept_without_asking(
-    raises_from: int, again: list[str],
-):
-    """The next piece of work asks again the call that failed alone: the guard of
-    token 1 where the search failed, and of token 2 where the enabling degree
-    failed."""
+async def test_a_choice_in_the_piece_of_work_of_the_status_asks_nothing_again(raises_from: int, again: list[str]):
+    """Within the piece of work of the listing, a choice raises what the search for a
+    binding raised without asking again, or, where the count of the enabling degree
+    met the failure, offers ``High`` with its binding, asking nothing. The next piece
+    of work asks again the call that failed alone: the guard of token 1 where the
+    search failed, and of token 2 where the enabling degree failed."""
     broken = Broken("guard", raises_from=raises_from)
     net = net_of(broken, auto_concurrency=raises_from)
     assert TransitionStatuses.of_net(net)["High"].enabling_failed
     asked = list(broken.asked)
-    with pytest.raises(RuntimeError) as raised:
-        Firable._offer(net)  # within the piece of work the listing began
-    assert raised.value is broken.error and broken.asked == asked, "kept, not asked again"
+    if raises_from == 1:
+        with pytest.raises(RuntimeError) as raised:
+            Firable._offer(net)  # within the piece of work the listing began
+        assert raised.value is broken.error
+    else:
+        assert [transition.name for transition in Firable._offer(net).offered] == ["High"]
+    assert broken.asked == asked, "kept, not asked again"
     assert TransitionStatuses.of_net(net)["High"].enabling_failed
     assert broken.asked[len(asked):] == again, "the next piece of work"
 
@@ -252,12 +273,13 @@ async def test_after_a_later_stage_failed_the_next_piece_of_work_asks_again_only
     failed alone, however often it fails, and once it answers goes on from there."""
     first, after = LATER[(stage, where)]
     failed = first[-1]
+    told = COUNT_STOPPED if stage == "degree" else FAILED
     broken, net = failing_at(stage, where)
-    assert TransitionStatuses.of_net(net)["High"] == FAILED
+    assert TransitionStatuses.of_net(net)["High"] == told
     assert broken.asked == first
     for _ in range(2):
         broken.asked.clear()
-        assert TransitionStatuses.of_net(net)["High"] == FAILED
+        assert TransitionStatuses.of_net(net)["High"] == told
         assert broken.asked == [failed]
     broken.where = "none"  # it no longer fails
     broken.asked.clear()

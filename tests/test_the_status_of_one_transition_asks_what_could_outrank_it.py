@@ -165,10 +165,10 @@ ASKED: dict[str, dict[str, str]] = {
         "listing": "load_guard(1) scan_guard(2) ship_guard(3)",
     },
     "declared_scan_fails_later": {
-        "Load": "load_guard(1) scan_guard(2) scan_guard(4) ship_guard(3)",
-        "Load, Load": "load_guard(1) scan_guard(2) scan_guard(4) ship_guard(3) | scan_guard(4)",
+        "Load": "load_guard(1) scan_guard(2)",
+        "Load, Load": "load_guard(1) scan_guard(2) |",
         "Scan": "scan_guard(2) scan_guard(4)",
-        "Ship": "ship_guard(3) scan_guard(2) scan_guard(4)",
+        "Ship": "ship_guard(3) scan_guard(2)",
         "listing": "load_guard(1) scan_guard(2) scan_guard(4) ship_guard(3)",
     },
     "ship_timed_external": {
@@ -192,9 +192,10 @@ WHY = {
                 "Ship's 3 cannot be the highest and is not asked; nothing is above Scan's 5",
     "declared_scan_refuses": "Scan is not enabled, so Load's status goes on to Ship's 3; Scan's status, not "
                              "enabled, asks nothing more",
-    "declared_scan_fails_later": "Scan's 5 is above Load's 0 and Ship's 3, so their status asks Scan's enabling "
-                                 "degree too, as the listing does, which fails on parcel 4: Scan holds nothing back, "
-                                 "so Load's goes on to Ship's 3; the next piece of work asks again only what failed",
+    "declared_scan_fails_later": "Scan's 5 is above Load's 0 and Ship's 3, so their status asks whether Scan is "
+                                 "enabled, which it is with parcel 2, so Load's does not ask Ship's 3; Scan's enabling "
+                                 "degree, whose count stops at a failure on parcel 4, changes nothing there and is "
+                                 "asked by Scan's own status and the listing alone",
     "ship_timed_external": "every priority is 0; the listing notes Ship's timing first, asking its guard, while "
                            "the status of Load or Scan leaves Ship alone",
 }
@@ -233,7 +234,7 @@ def test_the_status_of_one_transition_is_its_entry_in_the_listing(situation: str
         ("scan_higher", Outranker(transition="Scan", priority=5.0)),
         ("declared", Outranker(transition="Scan", priority=5.0)),
         ("declared_scan_refuses", Outranker(transition="Ship", priority=3.0)),
-        ("declared_scan_fails_later", Outranker(transition="Ship", priority=3.0)),
+        ("declared_scan_fails_later", Outranker(transition="Scan", priority=5.0)),
     ],
 )
 def test_load_s_status_says_what_outranks_it(situation: str, outranker: Optional[Outranker]):

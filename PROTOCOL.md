@@ -669,17 +669,22 @@ once per generation and lays it out.
   from keeps its minimum, and each place with a capacity it produces into,
   in its own net or, through an arc's `reaches`, in a net its token carries,
   has room for what the firing reserves there (`held_back?`, below). There is no cap on the search. A guard or a filter that
-  raises is an error, never a no: `enabled` shows the transition `false` and
-  `enabling_failed`, a `fire`, `step` or press that meets the error is answered
-  `net_function_failed` and nothing fires, and a run stops with
-  `execution_stopped`, reason `transition_failed` (§6.3). A binding function
-  that raises or answers an error (§13.5) does the same, shown
-  `binding_failed`.
+  raises is an error, never a no: where no binding was found before it,
+  `enabled` shows the transition `false` and `enabling_failed`, a `fire`,
+  `step` or press that meets the error is answered `net_function_failed` and
+  nothing fires, and a run stops with `execution_stopped`, reason
+  `transition_failed` (§6.3); where one was, and the failure stopped the count
+  of `enabling_degree`, the transition is enabled and firable as for that
+  binding, with `enabling_failed` beside, and a `fire` takes that binding. A
+  binding function that raises or answers an error (§13.5) does the same,
+  shown `binding_failed`.
 - `enabling_degree`: how many more firings it could start now. The search
   above, repeated, each firing found setting aside the tokens it would take and
   holding those it would read, as a launch does, until none is found or as many
   as `auto_concurrency` still allows; only tokens free now count. 0 when it is
-  not enabled.
+  not enabled. A guard, a filter or the binding function that fails as the
+  search is repeated stops the count there: the firings counted before the
+  failure, 1 or more, with `enabling_failed` or `binding_failed`.
 - `waiting_for_free_token`: enabled with degree 0, every binding using a
   token in use: for an arc that takes, one a firing in flight reads or one
   handed to a firing that ran out of time, or was cancelled, while its
@@ -756,9 +761,11 @@ once per generation and lays it out.
   otherwise. Both are the library's own reading, never worked out by a
   reader.
 - `enabling_failed?`: `true` when its guard or a filter raised (`enabled`,
-  above); absent otherwise.
+  above): with `enabled` and `firable` false where no binding was found
+  before the failure, and beside an `enabling_degree` of 1 or more, `firable`
+  as for that binding, where the failure stopped the count; absent otherwise.
 - `binding_failed?`: `true` when its binding function failed (`enabled`,
-  above); absent otherwise.
+  above), shown as `enabling_failed` is; absent otherwise.
 - `priority_failed?`: `true` when its priority function raised (below), and
   then no `outranked_by`; absent otherwise.
 - `enabled_since?` and `due?`: for a timed transition enabled, since when it has
