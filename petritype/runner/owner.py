@@ -114,7 +114,7 @@ import math
 from collections import deque
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from typing import Any, Awaitable, Callable, Coroutine, Optional, Union, get_args
+from typing import Any, Awaitable, Callable, Coroutine, Optional, Sequence, Union, get_args
 
 from pydantic import TypeAdapter
 
@@ -1569,6 +1569,7 @@ class Owner:
         limit = _page_limit(params, "token_limit")
         record = self._target(params)
         snapshot = self._capture(record)
+        around: list[Net] = []  # the net of the firing that has the thread this one waits for
 
         def marking_of(view: _PlaceView) -> wire.PlaceMarking:
             # What a place with a capacity holds (§5.3); no other place's is worked out.
@@ -1616,18 +1617,23 @@ class Owner:
             template=record.net.template if not record.is_outer else None,
             held_by=self._held_by(record),
             # A reading of the same reading: the transition states began it in the net asked.
-            waiting=self._waiting(record, Waits.now(record.net, begun=(record.net,), name=self._net_named)),
+            waiting=self._waiting(record, Waits.now(
+                record.net, begun=(record.net,), name=self._net_named, around=around,
+            ), around),
         )
         out.lines.append(Lines.result(request_id, self._stamp(record, state)))
 
-    def _waiting(self, record: _NetRecord, found: Optional[Waiting]) -> Optional[wire.Waiting]:
+    def _waiting(
+        self, record: _NetRecord, found: Optional[Waiting], around: Sequence[Net] = (),
+    ) -> Optional[wire.Waiting]:
         """What the net of ``record`` waits for, ``found`` (``NetOperations.waiting``),
         as the wire carries it (§5): each ``path`` from the loaded net down, the net
         asked's own path before the library's, with the ``nested_id`` of the net it
         leads to, both absent for the loaded net; a holder the library finds no way
         down to, in the net around a subnet across one of its ports, by the subnet's
-        path less its last step; an instant as the wire writes one, and a token's id
-        as a string."""
+        path less its last step, and one that has the thread a net inside waits for, whose
+        net ``around`` holds, by the way to that net; an instant as the wire writes one,
+        and a token's id as a string."""
         if found is None:
             return None
         prefix = self._path_of(record)
@@ -1659,6 +1665,15 @@ class Owner:
             said.firing, said.switched_off = found.firing, found.switched_off
         elif found.kind == "switch":
             said.firing, said.transition = found.firing, found.transition
+        elif found.kind == "thread":
+            said.firing, said.transition = found.firing, found.transition
+            [whose] = around
+            inner = whose is not self._loaded.outer.net
+            said.holder = wire.WaitingHolder(
+                firing=found.holder.firing, transition=found.holder.transition, state=found.holder.state,
+                path=list(Paths.of_steps(Waits.path(self._loaded.outer.net, whose))) if inner else None,
+                nested_id=str(whose.net_id) if inner else None,
+            )
         else:
             if found.kind == "free_token":
                 said.transition, said.use = found.transition, found.use

@@ -1071,10 +1071,12 @@ class WaitingToken(Wire):
 
 
 class WaitingHolder(Wire):
-    """The firing that holds a token a ``waiting`` names (§5): its id where one is
+    """The firing that holds a token a ``waiting`` names, or has the thread one of kind
+    ``thread`` waits for (§5): its id where one is
     listed, its transition, ``path`` and ``nested_id`` of its net when that is not
     the loaded net, and ``state``: ``"reads"``, ``"keeps"`` (its function abandoned),
-    ``"in_flight"`` or ``"reserved"`` (in a net the token carries)."""
+    ``"in_flight"`` or ``"reserved"`` (in a net the token carries), ``"in_flight"`` for a
+    thread."""
 
     firing: Optional[int] = None
     transition: str
@@ -1084,12 +1086,12 @@ class WaitingHolder(Wire):
 
 
 class Waiting(Wire):
-    """What a net waits for (§5): the library's answer, one of five ``kind``s, with
+    """What a net waits for (§5): the library's answer, one of six ``kind``s, with
     ``words`` for people and the fields its kind carries. ``path`` and ``nested_id``,
     of the net it is about when that is not the loaded net, are from the loaded net
     down, whichever net was asked; an instant is written as the wire writes one."""
 
-    kind: Literal["launch", "clock", "switch", "free_token", "held"]
+    kind: Literal["launch", "thread", "clock", "switch", "free_token", "held"]
     words: str
     firing: Optional[int] = None
     transition: Optional[str] = None

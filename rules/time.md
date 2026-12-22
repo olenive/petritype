@@ -117,12 +117,15 @@ parameter in angle brackets: `lands by after <grace>`.
     reaches its instant is raised by the run, on either clock. Beside a
     firing reserved, a run does with what is due as with a waiting net's,
     on either clock, and leaves the firing reserved. Where a round more
-    of a run would launch nothing, counted as rule 21 counts it, what a
-    net waits for is one answer, saying where from the net asked down,
-    the first that holds of: a firing reserved (`firing.md` 9), with the
-    clock beside it; the clock; a firing between tries whose transition
-    is switched off; a transition for a token in use, and what holds it;
-    a net a firing holds still with something enabled.
+    of a run would launch nothing, counted as rule 21 counts it but for
+    the threads firings outside the net have, what a net waits for is one
+    answer, saying where from the net asked down, the first that holds
+    of: a firing reserved (`firing.md` 9), with the clock beside it; what
+    was due by a run's instant; in a net inside another, a due try or a
+    transition for a thread, and the firing outside that net that has it;
+    the clock; a firing between tries whose transition is switched off; a
+    transition for a token in use, and what holds it; a net a firing
+    holds still with something enabled.
 21. On a clock that moves, a waiting net is not at rest: a run sleeps
     until the next instant due in a net it fires in, the deadline of a
     firing between tries there, or a recheck there, whichever is first.
@@ -139,9 +142,9 @@ parameter in angle brackets: `lands by after <grace>`.
     no such round. Either way the run then lands what is in flight and
     waits for no abandoned function's return (`firing.md` 19). With
     nothing left due by its instant it ends as a limit ends it where a
-    round more would launch something, were every thread free and no
-    abandoned function running, counting as ended a hold the next step
-    ends (`nets-inside-nets.md` 21); and else as rule 20 says.
+    round more would launch something, were no abandoned function running,
+    counting as ended a hold the next step ends (`nets-inside-nets.md`
+    21); and else as rule 20 says.
 22. A save holds no clock. A restored or duplicated net starts every wait
     over at its clock's reading then. A load is one change: a transition
     enabled before it and after it keeps its wait (rule 11).

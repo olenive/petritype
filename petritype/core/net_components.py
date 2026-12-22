@@ -20875,13 +20875,14 @@ class NetOperations:
     @staticmethod
     def waiting(net: Net) -> Optional["Waiting"]:
         """What ``net`` waits for now (``Waiting``), or ``None`` where a run that went on
-        would launch something, as a run reads it before it ends (``rules/time.md``
-        20): in it, or in a net its deep step enters, a net held still counted free
+        would launch something as things stand, as a run reads it before it ends
+        (``rules/time.md`` 20): in it, or in a net its deep step enters, a net held still counted free
         where the next step of the net around would let it go, or a try due in any net
         of its tree no firing holds still, a passive place's included; or where none of
         the kinds holds: nothing enabled, reserved or due, or only firings in flight.
         The first of the kinds that holds, in this order: a firing reserved waits for
-        its launch; the clock, nothing being in flight; a firing between tries waits
+        its launch; in a net inside another, all that would launch waits for a thread
+        that a firing of a net around it has; the clock, nothing being in flight; a firing between tries waits
         for its transition to be switched on; an enabled transition waits for a free
         token; a net a firing holds still has something enabled. Each says where, from
         ``net`` down, and in words. A reading: a transition that reads external state

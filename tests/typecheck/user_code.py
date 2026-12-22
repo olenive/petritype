@@ -99,6 +99,7 @@ from petritype import (
     SubnetPlace,
     ThreadLimit,
     ThreadUnavailableError,
+    ThreadWaiting,
     TokensBeingReadError,
     TooManyFiringsError,
     TransitionFailedError,
@@ -963,6 +964,10 @@ def what_it_waits_for(waiting: Optional[Waiting]) -> None:
         down: Optional[tuple[PathStep, ...]] = holder.path
         state: Literal["reads", "keeps", "in_flight", "reserved"] = holder.state
         print(waiting.transition, place, token.id, use, holder.firing, holder.transition, down, state)
+    elif waiting.kind == "thread":
+        assert_type(waiting, ThreadWaiting)
+        due_try: Optional[int] = waiting.firing
+        print(waiting.transition, due_try, waiting.holder.firing, waiting.holder.transition)
     else:
         assert_type(waiting, HeldWaiting)
         print(waiting.token.id, waiting.holder.state)

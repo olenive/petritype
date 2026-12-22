@@ -278,12 +278,14 @@ library answers it (since 2026-12-21), a reading (§4). It is absent where a
 run that went on would launch something (since 2026-12-22): in the net, or in a
 net its deep step enters (§12.3), a net held still counted free where the next
 step of the net around would let it go, or a try due in any net of the tree no
-firing holds still, a passive place's included; and where none of these holds;
+firing holds still, a passive place's included, unless all of it waits for a
+thread as below; and where none of these holds;
 else it is the first that holds, in this order:
 
 | `kind` | the net waits for | fields beside `kind` and `words` |
 |---|---|---|
 | `launch` | a firing reserved, here or in a net inside, the first in walk order, to be launched (§6.3) | `firing`, `transition`, `path?`, `nested_id?`; `clock?`, a `clock` object of what it waits for on the clock beside the reservation |
+| `thread` | in a net inside only, nothing in flight in it or a net inside it: all it would launch, a try due among it, waits for a thread that a firing outside it has (since 2026-12-22). A `clock` object that names what was due by a run's `until` goes before it | `transition`; `firing?`, for a try; `path?`, `nested_id?`; `holder`, `{firing, transition, path?, nested_id?, state}`, the first firing in walk order that has a thread, `state` `"in_flight"` |
 | `clock` | nothing in flight in the tree, and something a run wakes for due later: a timed transition here or in a net a deep step enters, enabled and not yet due; the next try, or the deadline, of a firing between tries in any net of the tree no firing holds still, a passive place's included; or, where it comes sooner, a transition that reads external state asked again in a net a deep step enters. The first due; of things due at one instant, the one a run does first | `at`; `what`, what is due: `"fire"`, `"recheck"`, `"try"` or `"deadline"`; `transition`; `firing?`, for a try or a deadline; `path?`, `nested_id?`; `switched_off`, true for the deadline of a firing between tries whose transition is switched off |
 | `switch` | a firing between tries whose transition is switched off, with no deadline (§6.3) | `firing`, `transition`, `path?`, `nested_id?` |
 | `free_token` | a transition kept enabled, here or in a net a deep step enters, every binding of which fits a token in use (§5.2) | `transition`, `path?`, `nested_id?`; `token`, `{place, port?, id}`, the first token in use, at a place of that net; `use`, what the transition would do with it: `"take"`, `"read"`, `"handed"`, its reset arc's filter over all would be handed it, or `"at_place"`, another token at one of its places; `holder`, `{firing?, transition, path?, nested_id?, state}`, the firing that holds it, `state` `"reads"`, `"keeps"` (its function abandoned, §6.3), `"in_flight"` or `"reserved"` (in a net the token carries, at any depth) |

@@ -8,7 +8,7 @@ reads the kind, the instant and the names from fields and never from the sentenc
 
 import datetime
 from itertools import chain
-from typing import Annotated, Callable, Iterable, Literal, Optional, Union
+from typing import TYPE_CHECKING, Annotated, Callable, Iterable, Literal, Optional, Union
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -16,8 +16,11 @@ from petritype.core.clock import ClockStates
 from petritype.core.events import PathStep, PlaceKey, Port
 from petritype.core.net_components import (
     AbandonedFunctions, Containment, EncapsulatedNets, Firable, FiringTokenIds, HeldTokens, KeptAnswerError, KeptAnswers, Net, NestedNets,
-    NetOperations, NetTimeDeadlines, Retries, ThreadLimit, ThreadLimits, TimedTransitions, _InUse, _Next, _Refusals,
+    NetOperations, NetTimeDeadlines, Retries, ThreadLimit, ThreadLimits, TimedTransitions, Transition, _InUse, _Next, _Refusals,
 )
+
+if TYPE_CHECKING:
+    from petritype.core.firings import _Flight
 
 
 class WaitingToken(BaseModel):
@@ -39,7 +42,9 @@ class WaitingHolder(BaseModel):
     token: ``"reads"``, the firing reads it, until it lands; ``"keeps"``, the firing's
     function, abandoned, was handed it, until it returns; ``"in_flight"`` and
     ``"reserved"``, the firing is in flight, or reserved, in a net the token carries,
-    at any depth. A frozen value."""
+    at any depth. Of a thread (``ThreadWaiting``), the firing that has it, ``"in_flight"``
+    in a net around the net asked, or in one beside it, its ``path`` ``None``. A frozen
+    value."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -91,6 +96,25 @@ class LaunchWaiting(BaseModel):
     transition: str
     path: tuple[PathStep, ...] = ()
     clock: Optional[ClockWaiting] = None
+
+
+class ThreadWaiting(BaseModel):
+    """All that would launch waits for a thread that a firing in a net around the net
+    asked, or in one beside it, has (``kind`` ``"thread"``): it launches in a call once
+    that firing has landed, or failed. ``transition``, whose launch it is, the one a run
+    comes to first, and ``path``, the way from the net asked down to its net; ``firing``,
+    the firing's id for a due try; ``holder``, the first firing that has a thread, in the
+    order the tree is walked (``WaitingHolder``), its net named in ``words``, which say
+    it for people."""
+
+    model_config = ConfigDict(frozen=True)
+
+    kind: Literal["thread"] = "thread"
+    words: str
+    transition: str
+    path: tuple[PathStep, ...] = ()
+    firing: Optional[int] = None
+    holder: WaitingHolder
 
 
 class SwitchWaiting(BaseModel):
@@ -148,7 +172,7 @@ class HeldWaiting(BaseModel):
 
 # What a net waits for: one of the kinds, told apart by ``kind``.
 Waiting = Annotated[
-    Union[LaunchWaiting, ClockWaiting, SwitchWaiting, FreeTokenWaiting, HeldWaiting],
+    Union[LaunchWaiting, ThreadWaiting, ClockWaiting, SwitchWaiting, FreeTokenWaiting, HeldWaiting],
     Field(discriminator="kind"),
 ]
 
@@ -162,13 +186,16 @@ class Waits:
 
     1. ``launch``: a firing reserved, here or in a net inside, the first in the order
        the tree is walked, waits for its launch;
-    2. ``clock``: nothing is in flight in the tree and something a run wakes for is
+    2. ``thread``: nothing is in flight in the tree and all that would launch waits for
+       a thread that a firing outside it, in a net around, has; but what was due by a
+       run's instant, ``clock``, goes before it;
+    3. ``clock``: nothing is in flight in the tree and something a run wakes for is
        due later (``TimedTransitions.earliest``), or a recheck in a net a deep step
        enters comes sooner; of things due at one instant, the one a run does first;
-    3. ``switch``: a firing between tries whose transition is switched off;
-    4. ``free_token``: a transition kept enabled, here or in a net a deep step enters,
+    4. ``switch``: a firing between tries whose transition is switched off;
+    5. ``free_token``: a transition kept enabled, here or in a net a deep step enters,
        that cannot launch for a token in use (``HeldTokens.in_use``);
-    5. ``held``: a net in a token a firing of the net it rests in holds, which a deep
+    6. ``held``: a net in a token a firing of the net it rests in holds, which a deep
        step does not enter, has something enabled.
 
     An enabled transition that cannot launch has a token in use: its one working out
@@ -185,21 +212,23 @@ class Waits:
     @staticmethod
     def now(
         net: Net, begun: Iterable[Net] = (), name: Callable[[Net], str] = _Refusals.library_name,
+        around: Optional[list[Net]] = None,
     ) -> Optional[Waiting]:
         """``NetOperations.waiting``: ``None`` where a run that went on would launch
-        something (``would_launch``), as a run's end reads it, or where that reading
+        something (``would_launch``), as a run's end reads it, unless all of it waits for
+        a thread a net around has (``thread``), or where that reading
         meets an error, which a step meets rather than waits; else the first kind that
         holds (``first``). One reading of the tree (``begin``), but for the nets in
-        ``begun``, whose reading a caller began already."""
+        ``begun``, whose reading a caller began already. ``around`` is as for ``thread``."""
         Waits.begin(net, begun)
         try:
-            if Waits.would_launch(net):
+            if Waits.would_launch(net) and Waits.thread(net) is None:
                 return None
         except KeptAnswerError:
             raise
         except Exception:
             return None
-        return Waits.first(net, name=name)
+        return Waits.first(net, name=name, around=around)
 
     @staticmethod
     def at_rest(
@@ -229,13 +258,17 @@ class Waits:
     @staticmethod
     def first(
         net: Net, maps: Optional[tuple[dict, dict, dict]] = None, stuck: Optional[_Next] = None,
-        name: Callable[[Net], str] = _Refusals.library_name,
+        name: Callable[[Net], str] = _Refusals.library_name, around: Optional[list[Net]] = None,
     ) -> Optional[Waiting]:
-        """The first kind that holds (``Waits``), in a reading begun already."""
+        """The first kind that holds (``Waits``), in a reading begun already; ``around`` is
+        as for ``thread``."""
         clock = Waits.clock(net, stuck)
         launch = Waits.launch(net, clock)
         if launch is not None:
             return launch
+        thread = Waits.thread(net, name, around) if stuck is None and net._inside is not None else None
+        if thread is not None:
+            return thread
         if clock is not None:
             return clock
         switch = Waits.switch(net)
@@ -247,7 +280,10 @@ class Waits:
         return Waits.held(net, ())
 
     @staticmethod
-    def would_launch(net: Net, thread_limit: Optional[ThreadLimit] = None) -> bool:
+    def would_launch(
+        net: Net, thread_limit: Optional[ThreadLimit] = None,
+        waiting: Optional[list[tuple[Net, Transition, Optional[int], int]]] = None,
+    ) -> bool:
         """Whether a run on ``net`` that went on would launch, or reserve, something
         more: what a run reads before it ends without a round more, in a reading begun
         already (``begin``), asking nothing again that its round asked. It counts:
@@ -266,7 +302,10 @@ class Waits:
         A guard, a filter, a priority or a timing that raises raises here, as the
         round would meet it. A function abandoned in the tree, which refuses a launch
         where it is tried, is not asked, nor is the thread limit but where
-        ``thread_limit`` is given; ``a_round_more`` counts both."""
+        ``thread_limit`` is given; ``a_round_more`` counts both. ``waiting``, given, has
+        appended each launch that ``thread_limit`` alone keeps back: its net and
+        transition, and for a try its firing's id and the instant it was due, else
+        ``None`` and 0."""
         from petritype.core.firings import Flights
         holds: dict[int, frozenset[int]] = {}  # by a net the run fires in, the nets its next step holds
 
@@ -293,6 +332,8 @@ class Waits:
             offer = Firable._offer(current, NetOperations.maps(current), thread_limit=thread_limit, held_still=False)
             if offer.offered:
                 return True
+            if waiting is not None:
+                waiting.extend((current, transition, None, 0) for transition in offer.waiting_for_thread)
             holds[id(current)] = frozenset(chain.from_iterable(Firable._hold(current, offer, record=False).values()))
             if NestedNets.any_nested(current):
                 stack.extend(
@@ -301,16 +342,18 @@ class Waits:
         for each in Flights.tree(net):
             reading = ClockStates.reading(each._clock)
             due = [
-                flight for flight in Flights._waiting_for_a_try(each)
+                (each, flight.transition, flight.handle.id, at) for flight in Flights._waiting_for_a_try(each)
                 if (at := Retries.due_at(each, flight)) is not None and at <= reading
                 and flight.firing_ids.wait_failure is None and not NetTimeDeadlines.passed(flight.firing_ids)
-                and ThreadLimits.fits_function(thread_limit, flight.transition)
             ]
             if due and not (
                 held(each) or EncapsulatedNets.held_at_a_port(each) is not None
                 or HeldTokens.held_still(each) is not None
             ):
-                return True
+                if any(ThreadLimits.fits_function(thread_limit, transition) for _net, transition, _firing, _at in due):
+                    return True
+                if waiting is not None:
+                    waiting.extend(due)
         return False
 
     @staticmethod
@@ -328,14 +371,6 @@ class Waits:
             return False
         elsewhere = Waits._threads_elsewhere(net)
         return elsewhere is None or Waits.would_launch(net, elsewhere)
-
-    @staticmethod
-    def thread_elsewhere(net: Net) -> bool:
-        """Whether something would launch in ``net`` (``would_launch``) while a firing
-        outside it, in a net around it, has a thread (``_threads_elsewhere``), in a
-        reading begun already (``begin``): a run that has just found nothing to launch
-        waits for that thread, so its net has not quiesced."""
-        return Waits._threads_elsewhere(net) is not None and Waits.would_launch(net)
 
     @staticmethod
     def _threads_elsewhere(net: Net) -> Optional[ThreadLimit]:
@@ -368,6 +403,54 @@ class Waits:
         return found if found is not None and found.at <= at else None
 
     # --- the kinds ---
+
+    @staticmethod
+    def thread(
+        net: Net, name: Callable[[Net], str] = _Refusals.library_name, around: Optional[list[Net]] = None,
+    ) -> Optional[ThreadWaiting]:
+        """The launch that waits for a thread, ``net`` a net inside another with nothing in
+        flight in its tree, where every launch a round more would make waits for one that
+        a firing outside it has (``_threads_elsewhere``): of the tries due, the one that
+        launches first (``Flights.launch_due_in``), or else the first transition, the nets
+        in the order the run comes to them, each net's in declaration order. ``None``
+        where one would launch, where none is kept back, and while an abandoned function
+        runs in the tree, which keeps back every one (``rules/firing.md`` 19). ``around``,
+        given, has the net of the firing that has the thread appended, which no path from
+        ``net`` leads to."""
+        elsewhere = None if net._inside is None or KeptAnswers.tree(net).in_flight else Waits._threads_elsewhere(net)
+        holder = None if elsewhere is None else Waits.thread_holder(net)
+        if holder is None or not all(
+            AbandonedFunctions._has_returned(record) for record in AbandonedFunctions.in_tree(net, sweep=False)
+        ):
+            return None
+        kept_back: list[tuple[Net, Transition, Optional[int], int]] = []
+        if Waits.would_launch(net, elsewhere, kept_back) or not kept_back:
+            return None
+        tries = [each for each in kept_back if each[2] is not None]
+        where, transition, firing, _at = min(tries, key=lambda each: each[3]) if tries else kept_back[0]
+        whose, has = holder
+        path = Waits.path(net, where)
+        what = f"transition {transition.name!r}" if firing is None \
+            else f"the next try of firing {firing} of transition {transition.name!r}"
+        who = HeldTokens.holder_said(has.handle.id, has.transition.name, "has", "", "one", f" of {name(whose)}")
+        if around is not None:
+            around.append(whose)
+        return ThreadWaiting(
+            words=f"{what} waits for a thread: {who}{Containment.where(path)}", transition=transition.name, path=path,
+            firing=firing,
+            holder=WaitingHolder(firing=has.handle.id, transition=has.transition.name, path=None, state="in_flight"),
+        )
+
+    @staticmethod
+    def thread_holder(net: Net) -> Optional[tuple[Net, "_Flight"]]:
+        """The first firing of the tree ``net`` is in that has a thread, its function
+        running still, and its net, in the order the tree is walked, each net's in the
+        order launched."""
+        for each in KeptAnswers.with_flights(Containment.outermost(net)):
+            for flight in each._live.values():
+                if flight.counted and flight.done is None:
+                    return each, flight
+        return None
 
     @staticmethod
     def launch(net: Net, clock: Optional[ClockWaiting]) -> Optional[LaunchWaiting]:

@@ -920,7 +920,7 @@ def test_the_answer_is_a_value_of_one_of_the_kinds_told_apart_by_kind():
     import typing
     kinds = typing.get_args(typing.get_args(Waiting)[0])
     assert {kind.model_fields["kind"].default for kind in kinds} == {
-        "launch", "clock", "switch", "free_token", "held",
+        "launch", "thread", "clock", "switch", "free_token", "held",
     }
     first = SwitchWaiting(words="w", firing=1, transition="T", path=(PathStep("Desk"),))
     assert first == SwitchWaiting(words="w", firing=1, transition="T", path=(PathStep("Desk"),))

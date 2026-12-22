@@ -180,11 +180,12 @@ class RunSummary(BaseModel):
       to continue (state lives in the net — nothing resumes by itself). Or, with
       ``waiting`` set, nothing more could launch though the net has not quiesced.
       Or, for a run on a net inside another, what it would launch waits for a thread
-      that a firing of a net around it has: run it again once that firing has ended.
+      that a firing of a net around it has (``ThreadWaiting``): run it again once that
+      firing has ended.
     - ``waiting`` — None, unless the call ended at rest short of quiescence: then
       what the net waits for (``Waiting``), as ``NetOperations.waiting`` tells it, a
-      firing reserved, the clock, a firing between tries switched off, a free token
-      or a net held still; for a run given an instant, ``ClockWaiting`` for something
+      firing reserved, a thread that a net around has, the clock, a firing between
+      tries switched off, a free token or a net held still; for a run given an instant, ``ClockWaiting`` for something
       due by it that did not launch, at or before the clock's reading. A run ends for none
       of these while a firing is in flight in its net or a net inside it, which it lands first,
       nor while it waits for a function abandoned there to return.
@@ -1952,14 +1953,13 @@ def _ends(
     (``Waits.at_rest``), on the answers of the round that launched nothing: the nets
     whose choice it began (``begun``) are asked nothing again, and with ``read`` no net
     of the tree, whose reading was begun already (``_a_round_more``). A run on a net
-    inside another where a launch waits for a thread that a firing of a net around it
-    has ends as a limit ends it, ``False`` with no reason
-    (``Waits.thread_elsewhere``)."""
+    inside another whose launch waited for a thread of a net around, given back since
+    the round looked, ends as a limit ends it, ``False`` with no reason."""
     net = ctx.net
     if not read:
         Waits.begin(net, begun)
     waiting = Waits.first(net, maps, stuck)
-    return waiting is None and (net._inside is None or not Waits.thread_elsewhere(net)), waiting
+    return waiting is None and (net._inside is None or not Waits.would_launch(net)), waiting
 
 
 def _a_round_more(ctx: RunContext, begun: list[Net]) -> bool:
@@ -2005,8 +2005,10 @@ def _until_reached(net: Net, until: Optional[float]) -> bool:
     due, failing what is out of time and firing what can, and the run then ends
     (``_at_until``), but where a firing held the run past ``until`` (``_over``), so that what is due by
     ``until`` happens on either kind of clock."""
+    if until is None:
+        return False
     clock = net._clock
-    return until is not None and not ClockStates.stands_still(clock) and ClockStates.reading(clock) >= until
+    return not ClockStates.stands_still(clock) and ClockStates.reading(clock) >= until
 
 
 def _until_wake(net: Net, until: Optional[float]) -> Optional[int]:
@@ -2030,7 +2032,8 @@ async def _at_until(
     clock that stands still (``_at_rest``). With nothing left due it ends as a limit
     ends it, ``False`` with no reason, where its firing limit is spent (``capped``) or a
     round more would launch something (``Waits.would_launch``), a function abandoned in
-    the tree, which it does not wait for, holding that up or not; else at rest. An error
+    the tree, which it does not wait for, holding that up or not, unless it all waits
+    for a thread of a net around (``Waits.thread``); else at rest. An error
     that reading meets is raised. It ends on the round's answers: the nets whose choice
     the round began (``begun``) are asked nothing again, but where a landing changed
     what they read."""
@@ -2040,7 +2043,7 @@ async def _at_until(
     Waits.begin(net, begun)
     more = capped or Waits.would_launch(net)
     stuck = Waits.due_by(net, math.ceil(ctx._until), launches=more)
-    if more and stuck is None:
+    if more and stuck is None and (capped or Waits.thread(net) is None):
         return False, None
     waiting = Waits.first(net, maps, stuck)
     return waiting is None, waiting
