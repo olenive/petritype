@@ -184,9 +184,9 @@ class RunSummary(BaseModel):
     - ``waiting`` — None, unless the call ended at rest short of quiescence: then
       what the net waits for (``Waiting``), as ``NetOperations.waiting`` tells it, a
       firing reserved, the clock, a firing between tries switched off, a free token
-      or a net held still; for a run given an instant on a clock
-      that stands still, ``ClockWaiting`` for something due by it that the run could
-      not bring about, at or before the clock's reading. A run ends for none of these
+      or a net held still; for a run given an instant, ``ClockWaiting`` for something
+      due by it that the run could not bring about, or that a firing in flight as its
+      last round began held up, at or before the clock's reading. A run ends for none of these
       while a firing is in flight in its net or a net inside it, which it lands first,
       nor while it waits for a function abandoned there to return.
     - ``counts``   — the call's four counts (``Counts``): every reservation, launch,
@@ -1982,8 +1982,16 @@ def _until_wake(net: Net, until: Optional[float], returns: Sequence[AbandonedFun
     return None if until is None or not returns or ClockStates.stands_still(net._clock) else math.ceil(until)
 
 
+def _left_due(net: Net, flying: bool) -> bool:
+    """Whether the last round of a run given an instant, begun with a firing in flight
+    (``flying``), left something due that did not launch, read on its answers, asking
+    nothing again, once it has launched what it could and before it lands anything more,
+    whose landing may bring about something else due (``_at_until``)."""
+    return flying and Waits.due_by_now(net) is not None
+
+
 async def _at_until(
-    ctx: RunContext, maps: tuple[dict, dict, dict], later: list[_Flight], capped: bool, begun: list[Net],
+    ctx: RunContext, maps: tuple[dict, dict, dict], later: list[_Flight], capped: bool, begun: list[Net], held_up: bool,
 ) -> tuple[bool, Optional[Waiting]]:
     """How a run on a clock that moves ends once the round that began at ``until``
     (``_until_reached``) is done: what is in flight in its tree lands, or runs out of
@@ -1991,7 +1999,10 @@ async def _at_until(
     round more launching nothing (``Waits.left_due``), it says what it waits for
     (``Waits.first``), the first thing due at or before the clock's reading that it
     could not bring about the clock's answer, as on a clock that stands still
-    (``_at_rest``); else it ends as a limit ends it, ``False`` with no reason. It waits
+    (``_at_rest``). Where a round more would launch something and the round, begun with
+    a firing in flight, left something due that this firing may have held up
+    (``held_up``, ``_left_due``), it says so of that; else it ends as a limit ends it,
+    ``False`` with no reason. It waits
     for no function abandoned in the tree: while one runs a round more would launch
     nothing, so it names what is due, and with nothing due ends as a limit ends it. An
     error that reading meets is raised. It ends on the round's answers:
@@ -2004,7 +2015,10 @@ async def _at_until(
     Waits.begin(net, begun)
     launches, stuck = Waits.left_due(net)
     if launches and stuck is None:
-        return False, None
+        found = Waits.due_by_now(net) if held_up else None
+        if found is None or found.at > ctx._looked_at:
+            return False, None
+        stuck = found
     waiting = Waits.first(net, maps, stuck)
     return waiting is None, waiting
 
@@ -2299,7 +2313,8 @@ class Runner:
         and the call, waiting for no abandoned function's return, ends as a limit ends
         it where a round more would launch something (``Waits.left_due``), and else says
         what it waits for as on a clock that stands still, naming what was due by then
-        that it could not bring about; an
+        that it could not bring about; it names that too where a firing was in flight as
+        that round began, though a round more would launch it; an
         error a guard, filter, priority or timing meets there is raised. Before that,
         at rest, it sleeps until the next due instant or recheck, or ``until``. It is
         one round, not rounds until the net comes to rest, which a net that can always
@@ -2465,6 +2480,7 @@ class Runner:
                 ctx._looked_at = ClockStates.reading(net._clock)
                 begun: list[Net] = []  # the nets whose choice the round begins, whose answers its end reads
                 landed = await _land_returned(ctx, first=True)
+                flying = last and bool(_started_in_tree(net))
                 ctx.thread_limit = Launching.thread_limit(net, threads)
                 took = _take_input(ctx, held)
                 waiting_on = _abandoned_waited_for(ctx, stop_after_n_firings, at_start)
@@ -2486,6 +2502,7 @@ class Runner:
                             _ends_on_a_failure(ctx)
                         elif found.observer_error is not None:
                             raise found.observer_error
+                held_up = last and _left_due(net, flying)
                 after = await _land_returned(ctx)
                 while _started(net):
                     _ends_on_a_failure(ctx)
@@ -2495,7 +2512,7 @@ class Runner:
                 _ends_on_a_failure(ctx)
                 if last:
                     return await _at_until(
-                        ctx, maps, later, _launches_left(ctx, stop_after_n_firings, at_start) == 0, begun,
+                        ctx, maps, later, _launches_left(ctx, stop_after_n_firings, at_start) == 0, begun, held_up,
                     )
                 going_on = False
                 if not took and not fired and not landed:
@@ -2597,6 +2614,7 @@ class Runner:
                 ctx._looked_at = ClockStates.reading(net._clock)
                 begun: list[Net] = []  # the nets whose choice the round begins, whose answers its end reads
                 first = await _land_returned(ctx, first=True)
+                flying = last and bool(_started_in_tree(net))
                 ctx.thread_limit = Launching.thread_limit(net, threads)
                 took = _take_input(ctx, held)
 
@@ -2620,12 +2638,13 @@ class Runner:
                             inner_turn = await _fire_inner(ctx, "behind", later, begun, fuse)
 
                 # The land phase.
+                held_up = last and _left_due(net, flying)
                 after = await _land_returned(ctx, later) + _land_inner(ctx, later)
                 landed = first + after
                 _ends_on_a_failure(ctx)
                 if last:
                     return await _at_until(
-                        ctx, maps, later, _launches_left(ctx, stop_after_n_firings, at_start) == 0, begun,
+                        ctx, maps, later, _launches_left(ctx, stop_after_n_firings, at_start) == 0, begun, held_up,
                     )
 
                 going_on = False
