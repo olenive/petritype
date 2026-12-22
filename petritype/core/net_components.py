@@ -6059,16 +6059,6 @@ class Retries:
         return found
 
     @staticmethod
-    def due_and_held(net: "Net") -> bool:
-        """Whether a try of a firing between tries in ``net`` is due and cannot launch
-        for a function abandoned in its tree (``AbandonedFunctions``)."""
-        reading = ClockStates.reading(net._clock)
-        due = any(
-            (at := Retries.due_at(net, flight)) is not None and at <= reading for flight in Retries.between(net)
-        )
-        return due and bool(AbandonedFunctions.in_tree(net))
-
-    @staticmethod
     def waiting_words(net: "Net", transition: str) -> str:
         """What the firings of ``transition`` in ``net`` that are not in flight are, as a
         refusal says it: ``is between tries`` where each is (``Retries``), else ``is
