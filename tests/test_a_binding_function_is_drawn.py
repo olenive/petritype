@@ -14,8 +14,8 @@ from typing import Optional
 import pytest
 
 from petritype import (
-    Arcs, BindingFunction, BindingFunctions, Candidates, Filters, Guards, Net, NetOperations, Parameter, Place,
-    Placement, Placements, Transition,
+    Arcs, BindingFunction, BindingFunctions, Candidates, ExternalState, Filters, Guards, Net, NetOperations,
+    Parameter, Place, Placement, Placements, Transition,
 )
 
 pytest.importorskip("rustworkx")
@@ -84,6 +84,22 @@ class TestTheRow:
         assert lines == [
             "Load: the transition's name", f"binding heaviest_two: {ROW}", "(load): the function the transition runs",
         ]
+
+    def test_where_it_reads_external_state_the_marks_tooltip_line_names_it(self):
+        """The transition declares that a function of it reads what the net does not
+        hold: its mark is the row of any such transition, and the mark's tooltip line
+        names the binding function among the functions that may."""
+        transition = loading(
+            BindingFunctions.function(heaviest_two), guard=Guards.function(fits),
+            reads_external_state=ExternalState(what="the scales"),
+        )
+        assert rows(transition) == [
+            "Load", "binding heaviest_two", "[fits]", "reads external state: the scales", "(load)",
+        ]
+        assert NodeLabel.transition_tooltip(transition).split("\\n")[3] == (
+            "reads external state: the scales: its guard, a filter, its priority or its binding function reads what "
+            "the net does not hold, so the net asks again rather than keeping the answer"
+        )
 
     def test_both_drawings_carry_the_row_and_its_tooltip(self):
         net = built(BindingFunctions.function(heaviest_two))

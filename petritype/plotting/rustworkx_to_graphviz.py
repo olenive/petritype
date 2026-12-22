@@ -238,8 +238,8 @@ class NodeLabel:
         if node.reads_external_state is not None:
             rows.append((
                 node.reads_external_state.words(),
-                "its guard, a filter or its priority reads what the net does not hold, so the net asks again "
-                "rather than keeping the answer",
+                "its guard, a filter, its priority or its binding function reads what the net does not hold, so "
+                "the net asks again rather than keeping the answer",
             ))
         if node.waits_for_launch:
             rows.append((

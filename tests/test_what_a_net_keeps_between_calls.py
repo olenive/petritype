@@ -632,8 +632,8 @@ class TestTheRunnerDrawingAndTopology:
         assert [row for row, _what in rows] == ["Clock", "[due]", "reads external state: the clock, rechecked every 1s",
                                                 "(keep)"]
         assert rows[2][1] == (
-            "its guard, a filter or its priority reads what the net does not hold, so the net asks again rather "
-            "than keeping the answer"
+            "its guard, a filter, its priority or its binding function reads what the net does not hold, so the "
+            "net asks again rather than keeping the answer"
         )
         words = [
             ExternalState().words(), ExternalState(what="the clock").words(),
