@@ -832,7 +832,7 @@ class Flights:
         ))
 
     @staticmethod
-    async def notice(net: Net) -> None:
+    async def notice(net: Net) -> list[Firing]:
         """Tell each function abandoned in ``net``'s tree that has returned
         (``AbandonedFunctions.notice``), then fail each firing of ``net`` in flight whose
         real-time limit has passed, as timed out (``RealTimeLimits``), or whose net-time
@@ -841,9 +841,10 @@ class Flights:
         returned is abandoned (``AbandonedFunctions``); an async one is cancelled and
         given one turn of the loop to stop, and abandoned if it has not. And a firing
         whose async transition function's loop has closed is cancelled. A firing whose
-        cancel was asked ends at its limit as that cancel ends it (``end_cancelled``).
-        Each lands, failed, with what has returned, in the order launched
-        (``land_returned``)."""
+        cancel was asked ends at its limit as that cancel ends it (``end_cancelled``), and
+        is handed back here, in the order launched. Each of the others lands, failed, with
+        what has returned, in the order launched (``_land_returned``)."""
+        ended: list[Firing] = []
         AbandonedFunctions.notice(net)
         for flight in list(net._live.values()):
             Flights._check_loop(flight)
@@ -851,9 +852,20 @@ class Flights:
                 continue
             kind = Flights._overdue(flight)
             if kind is not None and flight.cancel is not None:
-                Flights.end_cancelled(flight)  # its cancel was asked first, and ends it
+                ended.append(Flights.end_cancelled(flight))  # its cancel was asked first, and ends it
             elif kind is not None:
                 await Flights._end_overdue(flight, kind)
+        return ended
+
+    @staticmethod
+    async def land_net(net: Net) -> list[Firing]:
+        """Fail what is out of time in ``net`` and land what has come to something
+        (``notice``, ``_land_returned``), and hand back the handles of every firing that
+        ended, in the order launched, so that one whose cancel another call asked is handed
+        back by the call that ended it."""
+        cancelled = await Flights.notice(net)
+        ended = Flights._land_returned(net)
+        return sorted([*cancelled, *ended], key=lambda firing: firing.id) if cancelled else ended
 
     @staticmethod
     def _overdue(flight: _Flight) -> Optional[Literal["timed_out", "deadline_passed"]]:
@@ -967,8 +979,7 @@ class Flights:
         in, tell every return of an abandoned
         function (``AbandonedFunctions.notice``), then, from the outermost net down, a
         net before the nets inside it (``tree``), in each net with a firing fail what is
-        out of time and land what has come to something (``notice``,
-        ``_land_returned``). So no result that has come back holds a thread when the
+        out of time and land what has come to something (``land_net``). So no result that has come back holds a thread when the
         call judges. The events of the nets inside are gathered into the outermost
         net's log (``NestedNets.drain``). Hands back the firings of ``net`` that ended,
         in order."""
@@ -976,8 +987,7 @@ class Flights:
         AbandonedFunctions.notice(outermost)
         ended: list[Firing] = []
         for each in Flights.tree(outermost):
-            await Flights.notice(each)
-            landed = Flights._land_returned(each)
+            landed = await Flights.land_net(each)
             if each is net:
                 ended = landed
         NestedNets.drain(outermost)
@@ -3107,8 +3117,7 @@ class Launching:
         ended: list[Firing] = []
         with NetEvents.one_change():
             for each in nets:
-                await Flights.notice(each)
-                ended.extend(Flights._land_returned(each))
+                ended.extend(await Flights.land_net(each))
             NestedNets.drain(net)
             for each in Flights.tree(net):
                 for flight in each._live.values():

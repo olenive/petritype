@@ -38,13 +38,14 @@ class Workshop:
     """``Cars -(Park)-> Parked`` and ``Pots -(Paint)-> Painted``, with the subnet place
     ``Yard``, a net inside. ``Park`` is async and waits until it is cancelled; ``Paint``
     runs on a thread, says it has begun and waits at ``gate``, then returns its pot, or,
-    ``raises``, raises ``Broke``."""
+    ``raises``, raises ``Broke``. With ``note``, ``Note``, on a thread, waits at ``noting``."""
 
-    def __init__(self, raises: bool = False, *, first_raises: bool = False, **paint: Any) -> None:
+    def __init__(self, raises: bool = False, *, first_raises: bool = False, note: bool = False, **paint: Any) -> None:
         self.raises, self.first_raises = raises, first_raises
         self.calls = 0
         self.parking = asyncio.Event()
         self.painting, self.gate = threading.Event(), threading.Event()
+        self.noting = threading.Event()
         self.source = ManualTime(NINE)
         yard = NetOperations.build([Place("Gate", str, port=True)], exposed=True, template="Yard")
         self.net = NetOperations.build([
@@ -53,6 +54,9 @@ class Workshop:
             Transition("Park", self.park, inputs=[Arcs.take("car", "Cars")], outputs=[Arcs.output("out", "Parked")]),
             Transition("Paint", self.paint, inputs=[Arcs.take("pot", "Pots")],
                        outputs=[Arcs.output("out", "Painted")], **paint),
+            *([] if not note else [Place("Notes", int, [1]), Transition(
+                "Note", lambda x: self.noting.wait(5) and None, inputs=[Arcs.take("x", "Notes")],
+            )]),
         ], clock=Clock.real(self.source), record_events=True)
 
     async def park(self, car: str) -> str:
@@ -269,6 +273,42 @@ def test_a_limit_that_passes_once_the_cancel_was_asked_leaves_the_firing_cancell
     assert (failed.kind, failed.error, failed.abandoned) == ("cancelled", CANCELLED, True)
     assert [type(event) for event in told][-1] is FunctionReturned
     assert net.place("Pots").tokens == [7] and net.place("Painted").tokens == []
+
+
+@pytest.mark.parametrize("limit", ["its real-time limit", "its net-time deadline"])
+@pytest.mark.parametrize("second", ["cancel_in_flight", "catch_up"])
+def test_one_call_alone_hands_back_a_firing_whose_limit_passed_once_another_asked_its_cancel(
+    second: str, limit: str, monkeypatch: pytest.MonkeyPatch,
+):
+    """``Paint``'s limit, 5 s, passes in the first cancel's turn, and a second cancel, or a
+    catch-up, looks: it ends ``Paint``, as cancelled, and hands it back, which neither call
+    did, in the order launched: after ``Note``, returned meanwhile, and ``Park``, stopped."""
+    five = datetime.timedelta(seconds=5)
+    paint_limit = {"real_time_limit": 5} if limit == "its real-time limit" else {"net_time_deadline": Timings.after(five)}
+    workshop = Workshop(note=True, **paint_limit)
+    net = workshop.net
+    handed: dict[str, list[tuple[str, str]]] = {}
+
+    def back(firings: list[Firing]) -> list[tuple[str, str]]:
+        return [(each.transition, "landed" if each.outcome.landed else each.outcome.kind) for each in firings]
+
+    async def go_now() -> None:
+        note = await NetOperations.fire(net, "Note")
+        assert note is not None and note._flight is not None
+
+        async def meanwhile() -> None:
+            workshop.noting.set()
+            await Flights.until_any_returns([note._flight])
+            workshop.source.move_on(datetime.timedelta(seconds=6))
+            handed["second"] = back(await getattr(NetOperations, second)(net))
+
+        in_the_turn(monkeypatch, meanwhile)
+        await workshop.launched()
+        handed["first"] = back(await NetOperations.cancel_in_flight(net))
+        workshop.gate.set()
+
+    asyncio.run(go_now())
+    assert handed == {"second": [(name, "cancelled") for name in ("Note", "Park", "Paint")], "first": []}
 
 
 def test_no_try_launches_once_the_cancel_was_asked(monkeypatch: pytest.MonkeyPatch):
