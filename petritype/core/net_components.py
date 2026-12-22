@@ -3419,9 +3419,10 @@ class Transition(PositionalArgsBaseModel):
         function: Its transition function, called when the transition fires
         binding_function: Given by keyword alone. Optional ``BindingFunction`` made by
             ``BindingFunctions.function``, never a bare function: what a firing takes,
-            before it starts. It decides each input arc of all it asks for as
-            ``Candidates``, handed the free tokens the arc's filter accepts, oldest
-            first, with the level of its place, and answers the tokens the arc takes;
+            before it starts. It decides each input arc that takes it asks for as
+            ``Candidates``, handed the free tokens the arc's filter accepts that no arc
+            the engine picks chose, oldest first, with the level of its place, and
+            answers the tokens the arc takes, exactly its number on an arc of a number;
             the engine picks every other arc's tokens by its search, and judges the
             answer against every limit, never cutting it. Every argument carries a type
             hint, read when the net is built. Asked as a question, which changes no net
@@ -3959,7 +3960,8 @@ class Transition(PositionalArgsBaseModel):
         if self.binding_function is not None:
             raise ValueError(
                 f"{said} and declares the binding function {self.binding_function.function!r}; a batch transition "
-                f"declares none: each time of a batch firing takes a number of tokens, and no arc of it takes all"
+                f"declares none: no arc of it takes all, and a binding function's choice of tokens is not defined "
+                f"for each time of a batch firing"
             )
         for arc in self.inputs:
             if arc.does != "take":
@@ -15330,16 +15332,18 @@ class NetCheck:
           the net; one that names both an input arc and an output arc into another
           place, or both an output arc and a parameter, which could be handed either;
         - an argument that names an inhibitor arc, which hands nothing;
-        - ``Candidates`` asked of anything but an input arc that takes all: a read or
+        - ``Candidates`` asked of anything but an input arc that takes: a read or
           survey arc, whose tokens the engine picks or the firing's takes leave; an
-          arc that takes a number, whose tokens the engine picks for now; an output
-          arc or a parameter;
+          output arc or a parameter;
         - an input arc that takes all asked for other than as ``Candidates``, since
           what the default would hand depends on the function's own answer;
         - an arc it decides with a filter over all, which would choose its tokens
-          too, or whose number a reach entry follows, which no level judges;
+          too, or whose number a reach entry follows, which no level judges; an arc
+          it decides that the guard's ``same_key`` pairs, whose partner the engine
+          would look up before the function picks it;
         - a survey arc it reads on a place where an arc of all of its transition
-          takes, whose tokens depend on what the function's answer takes there.
+          takes, or an arc it decides, whose tokens depend on what the function's
+          answer takes there.
 
         A binding function on a batch transition is refused as the transition is
         built (``Transition.check_batch``)."""
@@ -15353,25 +15357,38 @@ class NetCheck:
             outputs = {arc.name: arc for arc in transition.outputs}
             for name in binding_function.asks:
                 NetCheck._ensure_binding_asks(
-                    transition, inputs.get(name), outputs.get(name), name, name in decides, net.params, said,
+                    transition, inputs.get(name), outputs.get(name), name, decides, net.params, said,
                 )
+            for part in GuardParts.of(transition.guard) if transition.guard is not None else ():
+                if part.function != "same_key":
+                    continue
+                (first, second) = part.arcs or ()
+                for side, other in ((first, second), (second, first)):
+                    if side.arc in decides:
+                        raise ValueError(
+                            f"{said} decides input arc {side.arc!r}, which the guard's same_key pairs by its key "
+                            f"{side.key!r} with input arc {other.arc!r}; an arc whose tokens the binding function "
+                            f"picks is paired by no same_key: pair the tokens in the binding function, or leave the "
+                            f"arc to the engine"
+                        )
 
     @staticmethod
     def _ensure_binding_asks(
-        transition: Transition, arc: Optional[InputArc], output: Optional[OutputArc], name: str, candidates: bool,
-        params: Mapping[str, Any], said: str,
+        transition: Transition, arc: Optional[InputArc], output: Optional[OutputArc], name: str,
+        decides: frozenset[str], params: Mapping[str, Any], said: str,
     ) -> None:
         """Raise ``ValueError`` unless the argument ``name`` of the binding function of
         ``transition``, named by ``said``, names what the function may be handed:
         ``arc`` and ``output`` are its input arc and output arc of that name, if any,
-        and ``candidates`` whether it is annotated ``Candidates``
+        and ``decides`` the arguments annotated ``Candidates``
         (``ensure_binding_functions_are_sound``)."""
+        candidates = name in decides
         asks = f"{said} asks for {name!r}"
         if arc is None and output is None:
             if name in params:
                 if candidates:
                     raise ValueError(
-                        f"{asks}, a parameter of the net, as Candidates; only an input arc that takes all is handed "
+                        f"{asks}, a parameter of the net, as Candidates; only an input arc that takes is handed "
                         f"candidates: annotate it with the parameter's type"
                     )
                 return
@@ -15392,7 +15409,7 @@ class NetCheck:
             if candidates:
                 raise ValueError(
                     f"{asks}, output arc {name!r} into {_place_words(output.place)}, as Candidates; an output arc hands "
-                    f"the Level of its place, and only an input arc that takes all is handed candidates"
+                    f"the Level of its place, and only an input arc that takes is handed candidates"
                 )
             return
         if output is not None and output.place != arc.place:
@@ -15403,7 +15420,7 @@ class NetCheck:
         if arc.does == "inhibit":
             raise ValueError(
                 f"{asks}{' as Candidates' if candidates else ''}, an inhibitor arc, which hands nothing; a binding "
-                f"function is handed the tokens of the arcs that take or read, the candidates of the arcs of all it "
+                f"function is handed the tokens of the arcs that take or read, the candidates of the arcs it "
                 f"decides, the levels of the places of the arcs it names and the net's parameters"
             )
         if arc.does == "read":
@@ -15414,29 +15431,24 @@ class NetCheck:
                     else "a read arc, which reads the tokens the engine picks"
                 )
                 raise ValueError(
-                    f"{asks} as Candidates, but it is {what}: a binding function decides only arcs that take all. "
+                    f"{asks} as Candidates, but it is {what}: a binding function decides only arcs that take. "
                     f"Annotate it with the arc's own type"
                 )
             if survey:
                 taking = next(
-                    (each for each in transition.inputs if each.does == "take" and each.list_of == "all"
-                     and each.place == arc.place),
+                    (each for each in transition.inputs if each.does == "take" and each.place == arc.place
+                     and (each.list_of == "all" or each.name in decides)),
                     None,
                 )
                 if taking is not None:
+                    takes = "takes all" if taking.list_of == "all" else "takes the tokens it picks"
                     raise ValueError(
-                        f"{asks}, a survey arc on {_place_words(arc.place)}, where input arc {taking.name!r} takes all: "
+                        f"{asks}, a survey arc on {_place_words(arc.place)}, where input arc {taking.name!r} {takes}: "
                         f"the survey reads what the firing's takes leave, and so what the function's own answer "
                         f"leaves, which it cannot be handed before it answers"
                     )
             return
         if arc.list_of != "all":
-            if candidates:
-                raise ValueError(
-                    f"{asks} as Candidates, but input arc {name!r} takes {Arcs.weight(arc)}: a binding function does not "
-                    f"yet choose the tokens of an arc that takes a number, which the engine picks. Annotate it as a "
-                    f"guard's argument for the arc, {'list[T]' if NetCheck.hands_a_list(arc) else 'T'} for the place's T"
-                )
             return
         if not candidates:
             raise ValueError(
@@ -15472,17 +15484,30 @@ class NetCheck:
         Any other input arcs share a place, each with tokens of its own: the arcs of
         a number choose first, then the reset arc takes what they left, then the
         survey arc reads what is left (``Bindings``), so two of one kind would
-        each claim the rest. Reported for the first such arc in declaration order
-        and the next of its kind on its place."""
+        each claim the rest. Two reset arcs its binding function decides may share a
+        place: they are handed the same candidates, and its answer gives each token
+        to one of them (``binding_function_rules`` 8). Reported for the first such arc
+        in declaration order and the next of its kind on its place, two its binding
+        function decides passed over."""
         for transition in net.transitions:
             on_place: dict[tuple[PlaceKey, str], list[InputArc]] = {}
             for arc in transition.inputs:
                 if arc.does != "inhibit" and arc.list_of == "all":
                     on_place.setdefault((arc.place, arc.does), []).append(arc)
-            for (place, _does), sharing in on_place.items():
+            for (place, does), sharing in on_place.items():
                 if len(sharing) < 2:
                     continue
-                first, second = sharing[:2]
+                chosen = (
+                    frozenset(BindingFunctions._chosen(transition))
+                    if does == "take" and transition.binding_function is not None else frozenset()
+                )
+                pairs = [
+                    (first, second) for at, first in enumerate(sharing) for second in sharing[at + 1:]
+                    if not (first.name in chosen and second.name in chosen)
+                ]
+                if not pairs:
+                    continue
+                first, second = pairs[0]
                 raise ValueError(
                     f"transition {transition.name!r} has {NetCheck.arc_words(first)} and "
                     f"{NetCheck.arc_words(second)} on {_named(place)}; of one transition on one place at most "
@@ -17523,9 +17548,14 @@ class _Node:
         """Whether this arc passes over the token at ``index``: one set aside
         (``gone``), one other than ``only``, in a search for a launch one in use
         (``in_use``), and one whose nets have no room for its reach (``room``)."""
+        return self.passes_over_in_use(index) or self.in_use(index)
+
+    def passes_over_in_use(self, index: int) -> bool:
+        """``passes_over`` with a token in use counted as free: one set aside, one
+        other than ``only``, and one whose nets have no room for its reach."""
         return (
             (self.gone is not None and index in self.gone) or (self.only is not None and index not in self.only)
-            or self.in_use(index) or (self.room is not None and not self.room.fits(index))
+            or (self.room is not None and not self.room.fits(index))
         )
 
     def in_use(self, index: int) -> bool:
@@ -18052,24 +18082,24 @@ class Bindings:
     ) -> Optional[dict[ArgumentName, Sequence[int]]]:
         """``_search`` for a transition with a binding function
         (``Transition.binding_function``). The engine picks the tokens of its arcs of a
-        number, taking and reading, by the search, in declaration order, oldest first,
-        with their filters, pairings and the guard parts that name them alone. Once
-        they are chosen its binding function is asked (``_decided``), handed what they
-        picked, the candidates of each arc of all it decides and the levels of the
-        places it names; its answer is judged, never cut. Then each arc of all it does
-        not decide takes what fits, counting the function's answer as an arc of a
-        number's take, each survey arc reads what is left, the whole binding is judged
-        against the places' limits (``fits``) and the guard parts that name an arc of
-        all are asked. Where the function says nothing can move, its answer does not
-        fit, or what follows refuses, the search goes back to the engine's next choice:
-        the binding is the first that every part accepts. ``free`` is the tokens in
-        use where ``held`` is not given: the arcs it decides pass over them all the
-        same, never waiting for one."""
+        number that the function does not decide, taking and reading, by the search, in
+        declaration order, oldest first, with their filters, pairings and the guard
+        parts that name them alone. Once they are chosen its binding function is asked
+        (``_decided``), handed what they picked, the candidates of each arc it decides
+        and the levels of the places it names; its answer is judged, never cut. Then
+        each arc of all it does not decide takes what fits, counting the function's
+        answer as an arc of a number's take, each survey arc reads what is left, the
+        whole binding is judged against the places' limits (``fits``) and the guard
+        parts that name an arc of all or an arc it decides are asked. Where the function
+        says nothing can move, its answer does not fit, or what follows refuses, the
+        search goes back to the engine's next choice: the binding is the first that
+        every part accepts. ``free`` is the tokens in use where ``held`` is not given,
+        the search that counts them: the arcs it decides pass over them all the same,
+        an arc of all never waiting for one, and an arc of a number waiting where they
+        would make up its number (``_decided``)."""
         binding_function = transition.binding_function
         assert binding_function is not None
-        decides = BindingFunctions._decides(
-            binding_function, f"the binding function {binding_function.function!r} of transition {transition.name!r}",
-        )
+        decides = frozenset(BindingFunctions._chosen(transition))
         arcs = [arc for arc in transition.inputs if arc.does != "inhibit"]
         in_use = held if held is not None else free
         whole: frozenset[str] = frozenset()  # ``PassingOn.whole``, worked out where an arc needs it
@@ -18086,8 +18116,9 @@ class Bindings:
                 answers,
             )
 
-        group = [node_of(arc, held) for arc in arcs if Arcs.weight(arc) != "all"]
+        group = [node_of(arc, held) for arc in arcs if Arcs.weight(arc) != "all" and arc.name not in decides]
         deciding = [node_of(arc, in_use, bound=False) for arc in arcs if arc.name in decides]
+        counting = held is None and free is not None
         following = [
             node_of(arc, held) for arc in arcs
             if Arcs.weight(arc) == "all" and arc.name not in decides and arc.does == "take"
@@ -18121,7 +18152,7 @@ class Bindings:
             engine = {group[at].arc.name: indices for at, indices in picked.items()}
             settled = Bindings._decided(
                 transition, engine, group, deciding, following, after, place_names_to_nodes, params, aside, bounds,
-                fits, answers, limits, reserved, decides,
+                fits, answers, limits, reserved, counting,
             )
             found[:] = [settled]
             return settled is not None
@@ -18155,15 +18186,21 @@ class Bindings:
         answers: Optional[dict],
         limits: Optional[_Limits],
         reserved: Optional[Mapping[int, int]],
-        decides: frozenset[str],
+        counting: bool,
     ) -> Optional[tuple[dict[ArgumentName, Sequence[int]], dict[str, int], dict[str, _Bound]]]:
         """What follows the engine's choice ``engine`` in ``_search_deciding``: the
         binding, what each arc of all left to the default left behind for a limit, and
         the bound that held each back, or ``None`` where the binding function says
         nothing can move, its answer does not fit, or an arc of all left to the
-        default, a survey, the places' limits or a guard part naming an arc of all
-        refuses. The binding function is asked of what it is handed once in a working
-        out (``_Asks``)."""
+        default, a survey, the places' limits or a guard part naming an arc of all or
+        an arc it decides refuses. The binding function is asked of what it is handed
+        once in a working out (``_Asks``).
+
+        It is not asked where an arc of a number it decides has fewer candidates than
+        its number: that choice has no binding, unless ``counting``, the search that
+        counts the tokens in use, finds that tokens in use would make up the number.
+        Then the transition waits for a free token, as an arc of a number does, with
+        the binding ``_waiting`` gives in place of an answer."""
         taken: dict[int, set[int]] = {}
         for node in group:
             taken.setdefault(id(node.place), set()).update(engine[node.arc.name])
@@ -18174,10 +18211,24 @@ class Bindings:
             ]
             for node in deciding
         }
-        answer = Bindings._answer(
-            transition, engine, group, handed, deciding, following, place_names_to_nodes, params, aside, reserved,
-            answers, taken,
-        )
+        waits = False
+        for node in deciding:
+            number = Arcs.weight(node.arc)
+            if number == "all" or len(handed[node.arc.name]) >= number:
+                continue
+            if not counting or len([
+                index for index in node.accepted.every()
+                if index not in taken.get(id(node.place), ()) and not node.passes_over_in_use(index)
+            ]) < number:
+                return None
+            waits = True
+        if waits:
+            answer = Bindings._waiting(deciding, handed, taken)
+        else:
+            answer = Bindings._answer(
+                transition, engine, group, handed, deciding, following, place_names_to_nodes, params, aside, reserved,
+                answers, taken,
+            )
         if answer is None:
             return None
         chosen: dict[ArgumentName, Sequence[int]] = dict(engine)
@@ -18216,6 +18267,37 @@ class Bindings:
                 if not Bindings._passes(transition, part, by_position, every, params, answers):
                     return None
         return chosen, cut, narrowed
+
+    @staticmethod
+    def _waiting(
+        deciding: list[_Node], handed: Mapping[str, list[int]], taken: Mapping[int, set[int]],
+    ) -> Optional[dict[str, tuple[int, ...]]]:
+        """The binding a transition waits with, in the search that counts the tokens in
+        use, where tokens in use would make up the number of an arc of a number its
+        binding function decides (``_decided``), the function not asked: each arc of a
+        number it decides is given its oldest tokens, counting those in use, as an arc
+        of a number the engine picks would wait with, and each arc of all it decides
+        the oldest of its candidates its least needs, each token to one arc; ``None``
+        where an arc of all has fewer candidates than its least."""
+        given: dict[int, set[int]] = {}
+        chosen: dict[str, tuple[int, ...]] = {}
+        for node in deciding:
+            used = given.setdefault(id(node.place), set())
+            number = Arcs.weight(node.arc)
+            if number == "all":
+                pool = [index for index in handed[node.arc.name] if index not in used]
+                number = node.arc.at_least
+            else:
+                pool = [
+                    index for index in node.accepted.every()
+                    if index not in taken.get(id(node.place), ()) and index not in used
+                    and not node.passes_over_in_use(index)
+                ]
+            if len(pool) < number:
+                return None
+            chosen[node.arc.name] = tuple(pool[:number])
+            used.update(pool[:number])
+        return chosen
 
     @staticmethod
     def _answer(
@@ -18310,7 +18392,8 @@ class Bindings:
         equal tokens stay two. ``TypeError`` for an answer that is neither a dict nor
         ``None``, and for an arc's tokens that are no collection; ``ValueError`` for an
         answer that leaves out an arc it decides, names one it does not, or gives a
-        token it was not handed, one token twice or one token to two arcs."""
+        token it was not handed, one token twice, one token to two arcs, or an arc of
+        a number other than its number of tokens."""
         binding_function = transition.binding_function
         assert binding_function is not None
         said = f"the binding function {binding_function.function!r} of transition {transition.name!r}"
@@ -18366,6 +18449,12 @@ class Bindings:
                     )
                 taken.add(index)
                 indices.append(index)
+            number = Arcs.weight(node.arc)
+            if number != "all" and len(indices) != number:
+                raise ValueError(
+                    f"{said} answered {len(indices)} token{'' if len(indices) == 1 else 's'} for input arc {name!r}, "
+                    f"which takes {number}; it answers exactly the arc's number of the tokens it was handed"
+                )
             chosen[name] = tuple(sorted(indices))
         return chosen
 

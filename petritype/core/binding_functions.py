@@ -2,14 +2,15 @@
 firing takes, before it starts (``Transition.binding_function``).
 
 A transition's arcs declare the limits, and its binding function chooses within
-them. It decides each arc of all it asks for as ``Candidates``: it is handed every
-free token the arc's filter accepts, oldest first, with the level of the arc's place
-(``Level``), and answers the tokens the arc takes. The engine still picks the tokens
-of every other arc by its search, and hands the function those it names, as a
-guard is handed them; an output arc it names hands the level of its place, and a
-parameter its value. It answers a dict of the tokens each arc it decides takes, by
-arc name, or ``None`` where nothing can move. The engine judges that answer against
-every limit and never cuts it.
+them. It decides each input arc that takes it asks for as ``Candidates``: it is
+handed every free token the arc's filter accepts that no arc the engine picks chose,
+oldest first, with the level of the arc's place (``Level``), and answers the tokens
+the arc takes, all it chooses for an arc of all and exactly the arc's number for an
+arc of a number. The engine still picks the tokens of every other arc by its
+search, and hands the function those it names, as a guard is handed them; an output
+arc it names hands the level of its place, and a parameter its value. It answers a
+dict of the tokens each arc it decides takes, by arc name, or ``None`` where nothing
+can move. The engine judges that answer against every limit and never cuts it.
 
 What a net may declare is checked when it is built
 (``NetCheck.ensure_binding_functions_are_sound``); how the function is asked is
@@ -64,7 +65,7 @@ class Candidates[T](Sequence[T]):
     type rules out.
 
     An argument annotated ``Candidates[T]``, for the place's ``T``, is how a binding
-    function asks to decide an arc::
+    function asks to decide an arc that takes, of all or of a number::
 
         def fill(boxes: Candidates[Box], shelf: Level) -> Optional[dict[str, list[Box]]]:
             return {"boxes": list(boxes)[:shelf.room]} if shelf.room else None
@@ -153,13 +154,14 @@ class BindingFunctions:
         """A designer's binding function: ``call`` names, as its arguments, the input
         arcs of its transition, its output arcs and the parameters of the net it asks
         for, and each argument carries a type hint, read when the net is built. An
-        input arc of all whose argument is annotated ``Candidates[T]`` is one it
+        input arc that takes whose argument is annotated ``Candidates[T]`` is one it
         decides: it is handed that arc's ``Candidates`` and answers the tokens the arc
-        takes. An input arc the engine picks hands what it hands a guard, one token or
-        a list, oldest first; an output arc hands the ``Level`` of its place; a
-        parameter its value. It answers a dict, by the name of each arc it decides, of
-        the tokens that arc takes, some of those it was handed, each once, or ``None``
-        where nothing can move. It goes by its own name, or by ``name`` for one
+        takes, exactly its number on an arc of a number; with fewer candidates than
+        that number it is not asked. An input arc the engine picks hands what it hands
+        a guard, one token or a list, oldest first; an output arc hands the ``Level``
+        of its place; a parameter its value. It answers a dict, by the name of each arc
+        it decides, of the tokens that arc takes, some of those it was handed, each
+        once, or ``None`` where nothing can move. It goes by its own name, or by ``name`` for one
         without a name of its own; a lambda, a partial or a callable object carries
         no type hint the library reads, so it is wrapped in a function defined with
         ``def``. It is asked as a question, which changes no net, answers at once, and
@@ -190,7 +192,7 @@ class BindingFunctions:
             if name not in hints:
                 raise ValueError(
                     f"argument {name!r} of {said} carries no type hint; each argument of a binding function carries "
-                    f"one, read when the net is built: Candidates[T] for an arc of all the function decides, the "
+                    f"one, read when the net is built: Candidates[T] for an arc the function decides, the "
                     f"arc's own type for an arc the engine picks, Level for an output arc, the parameter's type for a "
                     f"parameter"
                 )
@@ -209,6 +211,20 @@ class BindingFunctions:
                 hint = typing.get_args(hint)[0]
                 continue
             return hint is Candidates or origin is Candidates
+
+    @staticmethod
+    def _chosen(transition: Any) -> tuple[str, ...]:
+        """The input arcs of ``transition`` whose tokens its binding function chooses,
+        by name, in declaration order; none without one. What the wire and the drawing
+        mark on each such arc (``binding_function_rules`` 6), read once its net is
+        built."""
+        binding_function = transition.binding_function
+        if binding_function is None:
+            return ()
+        decides = BindingFunctions._decides(
+            binding_function, f"the binding function {binding_function.function!r} of transition {transition.name!r}",
+        )
+        return tuple(arc.name for arc in transition.inputs if arc.name in decides)
 
     @staticmethod
     def _decides(binding_function: BindingFunction, said: str) -> frozenset[str]:

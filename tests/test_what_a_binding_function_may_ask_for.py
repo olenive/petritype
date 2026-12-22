@@ -1,8 +1,8 @@
 """What a binding function may ask for, checked when its net is built: each of its
 arguments names an input arc, an output arc or a net parameter; it decides each
-input arc of all it names, asked for as ``Candidates``, and no other arc; an arc it
-decides has no filter over all and no reach entry following it; and a batch
-transition has none. Each refusal names the transition, the function and the
+input arc of all it names, asked for as ``Candidates``, and each arc of a number it
+asks for so, and no other arc; an arc it decides has no filter over all and no reach
+entry following it; and a batch transition has none. Each refusal names the transition, the function and the
 argument, and says why."""
 
 import re
@@ -67,6 +67,15 @@ class TestWhatItMayAskFor:
 
         net_of(survey)
 
+    @pytest.mark.parametrize("list_of", [None, 2])
+    def test_candidates_on_an_arc_of_a_number_which_it_then_picks(self, list_of):
+        def fixed(a: Candidates[int], b: Candidates[int]) -> None:
+            return None
+
+        net = net_of(fixed, inputs=[Arcs.take("a", "A", list_of="all"), Arcs.take("b", "B", list_of=list_of)],
+                     function=take if list_of is None else take_two)
+        assert BindingFunctions._chosen(net.transitions[0]) == ("a", "b")
+
     def test_an_arc_of_all_it_does_not_name_is_left_to_the_default(self):
         def none_of_all(b: int) -> None:
             return None
@@ -123,7 +132,7 @@ class TestWhatItIsRefused:
             return None
 
         with refused("the binding function 'read' of transition 'T' asks for 'c' as Candidates, but it is a read arc, "
-                     "which reads the tokens the engine picks: a binding function decides only arcs that take all. "
+                     "which reads the tokens the engine picks: a binding function decides only arcs that take. "
                      "Annotate it with the arc's own type"):
             net_of(read)
 
@@ -132,34 +141,22 @@ class TestWhatItIsRefused:
             return None
 
         with refused("asks for 's' as Candidates, but it is a survey arc, which reads what the firing's takes leave: "
-                     "a binding function decides only arcs that take all"):
+                     "a binding function decides only arcs that take"):
             net_of(survey)
-
-    @pytest.mark.parametrize("list_of, form", [(None, "T"), (2, "list[T]")])
-    def test_candidates_on_an_arc_of_a_number_for_now(self, list_of, form):
-        def fixed(a: Candidates[int], b: Candidates[int]) -> None:
-            return None
-
-        weight = 1 if list_of is None else list_of
-        with refused(f"the binding function 'fixed' of transition 'T' asks for 'b' as Candidates, but input arc 'b' "
-                     f"takes {weight}: a binding function does not yet choose the tokens of an arc that takes a number, "
-                     f"which the engine picks. Annotate it as a guard's argument for the arc, {form} for the place's T"):
-            net_of(fixed, inputs=[Arcs.take("a", "A", list_of="all"), Arcs.take("b", "B", list_of=list_of)],
-                   function=take if list_of is None else take_two)
 
     def test_candidates_on_an_output_arc(self):
         def output(a: Candidates[int], out: Candidates[int]) -> None:
             return None
 
         with refused("asks for 'out', output arc 'out' into place 'Out', as Candidates; an output arc hands the Level "
-                     "of its place, and only an input arc that takes all is handed candidates"):
+                     "of its place, and only an input arc that takes is handed candidates"):
             net_of(output)
 
     def test_candidates_on_a_parameter(self):
         def parameter(a: Candidates[int], limit: Candidates[int]) -> None:
             return None
 
-        with refused("asks for 'limit', a parameter of the net, as Candidates; only an input arc that takes all is "
+        with refused("asks for 'limit', a parameter of the net, as Candidates; only an input arc that takes is "
                      "handed candidates: annotate it with the parameter's type"):
             net_of(parameter, params={"limit": 2})
 
@@ -251,6 +248,7 @@ def test_a_batch_transition_declares_none():
         return b
 
     with refused("transition 'T' fires in batches and declares the binding function 'batch'; a batch transition "
-                 "declares none: each time of a batch firing takes a number of tokens, and no arc of it takes all"):
+                 "declares none: no arc of it takes all, and a binding function's choice of tokens is not defined "
+                 "for each time of a batch firing"):
         Transition("T", each, batch=True, binding_function=BindingFunctions.function(batch),
                    inputs=[Arcs.take("b", "B", list_of=1)], outputs=[Arcs.output("out", "Out")])
