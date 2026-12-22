@@ -304,6 +304,36 @@ async def test_where_a_key_that_fails_stops_the_run_it_is_told_after_the_stop(mo
     await refused_once_stopped(h, monkeypatch, 2)
 
 
+@pytest.mark.parametrize("eager", [False, True], ids=["its task to come", "its task ended"])
+async def test_where_a_try_launched_before_it_fails_the_run_stops_on_the_thread(eager: bool, monkeypatch):
+    """``Pour``'s last try, due first, launches in the wake that then gets no thread, and
+    fails, with an eager task before the thread is asked for: it is still to land, so the
+    thread alone stops the net, and ``Pour`` fails in the next call that lands, which
+    launches ``Charge``'s try too."""
+    async def pour(cup: int) -> None:
+        raise ValueError("spilt")
+
+    h = await till(
+        Place("Cups", int, [1]),
+        Transition("Pour", pour, inputs=[Arcs.take("cup", "Cups")], tries=2,
+                   wait_between_tries=Timings.after(4 * SECOND)),
+    )
+    for name in ("Pour", "Charge"):
+        await h.send("fire", {"transition": name}, land=False)
+        assert "try_failed" in methods(await h.land(again=False))
+    await h.send("start", land=False)
+    with monkeypatch.context() as tasks:
+        loop = asyncio.get_running_loop()
+        tasks.setattr(loop, "create_task", lambda work, **more: asyncio.Task(work, loop=loop, eager_start=eager, **more))
+        lines = await due_with_no_thread(h, monkeypatch)
+    assert methods(lines) == ["try_launched", "execution_stopped"], lines
+    assert lines[1]["params"]["error_type"] == "ThreadUnavailableError"
+    lines = [line for line in await asyncio.wait_for(h.land(again=False), 5) if line["method"] != "enabled"]
+    assert [(line["method"], line["params"]["transition"]) for line in lines] == [("failed", "Pour"), ("try_launched", "Charge")]
+    while h.pending:
+        await asyncio.wait_for(h.land(again=False), 5)
+
+
 @pytest.mark.parametrize("method, params", [("step", {}), ("fire", {}), ("cancel", {"firing": 9})])
 async def test_a_request_refused_a_thread_for_a_due_try_answers_the_one_that_waits_for_its_firing(
     method: str, params: dict, monkeypatch,

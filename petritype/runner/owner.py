@@ -2399,9 +2399,11 @@ class Owner:
         stops the run is told before those answers (``_unstopped``). A try the machine
         gave no thread for in the runner's own catch-up (``_Loaded.no_thread``) is
         answered ``thread_unavailable`` where an answer waits for its firing, which
-        stays between tries, and stops a running net that nothing else stops, as it
-        ends the library's run; where neither tells it, a notification does, before
-        those answers and that stop (``_tell_no_thread``). One that a request's call met
+        stays between tries, and stops a running net, as it ends the library's run: no
+        other failure stops that net in the same call, since no try is launched after one
+        (``_goes_on``), and what the call launched before is still to land. In a net not
+        running, where no answer tells it, a notification does, before the other answers
+        (``_tell_no_thread``). One that a request's call met
         (``_Loaded.no_thread_answered``) ends that call, not the run, and is told by the
         request's answer, before the one that waits for its firing."""
         loaded = self._loaded
@@ -2417,7 +2419,7 @@ class Owner:
         stopped_by_keys = bool(keys) and loaded.running and not failures
         if keys and not stopped_by_keys:
             self._unstopped(keys, out)
-        if no_thread is not None and (failures or keys or not loaded.running) and not self._waited_for(no_thread):
+        if no_thread is not None and not loaded.running and not self._waited_for(no_thread):
             self._tell_no_thread(no_thread, out)
         self._answer_pending(out, answered if no_thread is None else no_thread)
         if failures and loaded.running:
