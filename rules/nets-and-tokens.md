@@ -50,7 +50,9 @@ Drawn: a dotted frame round the group's nodes, titled with its name.
 9. A place may declare keys: named values worked out from each token as
    it lands, kept while it rests there or a firing holds it, and worked
    out again as the token is replaced or a net it carries changes, at
-   any depth, once the change is whole. A key is a string, a whole
+   any depth: once for one call, as it ends, however often it changed
+   them, or by the first read before that. A token passed back to its
+   place, its nets unchanged, keeps them. A key is a string, a whole
    number, true or false, or a number with a fraction.
 10. A key declared as one that may be absent may be missing from a token.
     A missing key equals nothing and has no order.
