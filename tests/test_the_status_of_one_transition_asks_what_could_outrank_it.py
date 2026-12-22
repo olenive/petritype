@@ -41,6 +41,9 @@ def parcels(situation: str, asked: Asked) -> Net:
       function, which answers 5.
     - ``declared``: ``Scan`` declares priority 5 and ``Ship`` 3.
     - ``declared_scan_refuses``: so, and ``Scan``'s guard says no.
+    - ``declared_scan_fails_later``: so, ``Belt`` holds a second parcel, 4, and
+      ``Scan`` may fire twice at once, its guard raising for parcel 4, which only its
+      enabling degree asks of.
     - ``ship_timed_external``: ``Ship`` declares a timing and reads external state,
       and no transition declares a priority.
 
@@ -52,6 +55,8 @@ def parcels(situation: str, asked: Asked) -> Net:
 
     @asked.records
     def scan_guard(parcel: int) -> bool:
+        if parcel == 4:
+            raise ValueError("Scan's guard fails")
         return situation != "declared_scan_refuses"
 
     @asked.records
@@ -74,10 +79,13 @@ def parcels(situation: str, asked: Asked) -> Net:
         scan["reads_external_state"] = ExternalState()
     if situation.startswith("declared"):
         scan["priority"], ship["priority"] = 5, 3
+    if situation == "declared_scan_fails_later":
+        scan["auto_concurrency"] = 2
     if situation == "ship_timed_external":
         ship.update(timing=Timings.function(ship_timing), reads_external_state=ExternalState())
     return NetOperations.build([
-        Place("Dock", int, [1]), Place("Belt", int, [2]), Place("Scanned", int, [3]), Place("Shipped", int),
+        Place("Dock", int, [1]), Place("Belt", int, [2, 4] if situation == "declared_scan_fails_later" else [2]),
+        Place("Scanned", int, [3]), Place("Shipped", int),
         Transition("Load", lambda parcel: parcel, inputs=[Arcs.take("parcel", "Dock")],
                    outputs=[Arcs.output("on", "Belt")], guard=Guards.function(load_guard), inline=True),
         Transition("Scan", lambda parcel: parcel, inputs=[Arcs.take("parcel", "Belt")],
@@ -89,7 +97,7 @@ def parcels(situation: str, asked: Asked) -> Net:
 
 SITUATIONS = (
     "no_priority", "scan_higher", "scan_external", "scan_external_higher", "declared", "declared_scan_refuses",
-    "ship_timed_external",
+    "declared_scan_fails_later", "ship_timed_external",
 )
 # The status of one transition, then the same again, and the listing.
 ACTS = ("Load", "Load, Load", "Scan", "Ship", "listing")
@@ -155,6 +163,13 @@ ASKED: dict[str, dict[str, str]] = {
         "Ship": "ship_guard(3) scan_guard(2)",
         "listing": "load_guard(1) scan_guard(2) ship_guard(3)",
     },
+    "declared_scan_fails_later": {
+        "Load": "load_guard(1) scan_guard(2) scan_guard(4) ship_guard(3)",
+        "Load, Load": "load_guard(1) scan_guard(2) scan_guard(4) ship_guard(3) | scan_guard(2) scan_guard(4)",
+        "Scan": "scan_guard(2) scan_guard(4)",
+        "Ship": "ship_guard(3) scan_guard(2) scan_guard(4)",
+        "listing": "load_guard(1) scan_guard(2) scan_guard(4) ship_guard(3)",
+    },
     "ship_timed_external": {
         "Load": "load_guard(1)",
         "Load, Load": "load_guard(1) |",
@@ -176,6 +191,9 @@ WHY = {
                 "Ship's 3 cannot be the highest and is not asked; nothing is above Scan's 5",
     "declared_scan_refuses": "Scan is not enabled, so Load's status goes on to Ship's 3; Scan's status, not "
                              "enabled, asks nothing more",
+    "declared_scan_fails_later": "Scan's 5 is above Load's 0 and Ship's 3, so their status asks Scan's enabling "
+                                 "degree too, as the listing does, which fails on parcel 4: Scan holds nothing back, "
+                                 "so Load's goes on to Ship's 3; the next piece of work asks Scan again",
     "ship_timed_external": "every priority is 0; the listing notes Ship's timing first, asking its guard, while "
                            "the status of Load or Scan leaves Ship alone",
 }
@@ -214,6 +232,7 @@ def test_the_status_of_one_transition_is_its_entry_in_the_listing(situation: str
         ("scan_higher", Outranker(transition="Scan", priority=5.0)),
         ("declared", Outranker(transition="Scan", priority=5.0)),
         ("declared_scan_refuses", Outranker(transition="Ship", priority=3.0)),
+        ("declared_scan_fails_later", Outranker(transition="Ship", priority=3.0)),
     ],
 )
 def test_load_s_status_says_what_outranks_it(situation: str, outranker: Optional[Outranker]):

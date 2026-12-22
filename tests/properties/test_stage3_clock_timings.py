@@ -7,7 +7,8 @@ Covers ``rules/time.md`` and the timing/deadline rules of ``rules/firing.md``:
 - Stateful machine on a simulated clock at rate 0 interleaving ``advance`` (to
   instant, by length, to next due), ``fire``, ``step``, ``catch_up``,
   ``set_parameter``, ``switch_on``/``switch_off``, ``net_time_deadline``, and
-  multi-try waits.
+  multi-try waits, with a guard that may fail at any stage of the working out, and
+  the status of each transition its entry in the listing throughout.
 """
 
 from __future__ import annotations
@@ -24,6 +25,7 @@ from petritype import (
     Arcs,
     Clock,
     DueFirstError,
+    Guards,
     FiringCounts,
     Net,
     NetOperations,
@@ -243,11 +245,23 @@ def _clock_spec(draw: st.DrawFn) -> dict[str, Any]:
         "init_low": draw(st.integers(min_value=0, max_value=3)),
         "init_retry": draw(st.integers(min_value=0, max_value=2)),
         "init_instant": draw(st.integers(min_value=0, max_value=2)),
+        "init_picky": draw(st.integers(min_value=0, max_value=3)),
+        "picky_fails": draw(st.booleans()),
     }
 
 
+class PickyError(RuntimeError):
+    """What ``Picky``'s guard raises."""
+
+
 class SimulatedClockMachine(RuleBasedStateMachine):
-    """Stateful machine on a still simulated clock (rate 0) exercising timing, priority, deadlines, and retries."""
+    """Stateful machine on a still simulated clock (rate 0) exercising timing, priority, deadlines, and retries.
+
+    ``Picky``, of priority 7, may fire twice at once, and its guard raises for any
+    token but 0 while the parameter ``picky_fails`` holds: with 0 the oldest of two
+    tokens or more, it fails only as its enabling degree is worked out, and with 0
+    gone, as its binding is searched for. A fire or a step that meets the failure
+    raises it."""
 
     def __init__(self) -> None:
         super().__init__()
@@ -274,12 +288,18 @@ class SimulatedClockMachine(RuleBasedStateMachine):
             self.instant_function_calls += 1
             return x
 
+        def picky_guard(x: int, picky_fails: bool) -> bool:
+            if picky_fails and x != 0:
+                raise PickyError(f"Picky's guard fails for {x}")
+            return True
+
         self.net = NetOperations.build(
             [
                 Place("TimedIn", int, list(range(spec["init_timed"]))),
                 Place("LowIn", int, list(range(spec["init_low"]))),
                 Place("RetryIn", int, list(range(spec["init_retry"]))),
                 Place("InstantIn", int, list(range(spec["init_instant"]))),
+                Place("PickyIn", int, list(range(spec["init_picky"]))),
                 Place("Out", int),
                 Transition(
                     "Timed",
@@ -318,12 +338,23 @@ class SimulatedClockMachine(RuleBasedStateMachine):
                     outputs=[Arcs.output("out", "Out")],
                     inline=True,
                 ),
+                Transition(
+                    "Picky",
+                    lambda x: x,
+                    priority=7,
+                    auto_concurrency=2,
+                    guard=Guards.function(picky_guard, name="picky_guard"),
+                    inputs=[Arcs.take("x", "PickyIn")],
+                    outputs=[Arcs.output("out", "Out")],
+                    inline=True,
+                ),
             ],
             params={
                 "delay": datetime.timedelta(milliseconds=spec["delay_ms"]),
                 "retry_wait": datetime.timedelta(milliseconds=spec["retry_wait_ms"]),
                 "deadline_len": datetime.timedelta(milliseconds=spec["deadline_ms"]),
                 "fail_retry": spec["fail_retry"],
+                "picky_fails": spec["picky_fails"],
             },
             clock=Clock.simulated(spec["start"], rate=0),
             exposed=True,
@@ -420,6 +451,10 @@ class SimulatedClockMachine(RuleBasedStateMachine):
             if not had_pending_between:
                 assert _clock_snapshot(self.net) == before
             return
+        except PickyError:
+            if not had_pending_between:
+                assert _clock_snapshot(self.net) == before
+            return
         except PetritypeError:
             if not had_pending_between:
                 assert _clock_snapshot(self.net) == before
@@ -441,7 +476,10 @@ class SimulatedClockMachine(RuleBasedStateMachine):
     @rule()
     def step_and_catch_up(self) -> None:
         assert self.net is not None
-        asyncio.run(NetOperations.step(self.net, wait=True))
+        try:
+            asyncio.run(NetOperations.step(self.net, wait=True))
+        except PickyError:
+            pass  # what the step launched before it met the failure lands as it catches up
         ended = asyncio.run(NetOperations.catch_up(self.net))
         for f in ended:
             if f.transition == "InstantDeadline":
@@ -473,6 +511,11 @@ class SimulatedClockMachine(RuleBasedStateMachine):
         NestedNets.set_param(self.net, "deadline_len", datetime.timedelta(milliseconds=deadline_ms))
         NestedNets.set_param(self.net, "fail_retry", fail_retry)
 
+    @rule(fails=st.booleans())
+    def set_picky_fails(self, fails: bool) -> None:
+        assert self.net is not None
+        NestedNets.set_param(self.net, "picky_fails", fails)
+
     @rule(
         transition=st.sampled_from(("Timed", "Low", "RetryDeadline")),
         on=st.booleans(),
@@ -484,7 +527,7 @@ class SimulatedClockMachine(RuleBasedStateMachine):
         else:
             NetOperations.switch_off(self.net, transition)
 
-    @rule(place=st.sampled_from(("TimedIn", "LowIn", "RetryIn", "InstantIn")))
+    @rule(place=st.sampled_from(("TimedIn", "LowIn", "RetryIn", "InstantIn", "PickyIn")))
     def add_token(self, place: str) -> None:
         assert self.net is not None
         if len(self.net.place(place).tokens) < 4:

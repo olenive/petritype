@@ -9287,7 +9287,9 @@ class TransitionStatuses:
         asks of the other transitions only those whose priority could be above its own
         (``rules/enabling.md`` 13): none where it is not enabled or its priority
         failed; else each whose priority is a function, and of those that declare a
-        higher number, highest first, each until the highest firable one is known.
+        higher number, highest first, each until the highest firable one is known. Of
+        each it asks its binding and priority and, where those would count, its
+        enabling degree, as ``of_net`` does (``_counted``).
         Answers the net keeps are read, not asked again (``KeptAnswers``), and a
         function that fails is told as ``of_net`` tells it, never raised here.
         ``UnknownTransitionError`` for a name the net has no transition by."""
@@ -9326,19 +9328,23 @@ class TransitionStatuses:
     def _counted(net: Net, transition: Transition, maps: tuple[dict, dict, dict]) -> Optional[float]:
         """The priority ``transition`` holds lower ones back by now, as ``of_net``
         counts it: that of its oldest binding, ``None`` where it has none, its guard,
-        a filter or its priority function failed, or it is timed and not yet due."""
+        a filter or its priority function failed, or it is timed and not yet due. Its
+        enabling degree is asked where it would count, since a guard or a filter that
+        fails only there, its oldest binding lawful, fails its transition in
+        ``of_net`` too."""
         if transition.timing is not None:
             TimedTransitions.settled(net, (transition.name,))
         try:
             answer = KeptAnswers.answer(net, transition, maps)
+            if answer.priority is None or (transition.timing is not None and not TimedTransitions.is_due(
+                net._timed.get(transition.name), ClockStates.reading(net._clock),
+            )):
+                return None
+            KeptAnswers.degree(net, transition, maps)
         except KeptAnswerError:
             raise
         except Exception:
             return None  # kept for the piece of work (``KeptAnswers.answer``)
-        if transition.timing is not None and not TimedTransitions.is_due(
-            net._timed.get(transition.name), ClockStates.reading(net._clock),
-        ):
-            return None
         return answer.priority
 
     @staticmethod

@@ -109,6 +109,7 @@ No status raises for a designer's function that fails. A guard or a filter that 
 - A return annotation is read through a type alias and `Annotated` for each arm of a union.
 - A try due in a net held still waits; a firing between tries whose deadline has passed fails at once; an abandoned function keeps the kind it was abandoned for.
 - A run whose round changed nothing but a hold its choice ended goes on to fire what the hold kept back, where it ended at rest with that left to launch.
+- The status of one transition is its entry in the listing where a transition of higher priority has a guard or a filter that fails only as its enabling degree is worked out: that transition holds nothing back, where the status of one said it outranked the transition asked about.
 
 ## 0.7.0, 2026-12-15
 

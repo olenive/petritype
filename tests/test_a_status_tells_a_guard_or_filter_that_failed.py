@@ -63,13 +63,13 @@ def lower(y: int) -> int:
     return y
 
 
-def net_of(broken: Broken, high: float = 5.0, auto_concurrency: int = 1) -> Net:
-    """``High``, of priority ``high``, takes ``x`` from ``P``, with a guard and a filter,
-    an arc that takes all from ``Bin`` and an inhibitor arc on ``Stop``, each of which
-    may raise as ``broken`` says; ``Low``, of priority 0, takes from ``R`` and asks no
-    designer's function."""
+def net_of(broken: Broken, high: float = 5.0, auto_concurrency: int = 1, keeps: int = 0) -> Net:
+    """``High``, of priority ``high``, takes ``x`` from ``P``, which keeps ``keeps``,
+    with a guard and a filter, an arc that takes all from ``Bin`` and an inhibitor arc
+    on ``Stop``, each of which may raise as ``broken`` says; ``Low``, of priority 0,
+    takes from ``R`` and asks no designer's function."""
     return NetOperations.build([
-        Place("P", int, [1, 2]), Place("Bin", int, [3]), Place("Stop", int, [9]), Place("Q", int),
+        Place("P", int, [1, 2], minimum=keeps), Place("Bin", int, [3]), Place("Stop", int, [9]), Place("Q", int),
         Place("R", int, [7]), Place("S", int),
         Transition(
             "High", keep, inline=True, priority=high, auto_concurrency=auto_concurrency,
@@ -112,6 +112,39 @@ async def test_a_function_that_raises_as_the_enabling_degree_is_worked_out_is_to
     assert TransitionStatuses.of_net(net)["High"] == FAILED
     assert broken.asked == ["inhibitor(9)", "filter(1)", "guard(1)", "over_all([3])", "filter(2)", "guard(2)"]
     assert TransitionStatuses.of(net_of(Broken("guard", raises_from=2), auto_concurrency=2), "High") == FAILED
+
+
+# Each stage of the working out at which a guard or a filter may fail, with what makes it
+# fail there: the search for a launch, at the oldest token; the enabling degree, at the
+# token after the one the first binding takes; and what a place's limit holds it back
+# by, which searches without the limits, ``P`` keeping 2.
+STAGES = [
+    *(("search", where, 1, {}) for where in WHERE),
+    *(("degree", where, 2, {"auto_concurrency": 2}) for where in ("guard", "filter")),
+    *(("limit", where, 1, {"keeps": 2}) for where in ("guard", "filter")),
+]
+
+
+@pytest.mark.parametrize(
+    ("stage", "where", "raises_from", "options"), STAGES, ids=[f"{stage}-{where}" for stage, where, _r, _o in STAGES],
+)
+async def test_the_status_of_one_transition_is_its_entry_in_the_listing_whatever_stage_failed(
+    stage: str, where: str, raises_from: int, options: dict,
+):
+    """``Low``'s status asks of ``High``, whose priority is above its own, every stage
+    the listing asks: ``High`` failed, and holds ``Low`` back in neither."""
+    listing = TransitionStatuses.of_net(net_of(Broken(where, raises_from), **options))
+    assert listing["High"] == FAILED
+    assert listing["Low"].firable and listing["Low"].outranked_by is None
+    for name in ("High", "Low"):
+        assert TransitionStatuses.of(net_of(Broken(where, raises_from), **options), name) == listing[name], name
+
+
+@pytest.mark.counts_calls
+async def test_the_status_of_a_lower_transition_asks_the_enabling_degree_of_one_above_it_once():
+    broken = Broken("guard", raises_from=2)
+    assert TransitionStatuses.of(net_of(broken, auto_concurrency=2), "Low").firable
+    assert broken.asked == ["inhibitor(9)", "filter(1)", "guard(1)", "over_all([3])", "filter(2)", "guard(2)"]
 
 
 async def test_a_transition_that_succeeds_says_nothing_failed():
