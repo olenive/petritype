@@ -642,6 +642,26 @@ def knobs_and_tokens(net: Net) -> None:
     NetOperations.switch_on(net, "Scale")
 
 
+def no_such_attribute(net: Net) -> None:
+    """Reading an attribute a net, a place or a transition does not have is flagged
+    before it runs: the library hides from type checkers how it reads its own private
+    attributes. Each line below must be flagged, or the comment that silences it is
+    reported unnecessary (``pyproject.toml``)."""
+    place = net.place("Output")
+    transition = net.transitions[0]
+    for read in (
+        lambda: net.no_such_attribute,  # pyright: ignore[reportAttributeAccessIssue]
+        lambda: net._no_such_attribute,  # pyright: ignore[reportAttributeAccessIssue]
+        lambda: place.no_such_attribute,  # pyright: ignore[reportAttributeAccessIssue]
+        lambda: place._no_such_attribute,  # pyright: ignore[reportAttributeAccessIssue]
+        lambda: transition.no_such_attribute,  # pyright: ignore[reportAttributeAccessIssue]
+    ):
+        try:
+            print(read())
+        except AttributeError:
+            pass
+
+
 def after_nine(x: int, hour: int) -> bool:
     return hour >= 9
 
@@ -1105,6 +1125,7 @@ async def main() -> None:
     await drive()
     rescaled()
     knobs_and_tokens(scaler())
+    no_such_attribute(scaler())
     kept_between_calls()
     await share()
     await pass_on()

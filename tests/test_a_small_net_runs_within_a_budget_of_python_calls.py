@@ -34,8 +34,8 @@ pytestmark = pytest.mark.counts_calls
 # The most Python calls a firing and a run of the echo net may make, by how its
 # function runs; beside each, the count measured on Python 3.12, 3.13 and 3.14.
 BUDGETS = {
-    "inline": {"firing": 930, "run": 702},  # a firing 916, 923, 919; a run 695
-    "async": {"firing": 1165, "run": 702},  # a firing 1142, 1155, 1148; a run 695
+    "inline": {"firing": 720, "run": 557},  # a firing 707, 714, 710; a run 551
+    "async": {"firing": 940, "run": 557},  # a firing 917, 930, 923; a run 551
 }
 FEW, MANY = 1, 101
 

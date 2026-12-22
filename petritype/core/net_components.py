@@ -1728,6 +1728,31 @@ class ThreadUnavailableError(PetritypeError, RuntimeError):
         )
 
 
+if not TYPE_CHECKING:
+    # Hidden from type checkers, as pydantic hides its own ``__getattr__``: a class that
+    # has one is read by them as having every attribute, and they would no longer flag
+    # one a net or a place does not have.
+
+    def _private_or_pydantic(model: BaseModel, name: str) -> Any:
+        """``model.<name>`` where its ordinary lookup found nothing, the ``__getattr__``
+        of ``Net`` and of ``PositionalArgsBaseModel``: a private attribute, read
+        straight from pydantic's documented store of them, ``__pydantic_private__``;
+        anything else, and a private attribute not in the store, as pydantic's own
+        ``__getattr__`` reads it, raising what it raises.
+
+        The engine keeps its state in private attributes and reads them over a hundred
+        times a firing, and pydantic's ``__getattr__`` takes about ten times as long
+        as this for each. The two answer alike, and a write straight into the store
+        (``Net.__setattr__``, ``Place.__setattr__``) does as pydantic's would, while no
+        private attribute's default is a descriptor, whose ``__get__`` or ``__set__``
+        pydantic would call in its place: none of the library's is, as a test checks."""
+        try:
+            return object.__getattribute__(model, "__pydantic_private__")[name]
+        except (AttributeError, KeyError, TypeError):
+            pass
+        return BaseModel.__getattr__(model, name)
+
+
 class PositionalArgsBaseModel(BaseModel):
     """Base class that allows positional arguments for Pydantic models. A field
     named in ``_keyword_only`` is given by keyword alone: positional arguments
@@ -1744,6 +1769,9 @@ class PositionalArgsBaseModel(BaseModel):
     the class's fields."""
 
     _keyword_only: ClassVar[frozenset[str]] = frozenset()
+
+    if not TYPE_CHECKING:
+        __getattr__ = _private_or_pydantic
 
     def __init__(self, *args, **kwargs):
         field_names = [name for name in self.__class__.model_fields if name not in self._keyword_only]
@@ -2210,6 +2238,13 @@ class Place(PositionalArgsBaseModel):
         only through the library (``ReadOnlyTokens``). So does assigning what the
         engine relies on, fixed when the place is built: its ``name``, ``type``,
         ``nested``, ``keys``, ``port``, ``capacity``, ``minimum`` and ``group``."""
+        if name in type(self).__private_attributes__:
+            # The engine's own state, put straight into pydantic's store as pydantic
+            # would put it, once the store is made (``_private_or_pydantic``).
+            store = getattr(self, "__pydantic_private__", None)
+            if store is not None:
+                store[name] = value
+                return
         if name == "tokens":
             raise AttributeError(_tokens_words(self.__dict__.get("name"), "'tokens' cannot be assigned"))
         if name in _PLACE_FIXED:
@@ -4476,6 +4511,9 @@ class Net(BaseModel):
         TimedTransitions.start_over(self)
         Net._told_as_loaded(self)
 
+    if not TYPE_CHECKING:
+        __getattr__ = _private_or_pydantic
+
     def __setattr__(self, name: str, value: Any) -> None:
         """What the engine relies on is fixed when the net is built: its
         ``places`` and ``transitions``, how it settles a conflict (``tie_break``,
@@ -4486,6 +4524,13 @@ class Net(BaseModel):
         what to do instead; ``record_events`` is the program's to switch, and a
         transition function's on a net of its own tree is refused
         (``EncapsulatedNets.ensure_may_change``)."""
+        if name in type(self).__private_attributes__:
+            # The engine's own state, put straight into pydantic's store as pydantic
+            # would put it, once the store is made (``_private_or_pydantic``).
+            store = getattr(self, "__pydantic_private__", None)
+            if store is not None:
+                store[name] = value
+                return
         if name in _FIXED_AT_BUILD:
             raise AttributeError(_fixed_at_build_words(name, "set on it"))
         if name in _CHANGED_BY_THE_LIBRARY:
