@@ -10068,8 +10068,9 @@ class KeptAnswers:
         carries it, since a guard, a filter or a key may read into the net it carries.
         Each net's count of changes (``_gen``) moves, which marks stale the keys kept
         for a token that carries it (``_KeptKeys``), and the change being made notes
-        that token, to work its keys out again once it is whole (``_KeptKeys``). Follows the nets' notes outward
-        (``Containment.noted_around``): a stale note marks too much, never too little."""
+        that token, to work its keys out again once it is whole (``_KeptKeys``).
+        Follows the nets' notes outward (``Containment.noted_around``): a stale note
+        marks too much, never too little."""
         net._gen += 1
         net._tree = None
         net._quiet = None
@@ -12008,7 +12009,10 @@ class _KeptKeys:
     def said(failure: Exception) -> str:
         """A key's error as a note on another error names it, without the
         library's mark (``_said``)."""
-        return f"the keys of a token whose net changed could not be worked out again either: {type(failure).__name__}: {failure}"
+        return (
+            f"the keys of a token whose net changed could not be worked out again either: "
+            f"{type(failure).__name__}: {failure}"
+        )
 
     @staticmethod
     def _said(failure: Exception) -> str:
