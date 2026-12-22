@@ -6851,8 +6851,20 @@ class AbandonedFunctions:
         outermost net around it (``Containment.outermost``), every net inside, at any
         depth, in walk order, each net's own then those carried over to it from the
         nets inside the net it replaced (``_carry_over``). With ``sweep``, those that
-        returned are told first and left out."""
+        returned are told first and left out. A net alone in its tree
+        (``Containment.alone``) with none of its own is not walked."""
         EncapsulatedNets.ensure_may_read(net, "reading the abandoned functions of its tree")
+        if not net._abandoned and not net._elsewhere and Containment.alone(net):
+            if net._check:
+                KeptAnswers.agrees(
+                    net, "the abandoned functions of its tree", 0, len(AbandonedFunctions._walked(net, sweep)),
+                )
+            return []
+        return AbandonedFunctions._walked(net, sweep)
+
+    @staticmethod
+    def _walked(net: "Net", sweep: bool) -> list[AbandonedFunction]:
+        """``in_tree``, walking the tree from its outermost net."""
         found: list[AbandonedFunction] = []
         stack = [Containment.outermost(net)]
         visited: set[int] = set()
@@ -9363,7 +9375,9 @@ class _Index:
     whose guard, priority or a filter of an input arc names it; the transitions
     that read external state, with those of them rechecked after a time; and the
     transitions that declare a timing (``TimedTransitions``), with, by parameter,
-    those whose timing asks for it."""
+    those whose timing asks for it; and whether a place of the net holds nets, a
+    subnet place or a nested one, without which no net is ever inside it
+    (``Containment.alone``)."""
 
     by_place: dict[int, tuple[str, ...]]
     by_param: dict[str, tuple[str, ...]]
@@ -9371,6 +9385,7 @@ class _Index:
     timed: frozenset[str]
     timings: frozenset[str] = frozenset()
     timing_by_param: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    holds_nets: bool = True
 
 
 @dataclass(frozen=True)
@@ -9487,6 +9502,7 @@ class KeptAnswers:
                 ),
                 timings=frozenset(t.name for t in net.transitions if t.timing is not None),
                 timing_by_param={key: tuple(names) for key, names in timing_by_param.items()},
+                holds_nets=any([isinstance(place, SubnetPlace) or place.nested for place in net.places]),
             )
             net._index = index
         return index
@@ -9890,6 +9906,17 @@ class KeptAnswers:
             ids = item.place._token_ids
             parts.append((item.arc.name, tuple(ids[i] if i < len(ids) else ("at", i) for i in item.indices)))
         return tuple(parts)
+
+    @staticmethod
+    def agrees(net: Net, what: str, short: Any, full: Any) -> None:
+        """Raise ``KeptAnswerError`` unless what a short cut of the engine found for
+        ``net``, ``short``, is what working it out in full finds, ``full``: where the
+        net checks what it keeps, each short cut does the full work beside it."""
+        if short != full:
+            raise KeptAnswerError(
+                f"net {EncapsulatedNets.label(net)!r} took a short cut to {what} and found {short!r}, where working "
+                f"it out in full finds {full!r}: the library missed a change"
+            )
 
     @staticmethod
     def _differs(net: Net, transition: Transition, what: str) -> NoReturn:
@@ -10910,6 +10937,20 @@ class Containment:
         if net._holds or net._taken_from is not None:
             return outer
         return outer if Containment._in_tokens(net, place) else None
+
+    @staticmethod
+    def alone(net: Net) -> bool:
+        """Whether ``net`` is alone in its tree: inside no net, its note naming none
+        (``around``), and with no net inside, no place of it holding nets
+        (``KeptAnswers.index``), which its places, fixed when it is built, say. The note
+        is written as the net comes to rest in a place of another, so a net that comes
+        to rest inside one is not alone from then on. For the engine's short cuts past
+        walks of the tree, each checked against the walk where the net checks what it
+        keeps (``KeptAnswers.agrees``)."""
+        if net._inside is not None:
+            return False
+        index = net._index
+        return not (KeptAnswers.index(net) if index is None else index).holds_nets
 
     @staticmethod
     def outermost(net: Net) -> Net:
