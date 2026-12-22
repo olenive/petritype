@@ -14,10 +14,14 @@ from typing import Any, Optional
 import pytest
 from pydantic import BaseModel, ConfigDict
 
+from firing_helpers import landed
 from petritype import (
-    Arcs, BindingFunctions, Candidates, Filters, Guards, Level, Net, NetOperations, Place, Transition, TransitionStatuses,
+    Arcs, BindingFunctions, Candidates, Filters, Guards, Level, NestedNets, Net, NetOperations, Place, Transition,
+    TransitionStatuses,
 )
 from petritype.core.net_components import KeptAnswers
+from tests.protocol_nets import depot as depot_net
+from tests.protocol_nets.depot import Pallet as DepotPallet, Parcel as DepotParcel
 
 pytestmark = pytest.mark.asyncio
 
@@ -429,3 +433,97 @@ async def test_a_token_whose_net_lacks_the_room_its_reach_needs_is_no_candidate(
     ])
     assert TransitionStatuses.of_net(net)["Fill"].enabling.enabled
     assert handed == [["half", "empty"]]
+
+
+def parcels(*given: tuple[str, float, int]) -> list[DepotParcel]:
+    """Parcels of the depot, each by its id, weight and zone."""
+    return [DepotParcel(id=name, weight=weight, zone=zone) for name, weight, zone in given]
+
+
+def ids(net: Net, place: str) -> list[str]:
+    return [token.id for token in net.place(place).tokens]
+
+
+def asking(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, list[str], str]]:
+    """Each call the depot built from now on makes of ``pick``'s binding function
+    and of its guard, by name, with the ids of the parcels and of the pallet each is
+    handed."""
+    asked: list[tuple[str, list[str], str]] = []
+    chooses, weighs = depot_net.heaviest_pair, depot_net.light_enough
+
+    def heaviest_pair(
+        parcels: Candidates[DepotParcel], pallet: DepotPallet,
+    ) -> Optional[dict[str, list[DepotParcel]]]:
+        asked.append(("heaviest_pair", [parcel.id for parcel in parcels], pallet.id))
+        return chooses(parcels, pallet)
+
+    def light_enough(parcels: list[DepotParcel], pallet: DepotPallet) -> bool:
+        asked.append(("light_enough", [parcel.id for parcel in parcels], pallet.id))
+        return weighs(parcels, pallet)
+
+    monkeypatch.setattr(depot_net, "heaviest_pair", heaviest_pair)
+    monkeypatch.setattr(depot_net, "light_enough", light_enough)
+    return asked
+
+
+class TestTheConformanceDepot:
+    """The binding functions of the shared net ``depot`` (PROTOCOL.md §11), run in
+    the library as ``tests/protocol/32_a_binding_function.json`` runs them over the
+    wire."""
+
+    @pytest.mark.counts_calls
+    async def test_pick_asks_for_each_pallet_the_search_tries_and_hands_over_free_parcels(self, monkeypatch):
+        asked = asking(monkeypatch)
+        net = depot_net.depot()
+        NestedNets.put(net, "Shelf", parcels(("p1", 3, 1), ("p2", 9, 1), ("p3", 4, 1), ("p4", 8, 1)))
+        NestedNets.put(net, "Pallets", [DepotPallet(id="A", zone=1, carries=30)])
+        landed(await NetOperations.fire(net, "pick", wait=True))
+        assert asked == [("heaviest_pair", ["p1", "p2", "p3", "p4"], "A"), ("light_enough", ["p2", "p4"], "A")]
+        assert ids(net, "Picked") == ["p2", "p4"], "the heaviest two, not the oldest two"
+
+        NestedNets.put(net, "Shelf", parcels(("p5", 2, 1)))
+        NestedNets.put(net, "Pallets", [DepotPallet(id="B", zone=1, carries=30)])
+        scanning = await NetOperations.fire(net, "scan")
+        assert scanning is not None and scanning.reserved, "reserved, it reads p1 until it is launched"
+        asked.clear()
+        landed(await NetOperations.fire(net, "pick", wait=True))
+        assert asked == [("heaviest_pair", ["p3", "p5"], "B"), ("light_enough", ["p3", "p5"], "B")], (
+            "p1, being read, is no candidate, and pick does not wait for it"
+        )
+        landed(await NetOperations.launch(net, firing=scanning.id, wait=True))
+
+        NestedNets.put(net, "Shelf", parcels(("p6", 12, 2), ("p7", 15, 3), ("p8", 10, 2), ("p9", 20, 3)))
+        NestedNets.put(net, "Pallets", [DepotPallet(id="C", zone=2, carries=20), DepotPallet(id="D", zone=3, carries=40)])
+        asked.clear()
+        landed(await NetOperations.fire(net, "pick", wait=True))
+        shelf = ["p1", "p6", "p7", "p8", "p9"]
+        assert asked == [
+            ("heaviest_pair", shelf, "C"), ("light_enough", ["p6", "p8"], "C"),
+            ("heaviest_pair", shelf, "D"), ("light_enough", ["p7", "p9"], "D"),
+        ], "the guard turns C down, and the function is asked again for D"
+        assert ids(net, "Picked") == ["p2", "p4", "p3", "p5", "p7", "p9"] and ids(net, "Pallets") == ["C"]
+
+    async def test_consolidate_shares_the_trailer_evenly_between_the_bays(self):
+        net = depot_net.depot()
+        NestedNets.put(net, "North Bay", parcels(("n1", 5, 4), ("n2", 6, 4), ("n3", 7, 4)))
+        NestedNets.put(net, "South Bay", parcels(("s1", 5, 5), ("s2", 6, 5)))
+        NestedNets.put(net, "Bookings", ["evening"])
+        landed(await NetOperations.fire(net, "consolidate", wait=True))
+        assert ids(net, "Trailer") == ["n1", "n2", "s1", "s2"], "two from each bay fill the trailer's four"
+        assert ids(net, "North Bay") == ["n3"] and ids(net, "Bookings") == []
+
+    async def test_a_label_never_read_fails_heaviest_pair_and_labelled(self):
+        net = depot_net.depot()
+        NestedNets.put(net, "Shelf", parcels(("p1", 3, 1), ("p10", 6, 0)))
+        NestedNets.put(net, "Pallets", [DepotPallet(id="C", zone=2, carries=20)])
+        NestedNets.put(net, "Returns", parcels(("r1", 7, 0)))
+        told = TransitionStatuses.of_net(net)
+        assert (told["pick"].enabling.enabled, told["pick"].binding_failed, told["pick"].enabling_failed) == (
+            False, True, False,
+        )
+        assert (told["send_back"].enabling.enabled, told["send_back"].enabling_failed) == (False, True)
+        with pytest.raises(ValueError, match="the label of parcel p10 was never read"):
+            await NetOperations.fire(net, "pick")
+        with pytest.raises(ValueError, match="the label of parcel r1 was never read"):
+            await NetOperations.fire(net, "send_back")
+        assert ids(net, "Shelf") == ["p1", "p10"] and ids(net, "Returns") == ["r1"], "nothing taken"
