@@ -599,6 +599,9 @@ class _Loaded:
     # call that met it settles (``_settle``): the answer that waits for its firing tells
     # it, and it stops the run, or else a notification tells it.
     no_thread: Optional[ThreadUnavailableError] = None
+    # The same of a try a request's call found due, which that request's answer tells
+    # (``_launching``): so does the answer that waits for its firing.
+    no_thread_answered: Optional[ThreadUnavailableError] = None
     # The threads in use, and whether the system refuses a thread, as ``enabled`` last
     # told them (§7.2).
     last_in_use: list[tuple[int, int]] = field(default_factory=list)
@@ -2085,11 +2088,14 @@ class Owner:
         function, a priority, a timing or a selector that failed, or a copy of a token.
         Its words say how many launches the call had made by then, a later try's
         counted (``_launches_in``); those, and what the call landed, are told before
-        the error."""
+        the error. A due try it was refused a thread for is told by the answer that
+        waits for that try's firing too (``_Loaded.no_thread_answered``)."""
         try:
             return await call()
         except Exception as error:
             launches = _launches_in(self._flush(out))
+            if isinstance(error, ThreadUnavailableError) and error._firing is not None:
+                self._loaded.no_thread_answered = error
             for kind, code in REFUSALS:
                 if isinstance(error, kind):
                     said = self._said(error)
@@ -2256,7 +2262,9 @@ class Owner:
         answered ``thread_unavailable`` where an answer waits for its firing, which
         stays between tries, and stops a running net that nothing else stops, as it
         ends the library's run; where neither tells it, a notification does, before
-        those answers and that stop (``_tell_no_thread``)."""
+        those answers and that stop (``_tell_no_thread``). One that a request's call met
+        (``_Loaded.no_thread_answered``) ends that call, not the run, and is told by the
+        request's answer, before the one that waits for its firing."""
         loaded = self._loaded
         if loaded is None:
             return
@@ -2266,12 +2274,13 @@ class Owner:
         failures, loaded.failures = loaded.failures, []
         keys, loaded.keys_failed = loaded.keys_failed, []
         no_thread, loaded.no_thread = loaded.no_thread, None
+        answered, loaded.no_thread_answered = loaded.no_thread_answered, None
         stopped_by_keys = bool(keys) and loaded.running and not failures
         if keys and not stopped_by_keys:
             self._unstopped(keys, out)
         if no_thread is not None and (failures or keys or not loaded.running) and not self._waited_for(no_thread):
             self._tell_no_thread(no_thread, out)
-        self._answer_pending(out, no_thread)
+        self._answer_pending(out, answered if no_thread is None else no_thread)
         if failures and loaded.running:
             first = failures[0].outcome
             self._stop_failed(first.error if first is not None else None, out)

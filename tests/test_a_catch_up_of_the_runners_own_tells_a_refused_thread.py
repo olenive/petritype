@@ -294,3 +294,53 @@ async def test_where_a_key_that_fails_stops_the_run_it_is_told_before_the_stop(m
     assert methods(lines)[-2:] == ["thread_unavailable", "execution_stopped"], lines
     assert lines[-2] == unavailable(version=2, running=True)
     assert (stopped(lines)["reason"], "the Yards key broke" in stopped(lines)["message"]) == ("key_failed", True)
+
+
+@pytest.mark.parametrize("method, params", [("step", {}), ("fire", {}), ("cancel", {"firing": 9})])
+async def test_a_request_refused_a_thread_for_a_due_try_answers_the_one_that_waits_for_its_firing(
+    method: str, params: dict, monkeypatch,
+):
+    """The try comes due as its transition is switched off, the runner's wake for it
+    passed; switched on again, a request finds it due and gets no thread. The one that
+    waited for the firing was left waiting until a later call landed."""
+    h = await till()
+    await h.send("fire", {"transition": "Charge", "wait": True}, land=False)
+    await h.land(again=False)
+    await h.send("switch_off", {"transition": "Charge"}, land=False)
+    h.real_time.move_on(5 * SECOND)
+    while h.pending:
+        assert "try_launched" not in methods(await asyncio.wait_for(h.land(again=False), 5))
+    assert methods(await h.send("switch_on", {"transition": "Charge"}, land=False)) == ["switched", "result"]
+    with monkeypatch.context() as refusing:
+        refusing.setattr(threading.Thread, "start", cannot_start)
+        lines = await h.send(method, params, land=False)
+    error = {"code": "thread_unavailable", "message": REFUSED}
+    assert lines == [{"id": "5", "error": error}, {"id": "2", "error": error}]
+    await tries_again(h)
+
+
+async def test_a_request_refused_a_thread_for_a_due_try_stops_no_running_net_its_answer_tells(monkeypatch):
+    """The call that would launch it ends with the error, not the run (rules/firing.md
+    27), which has an async firing of its own in flight, and takes no turn meanwhile."""
+    go_on = asyncio.Event()
+
+    async def pour(cup: int) -> int:
+        await go_on.wait()
+        return cup
+
+    h = await till(
+        Place("Cups", int, [1]), Place("Poured", int),
+        Transition("Pour", pour, inputs=[Arcs.take("cup", "Cups")], outputs=[Arcs.output("poured", "Poured")]),
+    )
+    await h.send("fire", {"transition": "Charge", "wait": True}, land=False)
+    await h.land(again=False)
+    await h.send("start", land=False)
+    h.real_time.move_on(5 * SECOND)
+    with monkeypatch.context() as refusing:
+        refusing.setattr(threading.Thread, "start", cannot_start)
+        lines = await h.send("step", land=False)
+    error = {"code": "thread_unavailable", "message": REFUSED}
+    assert lines == [{"id": "4", "error": error}, {"id": "2", "error": error}]
+    assert h.owner.running
+    go_on.set()
+    await tries_again(h)
