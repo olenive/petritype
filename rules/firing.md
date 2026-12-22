@@ -27,7 +27,10 @@ Which transitions may fire, and which is chosen, is in `enabling.md`.
 4. A net is at rest when nothing more will happen in it without an input
    from outside. A run that is not meant to go on until stopped, and has
    no instant to run until (`time.md`), ends at a limit it was given or
-   once nothing it can launch or land remains. Given a number of
+   once nothing it can launch or land remains. A run on a net inside
+   another that ends while a launch it would make waits for a thread that
+   a firing in a net around it has is not at rest: it ends as a limit
+   ends it. Given a number of
    launches past which it fails, it fails only as it is about to launch
    one more, in its net or a net inside, naming that transition and
    where its net is: never for a transition that waits for a free token

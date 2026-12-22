@@ -1,6 +1,7 @@
 """A run on a net inside another, given an instant to run until, ends there naming what was
 due by then and waited for a thread that a firing of the net around it had, on either
-clock (rules/time.md 20, 21): a round more would launch nothing. No test sleeps or polls:
+clock (rules/time.md 20, 21): a round more would launch nothing. One given no instant that
+ends so has not come to rest (rules/firing.md 4). No test sleeps or polls:
 the clock stands still, or reads a source moved by hand once the run listens on it, and
 transition functions wait at gates."""
 
@@ -13,7 +14,7 @@ from petritype import (
     Arcs, ClockWaiting, ExecutionMode, LaunchWaiting, Net, NetOperations, Place, RunContext, Runner, SubnetPlace,
     Timings, Transition,
 )
-from petritype.core.net_components import ThreadLimits
+from petritype.core.net_components import NestedNets, ThreadLimits
 from petritype.core.waiting import Waits
 from tests.test_a_run_that_ends_at_its_instant_names_what_it_left_due import Held
 from tests.test_a_run_until_an_instant_ends_alike_on_either_clock import (
@@ -170,6 +171,56 @@ def test_a_thread_whose_function_has_returned_holds_nothing_due_up(what: str):
             held.gate.set()
         await NetOperations.until_returned(outer)
         assert mix.outcome is None and left() == (True, None)
+        await NetOperations.wait(outer, [mix])
+
+    asyncio.run(go())
+
+
+@CLOCKS
+@pytest.mark.parametrize("what", ["a try", "a timed transition", "an untimed transition"])
+@pytest.mark.parametrize("mode", MODES)
+def test_a_run_inside_given_no_instant_that_waits_for_the_thread_has_not_come_to_rest(
+    mode: ExecutionMode, what: str, moving: bool,
+):
+    """What is firable, or a try due, waits for the thread ``Mix`` has, and launches once
+    ``Mix`` has landed: the run ends, having nothing it can launch or land, but its net
+    has not quiesced, where it said it had. It names nothing, as the run given an
+    instant with nothing due. A run once ``Mix`` has landed launches it and quiesces."""
+    source, held = Listened(NINE), Held()
+    outer, inner = house(what, held, source, moving)
+
+    async def go() -> None:
+        await tried_once(outer, inner)
+        mix = await NetOperations.fire(outer, "Mix", threads=1)
+        assert mix is not None and await asyncio.to_thread(held.begun.wait, 5)
+        try:
+            source.move_on(10 * SECOND) if moving else NetOperations.advance(outer, by=10 * SECOND)
+            waits = await asyncio.wait_for(Runner.run(RunContext(inner, mode=mode)), 5)
+            assert mix.outcome is None and tokens(inner, "Paid") == []
+            assert (waits.quiesced, waits.waiting, waits.counts.launched) == (False, None, 0)
+        finally:
+            held.gate.set()
+        await NetOperations.wait(outer, [mix])
+        rests = await asyncio.wait_for(Runner.run(RunContext(inner, mode=mode)), 5)
+        assert (rests.quiesced, rests.waiting) == (True, None) and tokens(inner, "Paid") == [7]
+
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_a_run_inside_with_nothing_firable_quiesces_though_the_net_around_has_the_thread(mode: ExecutionMode):
+    source, held = Listened(NINE), Held()
+    outer, inner = house("an untimed transition", held, source, False)
+    NestedNets.take(inner, "Bells")
+
+    async def go() -> None:
+        mix = await NetOperations.fire(outer, "Mix", threads=1)
+        assert mix is not None
+        try:
+            summary = await asyncio.wait_for(Runner.run(RunContext(inner, mode=mode)), 5)
+            assert mix.outcome is None and (summary.quiesced, summary.waiting) == (True, None)
+        finally:
+            held.gate.set()
         await NetOperations.wait(outer, [mix])
 
     asyncio.run(go())

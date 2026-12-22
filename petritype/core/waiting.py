@@ -336,6 +336,14 @@ class Waits:
         return launches, Waits.due_by_now(net)
 
     @staticmethod
+    def thread_elsewhere(net: Net) -> bool:
+        """Whether something would launch in ``net`` (``would_launch``) while a firing
+        outside it, in a net around it, has a thread (``_threads_elsewhere``), in a
+        reading begun already (``begin``): a run that has just found nothing to launch
+        waits for that thread, so its net has not quiesced."""
+        return Waits._threads_elsewhere(net) is not None and Waits.would_launch(net)
+
+    @staticmethod
     def _threads_elsewhere(net: Net) -> Optional[ThreadLimit]:
         """The thread limit in force in the tree ``net`` is in, as a round more on ``net``
         would judge by it, with nothing in flight in ``net`` or inside it and no abandoned

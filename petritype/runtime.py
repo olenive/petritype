@@ -179,6 +179,8 @@ class RunSummary(BaseModel):
       or ``until`` ended the call and the net may have more work; call ``run`` again
       to continue (state lives in the net — nothing resumes by itself). Or, with
       ``waiting`` set, nothing more could launch though the net has not quiesced.
+      Or, for a run on a net inside another, what it would launch waits for a thread
+      that a firing of a net around it has: run it again once that firing has ended.
     - ``waiting`` — None, unless the call ended at rest short of quiescence: then
       what the net waits for (``Waiting``), as ``NetOperations.waiting`` tells it, a
       firing reserved, the clock, a firing between tries switched off, a free token
@@ -1914,11 +1916,15 @@ def _ends(
     """What a run at rest ends with, whether its net quiesced and why not
     (``Waits.at_rest``), on the answers of the round that launched nothing: the nets
     whose choice it began (``begun``) are asked nothing again, and with ``read`` no net
-    of the tree, whose reading was begun already (``_a_round_more``)."""
+    of the tree, whose reading was begun already (``_a_round_more``). A run on a net
+    inside another where a launch waits for a thread that a firing of a net around it
+    has ends as a limit ends it, ``False`` with no reason
+    (``Waits.thread_elsewhere``)."""
+    net = ctx.net
     if not read:
-        Waits.begin(ctx.net, begun)
-    waiting = Waits.first(ctx.net, maps, stuck)
-    return waiting is None, waiting
+        Waits.begin(net, begun)
+    waiting = Waits.first(net, maps, stuck)
+    return waiting is None and (net._inside is None or not Waits.thread_elsewhere(net)), waiting
 
 
 def _a_round_more(ctx: RunContext, begun: list[Net]) -> bool:
