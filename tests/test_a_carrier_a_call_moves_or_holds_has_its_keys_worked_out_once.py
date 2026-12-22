@@ -5,7 +5,7 @@ landed, they are worked out where it rests, and the call meets a key that fails
 there. A token passed back to its place, its nets unchanged, keeps the keys it was
 taken with. One a firing holds has them worked out by the first read, once, a failure
 met by the call that made the change or, that one having ended, by the call that ends
-the firing.
+the firing. One the call used up, and what is inside it, is asked nothing.
 
 Each key function records its place and the crates it counted, ``Bays(2)``, in order:
 the moment and the argument of each ask."""
@@ -172,11 +172,11 @@ async def met(call: Any) -> list[tuple[str, str]]:
 
 
 @pytest.mark.parametrize("fails", [(), ("Bays",), ("own",), ("Bays", "own")])
-@pytest.mark.parametrize("act", ["moved", "back", "carried on"])
+@pytest.mark.parametrize("act", ["moved", "back", "used up", "carried on"])
 def test_a_carrier_whose_reservation_is_cancelled_as_it_lands_is_asked_where_it_rests(act, fails):
     """The cancel puts a crate back in the bay, after the landing asked the yard's key
     for the place it goes to: the bay's key and then the yard's own are asked as the
-    call ends."""
+    call ends. Used up, neither is."""
     keys = Keys()
     net, yard = port(keys, [bay(3, waits=True)], act, cancels=True)
     [held] = yard.place_named("Bays").tokens
@@ -190,7 +190,7 @@ def test_a_carrier_whose_reservation_is_cancelled_as_it_lands_is_asked_where_it_
 
     told = run(go())
     assert keys.take() == {
-        "moved": ["Moved(2)", "Bays(3)", "Moved(3)"], "back": ["Bays(3)", "Yards(3)"],
+        "moved": ["Moved(2)", "Bays(3)", "Moved(3)"], "back": ["Bays(3)", "Yards(3)"], "used up": [],
         "carried on": ["Barges(2)", "Bays(3)", "Barges(3)"],
     }[act]
     assert held.place_named("Crates").tokens == [0, 1, 2], "the reservation was cancelled"
@@ -376,12 +376,12 @@ def test_a_run_ends_with_the_key_of_a_carrier_its_firing_moved(mode):
 
 @pytest.mark.parametrize("fails", [False, True])
 @pytest.mark.parametrize(("act", "asked"), [
-    ("moved", ["Moved(2)", "Bays(2)"]), ("back", ["Yards(2)", "Bays(2)"]),
+    ("moved", ["Moved(2)", "Bays(2)"]), ("back", ["Yards(2)", "Bays(2)"]), ("used up", []),
     ("carried on", ["Barges(2)", "Bays(2)"]),
 ])
 def test_a_carrier_a_fire_takes_after_a_landing_in_it_is_asked_where_it_rests(act, asked, fails):
     """A fire lands the bay's ``Load``, then takes the yard, in one call. The yard's key
-    is asked as it lands, and the bay's as the call ends."""
+    is asked as it lands, and the bay's as the call ends; used up, neither."""
     keys = Keys()
     net, yard = port(keys, [bay(3)], act)
     [held] = yard.place_named("Bays").tokens
@@ -397,6 +397,23 @@ def test_a_carrier_a_fire_takes_after_a_landing_in_it_is_asked_where_it_rests(ac
     assert held.place_named("Loaded").tokens == [0], "it landed"
     assert keys.take() == asked
     assert told == ([("Bays", "Bays(2) broke")] if fails and act != "used up" else [])
+
+
+def test_nothing_inside_a_used_up_carrier_is_asked_at_any_depth():
+    """The dock used up holds the port, which holds the yard and its bay."""
+    keys = Keys()
+    net, yard = port(keys, [bay(3, waits=True)])
+    [held] = yard.place_named("Bays").tokens
+    dock = NetOperations.build([Place("Ports", Net, [net], nested=True, stepping="passive")], exposed=True)
+    sea = NetOperations.build([
+        Place("Docks", Net, [dock], nested=True, stepping="passive"), Place("Used", int),
+        Transition("Scrap", lambda dock: 1, inline=True, inputs=[Arcs.take("dock", "Docks", cancels_reserved=True)],
+                   outputs=[Arcs.output("out", "Used")]),
+    ], exposed=True)
+    run(NetOperations.fire(held, "Load"))
+    assert keys.take() == ["Bays(2)", "Yards(2)"], "each rests in a net that rests"
+    run(NetOperations.fire(sea, "Scrap", wait=True))
+    assert held.place_named("Crates").tokens == [0, 1, 2] and keys.take() == []
 
 
 @pytest.mark.parametrize("fails", [False, True])

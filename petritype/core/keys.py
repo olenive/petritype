@@ -230,13 +230,15 @@ class Keys:
     def _worked_out_again(place: Place, inner: Net, change: _Change) -> None:
         """The keys of the token resting in ``place`` that carries ``inner`` worked
         out again, ``inner`` having changed in ``change``, which is whole now, unless a
-        read worked them out since (``kept_at``), or the token has left the place."""
+        read worked them out since (``kept_at``), or the token has left the place, or
+        the place's net is used up (``_KeptKeys.gone``)."""
         entries, tokens = place._keys, place._tokens
         for index, (resting, keys, carried) in enumerate(list(entries)):
             if index < len(tokens) and tokens[index] is resting and any(
                 each is inner for each in Containment.carried(resting)
             ):
-                if keys is None or not carried or any(net._gen != count for net, count in carried):
+                if (keys is None or not carried or any(net._gen != count for net, count in carried)) \
+                        and not _KeptKeys.gone(place):
                     Keys._as_changed(place, index, resting, change)
                 return
 

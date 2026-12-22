@@ -52,8 +52,10 @@ Drawn: a dotted frame round the group's nodes, titled with its name.
    out again as the token is replaced or a net it carries changes, at
    any depth: once for one call, as it ends, however often it changed
    them, or by the first read before that. A token passed back to its
-   place, its nets unchanged, keeps them. A key is a string, a whole
-   number, true or false, or a number with a fraction.
+   place, its nets unchanged, keeps them. No key is worked out again of a
+   token used up, in no place and held by no firing as the call ends, nor
+   of any token inside it. A key is a string, a whole number, true or
+   false, or a number with a fraction.
 10. A key declared as one that may be absent may be missing from a token.
     A missing key equals nothing and has no order.
 11. A key with a fraction is compared by order only, never for equality.

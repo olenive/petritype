@@ -12124,8 +12124,10 @@ class _KeptKeys:
     around it (``KeptAnswers.changed``), so a moved count marks the keys stale until
     the change works them out. A token that comes to rest with stale keys, its nets
     changed as its firing landed, or while a firing held it, is noted for the change
-    under way too (``rests``). A place that declares no key keeps none, and a token
-    that carries no net has nothing to compare."""
+    under way too (``rests``); one no place and no firing holds as the change is
+    whole is asked nothing, nor is any token inside it (``gone``). A place that
+    declares no key keeps none, and a token that carries no net has nothing to
+    compare."""
 
     @staticmethod
     @contextmanager
@@ -12258,6 +12260,19 @@ class _KeptKeys:
             for token in tokens:
                 for inner in Containment.carried(token):
                     change.carriers.pop(id(inner), None)
+
+    @staticmethod
+    def gone(place: "Place") -> bool:
+        """Whether nothing holds the net ``place`` is in any more: it, or a net it is
+        inside, was carried by a token that is in no place now and that no firing
+        holds (``Containment.placed``), one used up."""
+        net = None if place._net is None else _NETS_BY_ID.get(place._net)
+        while net is not None and net._inside is not None:
+            placed = Containment.placed(net)
+            if placed is None:
+                return True
+            net = placed.outer
+        return net is None
 
     @staticmethod
     def held(place: "Place", firing_ids: "FiringTokenIds", arc: str, position: int) -> Optional[dict[str, KeyValue]]:
