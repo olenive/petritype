@@ -9524,10 +9524,11 @@ class TransitionStatuses:
     def _counted(net: Net, transition: Transition, maps: tuple[dict, dict, dict]) -> Optional[float]:
         """The priority ``transition`` holds lower ones back by now, as ``of_net``
         counts it: that of its oldest binding, ``None`` where it has none, its guard,
-        a filter or its priority function failed, or it is timed and not yet due. Its
-        enabling degree is asked where it would count, since a guard or a filter that
-        fails only there, its oldest binding lawful, fails its transition in
-        ``of_net`` too."""
+        a filter, its binding function or its priority function failed, or it is
+        timed and its timing failed or it is not yet due. Its enabling degree is asked
+        where it would count, since a guard, a filter or a binding function that fails
+        only there, its oldest binding lawful, fails its transition in ``of_net``
+        too."""
         if transition.timing is not None:
             TimedTransitions.settled(net, (transition.name,))
         try:
