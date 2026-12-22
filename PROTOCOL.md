@@ -1460,8 +1460,8 @@ could not be placed (given along an arc the transition does not have, of
 the wrong type, with a key that could not be worked out, and the like),
 `"timed_out"` when its transition's `real_time_limit` was reached (§6.3),
 `"deadline_passed"` when the clock read its `deadline_at` before it landed, and
-`"cancelled"` when it, or its async transition function, was cancelled, or
-let go of, before it landed. Its
+`"cancelled"` when it was cancelled, or its async transition function was
+cancelled or let go of before that limit and that deadline. Its
 `put_back` lists the tokens the firing took, each with its arc; a token it
 only read never left its place and is not listed. `added` and `mutated`
 carry `keys` under the same condition as `produced`, the keys as they

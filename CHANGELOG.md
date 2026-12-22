@@ -108,6 +108,7 @@ No status raises for a designer's function that fails. A guard or a filter that 
 - A wait answers as soon as another call cancels its firing, waits for a try that comes due as it looks, and waits for the thread a due try needs; so does the runner's wait.
 - A run's cancel fails a firing that ran out of its limit or passed its deadline by that, not as cancelled.
 - A function that fails as its firing is cancelled is told, after the cancel. A function that has returned is never abandoned, nor is an async function that ended just before a call found its limit, whose end is judged as it ends.
+- An async function cancelled by the program, or by itself, once its firing's limit or deadline had passed fails the firing by that, the cancellation told after it, so that its transition is switched off where declared and a run goes on; and a firing that one call lands while another stops its function past its limit fails by the limit. Both failed as cancelled (`rules/firing.md` 18).
 - A cancellation keeps its own words on every path, and the library's own cancel is told in one sentence.
 - A write into a carried net lands only with the try that made it, and a refusal met as a firing ends is settled by that end.
 - A run applies, or puts back, every command it takes from its inbox.
