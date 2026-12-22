@@ -16,7 +16,7 @@ from petritype.core.clock import ClockStates
 from petritype.core.events import PathStep, PlaceKey, Port
 from petritype.core.net_components import (
     AbandonedFunctions, Containment, EncapsulatedNets, Firable, FiringTokenIds, HeldTokens, KeptAnswerError, KeptAnswers, Net, NestedNets,
-    NetOperations, NetTimeDeadlines, Retries, TimedTransitions, _InUse, _Next, _Refusals,
+    NetOperations, NetTimeDeadlines, Retries, ThreadLimit, ThreadLimits, TimedTransitions, _InUse, _Next, _Refusals,
 )
 
 
@@ -247,7 +247,7 @@ class Waits:
         return Waits.held(net, ())
 
     @staticmethod
-    def would_launch(net: Net) -> bool:
+    def would_launch(net: Net, thread_limit: Optional[ThreadLimit] = None) -> bool:
         """Whether a run on ``net`` that went on would launch, or reserve, something
         more: what a run reads before it ends without a round more, in a reading begun
         already (``begin``), asking nothing again that its round asked. It counts:
@@ -264,9 +264,9 @@ class Waits:
           fails as it would launch (``Flights.launch_due_in``).
 
         A guard, a filter, a priority or a timing that raises raises here, as the
-        round would meet it. The thread limit and a function abandoned in the tree,
-        which refuse a launch where it is tried, are not asked; ``left_due`` counts
-        the second."""
+        round would meet it. A function abandoned in the tree, which refuses a launch
+        where it is tried, is not asked, nor is the thread limit but where
+        ``thread_limit`` is given; ``left_due`` counts both."""
         from petritype.core.firings import Flights
         holds: dict[int, frozenset[int]] = {}  # by a net the run fires in, the nets its next step holds
 
@@ -290,7 +290,7 @@ class Waits:
             current = stack.pop()
             if held(current):
                 continue
-            offer = Firable._offer(current, NetOperations.maps(current), held_still=False)
+            offer = Firable._offer(current, NetOperations.maps(current), thread_limit=thread_limit, held_still=False)
             if offer.offered:
                 return True
             holds[id(current)] = frozenset(chain.from_iterable(Firable._hold(current, offer, record=False).values()))
@@ -304,6 +304,7 @@ class Waits:
                 flight for flight in Flights._waiting_for_a_try(each)
                 if (at := Retries.due_at(each, flight)) is not None and at <= reading
                 and flight.firing_ids.wait_failure is None and not NetTimeDeadlines.passed(flight.firing_ids)
+                and ThreadLimits.fits_function(thread_limit, flight.transition)
             ]
             if due and not (
                 held(each) or EncapsulatedNets.held_at_a_port(each) is not None
@@ -321,14 +322,39 @@ class Waits:
         not bring about (``KeptAnswers.due``), ``None`` where a round more would launch
         something or nothing is due by then. While a function abandoned in the tree runs
         a round more launches nothing, whatever ``would_launch`` says
-        (``rules/firing.md`` 19), so what is due by then is named; one that has returned,
-        its return not told yet, holds nothing, since a round more tells it first."""
+        (``rules/firing.md`` 19), and none where all it would launch waits for a thread
+        that a firing outside ``net``, in a net around it, has (``_threads_elsewhere``),
+        so what is due by then is named. A function that has returned holds nothing,
+        since a round more first tells its return, or lands its firing."""
         launches = Waits.would_launch(net)
         if launches and all(
             AbandonedFunctions._has_returned(record) for record in AbandonedFunctions.in_tree(net, sweep=False)
         ):
-            return True, None
+            elsewhere = Waits._threads_elsewhere(net)
+            if elsewhere is None or Waits.would_launch(net, elsewhere):
+                return True, None
         return launches, Waits.due_by_now(net)
+
+    @staticmethod
+    def _threads_elsewhere(net: Net) -> Optional[ThreadLimit]:
+        """The thread limit in force in the tree ``net`` is in, as a round more on ``net``
+        would judge by it, with nothing in flight in ``net`` or inside it and no abandoned
+        function running: the threads in use are those of the firings elsewhere in the
+        tree, but for one whose function has returned, which the round lands first.
+        ``None`` where none is."""
+        if Containment.around(net) is None:
+            return None
+        found = ThreadLimits.of_net(net)
+        held: dict[int, int] = {}
+        for each in KeptAnswers.with_flights(Containment.outermost(net)):
+            for flight in each._live.values():
+                if flight.counted:
+                    if flight.done is not None:
+                        found.refused = False
+                    else:
+                        held[flight.transition.per_thread] = held.get(flight.transition.per_thread, 0) + 1
+        found.in_flight = held
+        return found if held else None
 
     @staticmethod
     def due_by_now(net: Net) -> Optional[_Next]:
