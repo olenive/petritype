@@ -125,6 +125,7 @@ No status raises for a designer's function that fails. A guard or a filter that 
 - The runner's started net takes a turn more where its turn fired nothing but its choice ended a hold and a turn more would launch what the hold kept back, as the library's run does, where it stopped or idled with that left to launch. Its stops keep their reasons and fields.
 - On a clock that moves, a run whose round fired nothing goes on to a round more, and the runner's started net to a turn more, where a timed transition or a try came due as it looked, where each ended, stopped or idled with it left to launch. Only a net that holds nets, its tree not kept quiet, read whether one more would launch something; now a net that holds none reads it too where a transition declares a timing or tries more than once, and one whose tree is kept quiet where a firing there is between tries.
 - `NetOperations.waiting`, and a state's `waiting` on the wire, give no answer where a run that went on would launch something, as a run reads it before it ends: a net held still that the next step of the net around would let go, or a try due in the net of a passive place. They named what came after it, a reservation's launch for one (PROTOCOL.md §5).
+- A run given an instant on a clock that moves ends there though a function abandoned in its tree runs on, and names what is due by then that the function holds up, where it named nothing, and waited for the function's return where nothing came due then (`rules/time.md` 21).
 
 ## 0.7.0, 2026-12-15
 

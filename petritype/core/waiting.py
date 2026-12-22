@@ -15,7 +15,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from petritype.core.clock import ClockStates
 from petritype.core.events import PathStep, PlaceKey, Port
 from petritype.core.net_components import (
-    Containment, EncapsulatedNets, Firable, FiringTokenIds, HeldTokens, KeptAnswerError, KeptAnswers, Net, NestedNets,
+    AbandonedFunctions, Containment, EncapsulatedNets, Firable, FiringTokenIds, HeldTokens, KeptAnswerError, KeptAnswers, Net, NestedNets,
     NetOperations, NetTimeDeadlines, Retries, TimedTransitions, _InUse, _Next, _Refusals,
 )
 
@@ -265,7 +265,8 @@ class Waits:
 
         A guard, a filter, a priority or a timing that raises raises here, as the
         round would meet it. The thread limit and a function abandoned in the tree,
-        which refuse a launch where it is tried, are not asked."""
+        which refuse a launch where it is tried, are not asked; ``left_due`` counts
+        the second."""
         from petritype.core.firings import Flights
         holds: dict[int, frozenset[int]] = {}  # by a net the run fires in, the nets its next step holds
 
@@ -310,6 +311,25 @@ class Waits:
             ):
                 return True
         return False
+
+    @staticmethod
+    def left_due(net: Net) -> tuple[bool, Optional[_Next]]:
+        """How a run that ends at its instant on a clock that moves leaves ``net``, in a
+        reading begun already (``begin``), with nothing in flight in its tree: whether a
+        round more would launch something once nothing holds it up (``would_launch``),
+        and the first thing due at or before the clock's reading that a round more would
+        not bring about (``KeptAnswers.due``), ``None`` where a round more would launch
+        something or nothing is due by then. While a function abandoned in the tree runs
+        a round more launches nothing, whatever ``would_launch`` says
+        (``rules/firing.md`` 19), so what is due by then is named; one that has returned,
+        its return not told yet, holds nothing, since a round more tells it first."""
+        launches = Waits.would_launch(net)
+        if launches and all(
+            AbandonedFunctions._has_returned(record) for record in AbandonedFunctions.in_tree(net, sweep=False)
+        ):
+            return True, None
+        found = KeptAnswers.due(net)
+        return launches, found if found is not None and found.at <= ClockStates.reading(net._clock) else None
 
     # --- the kinds ---
 

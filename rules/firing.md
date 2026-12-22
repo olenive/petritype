@@ -165,7 +165,8 @@ Drawn: `waits for launch` in the transition's box.
     A run that would launch there ends with that error, naming each such
     function whose transition does not declare that a failure switches it
     off (rule 28); where every one does, the run waits for their return,
-    as for a firing in flight, and carries on. A wait for a firing whose
+    as for a firing in flight, and carries on, or ends at the instant it
+    was given on a clock that moves (`time.md` 21). A wait for a firing whose
     try is due there, and a fire that waits for its end, do as a run
     does. Where an abandoned function's return is told, it tells what the
     function failed with once abandoned; a write refused only because it

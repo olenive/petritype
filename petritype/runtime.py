@@ -1974,17 +1974,27 @@ def _until_reached(net: Net, until: Optional[float]) -> bool:
     return until is not None and not ClockStates.stands_still(clock) and ClockStates.reading(clock) >= until
 
 
+def _until_wake(net: Net, until: Optional[float], returns: Sequence[AbandonedFunction]) -> Optional[int]:
+    """The instant a run that waits for abandoned functions' ``returns`` wakes at to
+    end: ``until``, on a clock that moves, since it waits for no return past it
+    (``_at_until``); ``None`` where it waits for none, was given no ``until``, or goes by
+    a clock that stands still, which only a run at rest moves to ``until``."""
+    return None if until is None or not returns or ClockStates.stands_still(net._clock) else math.ceil(until)
+
+
 async def _at_until(
     ctx: RunContext, maps: tuple[dict, dict, dict], later: list[_Flight], capped: bool, begun: list[Net],
 ) -> tuple[bool, Optional[Waiting]]:
     """How a run on a clock that moves ends once the round that began at ``until``
     (``_until_reached``) is done: what is in flight in its tree lands, or runs out of
     time (``_land_all``); then, with its firing limit not spent (``capped``) and a
-    round more launching nothing (``Waits.would_launch``), it says what it waits for
+    round more launching nothing (``Waits.left_due``), it says what it waits for
     (``Waits.first``), the first thing due at or before the clock's reading that it
-    could not bring about the clock's answer (``KeptAnswers.due``), as on a clock that
-    stands still (``_at_rest``); else it ends as a limit ends it, ``False`` with no
-    reason. An error that reading meets is raised. It ends on the round's answers:
+    could not bring about the clock's answer, as on a clock that stands still
+    (``_at_rest``); else it ends as a limit ends it, ``False`` with no reason. It waits
+    for no function abandoned in the tree: while one runs a round more would launch
+    nothing, so it names what is due, and with nothing due ends as a limit ends it. An
+    error that reading meets is raised. It ends on the round's answers:
     the nets whose choice the round began (``begun``) are asked nothing again, but
     where a landing changed what they read."""
     await _land_all(ctx, later)
@@ -1992,10 +2002,9 @@ async def _at_until(
     if capped:
         return False, None
     Waits.begin(net, begun)
-    if Waits.would_launch(net):
+    launches, stuck = Waits.left_due(net)
+    if launches and stuck is None:
         return False, None
-    found = KeptAnswers.due(net)
-    stuck = found if found is not None and found.at <= ClockStates.reading(net._clock) else None
     waiting = Waits.first(net, maps, stuck)
     return waiting is None, waiting
 
@@ -2287,7 +2296,7 @@ class Runner:
         once the clock reads ``until`` is the call's last, whenever the clock came to
         it: it does what a round does at any wake, landing, launching the tries due,
         failing what is out of time and firing what can; then what is in flight lands,
-        and the call ends as a limit ends it where a round more would launch something
+        an abandoned function's return waited for no longer, and the call ends as a limit ends it where a round more would launch something
         (``Waits.would_launch``), and else says what it waits for as on a clock that
         stands still, naming what was due by then that it could not bring about; an
         error a guard, filter, priority or timing meets there is raised. Before that,
@@ -2503,7 +2512,9 @@ class Runner:
                             if ended is not None:
                                 return ended
                     else:
-                        await _wait_for_a_change(ctx, held, stoppable=not ends, returns=waiting_on)
+                        await _wait_for_a_change(
+                            ctx, held, stoppable=not ends, at=_until_wake(net, until, waiting_on), returns=waiting_on,
+                        )
                 elif ends and chose and not fired and not after and _ends_with_its_round(ctx, held):
                     ended = await _at_rest(ctx, held, maps, until, begun)
                     if ended is not None:
@@ -2637,7 +2648,9 @@ class Runner:
                             if ended is not None:
                                 return ended
                     else:
-                        await _wait_for_a_change(ctx, held, stoppable=not ends, returns=waiting_on)
+                        await _wait_for_a_change(
+                            ctx, held, stoppable=not ends, at=_until_wake(net, until, waiting_on), returns=waiting_on,
+                        )
                 elif ends and chose and not chosen and not inner_turn and not after \
                         and _ends_with_its_round(ctx, held):
                     ended = await _at_rest(ctx, held, maps, until, begun)
