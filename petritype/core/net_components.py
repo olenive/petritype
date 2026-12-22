@@ -22355,9 +22355,9 @@ class NetOperations:
         A reservation in a net inside is cancelled on that net, as ``launch``
         launches one there. A firing in flight is not cancelled this way
         (``cancel_in_flight``)."""
-        from petritype.core.firings import Launching
-        with _KeptKeys.change():
-            return await Launching.cancel(net, transition, firing=firing)
+        from petritype.core.firings import Flights, Launching
+        with Flights.handing_back() as handed, _KeptKeys.change():
+            return await Launching.cancel(net, transition, firing=firing, handed=handed)
 
     @staticmethod
     async def step(net: Net, *, wait: bool = False, threads: Optional[int] = None) -> list["Firing"]:
@@ -22415,9 +22415,9 @@ class NetOperations:
         force in the tree (``ThreadLimits``), and hand back the firings of ``net`` it
         ended, in that order; the others are told to their nets' observers and logs. For
         a program that draws frames and must not stop to wait."""
-        from petritype.core.firings import Launching
-        with _KeptKeys.change():
-            return await Launching.catch_up(net)
+        from petritype.core.firings import Flights, Launching
+        with Flights.handing_back() as handed, _KeptKeys.change():
+            return await Launching.catch_up(net, handed=handed)
 
     @staticmethod
     async def until_returned(net: Net) -> None:
@@ -22443,7 +22443,9 @@ class NetOperations:
         """Cancel every firing in flight in ``net`` and in the nets inside it, at any
         depth, and hand back the ``Firing`` of every firing it ended: first those that
         landed or failed before the cancel, their functions returned or their time out,
-        then those cancelled, whose ``outcome.kind`` is ``"cancelled"``; of each part,
+        then those cancelled, whose ``outcome.kind`` is ``"cancelled"``, each whose cancel
+        it asked that another call ended among them, unless a cancel or a catch-up hands
+        that one back; of each part,
         ``net``'s own first, then those of each net inside, depth first, each net's in
         the order launched. The nets
         inside a net are looked for once its own firings are cancelled, so a firing in
@@ -22463,6 +22465,6 @@ class NetOperations:
         abandoned. For a program about to replace its net, as the protocol runner
         does at a ``reset`` or a ``load``. An observer that raises as it is told is
         raised once every firing has ended."""
-        from petritype.core.firings import Launching
-        with _KeptKeys.change():
-            return await Launching.cancel_in_flight(net)
+        from petritype.core.firings import Flights, Launching
+        with Flights.handing_back() as handed, _KeptKeys.change():
+            return await Launching.cancel_in_flight(net, handed)

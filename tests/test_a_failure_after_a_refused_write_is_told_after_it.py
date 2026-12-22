@@ -822,12 +822,12 @@ def test_a_refused_write_is_told_after_the_cancel_and_the_error_its_function_end
     overrun = Overrun("thread", then="errs")
     cancel = Flights.cancel
 
-    async def once_its_function_ended(flights: Any) -> list[Firing]:
+    async def once_its_function_ended(flights: Any, handed: list[Firing]) -> None:
         overrun.open.set()
         [thread] = overrun.threads
         thread.join(5)
         assert not thread.is_alive(), "the function ended"
-        return await cancel(flights)
+        await cancel(flights, handed)
 
     async def go() -> None:
         firing = await overrun.begun()

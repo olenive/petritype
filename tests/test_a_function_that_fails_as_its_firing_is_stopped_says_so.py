@@ -260,12 +260,12 @@ def test_a_function_on_a_thread_that_raises_as_its_cancel_is_made_is_told_after_
     kiln = Kiln("raises", run_async=False)
     cancel = Flights.cancel
 
-    async def after_what_had_returned_landed(flights):
+    async def after_what_had_returned_landed(flights, handed):
         kiln.open.set()
         [thread] = kiln.threads
         thread.join(5)
         assert not thread.is_alive(), "the function ended"
-        return await cancel(flights)
+        return await cancel(flights, handed)
 
     monkeypatch.setattr(Flights, "cancel", staticmethod(after_what_had_returned_landed))
 
@@ -819,9 +819,9 @@ class Exiting:
         if path == "cancel":
             cancel = Flights.cancel
 
-            async def after_what_had_returned_landed(flights):
+            async def after_what_had_returned_landed(flights, handed):
                 self.let_it_end()
-                return await cancel(flights)
+                return await cancel(flights, handed)
 
             monkeypatch.setattr(Flights, "cancel", staticmethod(after_what_had_returned_landed))
             await NetOperations.cancel_in_flight(self.net)
@@ -1138,10 +1138,10 @@ def test_a_function_that_raised_as_a_cancel_went_on_and_is_not_yet_marked_return
     kept, go_on = holding_its_thread(monkeypatch, kiln.threads)
     cancel = Flights.cancel
 
-    async def once_it_kept_its_error(flights):
+    async def once_it_kept_its_error(flights, handed):
         kiln.open.set()
         assert await asyncio.to_thread(kept.wait, 5), "it never kept what it came to"
-        return await cancel(flights)
+        return await cancel(flights, handed)
 
     monkeypatch.setattr(Flights, "cancel", staticmethod(once_it_kept_its_error))
 

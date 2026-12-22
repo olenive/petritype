@@ -63,9 +63,9 @@ import datetime
 import functools
 import logging
 import math
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
-from typing import Any, Callable, Literal, NoReturn, Optional, Sequence
+from typing import Any, Callable, Iterable, Iterator, Literal, NoReturn, Optional, Sequence
 
 from pydantic import BaseModel, ConfigDict
 
@@ -157,7 +157,7 @@ class Firing:
 
     __slots__ = (
         "_id", "_transition", "_path", "_outcome", "_flight", "_reserved_at", "_due_at", "_deadline_at", "_tries",
-        "__weakref__",
+        "_handed_back", "__weakref__",
     )
 
     def __init__(
@@ -174,6 +174,8 @@ class Firing:
         object.__setattr__(self, "_due_at", due_at)
         object.__setattr__(self, "_deadline_at", deadline_at)
         object.__setattr__(self, "_tries", 1)
+        # Whether a cancel or a catch-up hands it back as ended (``Flights.hand_back``).
+        object.__setattr__(self, "_handed_back", False)
 
     def __setattr__(self, name: str, value: Any) -> None:
         raise AttributeError("a Firing is read-only")
@@ -832,7 +834,32 @@ class Flights:
         ))
 
     @staticmethod
-    async def notice(net: Net) -> list[Firing]:
+    @contextmanager
+    def handing_back() -> Iterator[list[Firing]]:
+        """The firings a cancel or a catch-up hands back, as it gathers them
+        (``hand_back``); let go of where the call raises instead, so that a cancel that
+        asked the cancel of one hands it back."""
+        handed: list[Firing] = []
+        try:
+            yield handed
+        except BaseException:
+            for firing in handed:
+                object.__setattr__(firing, "_handed_back", False)
+            raise
+
+    @staticmethod
+    def hand_back(firings: Iterable[Firing], handed: Optional[list[Firing]]) -> None:
+        """The call gathering ``handed`` hands back each of ``firings``, ended: marked
+        at once, before any other call has a turn, so that no other cancel hands it back
+        too. Nothing where the call hands back none, ``None``."""
+        if handed is None:
+            return
+        for firing in firings:
+            object.__setattr__(firing, "_handed_back", True)
+            handed.append(firing)
+
+    @staticmethod
+    async def notice(net: Net, handed: Optional[list[Firing]] = None) -> list[Firing]:
         """Tell each function abandoned in ``net``'s tree that has returned
         (``AbandonedFunctions.notice``), then fail each firing of ``net`` in flight whose
         real-time limit has passed, as timed out (``RealTimeLimits``), or whose net-time
@@ -842,8 +869,9 @@ class Flights:
         given one turn of the loop to stop, and abandoned if it has not. And a firing
         whose async transition function's loop has closed is cancelled. A firing whose
         cancel was asked ends at its limit as that cancel ends it (``end_cancelled``), and
-        is handed back here, in the order launched. Each of the others lands, failed, with
-        what has returned, in the order launched (``_land_returned``)."""
+        is given here, in the order launched, ``handed`` as for ``land_net``. Each of the
+        others lands, failed, with what has returned, in the order launched
+        (``_land_returned``)."""
         ended: list[Firing] = []
         AbandonedFunctions.notice(net)
         for flight in list(net._live.values()):
@@ -852,19 +880,22 @@ class Flights:
                 continue
             kind = Flights._overdue(flight)
             if kind is not None and flight.cancel is not None:
-                ended.append(Flights.end_cancelled(flight))  # its cancel was asked first, and ends it
+                firing = Flights.end_cancelled(flight)  # its cancel was asked first, and ends it
+                Flights.hand_back([firing], handed)
+                ended.append(firing)
             elif kind is not None:
                 await Flights._end_overdue(flight, kind)
         return ended
 
     @staticmethod
-    async def land_net(net: Net) -> list[Firing]:
+    async def land_net(net: Net, handed: Optional[list[Firing]] = None) -> list[Firing]:
         """Fail what is out of time in ``net`` and land what has come to something
-        (``notice``, ``_land_returned``), and hand back the handles of every firing that
-        ended, in the order launched, so that one whose cancel another call asked is handed
-        back by the call that ended it."""
-        cancelled = await Flights.notice(net)
+        (``notice``, ``_land_returned``): every firing that ended, one whose cancel another
+        call asked among them, in the order launched. A call that hands them back gives
+        ``handed``, where it gathers them (``hand_back``)."""
+        cancelled = await Flights.notice(net, handed)
         ended = Flights._land_returned(net)
+        Flights.hand_back(ended, handed)
         return sorted([*cancelled, *ended], key=lambda firing: firing.id) if cancelled else ended
 
     @staticmethod
@@ -973,7 +1004,7 @@ class Flights:
         return True
 
     @staticmethod
-    async def land_tree(net: Net) -> list[Firing]:
+    async def land_tree(net: Net, handed: Optional[list[Firing]] = None) -> list[Firing]:
         """What a call on ``net`` that can launch does first, before it judges its
         thread limit and launches the tries due (``launch_due``): in the tree ``net`` is
         in, tell every return of an abandoned
@@ -981,13 +1012,13 @@ class Flights:
         net before the nets inside it (``tree``), in each net with a firing fail what is
         out of time and land what has come to something (``land_net``). So no result that has come back holds a thread when the
         call judges. The events of the nets inside are gathered into the outermost
-        net's log (``NestedNets.drain``). Hands back the firings of ``net`` that ended,
-        in order."""
+        net's log (``NestedNets.drain``). The firings of ``net`` that ended, in order;
+        ``handed`` is as for ``land_net``."""
         outermost = Containment.outermost(net)
         AbandonedFunctions.notice(outermost)
         ended: list[Firing] = []
         for each in Flights.tree(outermost):
-            landed = await Flights.land_net(each)
+            landed = await Flights.land_net(each, handed if each is net else None)
             if each is net:
                 ended = landed
         NestedNets.drain(outermost)
@@ -2174,7 +2205,7 @@ class Flights:
             wait.set_result(None)
 
     @staticmethod
-    async def cancel(flights: Sequence[_Flight]) -> list[Firing]:
+    async def cancel(flights: Sequence[_Flight], handed: list[Firing]) -> None:
         """End each of ``flights`` still in flight as cancelled, in the order given: an
         async transition function's task is cancelled and given one turn of the loop to
         stop; one that has not returned is abandoned (``AbandonedFunctions``); its tokens
@@ -2184,19 +2215,17 @@ class Flights:
         raised as it stopped, logged at warning level, with its traceback
         (``_log_stopped``). A task that ended before the cancel reached it, cancelled by the
         program or by its function, is told after the cancel in its own words, as any
-        failure of its is. Hands back the handles of those it ended."""
+        failure of its is. Those it ended go in ``handed`` (``hand_back``)."""
         pending = [flight for flight in flights if flight.handle.outcome is None]
         for flight in pending:
             Flights.ask_cancel(flight)  # whoever lands it while its task stops ends it so
         await Flights.stop(pending)
-        ended: list[Firing] = []
         for flight in pending:
             if flight.handle.outcome is not None:
                 continue
             # A task that ended before the cancel reached it, cancelled by the program or by itself, keeps its
             # words, told after the cancel.
-            ended.append(Flights.end_cancelled(flight))
-        return ended
+            Flights.hand_back([Flights.end_cancelled(flight)], handed)
 
     @staticmethod
     async def stop(flights: Sequence[_Flight]) -> None:
@@ -2438,8 +2467,11 @@ class Launching:
         return Flights.drop(flight, cancelled=True)
 
     @staticmethod
-    async def cancel(net: Net, transition: Optional[str] = None, *, firing: Optional[int] = None) -> Firing:
-        """``NetOperations.cancel``."""
+    async def cancel(
+        net: Net, transition: Optional[str] = None, *, firing: Optional[int] = None,
+        handed: Optional[list[Firing]] = None,
+    ) -> Firing:
+        """``NetOperations.cancel``; ``handed`` is as for ``Flights.land_net``."""
         if (transition is None) == (firing is None):
             raise TypeError("a cancel names a transition or a firing: one of the two, not both and not neither")
         act = Launching.cancel_act(transition, firing)
@@ -2448,10 +2480,12 @@ class Launching:
         launched: list[_Flight] = []
         try:
             Flights.launch_due(net, into=launched)
-            return Launching.cancellation(net, transition, firing, act)
+            cancelled = Launching.cancellation(net, transition, firing, act)
         except Exception as error:
             Launching._land_launched(net, launched, error)
             raise
+        Flights.hand_back([cancelled], handed)
+        return cancelled
 
     @staticmethod
     def _not_enabled(net: Net, transition: Transition, act: str, maps: tuple[dict, dict, dict]) -> NotEnabledError:
@@ -3085,15 +3119,18 @@ class Launching:
         return [handle.outcome for handle in firings]
 
     @staticmethod
-    async def catch_up(net: Net, goes_on: Optional[Callable[[int], bool]] = None) -> list[Firing]:
+    async def catch_up(
+        net: Net, goes_on: Optional[Callable[[int], bool]] = None, *, handed: Optional[list[Firing]] = None,
+    ) -> list[Firing]:
         """``NetOperations.catch_up``: with nothing reserved or in flight anywhere in the
         tree, only the returns of abandoned functions are told. ``goes_on``, given, is
-        asked before each try due launches (``Flights.launch_due_in``)."""
+        asked before each try due launches (``Flights.launch_due_in``); ``handed`` is as for
+        ``Flights.land_net``."""
         if not Flights._entered(Containment.outermost(net)):
             AbandonedFunctions.notice(net)
             return []
         EncapsulatedNets.ensure_not_driven(net, "a catch-up", landing=True)
-        ended = await Flights.land_tree(net)
+        ended = await Flights.land_tree(net, handed)
         launched: list[_Flight] = []
         try:
             Flights.launch_due(net, ended=ended, into=launched, goes_on=goes_on)
@@ -3108,7 +3145,7 @@ class Launching:
         await Flights.until_returned(net)
 
     @staticmethod
-    async def cancel_in_flight(net: Net) -> list[Firing]:
+    async def cancel_in_flight(net: Net, handed: list[Firing]) -> list[Firing]:
         """``NetOperations.cancel_in_flight``: what has returned in each net of the
         tree lands first; then the cancel of every firing left in the tree is asked
         (``Flights.ask_cancel``), so that none of them lands, or has a change taken,
@@ -3118,26 +3155,42 @@ class Launching:
         (``KeptAnswers.depth_first_afresh``): a token a cancelled firing took is back
         in its place by then, so a firing reserved in a net it carries, which no walk
         found while the firing held it, is cancelled too, its cancel asked then. Hands
-        back every firing it ended: those landed or failed first, net by net, then
-        those cancelled. The events of the nets inside are gathered into ``net``'s log
-        after the landing and after the cancel, so that its record keeps them in the
-        order they happened (``NestedNets.drain``)."""
+        back every firing it ended, and every one whose cancel it asked that another call
+        ended and that no cancel or catch-up hands back (``Flights.hand_back``): those
+        landed or failed before the cancel first, net by net, then those cancelled;
+        ``handed`` gathers them. The events of the nets inside are gathered into
+        ``net``'s log after the landing and after the cancel, so that its record keeps
+        them in the order they happened (``NestedNets.drain``)."""
         nets = Flights.tree(net)
         if not any(each._live for each in nets):
             return []
         EncapsulatedNets.ensure_not_driven(net, "a cancellation")
         ended: list[Firing] = []
+        cancelled: list[_Flight] = []
         with NetEvents.one_change():
             for each in nets:
-                ended.extend(await Flights.land_net(each))
+                ended.extend(await Flights.land_net(each, handed))
             NestedNets.drain(net)
-            for each in Flights.tree(net):
-                for flight in each._live.values():
+            nets = Flights.tree(net)
+            asked = {id(each): list(each._live.values()) for each in nets}
+            for flights in asked.values():
+                for flight in flights:
                     Flights.ask_cancel(flight)
-            for each in KeptAnswers.depth_first_afresh(net, Flights._entered):
-                ended.extend(await Flights.cancel(list(each._live.values())))
+            # A net whose firings another call ends meanwhile keeps its place in the order.
+            for each in KeptAnswers.depth_first_afresh(
+                net, lambda inner: id(inner) in asked or Flights._entered(inner),
+            ):
+                flights = list({id(flight): flight for flight in (*asked.pop(id(each), ()), *each._live.values())}.values())
+                cancelled.extend(flights)
+                await Flights.cancel(flights, handed)
+            for flights in asked.values():
+                cancelled.extend(flights)  # their net has left the tree since
             NestedNets.drain(net)
-        return ended
+        Flights.hand_back(
+            [flight.handle for flight in cancelled if flight.handle.ended and not flight.handle._handed_back], handed,
+        )
+        mine = {id(firing) for firing in handed}
+        return [*ended, *(flight.handle for flight in cancelled if id(flight.handle) in mine)]
 
 
 class _StepStopped(Exception):
