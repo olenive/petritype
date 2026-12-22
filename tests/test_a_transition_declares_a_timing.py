@@ -15,7 +15,10 @@ and only ``advance`` moves it."""
 import asyncio
 import copy
 import datetime
+import json
 import pickle
+import shutil
+import subprocess
 from typing import Any, Optional
 
 import pytest
@@ -636,9 +639,11 @@ def test_a_parameter_set_right_makes_a_failed_timing_firable_again_from_the_same
     (Timings.every(10 * SECOND, anchor=(NINE + 7 * SECOND).astimezone(PLUS_ONE)), "every 10s from 2026-12-12T09:00:07.000Z"),
     (Timings.daily_at("08:00", "+01:00"), "daily at 08:00 +01:00"),
     (Timings.daily_at("17:30:15", "-05:00"), "daily at 17:30:15 -05:00"),
-    (Timings.after(Parameter("grace")), "after grace"),
-    (Timings.every(Parameter("cadence"), anchor=Parameter("anchor")), "every cadence from anchor"),
-    (Timings.daily_at(Parameter("time"), Parameter("offset")), "daily at time offset"),
+    (Timings.after(Parameter("grace")), "after <grace>"),
+    (Timings.every(Parameter("cadence"), anchor=Parameter("anchor")), "every <cadence> from <anchor>"),
+    (Timings.every(10 * SECOND, anchor=Parameter("anchor")), "every 10s from <anchor>"),
+    (Timings.daily_at(Parameter("time"), Parameter("offset")), "daily at <time> <offset>"),
+    (Timings.daily_at("08:00", Parameter("offset")), "daily at 08:00 <offset>"),
     (Timings.function(at_the_next_minute), "at_the_next_minute"),
     (Timings.function(lambda start: start, name="opening"), "opening"),
 ])
@@ -658,6 +663,41 @@ def test_the_timing_row_stands_directly_after_the_priority_row():
     ]
     from petritype.plotting.rustworkx_to_graphviz import NodeLabel
     assert any(line.startswith("every 10s: its timing") for line in NodeLabel.transition_tooltip(transition).split("\\n"))
+
+
+def test_a_net_parameter_in_a_timing_row_is_written_in_angle_brackets_and_its_tooltip_line_quotes_it():
+    """As petritype-dot writes it, and as the binding function's row writes a bound."""
+    from petritype.plotting.rustworkx_to_graphviz import NodeLabel
+    transition = Transition("Chase", keep, timing=Timings.after(Parameter("grace")), inputs=[Arcs.take("x", "P")])
+    assert NodeLabel.transition_tooltip(transition).split("\\n")[1] == (
+        "after <grace>: its timing: once enabled, it is firable from the instant its timing answers for when it "
+        "became enabled or was last chosen"
+    )
+
+
+def test_graphviz_draws_each_net_parameter_of_a_box_in_angle_brackets():
+    """A timing's, a net-time deadline's and a wait between tries' parameter, each in
+    angle brackets, drawn with no warning."""
+    pytest.importorskip("rustworkx")
+    if shutil.which("dot") is None:
+        pytest.skip("Graphviz is not installed")
+    from petritype.plotting.rustworkx_graph import RustworkxGraph
+    from petritype.plotting.rustworkx_to_graphviz import RustworkxToGraphviz
+    net = NetOperations.build([
+        Place("In", int, [1]), Place("Out", int),
+        Transition("Chase", keep, timing=Timings.every(Parameter("cadence"), anchor=Parameter("anchor")),
+                   net_time_deadline=Timings.after(Parameter("grace")), tries=3,
+                   wait_between_tries=Timings.doubling(Parameter("pause")),
+                   inputs=[Arcs.take("x", "In")], outputs=[Arcs.output("y", "Out")]),
+    ], params={"cadence": MINUTE, "anchor": NINE, "grace": 5 * MINUTE, "pause": SECOND}, clock=Clock.simulated(NINE))
+    node_attrs, arc_attrs = RustworkxToGraphviz.activation_coloured_attr_functions(net)
+    source = RustworkxToGraphviz.dot_source(RustworkxGraph.from_net(net), node_attrs, arc_attrs)
+    result = subprocess.run(["dot", "-Tjson"], input=source.encode(), capture_output=True, check=True)
+    assert b"Warning" not in result.stderr, result.stderr
+    [box] = [node for node in json.loads(result.stdout)["objects"] if node.get("shape") == "box"]
+    assert box["label"] == (
+        "Chase\nevery <cadence> from <anchor>\nlands by after <grace>\ntries 3, waits <pause> doubling\n(keep)"
+    )
 
 
 def test_an_untimed_transition_has_no_timing_row():

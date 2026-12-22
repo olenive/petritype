@@ -1155,6 +1155,21 @@ def test_the_wait_between_tries_is_drawn():
     assert Timings.wait_function(lambda start, number: start, name="backing_off").wait_words() == "waits backing_off"
 
 
+def test_a_net_parameter_of_the_wait_between_tries_is_drawn_in_angle_brackets():
+    from petritype import Parameter
+
+    assert Timings.after(Parameter("pause")).wait_words() == "waits <pause>"
+    assert Timings.doubling(Parameter("pause")).wait_words() == "waits <pause> doubling"
+    assert Timings.every(Parameter("cadence")).wait_words() == "waits until every <cadence>"
+    assert Timings.daily_at(Parameter("time"), "+01:00").wait_words() == "waits until daily at <time> +01:00"
+    pytest.importorskip("rustworkx")
+    from petritype.plotting.rustworkx_to_graphviz import NodeLabel
+
+    net = till(Script(), tries=3, wait_between_tries=Timings.after(Parameter("pause")), net={"params": {"pause": SECOND}})
+    *rows, function = [row for row, _what in NodeLabel.transition_rows(net.transitions[0])]
+    assert rows == ["Charge", "tries 3, waits <pause>"] and function.startswith("(")
+
+
 def test_the_transitions_box_draws_its_tries_and_its_switch_as_its_net_resolves_them():
     pytest.importorskip("rustworkx")
     from petritype.plotting.rustworkx_graph import RustworkxGraph

@@ -276,7 +276,7 @@ class Timing(BaseModel):
         """The timing as a wait between tries, as the drawing writes it: ``at once``
         for after nothing, ``waits 30s``, ``waits 1s doubling``, ``waits until every
         5min``, ``waits until daily at 08:00 +01:00``, and ``waits`` and a designer's
-        by its function's name."""
+        by its function's name; a net parameter in angle brackets, ``waits <pause>``."""
         if self.function == "after":
             if isinstance(self.length, datetime.timedelta) and self.length == datetime.timedelta(0):
                 return "at once"
@@ -290,10 +290,11 @@ class Timing(BaseModel):
     def words(self) -> str:
         """The timing as the drawing writes it: ``after 30s``, ``every 5min``,
         ``every 5min from 2026-12-12T09:00:07.000Z``, ``daily at 08:00 +01:00``, a
-        parameter by its name, and a designer's timing by its function's name."""
+        net parameter in angle brackets, ``after <grace>``, and a designer's timing by
+        its function's name."""
         def said(argument: Any) -> str:
             if isinstance(argument, Parameter):
-                return argument.name
+                return f"<{argument.name}>"
             if isinstance(argument, datetime.timedelta):
                 return Timings.length_words(argument)
             if isinstance(argument, datetime.datetime):

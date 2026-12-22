@@ -59,7 +59,8 @@
 Drawn: a row in the transition's box, `after 30s`, `every 5min`,
 `every 5min from 2026-12-12T09:00:00.000Z` for an anchor,
 `daily at 08:00 +01:00`, or a designer's timing by its name; a length in
-the largest unit it is whole in, as `90s` or `1500ms`.
+the largest unit it is whole in, as `90s` or `1500ms`; a net parameter in
+angle brackets: `after <grace>`.
 
 ## Late
 
@@ -94,7 +95,8 @@ the largest unit it is whole in, as `90s` or `1500ms`.
     and a run given an instant stop at a recheck as at a due instant. A
     recheck makes no net waiting (rule 20).
 
-Drawn: a row in the transition's box, `lands by after 5min`.
+Drawn: a row in the transition's box, `lands by after 5min`, a net
+parameter in angle brackets: `lands by after <grace>`.
 
 ## Waiting
 

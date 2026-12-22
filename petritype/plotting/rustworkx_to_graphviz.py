@@ -165,7 +165,7 @@ class NodeLabel:
         its binding function, ``binding heaviest_two`` for a designer's named
         ``heaviest_two``, ``binding declaration order``, ``binding even shares`` or
         ``binding parcels as much as fits, at least 1, up to <load>``, each bound
-        where given and a net parameter in angle brackets;
+        where given;
         its guard (``guard_label``) as one bracketed line,
         as coloured Petri nets draw a guard; ``placement interleave`` for a placement
         function named ``interleave``; its mark when it reads external state,
@@ -176,7 +176,8 @@ class NodeLabel:
         switches it off, each as ``failing``, its net's resolution (``Retries``),
         gives them, else as it declares them;
         and its transition function's name in round brackets: ``Load\n×2\n10 per thread\npriority
-        5\n[parcel.zone = van.zone and fits]\n(load)``."""
+        5\n[parcel.zone = van.zone and fits]\n(load)``. A row writes a net parameter in
+        angle brackets: ``after <grace>``, ``tries 3, waits <pause>``."""
         rows = [(node.name, "the transition's name")]
         if node.auto_concurrency > 1:
             rows.append((

@@ -258,8 +258,8 @@ Drawn: in the transition's box, where it has more than one try, a row
 `tries 3,` and the wait: `at once` for after 0, `waits 30s`,
 `waits 1s doubling`, `waits until every 5min`,
 `waits until daily at 08:00 +01:00`, or `waits` and a designer's wait by
-its name; and a row `switched off when failed` where a failure switches
-it off.
+its name, a net parameter in angle brackets: `waits <pause>`; and a row
+`switched off when failed` where a failure switches it off.
 
 ## Batch firing
 

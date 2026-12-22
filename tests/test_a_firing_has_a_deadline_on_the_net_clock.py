@@ -197,7 +197,8 @@ def test_a_deadline_is_a_whole_millisecond_taken_up_and_never_before_the_launch(
     (FIVE_MINUTES, "lands by after 5min"),
     (Timings.daily_at("17:00", "+00:00"), "lands by daily at 17:00 +00:00"),
     (Timings.function(by_five), "lands by by_five"),
-    (Timings.after(Parameter("grace")), "lands by after grace"),
+    (Timings.after(Parameter("grace")), "lands by after <grace>"),
+    (Timings.daily_at(Parameter("time"), "+00:00"), "lands by daily at <time> +00:00"),
 ])
 def test_the_box_of_a_transition_has_a_row_for_its_deadline(deadline, row):
     assert rows(Transition("Work", keep, net_time_deadline=deadline)) == ["Work", row, "(keep)"]
