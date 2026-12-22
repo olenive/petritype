@@ -588,8 +588,8 @@ class _Loaded:
     failures: list[Firing] = field(default_factory=list)
     told: Optional[_RunWatch] = None
     # The keys that failed as the run, or a wake while it ran, changed a net a token
-    # carries, until the call that met them settles (``_settle``): they stop the run as
-    # a failed firing does.
+    # carries, until the call that met them settles (``_settle``): they stop the run,
+    # ``key_failed`` (``Owner._stop_keys``).
     keys_failed: list[_KeyFailure] = field(default_factory=list)
     # The threads in use, and whether the system refuses a thread, as ``enabled`` last
     # told them (§7.2).
@@ -735,8 +735,8 @@ class Owner:
         what has returned and fails what is out of time, then launches the tries due,
         the earliest due first, then from the loaded net down, then the lower firing
         id; tell each. A key that fails as what lands changes a net a token carries
-        (``_KeptKeys.collected``) stops a running net as a failed firing does
-        (``_settle``), and is logged otherwise, no request answering for it."""
+        (``_KeptKeys.collected``) stops a running net (``_settle``), and is logged
+        otherwise, no request answering for it."""
         loaded = self._loaded
         with _KeptKeys.collected() as change:
             if telling or any(
@@ -935,8 +935,8 @@ class Owner:
 
     def _keys_met(self, failures: list[_KeyFailure]) -> None:
         """Keys that failed in a change no request answers for, a run's turn or a
-        wake: while the net runs they stop it as a failed firing does (``_settle``);
-        otherwise they are logged (``_log_keys``)."""
+        wake: while the net runs they stop it, ``key_failed`` (``_settle``,
+        ``_stop_keys``); otherwise they are logged (``_log_keys``)."""
         if not failures:
             return
         loaded = self._loaded
@@ -2181,8 +2181,9 @@ class Owner:
         stopped by the first failure told in its tree while it ran, whoever launched
         and landed the firing, one cancelled as asked for or declared ending nothing
         (``_failed_while_running``), or else by a key that failed as its turn or a wake
-        changed a net a token carries (``_keys_met``). So the answer of a request whose
-        firing failed comes before the ``execution_stopped`` that failure gives."""
+        changed a net a token carries (``_keys_met``, ``_stop_keys``). So the answer of
+        a request whose firing failed comes before the ``execution_stopped`` that
+        failure gives."""
         loaded = self._loaded
         if loaded is None:
             return
@@ -2208,7 +2209,7 @@ class Owner:
             self._stop_failed(first.error if first is not None else None, out)
             self._log_keys(keys)
         elif keys and loaded.running:
-            self._stop_failed(keys[0].error, out, self._key_words(keys, typed=False))
+            self._stop_keys(keys, out)
         else:
             self._log_keys(keys)
 
@@ -2232,16 +2233,14 @@ class Owner:
             each.started for inner in Flights.tree(Containment.outermost(net)) for each in inner._live.values()
         )
 
-    def _stop_failed(self, error: Optional[BaseException], out: Outgoing, message: Optional[str] = None) -> None:
+    def _stop_failed(self, error: Optional[BaseException], out: Outgoing) -> None:
         """A running net stops: ``execution_stopped``, ``transition_failed``, with the
         failure's type and words, the user's error behind a ``TransitionFailedError``,
         and what the library told after it, a failure that followed it in the same
-        firing or the try a failing wait followed, after them (``_then``); or, for a
-        key that failed (``_keys_met``), its error's type and ``message``."""
+        firing or the try a failing wait followed, after them (``_then``)."""
         self._loaded.running = False
         cause = _cause(error) if error is not None else None
-        if message is None:
-            message = self._said(cause) if cause is not None else None
+        message = self._said(cause) if cause is not None else None
         later = _Refusals.later_on(error) if isinstance(error, TransitionFailedError) else None
         if message is not None and later is not None:
             message = self._then(message, later)
@@ -2249,6 +2248,18 @@ class Owner:
             reason="transition_failed",
             error_type=type(cause).__name__ if cause is not None else "Error",
             message=message,
+            marking_version=self.marking_version, running=False,
+        ).line())
+
+    def _stop_keys(self, failures: list[_KeyFailure], out: Outgoing) -> None:
+        """A running net stops on keys that failed as its turn or a wake changed a net
+        a token carries (``_keys_met``, §13.1): ``execution_stopped``, ``key_failed``,
+        with the first key's error's type, the words of a stop (``_key_words``) and the
+        ``data`` a ``key_failed`` answer carries (``_key_data``)."""
+        self._loaded.running = False
+        out.lines.append(wire.ExecutionStopped(
+            reason="key_failed", error_type=type(failures[0].error).__name__,
+            message=self._key_words(failures, typed=False), data=self._key_data(failures[0]),
             marking_version=self.marking_version, running=False,
         ).line())
 

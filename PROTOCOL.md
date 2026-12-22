@@ -1096,9 +1096,9 @@ request when it arrives.
   once and launches beside the run's firing if it can; its refusal does not stop
   the run. The run stops, launching nothing more, when a firing anywhere in the
   tree fails while it runs, whoever launched it, the host included, or a choice
-  of its own fails or is refused, or a key fails as its turn changes a net a token
-  carries (§13.1) (`execution_stopped`, reason `transition_failed`, the first
-  failure told); a firing cancelled by a
+  of its own fails or is refused (`execution_stopped`, reason `transition_failed`,
+  the first failure told), or a key fails as its turn or a landing changes a net a
+  token carries (reason `key_failed`, §13.1); a firing cancelled by a
   `cancel`, a press or an arc that cancels what is reserved stops nothing, and
   the host's request is answered as ever. Every answer the failure's landing
   completes, that of the request whose firing failed included, comes before
@@ -1475,7 +1475,7 @@ holds a token there, are changes of the port place, told so.
 | `enabled` | `{transitions: {name: {enabling_degree, waiting_for_free_token, firable, waiting_for_thread, outranked_by?, held_back?, enabling_failed?, binding_failed?, priority_failed?, enabled_since?, due?, timing_failed?}}, threads?}` | after a batch of changes, a `launched` included, for each net at any depth any of whose transitions' entries (§5.2) differs from the last one sent: those transitions, in declaration order; and, in the loaded net's, `threads` (§5), when the threads in use, or whether the system refuses a thread, differ from those last sent, also after a call that changed nothing else, `transitions` then perhaps `{}`; nothing when nothing differs. One no longer enabled is sent with 0 and `false` throughout. The nets are found by what changed them: a net the batch changed, a net around one, and a net a firing holds or let go; a net's before those of the nets inside it. A change of the threads in use, or of the refusal, alone is told by the loaded net's `threads`, not to the nets inside (§4) |
 | `clock` | `{now, rate, next_due?}` | after an `advance` or a `set_clock_rate` that was done, a run's advance among them: the loaded net's clock, its reading, rate and `next_due` (§5), so that every viewer follows (§6.3) |
 | `idle` | `{idle_since, next_due?, waiting?}` | a `"24/7"` net found nothing to fire; once per idle spell; `next_due` while anything is due in its tree, `waiting` what it waits for (§5), where it waits |
-| `execution_stopped` | `{reason, error_type?, message?, next_due?, waiting?}` | the net stopped running on its own: `reason` `"transition_failed"`, `"waiting"`, with `waiting` (§5) and, where that is the clock, `next_due`, `"no_enabled_transitions"`, nothing waiting, or `"until_reached"` (§6.3) |
+| `execution_stopped` | `{reason, error_type?, message?, next_due?, waiting?, data?}` | the net stopped running on its own: `reason` `"transition_failed"`, `"key_failed"`, with `data` (§13.1), `"waiting"`, with `waiting` (§5) and, where that is the clock, `next_due`, `"no_enabled_transitions"`, nothing waiting, or `"until_reached"` (§6.3) |
 | `heartbeat` | `{reserved, in_flight, between_tries, abandoned, longest?: {firing, transition, launched_at, path?, nested_id?}}` | periodic while loaded: `reserved`, the firings reserved in the loaded net and every net inside it, those between tries apart; `in_flight`, the firings in flight in the loaded net and every net inside it, one whose function has returned and that has not landed included; `between_tries`, those between tries; `abandoned`, the abandoned functions that make the tree refuse launches, each until its `function_returned`, so it agrees with the states' `abandoned` lists, and those carried over a `reset` or `load` and not listed until they return (§6.3); `longest`, the firing in flight launched earliest, absent when none is, with `path` and `nested_id` when its net is a net inside, as an F names it (§6.3). An abandoned function and a reservation are never the longest |
 | `load_progress` | `{step, message}` | during `load` |
 | `nested` | `{path, nested_id, event: {method, params}}` | a notification of an inner net, an event in it or a `held`, wrapped (§12.4); moves the inner net's version, carried inside `event`, and moves the loaded net's, carried by the wrapper, only when the event changed one of the loaded net's port places (§12.7) |
@@ -2843,8 +2843,9 @@ implement this section.
   would wait for its firings: `data` is `{key, place, token, path?,
   nested_id?}`, the key, its place, the token's id and, for a place of a net
   inside, that net (§12.1), of the innermost key that failed; `message` names
-  it and each other that failed. A running net stops as for a failed firing
-  (§6.3), `error_type` the key's error's. A landing in a net not running that
+  it and each other that failed. A running net stops, launching nothing more:
+  `execution_stopped {reason: "key_failed", error_type, message, data}`, `data`
+  the same object (§6.3). A landing in a net not running that
   no request makes, one an answer waits for included, answers nothing: the
   state shows it.
 

@@ -7,7 +7,7 @@ fails, the change stands, the call raises the error, and the token rests without
 keys until a later change gives it lawful ones (``rules/nets-and-tokens.md`` 9, 12).
 A run works them out as each change it makes is whole, and a key that fails there
 ends it as a failed firing does; the protocol runner answers a request whose change a
-key failed ``key_failed``, and stops a running net as for a failed firing."""
+key failed ``key_failed``, and stops a running net with the reason ``key_failed``."""
 
 import asyncio
 import datetime
@@ -301,7 +301,7 @@ class TestTheProtocolRunner:
     """A request whose change a key fails is answered ``key_failed``, though the
     change stood: its notifications are sent as usual, the error's ``data`` names the
     key, its place and the token, and the state shows the change and the token
-    without keys. A net the runner runs stops as for a failed firing."""
+    without keys. A net the runner runs stops with the reason ``key_failed``."""
 
     @pytest.mark.parametrize(("amount", "words", "cause", "said"), UNREADABLE)
     def test_an_inject_into_a_carried_net_is_answered_key_failed(self, amount, words, cause, said):
@@ -371,11 +371,14 @@ class TestTheProtocolRunner:
 
         run(go())
 
+    @pytest.mark.parametrize("failing", ["Yards", "Bays"])
     @pytest.mark.parametrize("on_a_thread", [False, True])
-    def test_a_running_net_stops_as_for_a_failed_firing(self, on_a_thread):
+    def test_a_running_net_stops_saying_the_key_failed(self, on_a_thread, failing):
         """Inline, the key fails in the run's turn; on a thread, at the wake that
-        lands the firing. Either way the run stops, ``transition_failed`` with the
-        key's error, and launches nothing more."""
+        lands the firing. Either way the run stops and launches nothing more:
+        ``execution_stopped``, reason ``key_failed``, with the key's error and the
+        ``data`` a ``key_failed`` answer carries, the net inside named where the key
+        is of a place there, its members in the order the protocol writes them."""
         asked: list = []
         fails: set[str] = set()
         wire = Wire(recorded_port(asked, fails, on_a_thread=on_a_thread))
@@ -384,26 +387,34 @@ class TestTheProtocolRunner:
             await wire.send("load", {"net": "port"})
             del asked[:]
             if not on_a_thread:
-                fails.add("Yards")
+                fails.add(failing)
             out = await wire.send("start")
             lines = list(out.lines)
             if on_a_thread:
                 assert asked == ["Bays(1)", "Yards(1)"], "the launch took the crate"
-                fails.add("Yards")
+                fails.add(failing)
             lines += await wire.woken(out)
             [stopped] = [line["params"] for line in lines if line.get("method") == "execution_stopped"]
+            yard = wire.owner._loaded.outer.net.place_named("Yards").tokens[0]
             assert stopped == {
-                "reason": "transition_failed", "error_type": "KeyFailedError",
-                "message": "key 'crates' of token 1 in 'Yards' cannot be read: its function raised RuntimeError: "
-                           "the Yards key broke",
+                "reason": "key_failed", "error_type": "KeyFailedError",
+                "message": f"key 'crates' of token 1 in '{failing}' cannot be read: its function raised RuntimeError: "
+                           f"the {failing} key broke",
+                "data": {"key": "crates", "place": failing, "token": "1",
+                         **(where(wire.owner, yard) if failing == "Bays" else {})},
                 "marking_version": stopped["marking_version"], "running": False,
             }
+            assert list(stopped) == ["reason", "error_type", "message", "data", "marking_version", "running"]
+            assert list(stopped["data"]) == ["key", "place", "token", *(["path", "nested_id"] * (failing == "Bays"))]
+            assert not [line for line in lines if line.get("method") == "key_failed"], "one telling"
             assert asked == ["Bays(1)", "Yards(1)"] * (2 if on_a_thread else 1)
-            yard = wire.owner._loaded.outer.net.place_named("Yards").tokens[0]
             bay = yard.place_named("Bays").tokens[0]
             assert bay.place_named("Loaded").tokens == [1] and bay.place_named("Crates").tokens == [2]
-            token = (await wire.answer("get_state"))["result"]["marking"]["places"]["Yards"]["tokens"][0]
-            assert token["keys"] == {}
+            state = (await wire.answer("get_state"))["result"]["marking"]
+            inner = (await wire.answer("get_state", {"nested_id": str(yard.net_id)}))["result"]["marking"]
+            assert [state["places"]["Yards"]["tokens"][0]["keys"], inner["places"]["Bays"]["tokens"][0]["keys"]] == (
+                [{}, {"crates": 1}] if failing == "Yards" else [{"crates": 1}, {}]
+            ), "it rests without keys"
 
         run(go())
 

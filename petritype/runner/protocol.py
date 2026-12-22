@@ -1617,7 +1617,9 @@ class Idle(Notification):
 
 
 class ExecutionStopped(Notification):
-    """``execution_stopped`` (§7.2): ``waiting`` with the reason ``"waiting"``."""
+    """``execution_stopped`` (§7.2): ``waiting`` with the reason ``"waiting"``; ``data``
+    with the reason ``"key_failed"``, the key, its place and the token as the error
+    ``key_failed`` names them (§13.1)."""
 
     method: ClassVar[str] = "execution_stopped"
 
@@ -1626,6 +1628,7 @@ class ExecutionStopped(Notification):
     message: Optional[str] = None
     next_due: Optional[str] = None
     waiting: Optional[Waiting] = None
+    data: Optional[dict] = None
 
 
 class Longest(Wire):
