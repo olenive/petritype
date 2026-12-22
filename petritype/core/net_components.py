@@ -9361,14 +9361,19 @@ class Firable:
         held: Optional[Mapping[int, AbstractSet[int]]] = None,
         thread_limit: Optional["ThreadLimit"] = None,
         held_still: Optional[bool] = None,
+        due_by: Optional[int] = None,
     ) -> Offer:
         """``offer`` within a choice that has begun (``KeptAnswers.begin``). ``held_still``,
         given, says whether the net is held still (``holder``), in place of the holds
-        recorded now: what a run's end reads for the next step (``Waits.would_launch``)."""
+        recorded now: what a run's end reads for the next step (``Waits.would_launch``).
+        With ``due_by``, a run's instant, a timed transition due after it counts as not
+        yet due, whatever the clock reads (``rules/time.md`` 21)."""
         maps = maps if maps is not None else NetOperations.maps(net)
         TimedTransitions.settled(net)
         timed = net._timed
         reading = ClockStates.reading(net._clock) if timed else 0
+        if due_by is not None and due_by < reading:
+            reading = due_by
         found: list[tuple[Transition, Stage1Binding, bool, float, Optional[int]]] = []
         for transition in net.transitions:
             kept = net._kept.get(transition.name)

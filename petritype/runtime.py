@@ -1460,7 +1460,7 @@ def _abandoned_waited_for(
     return waited
 
 
-def _launch_due(ctx: RunContext, goes_on: Optional[Callable[[], bool]] = None) -> int:
+def _launch_due(ctx: RunContext, goes_on: Optional[Callable[[int], bool]] = None) -> int:
     """Launch the tries that are due in every net of the run's tree, the run's net and
     every net inside it, the nets of passive places included, where the run fires
     nothing new: a try is its firing carrying on, as its landing is. The earliest due
@@ -1469,7 +1469,7 @@ def _launch_due(ctx: RunContext, goes_on: Optional[Callable[[], bool]] = None) -
     count read from the tree again: what a round does once it has landed and before it
     chooses anything new. An inline try lands as it launches, and a failure told then
     ends the run, nothing more launched, and once ``goes_on``, given, says no none
-    launches (``_goes_on``). Returns how many tries launched or ended. A
+    launches (``_goes_on``, ``_was_due_by``). Returns how many tries launched or ended. A
     net that holds no nets and none of whose transitions' tries come to more than 1
     (``_Index``) has no firing between tries, and is not looked at."""
     def walk() -> list[Net]:
@@ -1523,10 +1523,17 @@ def _held_past(ctx: RunContext) -> None:
         ctx._over = True
 
 
-def _goes_on(ctx: RunContext) -> Callable[[], bool]:
+def _goes_on(ctx: RunContext) -> Callable[..., bool]:
     """What a run given an instant asks before each launch but those of its last round's
-    launch phase: whether the instant has not passed."""
-    return lambda: not _past_until(ctx)
+    launch phase: whether the instant has not passed, whenever what launches was due."""
+    return lambda _due=None: not _past_until(ctx)
+
+
+def _was_due_by(until: int) -> Callable[[int], bool]:
+    """What the launch phase of a run's last round asks before each try launches: whether
+    it was due by ``until``, the run's instant, though the clock reads later
+    (``rules/time.md`` 21)."""
+    return lambda due: due <= until
 
 
 def _land_one(ctx: RunContext, flight: _Flight, raised: Optional[Callable[[str, Exception], None]]) -> None:
@@ -1756,7 +1763,7 @@ async def _cancel_and_cleanup(
 
 async def _fire_inner(
     ctx: RunContext, part: Literal["ahead", "behind"], later: list[_Flight], begun: list[Net],
-    fuse: Callable[[Net, Transition], None],
+    fuse: Callable[[Net, Transition], None], due_by: Optional[int] = None,
 ) -> bool:
     """A concurrent run's turn for the nets inside: one inner firing, its transition
     function run here, among the turns of one part of the outer net's round
@@ -1769,21 +1776,21 @@ async def _fire_inner(
     phase (``_land_inner``). Counted by the inner net, and by the run as it is counted
     there (``_counted``), a cancel while its transition function runs included. Its
     function counts against the run's thread limit (``ctx.thread_limit``). Each net
-    whose choice the turn begins is noted in ``begun``. Returns True iff something
-    fired."""
+    whose choice the turn begins is noted in ``begun``; ``due_by`` is as for
+    ``_launch_steps``. Returns True iff something fired."""
     net = ctx.net
     if not NestedNets.any_nested(net):
         return False
     thread_limit = ctx.thread_limit
     assert thread_limit is not None
     return await Launching.turn(
-        net, part, thread_limit, land=False, later=later, before_launch=fuse, begun=begun,
+        net, part, thread_limit, land=False, later=later, before_launch=fuse, begun=begun, due_by=due_by,
     ) is not None
 
 
 def _launch_steps(
     ctx: RunContext, begun: list[Net], fuse: Callable[[Net, Transition], None], remaining_cap: Optional[int] = None,
-    goes_on: Optional[Callable[[], bool]] = None,
+    goes_on: Optional[Callable[[], bool]] = None, due_by: Optional[int] = None,
 ) -> int:
     """Launch one step after another (``Launching.maximal_step``), each judged on the marking
     the one before left, until a step launches nothing or ``remaining_cap`` launches are
@@ -1791,7 +1798,8 @@ def _launch_steps(
     not after a landing; a timed transition is chosen once in the round, and again
     only in a later one. The run's ``fuse`` is asked just before each launch
     (``_fuse``); a reservation is no launch. Once ``goes_on``, given, says no nothing
-    more launches (``_goes_on``). The net is noted in ``begun`` as each step begins.
+    more launches (``_goes_on``); with ``due_by``, a run's instant in its last round,
+    nothing due after it does (``Firable._offer``). The net is noted in ``begun`` as each step begins.
     Returns how many firings the steps chose, reservations included."""
     net = ctx.net
     thread_limit = ctx.thread_limit
@@ -1808,6 +1816,7 @@ def _launch_steps(
         step = Launching.maximal_step(
             net, thread_limit, limit=None if remaining_cap is None else remaining_cap - launched,
             before_launch=fuse, after_launch=after, timed_chosen=timed_chosen, begun=begun, goes_on=goes_on,
+            due_by=due_by,
         )
         if not step:
             break
@@ -2002,8 +2011,8 @@ def _until_reached(net: Net, until: Optional[float]) -> bool:
     """Whether a run given ``until`` on a clock that moves has come to it: the clock
     reads ``until`` or later. Asked as each round begins: the round that begins so is
     the run's last, and goes as a round at any wake does, landing, launching the tries
-    due, failing what is out of time and firing what can, and the run then ends
-    (``_at_until``), but where a firing held the run past ``until`` (``_over``), so that what is due by
+    due, failing what is out of time and firing what can, but for what came due only after
+    ``until``, and the run then ends (``_at_until``), but where a firing held the run past ``until`` (``_over``), so that what is due by
     ``until`` happens on either kind of clock."""
     if until is None:
         return False
@@ -2336,7 +2345,7 @@ class Runner:
         once ``until`` has passed: the round that begins once the clock reads it, a firing
         in flight or not, is the call's last, and does what a round does at any wake,
         landing, launching the tries due, failing what is out of time and firing what
-        can; and where ``until`` passes while a firing holds the call, a sequential run's
+        can, of what was due by ``until``, however late it begins; and where ``until`` passes while a firing holds the call, a sequential run's
         own, an inline one or one inside, no such round follows. Then what is in flight
         lands, and the call, waiting for no abandoned function's return, names the first
         thing due by ``until`` that did not launch (``ClockWaiting``), whether or not a
@@ -2514,18 +2523,20 @@ class Runner:
                     return await _at_until(
                         ctx, maps, later, _launches_left(ctx, stop_after_n_firings, at_start) == 0, [],
                     )
-                goes_on = None if last else not_past  # the last round's launch phase goes as any
+                goes_on = None if last else not_past
+                # The last round's launch phase, however late it begins, launches what was due by then.
+                due_by = math.ceil(until) if last and until is not None else None
                 ctx.thread_limit = Launching.thread_limit(net, threads)
                 took = _take_input(ctx, held)
                 waiting_on = _abandoned_waited_for(ctx, stop_after_n_firings, at_start)
                 if not waiting_on:
-                    took += _launch_due(ctx, goes_on)
+                    took += _launch_due(ctx, goes_on if due_by is None else _was_due_by(due_by))
                 fired = chose = False
                 if not waiting_on and not Flights.in_flight(net) and (goes_on is None or goes_on()) \
                         and _launches_left(ctx, stop_after_n_firings, at_start) != 0:
                     chose = True
                     found = await Launching.choice(
-                        net, ctx.thread_limit, land=True, before_launch=fuse, begun=begun, goes_on=not_past,
+                        net, ctx.thread_limit, land=True, before_launch=fuse, begun=begun, goes_on=not_past, due_by=due_by,
                     )
                     if found is not None:
                         fired = True
@@ -2657,7 +2668,9 @@ class Runner:
                     return await _at_until(
                         ctx, maps, later, _launches_left(ctx, stop_after_n_firings, at_start) == 0, [],
                     )
-                goes_on = None if last else not_past  # the last round's launch phase goes as any
+                goes_on = None if last else not_past
+                # The last round's launch phase, however late it begins, launches what was due by then.
+                due_by = math.ceil(until) if last and until is not None else None
                 ctx.thread_limit = Launching.thread_limit(net, threads)
                 took = _take_input(ctx, held)
 
@@ -2666,21 +2679,21 @@ class Runner:
                 inner_turn = chose = False
                 waiting_on = _abandoned_waited_for(ctx, stop_after_n_firings, at_start)
                 if not waiting_on:
-                    took += _launch_due(ctx, goes_on)  # the tries due first, before anything new is chosen
+                    took += _launch_due(ctx, goes_on if due_by is None else _was_due_by(due_by))  # the tries due first, before anything new is chosen
                 if not waiting_on and (goes_on is None or goes_on()) \
                         and _launches_left(ctx, stop_after_n_firings, at_start) != 0:
                     chose = True
-                    inner_turn = await _fire_inner(ctx, "ahead", later, begun, fuse)
+                    inner_turn = await _fire_inner(ctx, "ahead", later, begun, fuse, due_by)
                     _ends_on_a_failure(ctx)  # told while the inner firing ran: nothing more launches
                     if not inner_turn:
                         chosen = _launch_steps(
                             ctx, begun, fuse, remaining_cap=_launches_left(ctx, stop_after_n_firings, at_start),
-                            goes_on=goes_on,
+                            goes_on=goes_on, due_by=due_by,
                         )
                         if not chosen and (goes_on is None or goes_on()):
                             # The turns behind the outer net's own: the rest of the ring,
                             # firings in flight or not, then the outer-first places once none is.
-                            inner_turn = await _fire_inner(ctx, "behind", later, begun, fuse)
+                            inner_turn = await _fire_inner(ctx, "behind", later, begun, fuse, due_by)
 
                 if until is not None and (
                     inner_turn or any(flight.transition.inline for flight in _started_in_tree(net))

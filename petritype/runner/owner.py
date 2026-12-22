@@ -583,8 +583,8 @@ class _Loaded:
     until_turn: Optional[list[Net]] = None
     # Whether the clock came to ``until`` while a firing held the run, which then launches
     # nothing more and stops once its own firing has ended (``_look_at_until``); and
-    # whether a try due was held back so, for the runner to launch once the run has
-    # stopped (``_after``).
+    # whether a try due was held back so, or came due only after ``until``, for the runner
+    # to launch once the run has stopped (``_after``).
     over: bool = False
     tries_held: bool = False
     # The run's own last firing, and whether its next turn has been handed out.
@@ -759,9 +759,11 @@ class Owner:
         id; tell each. A key that fails as what lands changes a net a token carries
         (``_KeptKeys.collected``) is told as no request made the change (``_keys_met``),
         and a try the machine gives no thread for as the call settles (``_settle``). For a
-        run past its ``until`` no try launches (``_goes_on``)."""
+        run past its ``until`` no try launches, or, at the run's last wake, only one that
+        was due by then (``_goes_on``)."""
         loaded = self._loaded
-        goes_on = self._goes_on(self._until_reached() and not loaded.over)
+        at_until = self._until_reached() and not loaded.over
+        goes_on = self._goes_on(at_until)
         with _KeptKeys.collected() as change:
             if telling or any(
                 flying.net is not None for flying in (*loaded.flying.values(), *loaded.between.values())
@@ -773,8 +775,8 @@ class Owner:
                 except Exception:  # an observer of the program's; the call is whole
                     _log.exception("catching up a net raised")
         events = self._flush(out)
-        if goes_on is not None and _launches_in(events) and not goes_on():
-            loaded.over = True  # an inline try ran as ``until`` passed
+        if goes_on is not None and not at_until and _launches_in(events) and self._until_passed():
+            loaded.over = loaded.tries_held = True  # an inline try ran as ``until`` passed
         self._keys_met(change.failures, events, out)
 
     def _look_at_until(self) -> None:
@@ -796,17 +798,19 @@ class Owner:
         loaded = self._loaded
         return self._until_reached() and ClockStates.reading(loaded.outer.net._clock) > loaded.until
 
-    def _goes_on(self, at_until: bool) -> Optional[Callable[[], bool]]:
-        """What a running net asks before a try launches on its own: whether its ``until``
-        has not passed, a try it holds back noted (``_Loaded.tries_held``). ``None``, every
-        try launching, for a net not running or given no ``until``, and ``at_until``, for a
-        wake or a turn that begins once the clock reads it, the run's last."""
+    def _goes_on(self, at_until: bool) -> Optional[Callable[[int], bool]]:
+        """What a running net asks before a try launches on its own, handed the instant it
+        was due: whether its ``until`` has not passed, or, ``at_until``, for a wake or a
+        turn that begins once the clock reads it, the run's last, whether the try was due
+        by then; a try it holds back is noted (``_Loaded.tries_held``). ``None``, every
+        try launching, for a net not running or given no ``until``."""
         loaded = self._loaded
-        if not loaded.running or loaded.until is None or at_until:
+        until = loaded.until
+        if not loaded.running or until is None:
             return None
 
-        def goes_on() -> bool:
-            if not self._until_passed():
+        def goes_on(due: int) -> bool:
+            if due <= until if at_until else not self._until_passed():
                 return True
             loaded.tries_held = True
             return False
@@ -2597,7 +2601,8 @@ class Owner:
         the turn that begins once the clock reads the run's ``until``
         (``_until_reached``) is its last (``_Loaded.until_turn``), as the library's
         round at ``until`` is: it goes as any turn, landing, launching the tries due,
-        failing what is out of time and firing what can, so that what is due by
+        failing what is out of time and firing what can, but for what came due only after
+        ``until``, so that what is due by
         ``until`` happens on either kind of clock; the run stops (``_ends_at_until``)
         once that turn has ended, or at once where it fires nothing or waits for a
         function abandoned, what is in flight landing after. A run a firing held past
@@ -2646,8 +2651,9 @@ class Owner:
             with _KeptKeys.collected() as turn:
                 changes.append(turn)
                 handle = await Launching.fire(
-                    net, None, run_inside=False, begun=begun, goes_on=self._goes_on(at_until=False),
+                    net, None, run_inside=False, begun=begun, goes_on=self._goes_on(at_until),
                     chooses=lambda: not loaded.failures,  # one it lands ends the run
+                    due_by=loaded.until if at_until else None,  # what came due since is not the run's
                 )
         except Exception as error:
             events = self._flush(out)

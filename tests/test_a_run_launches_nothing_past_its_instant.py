@@ -2,8 +2,8 @@
 due by then and did not launch, in every mode and in a started net alike (rules/time.md
 21, PROTOCOL.md §6.3). ``Mix`` is in flight from nine until 15 seconds past; the instant
 is 10; ``Bake`` has been due since 5. The round that begins as the clock comes to the
-instant is the run's last and launches what it can; where a firing held the run past it
-there is no such round. No test sleeps or polls: the clock reads a source moved by hand,
+instant is the run's last and launches what it can of what was due by then, however late
+it begins; where a firing held the run past it there is no such round. No test sleeps or polls: the clock reads a source moved by hand,
 and functions on threads wait at gates."""
 
 import asyncio
@@ -262,6 +262,107 @@ def test_a_run_that_sleeps_past_its_instant_still_takes_its_last_round(mode: Exe
     assert tokens(net, "Out Bake") == [1] and (summary.quiesced, summary.waiting) == (True, None)
 
 
+async def slept_past(net: Net, source: Listened, mode: ExecutionMode, seconds: int = 15) -> RunSummary:
+    """A run until 10 seconds past nine that sleeps, nothing in flight, as the clock goes
+    straight to ``seconds``: its last round begins then."""
+    run = asyncio.ensure_future(Runner.run(RunContext(net, mode=mode), until=UNTIL))
+    await asyncio.wait_for(source.until_heard(), 5)
+    source.move_on(seconds * SECOND)
+    return await asyncio.wait_for(run, 5)
+
+
+@pytest.mark.parametrize("where", ["its own net", "a subnet", "a subnet, outer first"])
+@pytest.mark.parametrize("inline", [False, True], ids=["on a thread", "inline"])
+@pytest.mark.parametrize("due, launched, names", [
+    ({"Bake": 12}, [], None),  # nothing was due by the instant
+    ({"Bake": 5, "Cake": 12}, ["Bake"], None),
+    ({"Cake": 11, "Bake": 10}, ["Bake"], None),
+], ids=["after it alone", "one before it", "one at it"])
+@pytest.mark.parametrize("mode", MODES)
+def test_a_late_last_round_launches_only_what_was_due_by_the_instant(
+    mode: ExecutionMode, due: dict[str, int], launched: list[str], names: Any, inline: bool, where: str,
+):
+    """The clock went from nine to 15: what came due at 11 or 12 waits for the next run,
+    and is not named."""
+    source = Listened(NINE)
+    nodes = [node for name, seconds in due.items() for node in timed(name, seconds, inline=inline)]
+    net = built(source, *(nodes if where == "its own net" else [
+        SubnetPlace("Shop", NetOperations.build(nodes, exposed=True),
+                    stepping="outer_first" if where.endswith("first") else "inner_first"),
+    ]))
+    told = launches(net)
+    summary = asyncio.run(slept_past(net, source, mode))
+    assert told == launched and (summary.quiesced, summary.waiting) == (False, names)
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_what_came_due_after_the_instant_holds_back_nothing_of_a_lower_priority(mode: ExecutionMode):
+    """``Cake``, of priority 5, was not due by the instant: ``Bake`` fires, as it would
+    have in a round there."""
+    source = Listened(NINE)
+    net = built(source, *timed("Bake", 5, inline=True), *timed("Cake", 12, inline=True, priority=5))
+    told = launches(net)
+    asyncio.run(slept_past(net, source, mode))
+    assert told == ["Bake"]
+
+
+def test_a_later_step_of_a_late_last_round_launches_nothing_due_after_the_instant():
+    """A concurrent run's round goes by steps: ``Tick``, due at 5, fires in the first and
+    takes what held ``Bake`` back, due at once then, as the clock reads 15."""
+    source = Listened(NINE)
+    net = built(
+        source, Place("Shut", int, [1]), Place("Tray", int, [1]), Place("Baked", int),
+        Transition("Tick", lambda shut: None, inputs=[Arcs.take("shut", "Shut")], inline=True,
+                   timing=Timings.after(5 * SECOND)),
+        Transition("Bake", lambda x: x, inputs=[Arcs.take("x", "Tray"), Arcs.inhibit("shut", "Shut")],
+                   outputs=[Arcs.output("y", "Baked")], inline=True, timing=Timings.after(0 * SECOND)),
+    )
+    told = launches(net)
+    summary = asyncio.run(slept_past(net, source, CONCURRENT))
+    assert told == ["Tick"] and (summary.quiesced, summary.waiting) == (False, None)
+
+
+@pytest.mark.parametrize("due", [5, 10, 12])
+@pytest.mark.parametrize("mode", MODES)
+def test_a_late_last_round_launches_a_try_only_where_it_was_due_by_the_instant(mode: ExecutionMode, due: int):
+    source, calls = Listened(NINE), []
+
+    async def go() -> tuple[list[Any], RunSummary]:
+        net = built(source, *charge_nodes(due, inline=True, calls=calls))
+        await declined(net)
+        source._heard.clear()
+        told = launches(net)
+        summary = await slept_past(net, source, mode)
+        return told, summary
+
+    told, summary = asyncio.run(go())
+    assert told == (["Charge"] if due <= 10 else [])
+    assert (summary.quiesced, summary.waiting) == (due <= 10, None)
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_a_try_of_a_late_last_round_that_fails_is_not_tried_again_in_it(mode: ExecutionMode):
+    """Its next try is due at once, as the clock reads 15: after the instant."""
+    source, calls = Listened(NINE), []
+
+    def charge(order: int) -> None:
+        calls.append(order)
+        raise Declined("declined")
+
+    async def go() -> RunSummary:
+        net = built(source, Place("Orders", int, [7]), Transition(
+            "Charge", charge, inputs=[Arcs.take("order", "Orders")], inline=True, tries=4,
+            wait_between_tries=Timings.wait_function(lambda start, n: start + (5 if n == 1 else 0) * SECOND, name="pause"),
+        ))
+        firing = await NetOperations.fire(net, "Charge")
+        assert firing is not None and firing.between_tries
+        source._heard.clear()
+        return await slept_past(net, source, mode)
+
+    summary = asyncio.run(go())
+    assert len(calls) == 2 and (summary.quiesced, summary.waiting) == (False, None)
+
+
 def test_a_recheck_that_passed_meanwhile_does_not_stand_in_for_what_was_due():
     """``Look`` in the subnet was to be asked again at 4, before ``Bake`` came due: a
     recheck launches nothing, and the run names ``Bake``."""
@@ -452,3 +553,37 @@ async def test_a_started_net_whose_inline_try_passes_until_launches_nothing_more
         "try_launched", "landed", "execution_stopped",
     ]
     assert stopped(lines)["waiting"]["transition"] == "Bake"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bake", [False, True], ids=["alone", "beside what was due"])
+@pytest.mark.parametrize("inline", [False, True], ids=["on a thread", "inline"])
+async def test_a_started_net_s_late_last_turn_fires_only_what_was_due_by_until(inline: bool, bake: bool):
+    """The runner wakes at 5, or at 10, the clock then reading 15: ``Bake`` fires, and
+    ``Cake``, due at 12, neither fires nor is named."""
+    h = await loaded(*(timed("Bake", 5, inline=inline) if bake else []), *timed("Cake", 12, inline=inline))
+    await h.send("start", {"until": at(10)}, land=False)
+    h.real_time.move_on(15 * SECOND)
+    lines = await h.land()
+    assert [line["params"]["transition"] for line in lines if line.get("method") == "launched"] == ["Bake"] * bake
+    found = stopped(lines)
+    assert found["reason"] == "until_reached" and "waiting" not in found
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("beside", [False, True], ids=["alone", "beside what was due"])
+async def test_a_try_due_after_until_launches_once_the_started_net_s_late_last_turn_has_ended(beside: bool):
+    """The try, due at 12, is not the run's: the runner launches it once the net has
+    stopped, as in any net not running."""
+    h = await loaded(*charge_nodes(12, inline=True), *(timed("Bake", 5, inline=True) if beside else []))
+    await h.send("fire", {"transition": "Charge"}, land=False)
+    await h.send("start", {"until": at(10)}, land=False)
+    h.real_time.move_on(15 * SECOND)
+    lines = await h.land()
+    told = [(each, line["params"].get("transition")) for each, line in zip(methods(lines), lines) if each != "enabled"]
+    assert told == [
+        *([("launched", "Bake"), ("landed", "Bake")] if beside else []),
+        ("execution_stopped", None), ("try_launched", "Charge"), ("landed", "Charge"),
+    ]
+    found = stopped(lines)
+    assert found["reason"] == "until_reached" and "waiting" not in found

@@ -1135,21 +1135,23 @@ request when it arrives.
   due by `until` that it cannot bring about stops it there. When the clock
   reads `until` the run stops, on either kind of clock and for a `"24/7"` net
   too. On a clock that moves, the turn that begins once the clock reads `until`
-  is the last: it goes as any turn, and the run stops as it ends, or at once
-  where it fires nothing or an abandoned function holds it up, a firing the run
-  did not launch in flight or not. For a firing of its own the run waits; one
-  in flight as `until` passed leaves it no last turn: the run stops once that
-  has ended, launching nothing more, a due try included, and so it does where
-  the function of any firing returned past `until` before that turn began
-  (since 2026-12-22). Either way it names what was due by `until` and did not
-  launch, the first of it: `waiting` is that thing, its `at` at or before
-  `now`, with `next_due`, or a `launch` with it as its `clock`. The reason is
-  then `"waiting"`, on either kind of clock, where nothing is in flight and a
-  turn more would launch nothing, and `"until_reached"` where one would, or a
-  firing in flight may let it once that lands. With nothing left due the
-  reason is `"until_reached"`, with no field beside it. A due try the run held
-  back so launches once the run has stopped, told after `execution_stopped`, as
-  any does in a net not running (Tries, below).
+  is the last: it goes as any turn, but that what is due only after `until`
+  neither launches nor is named, and the run stops as it ends, or at once
+  where it fires nothing or an abandoned function holds it up, a firing the
+  run did not launch in flight or not. For a firing of its own the run waits;
+  one in flight as `until` passed leaves it no last turn: the run stops once
+  that has ended, launching nothing more, a due try included, and so it does
+  where the function of any firing returned past `until` before that turn
+  began (since 2026-12-22). Either way it names what was due by `until` and
+  did not launch, the first of it: `waiting` is that thing, its `at` at or
+  before `now`, with `next_due`, or a `launch` with it as its `clock`. The
+  reason is then `"waiting"`, on either kind of clock, where nothing is in
+  flight and a turn more would launch nothing, and `"until_reached"` where one
+  would, or a firing in flight may let it once that lands. With nothing left
+  due the reason is `"until_reached"`, with no field beside it. A due try the
+  run held back so, or due only after `until`, launches once the run has
+  stopped, told after `execution_stopped`, as any does in a net not running
+  (Tries, below).
   `stop` is answered at once and cancels nothing: what is in flight lands, and
   the net launches nothing more on its own.
 - **`reset` and `load` are done at once**, whatever is in flight: what has
