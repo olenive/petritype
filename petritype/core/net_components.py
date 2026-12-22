@@ -22455,10 +22455,12 @@ class NetOperations:
         the order launched. The nets
         inside a net are looked for once its own firings are cancelled, so a firing in
         a net a token one of them held carries is cancelled too, and nothing is left
-        reserved or in flight anywhere in the tree. As
-        every call that lands, it first lands what has returned, in each of those
-        nets, and fails what is out of time, a firing between tries past its deadline
-        among it, in a net a firing holds with a token once the cancel has ended that one;
+        reserved or in flight in any of those nets. As every call that lands, it first
+        lands what has returned, in every net of the tree ``net`` is in, from the
+        outermost down, and fails what is out of time, a firing between tries past its
+        deadline or whose wait failed among it, in a net a firing holds with a token
+        once the cancel has ended that one; it hands back none of a net around ``net``
+        or beside it, as a catch-up does not;
         each firing still in flight then fails as
         ``"cancelled"``: its tokens go back with their ids, ``Failed`` is told to the
         observers and the record, and its ``Firing`` carries that outcome. The cancel

@@ -121,7 +121,7 @@ def test_the_cancel_that_asked_hands_back_what_the_second_call_ended_and_did_not
     async def meanwhile() -> None:
         await yard.paint_returns()
         handed["second"] = names(await call(yard))
-        assert yard.firings["Paint"].ended == (second != "a cancel of the net inside")
+        assert yard.firings["Paint"].ended
 
     async def go() -> None:
         in_the_turn(monkeypatch, meanwhile)
