@@ -1109,9 +1109,10 @@ request when it arrives.
   the first failure told), or a key fails as its turn or a landing changes a net a
   token carries (reason `key_failed`, §13.1); a firing cancelled by a
   `cancel`, a press or an arc that cancels what is reserved stops nothing, and
-  the host's request is answered as ever. Every answer the failure's landing
-  completes, that of the request whose firing failed included, comes before
-  the `execution_stopped`, with `running: true`. With nothing to fire and nothing
+  the host's request is answered as ever. Every answer completed by what a turn
+  or a wake lands, that of a request whose firing failed included, comes before
+  the `execution_stopped` it ends with, whatever its reason, with
+  `running: true`. With nothing to fire and nothing
   in flight it is at rest, and says what it waits for as the library's run
   that ends there does (§5 `waiting`), worked out in the reading of the turn
   that found nothing to fire: on a clock that stands still, a net whose `mode`

@@ -764,7 +764,8 @@ class Owner:
     async def _after(self, out: Outgoing) -> None:
         """What every call ends with: the answers that waited for what ended
         (``_settle``), a running net kept going (``_drive``), whose turn lands
-        what has returned first, so the answers are looked at again, and the waits
+        what has returned first, so the answers are looked at again, before its stop
+        where it stops (``_answer_pending``), and the waits
         handed out: the wake, and one for each function abandoned (``_hand_out``)."""
         await self._settle(out)
         await self._drive(out)
@@ -2243,8 +2244,7 @@ class Owner:
 
     async def _settle(self, out: Outgoing) -> None:
         """What the firings that ended let go on: the answers whose firings have all
-        ended, in the order asked, while the net still runs, each ``key_failed`` where
-        a key failed as one of them ended (``_to_answers``); then a running net
+        ended (``_answer_pending``), while the net still runs; then a running net
         stopped by the first failure told in its tree while it ran, whoever launched
         and landed the firing, one cancelled as asked for or declared ending nothing
         (``_failed_while_running``), or else by a key that failed as its turn or a wake
@@ -2265,10 +2265,30 @@ class Owner:
         failures, loaded.failures = loaded.failures, []
         keys, loaded.keys_failed = loaded.keys_failed, []
         no_thread, loaded.no_thread = loaded.no_thread, None
-        unlaunched, told = self._firing_of(no_thread), False
         stopped_by_keys = bool(keys) and loaded.running and not failures
         if keys and not stopped_by_keys:
             self._unstopped(keys, out)
+        told = self._answer_pending(out, no_thread)
+        if failures and loaded.running:
+            first = failures[0].outcome
+            self._stop_failed(first.error if first is not None else None, out)
+        elif stopped_by_keys:
+            self._stop_keys(keys, out)
+        elif no_thread is not None and loaded.running:
+            self._failed_choice(no_thread, out)
+        elif no_thread is not None and not told:
+            _log.warning("a try that came due did not launch: %s", self._said(no_thread))
+
+    def _answer_pending(self, out: Outgoing, no_thread: Optional[ThreadUnavailableError] = None) -> bool:
+        """Write each answer whose firings have all ended, in the order asked,
+        ``key_failed`` where a key failed as one of them ended (``_to_answers``), or
+        ``thread_unavailable`` where it waits for the firing whose due try got no
+        thread, ``no_thread``; whether one told that. Called as a call settles
+        (``_settle``), and before a turn's stop is written, whatever stops it
+        (``_stopped``, ``_failed_choice``), so that every answer what the turn landed
+        completes comes before it (§6.3)."""
+        loaded = self._loaded
+        unlaunched, told = self._firing_of(no_thread), False
         if loaded.pending:
             waiting: list[_Pending] = []
             for pending in loaded.pending:
@@ -2290,15 +2310,7 @@ class Owner:
             loaded.pending = waiting
         wanted = {key for pending in loaded.pending for key, _entry in pending.entries}
         loaded.ends = {key: ended for key, ended in loaded.ends.items() if key in wanted}
-        if failures and loaded.running:
-            first = failures[0].outcome
-            self._stop_failed(first.error if first is not None else None, out)
-        elif stopped_by_keys:
-            self._stop_keys(keys, out)
-        elif no_thread is not None and loaded.running:
-            self._failed_choice(no_thread, out)
-        elif no_thread is not None and not told:
-            _log.warning("a try that came due did not launch: %s", self._said(no_thread))
+        return told
 
     def _firing_of(self, error: Optional[ThreadUnavailableError]) -> Optional[tuple[Optional[int], int]]:
         """The firing the machine gave no thread for, as ``_Loaded.pending`` names it."""
@@ -2405,7 +2417,9 @@ class Owner:
     ) -> None:
         """A running net stops on its own, at rest or at its ``until``:
         ``execution_stopped`` with ``reason``, ``waiting``, what it waits for, and
-        ``next_due`` where that is the clock."""
+        ``next_due`` where that is the clock, after the answers what its turn landed
+        completes (``_answer_pending``)."""
+        self._answer_pending(out)
         loaded = self._loaded
         loaded.running = False
         loaded.until = None
@@ -2609,7 +2623,9 @@ class Owner:
 
     def _failed_choice(self, error: Exception, out: Outgoing) -> None:
         """A running net whose turn's choice failed, or met a refusal of the whole net,
-        stops: ``execution_stopped``, ``"transition_failed"``, saying the error."""
+        stops: ``execution_stopped``, ``"transition_failed"``, saying the error, after
+        the answers what its turn landed completes (``_answer_pending``)."""
+        self._answer_pending(out)
         loaded = self._loaded
         loaded.running = False
         loaded.until = None
