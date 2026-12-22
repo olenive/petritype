@@ -93,10 +93,11 @@ def merging(function: Any, c: tuple[str, ...] = (), b_first: bool = False) -> Ne
 
 
 class TestMerge:
-    async def test_with_none_each_arc_is_bounded_by_the_room_less_the_other_s_least_and_seven_do_not_fit(self):
-        net = merging(None)
-        assert not status(net, "Merge").enabling.enabled
-        assert status(net, "Merge").held_back == HeldBack(limit="room", arc="from_a", place="C")
+    async def test_with_none_the_net_is_refused_when_built_since_the_default_would_not_settle_the_room(self):
+        with pytest.raises(ValueError, match="transition 'Merge' leaves reset arcs 'a' and 'b' to the default, and "
+                                             "output arcs into place 'C', which has a capacity of 5, follow the "
+                                             "numbers of both"):
+            merging(None)
 
     async def test_declaration_order_takes_three_then_two(self):
         net = merging(in_declaration_order)

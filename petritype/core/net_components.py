@@ -15370,34 +15370,93 @@ class NetCheck:
           answer takes there.
 
         A binding function on a batch transition is refused as the transition is
-        built (``Transition.check_batch``)."""
+        built (``Transition.check_batch``). A standard one is checked by
+        ``_ensure_standard_binding``. Where the default binding is ambiguous, with or
+        without a binding function, the transition is refused
+        (``_ensure_room_shared_is_settled``)."""
+        places: Optional[dict[PlaceKey, Place]] = None
         for transition in net.transitions:
             binding_function = transition.binding_function
-            if binding_function is None:
+            if binding_function is not None:
+                NetCheck._ensure_binding_function(transition, binding_function, net.params)
+            if sum([arc.does == "take" and arc.list_of == "all" for arc in transition.inputs]) > 1:
+                places = places if places is not None else MapPlaceNames.to_places(net)
+                NetCheck._ensure_room_shared_is_settled(transition, places)
+
+    @staticmethod
+    def _ensure_room_shared_is_settled(transition: Transition, places: Mapping[PlaceKey, Place]) -> None:
+        """Raise ``ValueError`` where two arcs of all of ``transition`` that its
+        binding function leaves to the default, the first two so in declaration order,
+        have their numbers followed by output arcs into one place with a capacity,
+        passing their tokens on or putting as many new ones: the default would not
+        settle how that room is shared between them (``binding_function_rules`` 14,
+        15). An arc the function decides counts at its answer, and one arc of all
+        followed by several arcs into one place is not ambiguous."""
+        chosen = frozenset(BindingFunctions._chosen(transition))
+        left = [
+            arc.name for arc in transition.inputs
+            if arc.does == "take" and arc.list_of == "all" and arc.name not in chosen
+        ]
+        if len(left) < 2:
+            return
+        feeding: dict[int, list[str]] = {}
+        for output in transition.outputs:
+            node = places.get(output.place)
+            named = Arcs.counted_by(output)
+            if named in left and isinstance(node, Place) and node.capacity is not None:
+                feeding.setdefault(id(node), [])
+                if named not in feeding[id(node)]:
+                    feeding[id(node)].append(named)
+        for output in transition.outputs:
+            node = places.get(output.place)
+            sharing = feeding.get(id(node), []) if isinstance(node, Place) else []
+            if len(sharing) < 2:
                 continue
-            said = f"the binding function {binding_function.function!r} of transition {transition.name!r}"
-            if binding_function.call is None:
-                NetCheck._ensure_standard_binding(transition, binding_function, net.params, said)
+            first, second = sorted(sharing, key=left.index)[:2]
+            binding_function = transition.binding_function
+            settle = (
+                f"let its binding function {binding_function.function!r} decide one of them, or both"
+                if binding_function is not None else
+                f"declare a binding function that decides them: BindingFunctions.declaration_order() or "
+                f"BindingFunctions.even_shares(), or BindingFunctions.as_much_as_fits({first!r}) to decide one and "
+                f"leave the other the rest"
+            )
+            assert isinstance(node, Place)
+            raise ValueError(
+                f"transition {transition.name!r} leaves reset arcs {first!r} and {second!r} to the default, and output "
+                f"arcs into {_place_words(output.place)}, which has a capacity of {node.capacity}, follow the numbers "
+                f"of both, so how its room is shared between them is not settled: {settle}"
+            )
+
+    @staticmethod
+    def _ensure_binding_function(
+        transition: Transition, binding_function: BindingFunction, params: Mapping[str, Any],
+    ) -> None:
+        """``ensure_binding_functions_are_sound`` for the binding function of one
+        transition."""
+        said = f"the binding function {binding_function.function!r} of transition {transition.name!r}"
+        if binding_function.call is None:
+            NetCheck._ensure_standard_binding(transition, binding_function, params, said)
+            return
+        decides = BindingFunctions._decides(binding_function, said)
+        inputs = {arc.name: arc for arc in transition.inputs}
+        outputs = {arc.name: arc for arc in transition.outputs}
+        for name in binding_function.asks:
+            NetCheck._ensure_binding_asks(
+                transition, inputs.get(name), outputs.get(name), name, decides, params, said,
+            )
+        for part in GuardParts.of(transition.guard) if transition.guard is not None else ():
+            if part.function != "same_key":
                 continue
-            decides = BindingFunctions._decides(binding_function, said)
-            inputs = {arc.name: arc for arc in transition.inputs}
-            outputs = {arc.name: arc for arc in transition.outputs}
-            for name in binding_function.asks:
-                NetCheck._ensure_binding_asks(
-                    transition, inputs.get(name), outputs.get(name), name, decides, net.params, said,
-                )
-            for part in GuardParts.of(transition.guard) if transition.guard is not None else ():
-                if part.function != "same_key":
-                    continue
-                (first, second) = part.arcs or ()
-                for side, other in ((first, second), (second, first)):
-                    if side.arc in decides:
-                        raise ValueError(
-                            f"{said} decides input arc {side.arc!r}, which the guard's same_key pairs by its key "
-                            f"{side.key!r} with input arc {other.arc!r}; an arc whose tokens the binding function "
-                            f"picks is paired by no same_key: pair the tokens in the binding function, or leave the "
-                            f"arc to the engine"
-                        )
+            (first, second) = part.arcs or ()
+            for side, other in ((first, second), (second, first)):
+                if side.arc in decides:
+                    raise ValueError(
+                        f"{said} decides input arc {side.arc!r}, which the guard's same_key pairs by its key "
+                        f"{side.key!r} with input arc {other.arc!r}; an arc whose tokens the binding function "
+                        f"picks is paired by no same_key: pair the tokens in the binding function, or leave the "
+                        f"arc to the engine"
+                    )
 
     @staticmethod
     def _ensure_binding_asks(
