@@ -2364,16 +2364,18 @@ class Owner:
     def _reads_a_turn_more(self) -> bool:
         """Whether a turn that fired nothing reads whether a turn more would launch
         something (``_a_turn_more``): where the loaded net holds nets, since only a net
-        that holds nets holds one still, and its tree is not kept quiet, which launches
-        nothing; and where it holds none, on a clock that moves, where a transition of
-        it declares a timing or tries more than once, since such a transition, or a
-        try of its firing, can come due as the turn looks, after its choice and the
-        tries due were read."""
+        that holds nets holds one still, and its tree is not kept quiet, where a step
+        launches nothing, or, on a clock that moves, a firing in its tree is between
+        tries, which a tree kept quiet can hold; and where it holds none, on a clock
+        that moves, where a transition of it declares a timing or tries more than once.
+        On a clock that moves such a transition, or a try, can come due as the turn
+        looks, after its choice and the tries due were read."""
         net = self._loaded.outer.net
         index = net._index
+        moves = not ClockStates.stands_still(net._clock)
         if index is None or index.holds_nets:
-            return not KeptAnswers.quiet(net)
-        return (bool(index.timings) or index.tries_again) and not ClockStates.stands_still(net._clock)
+            return not KeptAnswers.quiet(net) or moves and KeptAnswers.tree(net).between
+        return (bool(index.timings) or index.tries_again) and moves
 
     def _a_turn_more(self, begun: list[Net]) -> bool:
         """Whether a running net whose turn fired nothing, with nothing in flight, takes

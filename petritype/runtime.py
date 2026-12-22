@@ -1928,11 +1928,12 @@ def _a_round_more(ctx: RunContext, begun: list[Net]) -> bool:
     reading begun here of every net of the tree but those whose choice the round began
     (``begun``), which the run's end then reads. Read where the run's net holds nets,
     since only a net that holds nets holds one still, and its tree is not kept quiet,
-    which launches nothing; where it holds none, only on a clock that moves and where a
-    transition of it declares a timing or tries more than once, since only then can
-    something come due; and not in the round after one that went on so, which ends the
-    run where it too changed nothing: a reading the next choice did not bear out cannot
-    keep the run going."""
+    where a step launches nothing, or, on a clock that moves, a firing in its tree is
+    between tries, which a tree kept quiet can hold; where it holds none, only on a
+    clock that moves and where a transition of it declares a timing or tries more than
+    once, since only then can something come due; and not in the round after one that
+    went on so, which ends the run where it too changed nothing: a reading the next
+    choice did not bear out cannot keep the run going."""
     Waits.begin(ctx.net, begun)
     return Waits.would_launch(ctx.net)
 
@@ -2457,7 +2458,9 @@ class Runner:
                     if ends and not _started_in_tree(net) and not waiting_on:
                         index = net._index
                         read = chose and not went_on and (
-                            not KeptAnswers.quiet(net) if index is None or index.holds_nets
+                            (not KeptAnswers.quiet(net)
+                             or KeptAnswers.tree(net).between and not ClockStates.stands_still(net._clock))
+                            if index is None or index.holds_nets
                             else (bool(index.timings) or index.tries_again) and not ClockStates.stands_still(net._clock)
                         )
                         going_on = read and _a_round_more(ctx, begun)
@@ -2589,7 +2592,9 @@ class Runner:
                             return False, None
                         index = net._index
                         read = chose and not went_on and (
-                            not KeptAnswers.quiet(net) if index is None or index.holds_nets
+                            (not KeptAnswers.quiet(net)
+                             or KeptAnswers.tree(net).between and not ClockStates.stands_still(net._clock))
+                            if index is None or index.holds_nets
                             else (bool(index.timings) or index.tries_again) and not ClockStates.stands_still(net._clock)
                         )
                         going_on = read and _a_round_more(ctx, begun)
