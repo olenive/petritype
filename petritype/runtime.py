@@ -1407,7 +1407,20 @@ async def _land_returned(
     to it with the transition's name, and the landing goes on. ``first``, what a
     round does before it reads its thread limit: from the outermost net of the tree
     the run's net is in, every net around the run's net included, and no try launched
-    yet. Returns how many ended or launched."""
+    yet. Returns how many ended or launched. Where there is nothing to land
+    (``Flights.nothing_to_land``) the tree is not walked."""
+    net = ctx.net
+    if Flights.nothing_to_land(net):
+        if net._check:
+            KeptAnswers.agrees(net, "what lands in its tree", 0, await _land_walked(ctx, later, raised, first))
+        return 0
+    return await _land_walked(ctx, later, raised, first)
+
+
+async def _land_walked(
+    ctx: RunContext, later: Sequence[_Flight], raised: Optional[Callable[[str, Exception], None]], first: bool,
+) -> int:
+    """``_land_returned``, walking the tree."""
     count = 0
     for each in Flights.tree(Containment.outermost(ctx.net) if first else ctx.net):
         await Flights.notice(each)

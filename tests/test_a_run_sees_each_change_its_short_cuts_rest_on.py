@@ -9,7 +9,8 @@ seen at the next look, as a run goes:
 - a net alone that comes to rest inside a net with an abandoned function is refused
   a launch from then on;
 - a net that comes to rest inside a net as a run goes has its firing in flight landed
-  by the run.
+  by the run;
+- a firing the program launches in a net alone as a run goes is landed by the run.
 
 The check of what a net keeps (``--check-kept-answers``) does the full work beside
 each short cut and raises where the two differ."""
@@ -185,3 +186,31 @@ def test_a_net_that_comes_to_rest_inside_as_a_run_goes_has_its_firing_landed_by_
     assert list(ship.place("Logged").tokens) == [7]
     assert NetOperations.firings_in_flight(ship) == ()
     assert summary.counts == Counts(reserved=3, launched=3, landed=3, failed=0)
+
+
+def test_a_firing_the_program_launches_in_a_net_alone_as_a_run_goes_is_landed_by_the_run():
+    """The run goes on with ``Paint``; meanwhile the program fires ``Inspect`` in the
+    run's own net, which had nothing else in flight. The run lands it."""
+    inspect, paint = Opens(), Opens()
+    net = NetOperations.build([
+        Place("Hulls", int, [1]), Place("Painted", int), Place("Checks", int, [7]), Place("Logged", int),
+        Transition("Paint", paint.function, inputs=[Arcs.take("x", "Hulls")], outputs=[Arcs.output("y", "Painted")]),
+        Transition("Inspect", inspect.function, inputs=[Arcs.take("x", "Checks")],
+                   outputs=[Arcs.output("y", "Logged")]),
+    ])
+
+    async def go():
+        run = asyncio.create_task(Runner.run(RunContext(net=net)))
+        await asyncio.wait_for(paint.started.wait(), 5)
+        firing = await NetOperations.fire(net, "Inspect")
+        assert firing is not None
+        await asyncio.wait_for(inspect.started.wait(), 5)
+        inspect.open.set()
+        paint.open.set()
+        return firing, await asyncio.wait_for(run, 5)
+
+    firing, summary = asyncio.run(go())
+    assert summary.quiesced
+    assert firing.outcome is not None and firing.outcome.landed, "landed by the run"
+    assert list(net.place("Logged").tokens) == [7] and list(net.place("Painted").tokens) == [1]
+    assert summary.counts == Counts(reserved=2, launched=2, landed=2, failed=0)

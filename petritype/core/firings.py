@@ -1920,6 +1920,16 @@ class Flights:
     # --- the whole tree: a wake at a transition function's return, and cancelling what is in flight ---
 
     @staticmethod
+    def nothing_to_land(net: Net) -> bool:
+        """Whether a call that lands has nothing to do in the tree ``net`` is in,
+        known without walking it: the net is alone in its tree (``Containment.alone``),
+        with no firing in flight, reserved or between tries (``_live``, written as each
+        is launched or reserved and as it ends), and no function abandoned
+        (``AbandonedFunctions``). Nothing there can land, fail, be told returned or
+        launch a try."""
+        return not net._live and not net._abandoned and not net._elsewhere and Containment.alone(net)
+
+    @staticmethod
     def _entered(net: Net) -> bool:
         """Whether a firing is in flight or reserved in ``net`` or a net inside it, as
         what it keeps of itself says (``KeptAnswers.tree``)."""
