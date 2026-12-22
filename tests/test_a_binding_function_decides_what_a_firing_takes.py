@@ -569,6 +569,7 @@ class TestWhatFollowsItsAnswer:
         [launched] = [event for event in net.drain_events() if isinstance(event, Launched)]
         assert launched.left_behind == (LeftBehind(arc="b", left=1, place="Box", limit="room"),)
 
+    @pytest.mark.counts_calls
     async def test_its_answer_is_fixed_at_the_reservation_and_a_launch_asks_it_nothing(self):
         asked: list[list[int]] = []
 
