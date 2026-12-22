@@ -1,4 +1,5 @@
-"""The engine passes over work for what a net does not use: the sweep of abandoned
+"""The engine passes over work for what a net does not use: the walk of the tree of
+nets below a net none of whose places holds nets, and the sweep of abandoned
 functions in a net alone in its tree, inside no net and holding none, with none of
 its own abandoned. Each short cut rests on what the net keeps, and a change to it is
 seen at the next look, as a run goes:
@@ -6,7 +7,9 @@ seen at the next look, as a run goes:
 - a function abandoned as the run goes holds the run until its return is told, and
   is told returned before anything else launches;
 - a net alone that comes to rest inside a net with an abandoned function is refused
-  a launch from then on.
+  a launch from then on;
+- a net that comes to rest inside a net as a run goes has its firing in flight landed
+  by the run.
 
 The check of what a net keeps (``--check-kept-answers``) does the full work beside
 each short cut and raises where the two differ."""
@@ -20,6 +23,7 @@ import pytest
 from petritype import (
     Arcs,
     Clock,
+    Counts,
     Failed,
     FunctionReturned,
     FunctionStillRunningError,
@@ -127,3 +131,57 @@ def test_a_net_alone_that_comes_to_rest_inside_a_net_with_an_abandoned_function_
 
     asyncio.run(go())
     assert list(lone.place("Out").tokens) == [3]
+
+
+class Opens:
+    """An async transition function that says it has started, then waits until the
+    test opens it before it hands back what it took."""
+
+    def __init__(self) -> None:
+        self.started = asyncio.Event()
+        self.open = asyncio.Event()
+
+    async def function(self, x: int) -> int:
+        self.started.set()
+        await self.open.wait()
+        return x
+
+
+def test_a_net_that_comes_to_rest_inside_as_a_run_goes_has_its_firing_landed_by_the_run():
+    """``Make`` puts a ship it builds into ``Fleet``, passive, and the run goes on with
+    ``Paint``; meanwhile the program fires ``Inspect`` in the ship. The run lands it,
+    since the ship is now in its tree."""
+    inspect, paint = Opens(), Opens()
+
+    def make(seed: int) -> Net:
+        return NetOperations.build([
+            Place("Checks", int, [seed]), Place("Logged", int),
+            Transition("Inspect", inspect.function, inputs=[Arcs.take("x", "Checks")],
+                       outputs=[Arcs.output("y", "Logged")]),
+        ])
+
+    outer = NetOperations.build([
+        Place("Seeds", int, [7]), Place("Fleet", Net, nested=True, stepping="passive"),
+        Place("Hulls", int, [1]), Place("Painted", int),
+        Transition("Make", make, inline=True, inputs=[Arcs.take("seed", "Seeds")],
+                   outputs=[Arcs.output("ship", "Fleet")]),
+        Transition("Paint", paint.function, inputs=[Arcs.take("x", "Hulls")], outputs=[Arcs.output("y", "Painted")]),
+    ])
+
+    async def go():
+        run = asyncio.create_task(Runner.run(RunContext(net=outer)))
+        await asyncio.wait_for(paint.started.wait(), 5)
+        [ship] = list(outer.place("Fleet").tokens)
+        firing = await NetOperations.fire(ship, "Inspect")
+        assert firing is not None
+        await asyncio.wait_for(inspect.started.wait(), 5)
+        inspect.open.set()
+        paint.open.set()
+        return ship, firing, await asyncio.wait_for(run, 5)
+
+    ship, firing, summary = asyncio.run(go())
+    assert summary.quiesced
+    assert firing.outcome is not None and firing.outcome.landed, "landed by the run"
+    assert list(ship.place("Logged").tokens) == [7]
+    assert NetOperations.firings_in_flight(ship) == ()
+    assert summary.counts == Counts(reserved=3, launched=3, landed=3, failed=0)

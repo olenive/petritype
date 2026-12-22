@@ -10021,7 +10021,21 @@ class KeptAnswers:
         firing is in flight or reserved, or, with ``abandoned``, a function abandoned
         there has not been told returned, in the order the tree is walked
         (``depth_first``). A net with none of these, there or below, is not looked
-        into (``tree``)."""
+        into (``tree``). A net no place of which holds nets (``_Index.holds_nets``) is
+        its tree below alone, and is not walked."""
+        index = net._index
+        if not (KeptAnswers.index(net) if index is None else index).holds_nets:
+            if net._check:
+                KeptAnswers.agrees(
+                    net, "the nets of its tree below it", [net.net_id],
+                    [each.net_id for each in KeptAnswers._with_flights_walked(net, abandoned)],
+                )
+            return [net]
+        return KeptAnswers._with_flights_walked(net, abandoned)
+
+    @staticmethod
+    def _with_flights_walked(net: Net, abandoned: bool) -> list[Net]:
+        """``with_flights``, walking the tree below the net."""
         def enters(inner: Net) -> bool:
             tree = KeptAnswers.tree(inner)
             return tree.in_flight or tree.reserved or (abandoned and tree.abandoned)
