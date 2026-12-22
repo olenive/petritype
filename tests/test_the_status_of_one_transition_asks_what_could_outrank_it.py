@@ -8,7 +8,8 @@ status of one transition asks its own functions once. Whether it is firable, and
 outranks it, turn on the rest of the net, so it asks of the other transitions only
 those whose priority could be above its own, and of those with a declared priority only
 until the highest among them is found. An answer the net keeps costs nothing: only a
-transition that reads external state is asked again in a new piece of work.
+transition that reads external state, and a call that failed, are asked again in a new
+piece of work.
 
 ``ASKED`` holds what each act asks, by situation; ``|`` marks where the program's next
 call begins. Nothing fires and nothing waits."""
@@ -165,7 +166,7 @@ ASKED: dict[str, dict[str, str]] = {
     },
     "declared_scan_fails_later": {
         "Load": "load_guard(1) scan_guard(2) scan_guard(4) ship_guard(3)",
-        "Load, Load": "load_guard(1) scan_guard(2) scan_guard(4) ship_guard(3) | scan_guard(2) scan_guard(4)",
+        "Load, Load": "load_guard(1) scan_guard(2) scan_guard(4) ship_guard(3) | scan_guard(4)",
         "Scan": "scan_guard(2) scan_guard(4)",
         "Ship": "ship_guard(3) scan_guard(2) scan_guard(4)",
         "listing": "load_guard(1) scan_guard(2) scan_guard(4) ship_guard(3)",
@@ -193,7 +194,7 @@ WHY = {
                              "enabled, asks nothing more",
     "declared_scan_fails_later": "Scan's 5 is above Load's 0 and Ship's 3, so their status asks Scan's enabling "
                                  "degree too, as the listing does, which fails on parcel 4: Scan holds nothing back, "
-                                 "so Load's goes on to Ship's 3; the next piece of work asks Scan again",
+                                 "so Load's goes on to Ship's 3; the next piece of work asks again only what failed",
     "ship_timed_external": "every priority is 0; the listing notes Ship's timing first, asking its guard, while "
                            "the status of Load or Scan leaves Ship alone",
 }

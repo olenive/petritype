@@ -9465,14 +9465,18 @@ class _Answer:
     milliseconds since the Unix epoch (``ClockStates.reading``); and, for a
     transition that reads external state, the choice or reading it was worked out in.
     ``failure`` is what its priority function raised, and ``raised`` what a guard or
-    a filter did: such an answer holds for the choice or reading it was worked out
-    in alone, whatever its transition declares.
+    a filter did in its search for a binding: such an answer holds for the choice or
+    reading it was worked out in alone, whatever its transition declares.
 
     ``notes`` are its working notes, what each of its filters and guards answered as
     it was worked out (``_Asks``): every later stage of the working out, for the
     tokens in use, the enabling degree and what holds it back, reads them and asks
     only what no stage asked before. ``why`` is why a place's limit holds it back,
-    once asked (``KeptAnswers.why``). Notes and stages are dropped with the answer."""
+    once asked (``KeptAnswers.why``). ``later`` is what a guard or a filter raised in
+    a later stage, the enabling degree or what holds it back, with the choice or
+    reading it was raised in: raised again there, and dropped in the next, which asks
+    that stage afresh, the stages before it and the notes standing
+    (``KeptAnswers._keep_raised``). Notes and stages are dropped with the answer."""
 
     binding: Optional["Stage1Binding"]
     launchable: bool
@@ -9484,6 +9488,7 @@ class _Answer:
     notes: dict = field(default_factory=dict, compare=False, repr=False)
     why: Any = _NOT_ASKED
     raised: Optional[BaseException] = None
+    later: Optional[tuple[int, BaseException]] = None
 
 
 @dataclass(frozen=True)
@@ -9573,11 +9578,13 @@ class KeptAnswers:
     carries ``reads_external_state``; a key function depends only on its token. A
     transition so marked is asked again at every choice and every reading, its answer
     kept within one alone. What a function raises is kept within one alone too,
-    whatever its transition declares: it is asked again, and raises again, at the
-    next choice or reading. The hold, the thread limit and
-    the threads in use, the refusal while an abandoned function runs and the selector
-    are read at each choice, never kept. ``NetOperations.check_kept_answers`` makes a net
-    check what it keeps against a fresh working out at every use, for tests."""
+    whatever its transition declares: at the next choice or reading it is asked
+    again, with the whole search for a binding where that search or the priority
+    raised, and alone where a later stage raised, the stages before that one standing
+    (``_Answer.later``). The hold, the thread limit and the threads in use, the
+    refusal while an abandoned function runs and the selector are read at each
+    choice, never kept. ``NetOperations.check_kept_answers`` makes a net check what it
+    keeps against a fresh working out at every use, for tests."""
 
     # --- what a change reaches, from the structure ---
 
@@ -9792,11 +9799,16 @@ class KeptAnswers:
         out afresh where it is marked, and kept unless the net changed meanwhile. A
         guard or a filter that raises raises here. What a function raised is kept for
         the choice or reading under way alone, and raised again there without asking:
-        the next one asks afresh."""
+        the next one asks afresh the stage that raised (``_Answer.later``)."""
         kept = net._kept.get(transition.name)
         if kept is not None and KeptAnswers._holds(net, kept):
             if kept.raised is not None:
                 raise kept.raised
+            if kept.later is not None:
+                epoch, error = kept.later
+                if epoch == net._epoch:
+                    raise error
+                kept = net._kept[transition.name] = dataclasses.replace(kept, later=None)
             if net._check and kept.epoch is None:
                 KeptAnswers._compare(net, transition, kept, maps)
             return kept
@@ -9930,10 +9942,12 @@ class KeptAnswers:
     def _keep_raised(net: Net, transition: Transition, answer: _Answer, before: int, error: Exception) -> None:
         """What a guard or a filter raised in a later stage of the working out of
         ``transition``, whose ``answer`` the net kept, ``before`` its count of changes
-        then: kept in place of the answer for the piece of work under way alone, as
-        ``answer`` keeps what the first stage raised, unless the net changed meanwhile."""
+        then: kept with the answer, unless the net changed meanwhile, and raised in
+        place of it for the piece of work under way alone (``_Answer.later``). The next
+        asks that stage afresh, what the stages before it found and asked standing:
+        what failed is asked again, and nothing that answered."""
         if net._gen == before and net._kept.get(transition.name) is answer:
-            net._kept[transition.name] = _Answer(None, False, None, epoch=net._epoch, raised=error)
+            net._kept[transition.name] = dataclasses.replace(answer, later=(net._epoch, error))
 
     @staticmethod
     def _degree_of(
@@ -10137,7 +10151,7 @@ class KeptAnswers:
             return False
         for transition in net.transitions:
             kept = net._kept.get(transition.name)
-            if kept is None or kept.binding is not None or kept.raised is not None:
+            if kept is None or kept.binding is not None or kept.raised is not None or kept.later is not None:
                 return False
         return all(member.net._quiet is True for member in NestedNets.members(net))
 
@@ -16896,13 +16910,10 @@ class _Accepted:
             from petritype.core.keys import Filtering, Keys  # the module imports this one
         while len(found) <= position and self.scanned < len(tokens):
             index = self.scanned
-            self.scanned += 1
-            if filter is None:
-                found.append(index)
-                continue
             token = tokens[index]
-            if Filtering.keeps(filter, place, token, self.params, Keys.kept_at(place, index, token)):
+            if filter is None or Filtering.keeps(filter, place, token, self.params, Keys.kept_at(place, index, token)):
                 found.append(index)
+            self.scanned = index + 1  # once answered: a token whose filter raised is asked again
         return found[position] if position < len(found) else None
 
     def every(self) -> list[int]:

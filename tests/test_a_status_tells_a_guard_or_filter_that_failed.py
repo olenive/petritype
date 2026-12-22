@@ -4,7 +4,8 @@ whole listing: the transition is not enabled, not firable, holds nothing back an
 is held back by nothing (``TransitionStatus``). A fire, a step and a run still raise
 the function's error. The status read keeps what the function raised for its piece
 of work, so a choice in that piece of work raises the same error without asking
-again, and the next piece of work asks afresh (``rules/nets-and-tokens.md`` 13, 14).
+again, and the next piece of work asks afresh the stage that failed alone: what the
+stages before it asked stands (``rules/nets-and-tokens.md`` 13, 14).
 On the wire a state and ``enabled`` carry ``enabling_failed: true`` while it holds
 (PROTOCOL.md §5.2, §7.2)."""
 
@@ -54,6 +55,16 @@ class Broken:
             raise self.error
         return False
 
+    def box_filter(self, box: Net) -> bool:
+        self.asked.append(f"box_filter({box.place('Slot').tokens})")
+        return True
+
+    def box_guard(self, box: Net) -> bool:
+        self.asked.append(f"box_guard({box.place('Slot').tokens})")
+        if self.where == "box_guard":
+            raise self.error
+        return True
+
 
 def keep(x: int, bin: list[int]) -> int:
     return x
@@ -63,13 +74,17 @@ def lower(y: int) -> int:
     return y
 
 
-def net_of(broken: Broken, high: float = 5.0, auto_concurrency: int = 1, keeps: int = 0) -> Net:
-    """``High``, of priority ``high``, takes ``x`` from ``P``, which keeps ``keeps``,
-    with a guard and a filter, an arc that takes all from ``Bin`` and an inhibitor arc
-    on ``Stop``, each of which may raise as ``broken`` says; ``Low``, of priority 0,
-    takes from ``R`` and asks no designer's function."""
+def pack(box: Net) -> int:
+    return 1
+
+
+def net_of(broken: Broken, high: float = 5.0, auto_concurrency: int = 1) -> Net:
+    """``High``, of priority ``high``, takes ``x`` from ``P``, with a guard and a filter,
+    an arc that takes all from ``Bin`` and an inhibitor arc on ``Stop``, each of which
+    may raise as ``broken`` says; ``Low``, of priority 0, takes from ``R`` and asks no
+    designer's function."""
     return NetOperations.build([
-        Place("P", int, [1, 2], minimum=keeps), Place("Bin", int, [3]), Place("Stop", int, [9]), Place("Q", int),
+        Place("P", int, [1, 2]), Place("Bin", int, [3]), Place("Stop", int, [9]), Place("Q", int),
         Place("R", int, [7]), Place("S", int),
         Transition(
             "High", keep, inline=True, priority=high, auto_concurrency=auto_concurrency,
@@ -83,6 +98,44 @@ def net_of(broken: Broken, high: float = 5.0, auto_concurrency: int = 1, keeps: 
         ),
         Transition("Low", lower, inline=True, inputs=[Arcs.take("y", "R")], outputs=[Arcs.output("z", "S")]),
     ], exposed=True)
+
+
+def packing(broken: Broken) -> Net:
+    """``High``, of priority 5, takes a box whose ``Slot`` is full, to put a token
+    there, with a filter and a guard; ``Low`` as in ``net_of``. The search for a
+    launch asks the filter and passes the box over for the room it lacks, so that the
+    guard is asked only by the search without the limits, for what holds ``High``
+    back."""
+    box = NetOperations.build([Place("Slot", int, [1], capacity=1)], exposed=True)
+    return NetOperations.build([
+        Place("Boxes", Net, [box], nested=True), Place("Packed", int), Place("R", int, [7]), Place("S", int),
+        Transition(
+            "High", pack, inline=True, priority=5, guard=Guards.function(broken.box_guard, name="box_guard"),
+            inputs=[Arcs.take("box", "Boxes", reaches=[Arcs.reach("Slot", count=1)],
+                              filter=Filters.function(broken.box_filter, name="box_filter"))],
+            outputs=[Arcs.output("y", "Packed")],
+        ),
+        Transition("Low", lower, inline=True, inputs=[Arcs.take("y", "R")], outputs=[Arcs.output("z", "S")]),
+    ], exposed=True)
+
+
+# Each stage of the working out at which a guard or a filter may fail: the search for a
+# launch, at the oldest token; the enabling degree, at the token after the one the
+# first binding takes; and what a place's limit holds the transition back by, which
+# searches without the limits (``packing``).
+STAGES = [
+    *(("search", where) for where in WHERE),
+    ("degree", "guard"), ("degree", "filter"), ("limit", "box_guard"),
+]
+
+
+def failing_at(stage: str, where: str) -> tuple[Broken, Net]:
+    """A net whose ``High`` fails at ``stage`` of its working out, by ``where``."""
+    if stage == "limit":
+        broken = Broken(where)
+        return broken, packing(broken)
+    broken = Broken(where, raises_from=2 if stage == "degree" else 1)
+    return broken, net_of(broken, auto_concurrency=2 if stage == "degree" else 1)
 
 
 FAILED = TransitionStatus(enabling=Enabling(), enabling_failed=True)
@@ -114,30 +167,15 @@ async def test_a_function_that_raises_as_the_enabling_degree_is_worked_out_is_to
     assert TransitionStatuses.of(net_of(Broken("guard", raises_from=2), auto_concurrency=2), "High") == FAILED
 
 
-# Each stage of the working out at which a guard or a filter may fail, with what makes it
-# fail there: the search for a launch, at the oldest token; the enabling degree, at the
-# token after the one the first binding takes; and what a place's limit holds it back
-# by, which searches without the limits, ``P`` keeping 2.
-STAGES = [
-    *(("search", where, 1, {}) for where in WHERE),
-    *(("degree", where, 2, {"auto_concurrency": 2}) for where in ("guard", "filter")),
-    *(("limit", where, 1, {"keeps": 2}) for where in ("guard", "filter")),
-]
-
-
-@pytest.mark.parametrize(
-    ("stage", "where", "raises_from", "options"), STAGES, ids=[f"{stage}-{where}" for stage, where, _r, _o in STAGES],
-)
-async def test_the_status_of_one_transition_is_its_entry_in_the_listing_whatever_stage_failed(
-    stage: str, where: str, raises_from: int, options: dict,
-):
+@pytest.mark.parametrize(("stage", "where"), STAGES, ids=[f"{stage}-{where}" for stage, where in STAGES])
+async def test_the_status_of_one_transition_is_its_entry_in_the_listing_whatever_stage_failed(stage: str, where: str):
     """``Low``'s status asks of ``High``, whose priority is above its own, every stage
     the listing asks: ``High`` failed, and holds ``Low`` back in neither."""
-    listing = TransitionStatuses.of_net(net_of(Broken(where, raises_from), **options))
+    listing = TransitionStatuses.of_net(failing_at(stage, where)[1])
     assert listing["High"] == FAILED
     assert listing["Low"].firable and listing["Low"].outranked_by is None
     for name in ("High", "Low"):
-        assert TransitionStatuses.of(net_of(Broken(where, raises_from), **options), name) == listing[name], name
+        assert TransitionStatuses.of(failing_at(stage, where)[1], name) == listing[name], name
 
 
 @pytest.mark.counts_calls
@@ -171,8 +209,13 @@ async def test_a_fire_a_step_and_a_run_still_raise_the_function_s_error(where: s
 
 
 @pytest.mark.counts_calls
-@pytest.mark.parametrize("raises_from", [1, 2])
-async def test_a_choice_in_the_piece_of_work_of_the_status_raises_what_it_kept_without_asking(raises_from: int):
+@pytest.mark.parametrize(("raises_from", "again"), [(1, "the search"), (2, ["guard(2)"])])
+async def test_a_choice_in_the_piece_of_work_of_the_status_raises_what_it_kept_without_asking(
+    raises_from: int, again: object,
+):
+    """The next piece of work asks afresh the stage that failed: the whole search where
+    it failed there, and only the guard that failed on token 2 where the enabling
+    degree failed."""
     broken = Broken("guard", raises_from=raises_from)
     net = net_of(broken, auto_concurrency=raises_from)
     assert TransitionStatuses.of_net(net)["High"].enabling_failed
@@ -181,7 +224,47 @@ async def test_a_choice_in_the_piece_of_work_of_the_status_raises_what_it_kept_w
         Firable._offer(net)  # within the piece of work the listing began
     assert raised.value is broken.error and broken.asked == asked, "kept, not asked again"
     assert TransitionStatuses.of_net(net)["High"].enabling_failed
-    assert broken.asked == asked * 2, "the next piece of work asks afresh"
+    assert broken.asked[len(asked):] == (asked if again == "the search" else again), "the next piece of work"
+
+
+# After a later stage failed, by stage and function: what the first piece of work asks;
+# and what the next asks once the function no longer fails, which goes on from the
+# call that failed, ``over_all([])`` for the bin the first firing found would empty.
+LATER = {
+    ("degree", "guard"): (
+        ["inhibitor(9)", "filter(1)", "guard(1)", "over_all([3])", "filter(2)", "guard(2)"],
+        ["guard(2)", "over_all([])"],
+    ),
+    ("degree", "filter"): (
+        ["inhibitor(9)", "filter(1)", "guard(1)", "over_all([3])", "filter(2)"],
+        ["filter(2)", "guard(2)", "over_all([])"],
+    ),
+    ("limit", "box_guard"): (["box_filter([1])", "box_guard([1])"], ["box_guard([1])"]),
+}
+
+
+@pytest.mark.counts_calls
+@pytest.mark.parametrize(("stage", "where"), list(LATER), ids=[f"{stage}-{where}" for stage, where in LATER])
+async def test_after_a_later_stage_failed_the_next_piece_of_work_asks_again_only_what_failed(stage: str, where: str):
+    """What the stages before the one that failed asked, and what that stage asked
+    before the call that failed, stands: the next piece of work asks the call that
+    failed alone, however often it fails, and once it answers goes on from there."""
+    first, after = LATER[(stage, where)]
+    failed = first[-1]
+    broken, net = failing_at(stage, where)
+    assert TransitionStatuses.of_net(net)["High"] == FAILED
+    assert broken.asked == first
+    for _ in range(2):
+        broken.asked.clear()
+        assert TransitionStatuses.of_net(net)["High"] == FAILED
+        assert broken.asked == [failed]
+    broken.where = "none"  # it no longer fails
+    broken.asked.clear()
+    high = TransitionStatuses.of_net(net)["High"]
+    assert broken.asked == after
+    assert (high.enabling.enabling_degree, high.held_back is not None) == ((2, False) if stage == "degree" else (0, True))
+    broken.asked.clear()
+    assert TransitionStatuses.of_net(net)["High"] == high and broken.asked == [], "kept"
 
 
 async def test_a_net_inside_tells_its_own_failure():

@@ -110,6 +110,7 @@ No status raises for a designer's function that fails. A guard or a filter that 
 - A try due in a net held still waits; a firing between tries whose deadline has passed fails at once; an abandoned function keeps the kind it was abandoned for.
 - A run whose round changed nothing but a hold its choice ended goes on to fire what the hold kept back, where it ended at rest with that left to launch.
 - The status of one transition is its entry in the listing where a transition of higher priority has a guard or a filter that fails only as its enabling degree is worked out: that transition holds nothing back, where the status of one said it outranked the transition asked about.
+- After a guard or a filter fails as a transition's enabling degree, or what a place's limit holds it back by, is worked out, the next piece of work asks that stage alone again, what the stages before it found standing, where it worked the transition out afresh and asked again the functions that had answered for the same tokens (`rules/nets-and-tokens.md` 14).
 
 ## 0.7.0, 2026-12-15
 
