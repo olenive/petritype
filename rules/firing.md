@@ -263,10 +263,12 @@ Drawn: `10 per thread` in the transition's box, where not 1.
     past its instant (`time.md` 21). Where the machine gives no thread
     for it while no call counts (rule 15), the call or run that would
     launch it ends with that error, and the firing stays between tries,
-    its try due. A wait for the firing's end, and a fire that waits for
-    it, wait through its tries on a clock that moves; on one that stands
-    still they answer with it between tries, unless its try is due and
-    waits for a thread or an abandoned function (rule 19).
+    its try due. The tries due after it wait behind it, one that needs
+    no thread included: that call or run launches none. A wait for the
+    firing's end, and a fire that waits for it, wait through its tries
+    on a clock that moves; on one that stands still they answer with it
+    between tries, unless its try is due and waits for a thread or an
+    abandoned function (rule 19).
 28. A transition may declare that a failure switches it off. A firing of
     it that fails, a cancel excepted, then switches it off in the same
     change, once the failure is told; that failure counts as failed but
