@@ -667,7 +667,7 @@ def test_until_on_a_clock_that_stands_still_ends_waiting_for_the_clock_at_what_i
     assert NetOperations.next_due(outer) == at(4) and words(NetOperations.waiting(outer)) is None
     summary = asyncio.run(Runner.run(RunContext(outer), until=at(10)))
     assert (summary.quiesced, words(summary.waiting)) == (False, due(
-        "transition 'Ping' is due to fire at 2026-12-12T09:00:04.000Z (in the net of token 1 of place 'Dock')"
+        "transition 'Ping' has been due to fire since 2026-12-12T09:00:04.000Z (in the net of token 1 of place 'Dock')"
     ))
     assert NetOperations.now(outer) == at(4) and NetOperations.next_due(outer) == at(4), "due there, and held up"
 
@@ -687,7 +687,8 @@ def test_until_on_a_clock_that_stands_still_ends_waiting_for_the_clock_at_a_rech
     TransitionStatuses.of(inner, "Look")  # asked: kept until 09:00:03
     summary = asyncio.run(Runner.run(RunContext(outer), until=at(10)))
     assert (summary.quiesced, words(summary.waiting)) == (False, due(
-        "transition 'Look' is due to be asked again at 2026-12-12T09:00:03.000Z (in the net of token 1 of place 'Dock')"
+        "transition 'Look' has been due to be asked again since 2026-12-12T09:00:03.000Z (in the net of token 1 of "
+        "place 'Dock')"
     ))
     assert NetOperations.now(outer) == at(3) and NetOperations.next_due(outer) == at(3), "asked again there"
 

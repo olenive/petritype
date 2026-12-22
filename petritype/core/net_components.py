@@ -9021,8 +9021,11 @@ class Firable:
         maps: Optional[tuple[dict, dict, dict]] = None,
         held: Optional[Mapping[int, AbstractSet[int]]] = None,
         thread_limit: Optional["ThreadLimit"] = None,
+        held_still: Optional[bool] = None,
     ) -> Offer:
-        """``offer`` within a choice that has begun (``KeptAnswers.begin``)."""
+        """``offer`` within a choice that has begun (``KeptAnswers.begin``). ``held_still``,
+        given, says whether the net is held still (``holder``), in place of the holds
+        recorded now: what a run's end reads for the next step (``Waits.would_launch``)."""
         maps = maps if maps is not None else NetOperations.maps(net)
         TimedTransitions.settled(net)
         timed = net._timed
@@ -9051,7 +9054,8 @@ class Firable:
         offer = Offer(level=level, priorities={transition.name: priority for transition, _b, _l, priority, _d in found})
         # Due order: of the timed transitions firable at the level, those that came due first.
         earliest = min((due for _t, _b, _l, priority, due in found if priority == level and due is not None), default=None)
-        held_still = Firable.holder(net) is not None
+        if held_still is None:
+            held_still = Firable.holder(net) is not None
         for transition, binding, launchable, priority, due in found:
             if priority != level:
                 continue
@@ -9084,7 +9088,7 @@ class Firable:
         return f"a firing of transition {found.transition!r}, of priority {Firable.words(found.priority)}, is in flight"
 
     @staticmethod
-    def _hold(net: Net, offer: Offer) -> None:
+    def _hold(net: Net, offer: Offer, record: bool = True) -> dict[str, frozenset[int]]:
         """Record which nets ``net``'s choice holds still (``Net._holding``): those the
         tokens of the oldest binding of each firable transition that waits carry, and
         those of every token a reset arc's filter over all would be handed
@@ -9096,7 +9100,9 @@ class Firable:
         choice of ``net``, an unnamed ``fire``, a ``step`` or a step of a run, never at
         a firing by name; so a transition offered, chosen or not, no longer firable or
         waiting only for firings reserved holds nothing any more, and a hold lasts
-        until then."""
+        until then. Returns what it records, by the transition that holds; without
+        ``record`` it changes nothing: what a run's end reads for the next step
+        (``Waits.would_launch``)."""
         holding: dict[str, frozenset[int]] = {}
         for transition, binding in offer.waiting:
             carried, busy = Firable._carried(binding)
@@ -9106,9 +9112,10 @@ class Firable:
             if transition.name in net._holding:
                 carried, _busy = Firable._carried(offer.waiting_for_thread_bindings[transition.name])
                 holding[transition.name] = frozenset(carried)
-        if holding != net._holding:
+        if record and holding != net._holding:
             net._holding = holding
             KeptAnswers.unsettle(net)
+        return holding
 
     @staticmethod
     def _carried(binding: "Stage1Binding") -> tuple[set[int], bool]:
@@ -14049,16 +14056,13 @@ class NestedNets:
 
     @staticmethod
     def _can_fire(
-        net: Net, reserving: bool, begin: bool = True, begun: Optional[list[Net]] = None, launchable: bool = False,
+        net: Net, reserving: bool, begin: bool = True, begun: Optional[list[Net]] = None,
     ) -> bool:
         """``can_fire``. Without ``reserving``, a transition that waits for its launch
         is passed over, since its firing would be reserved and not launched: the
         question a run's fuse asks. Without ``begin``, read in a reading a caller
         began (``Waits.begin``). The reading it begins is noted in ``begun`` where
-        given, for the choice after it to go on with (``Launching.own_choice``). With
-        ``launchable``, a transition that waits for a free token is passed over too,
-        since nothing launches it until a token is free: the question a run at its
-        ``until`` asks before it ends at rest."""
+        given, for the choice after it to go on with (``Launching.own_choice``)."""
         if begin:
             KeptAnswers.begin(net, begun)
         maps = NetOperations.maps(net)
@@ -14070,7 +14074,7 @@ class NestedNets:
             if held is None and (kept is None or not KeptAnswers._holds(net, kept)):
                 held = HeldTokens.by_place(net, maps[0])
             answer = KeptAnswers.answer(net, transition, maps, held)
-            if answer.binding is not None and (answer.launchable or not launchable):
+            if answer.binding is not None:
                 if transition.timing is not None and not TimedTransitions.due_now(net, transition):
                     continue  # waits out its delay
                 return True
@@ -14091,19 +14095,18 @@ class NestedNets:
     @staticmethod
     def _any_enabled(
         net: Net, part: Optional[Literal["ahead", "behind"]], reserving: bool, begin: bool = True,
-        begun: Optional[list[Net]] = None, launchable: bool = False,
+        begun: Optional[list[Net]] = None,
     ) -> bool:
         """``any_enabled``. Without ``reserving``, a transition that waits for its
         launch is passed over at every depth (``_can_fire``): the question a run's
         fuse asks. Without ``begin``, read in readings a caller began. Each reading it
-        begins is noted in ``begun`` where given. With ``launchable``, a transition
-        that waits for a free token is passed over at every depth too."""
+        begins is noted in ``begun`` where given."""
         members = NestedNets.members(net) if part is None else NestedNets.turns(net, part)
         return any(
             not KeptAnswers.quiet(member.net)
             and (
-                NestedNets._can_fire(member.net, reserving, begin, begun, launchable)
-                or NestedNets._any_enabled(member.net, None, reserving, begin, begun, launchable)
+                NestedNets._can_fire(member.net, reserving, begin, begun)
+                or NestedNets._any_enabled(member.net, None, reserving, begin, begun)
             )
             for member in members
         )

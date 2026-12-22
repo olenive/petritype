@@ -1942,20 +1942,24 @@ async def _at_until(
 ) -> tuple[bool, Optional[Waiting]]:
     """How a run on a clock that moves ends once the round that began at ``until``
     (``_until_reached``) is done: what is in flight in its tree lands, or runs out of
-    time (``_land_all``); then the run is at rest (``Waits.first``) where nothing can
-    launch, a transition that waits for a free token included, and its firing limit is
-    not spent (``capped``), and else ends as a limit ends it, ``False`` with no
-    reason. It ends on the round's answers: the nets whose choice the round began
-    (``begun``) are asked nothing again, but where a landing changed what they read."""
+    time (``_land_all``); then, with its firing limit not spent (``capped``) and a
+    round more launching nothing (``Waits.would_launch``), it says what it waits for
+    (``Waits.first``), the first thing due at or before the clock's reading that it
+    could not bring about the clock's answer (``KeptAnswers.due``), as on a clock that
+    stands still (``_at_rest``); else it ends as a limit ends it, ``False`` with no
+    reason. An error that reading meets is raised. It ends on the round's answers:
+    the nets whose choice the round began (``begun``) are asked nothing again, but
+    where a landing changed what they read."""
     await _land_all(ctx, later)
     net = ctx.net
     if capped:
         return False, None
     Waits.begin(net, begun)
-    if NestedNets._can_fire(net, reserving=True, begin=False, launchable=True) \
-            or NestedNets._any_enabled(net, None, reserving=True, begin=False, launchable=True):
+    if Waits.would_launch(net):
         return False, None
-    waiting = Waits.first(net, maps)
+    found = KeptAnswers.due(net)
+    stuck = found if found is not None and found.at <= ClockStates.reading(net._clock) else None
+    waiting = Waits.first(net, maps, stuck)
     return waiting is None, waiting
 
 
@@ -2229,14 +2233,16 @@ class Runner:
         it there, waiting for the clock. On a clock that moves, the round that begins
         once the clock reads ``until`` is the call's last, whenever the clock came to
         it: it does what a round does at any wake, landing, launching the tries due,
-        failing what is out of time and firing what can, then what is in flight lands
-        and the call ends, at rest where nothing can launch and else as a limit ends
-        it; before that, at rest, it sleeps until the next due instant or recheck, or
-        ``until``. So on either clock what is due by ``until`` happens before the call
-        ends, a firing past its deadline failed. It is one round, not rounds until the
-        net comes to rest, which a net that can always fire never does: two timed
-        transitions due at ``until`` in a sequential run, and what the round's landings
-        enable, wait for the next call. A call that ends
+        failing what is out of time and firing what can; then what is in flight lands,
+        and the call ends as a limit ends it where a round more would launch something
+        (``Waits.would_launch``), and else says what it waits for as on a clock that
+        stands still, naming what was due by then that it could not bring about; an
+        error a guard, filter, priority or timing meets there is raised. Before that,
+        at rest, it sleeps until the next due instant or recheck, or ``until``. It is
+        one round, not rounds until the net comes to rest, which a net that can always
+        fire never does: two timed transitions due at ``until`` in a sequential run,
+        what the round's landings enable and a try that comes due as they land wait
+        for the next call. A call that ends
         for another reason leaves the clock where it got to. A firing's net-time
         deadline (``Transition.net_time_deadline``) is waited for as its real-time
         limit is: on a clock that moves the run wakes at it, and on one that stands

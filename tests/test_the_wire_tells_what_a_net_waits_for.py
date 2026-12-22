@@ -154,7 +154,7 @@ async def test_a_run_until_an_instant_that_ends_at_something_late_stops_saying_i
     ping = {
         "kind": "clock", "at": at(4), "what": "fire", "transition": "Ping", "switched_off": False,
         "path": lot["path"], "nested_id": lot["nested_id"],
-        "words": f"waits for the clock: transition 'Ping' is due to fire at {at(4)} (in the net of token "
+        "words": f"waits for the clock: transition 'Ping' has been due to fire since {at(4)} (in the net of token "
                  f"{lot['path'][0]['token']} of place 'Lot')",
     }
     if reserved:
