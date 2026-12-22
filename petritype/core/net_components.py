@@ -3487,8 +3487,8 @@ class Transition(PositionalArgsBaseModel):
             (``Net.groups``). Only drawings read it: it changes nothing
             about firing, selection or the transition's own name.
         reads_external_state: Given by keyword alone. An ``ExternalState`` when its
-            guard, a filter of its arcs or its priority reads something the net does
-            not hold, a clock for one; ``None`` (the default) otherwise. A net keeps
+            guard, a filter of its arcs, its priority or its binding function reads
+            something the net does not hold, a clock for one; ``None`` (the default) otherwise. A net keeps
             what it worked out for each transition between calls (``KeptAnswers``), so
             a guard, a filter and a priority depend only on the tokens they are
             handed and the parameters they name, unless the transition carries this
@@ -5140,9 +5140,15 @@ class Net(BaseModel):
     @model_validator(mode="after")
     def _claims_its_places(self) -> "Net":
         """The net, built, claims its places (``_places_of_its_own``): the last of
-        its checks, so a net refused claims none."""
+        its checks, so a net refused claims none. A subnet one of whose ports a
+        binding function of the net reads the level of works out again what its
+        landings mark (``KeptAnswers._ends``)."""
         for place in self.places:
             place._net = self.net_id
+        subnets = [place for place in self.places if isinstance(place, SubnetPlace)]
+        if subnets and any([transition.binding_function is not None for transition in self.transitions]):
+            for place in subnets:
+                place.subnet._index = None
         return self
 
 
@@ -5465,7 +5471,7 @@ class FiringCounts:
             kept = net._counts[transition] = [0, 0, 0, 0]
         kept[_MOMENTS[moment]] += 1
         net._version += 1
-        KeptAnswers.transition(net, transition)
+        KeptAnswers.transition(net, transition, moment == "landed")
         for watch in Containment.watching(net):
             if watch.counted is not None:
                 watch.counted(moment)
@@ -9683,7 +9689,16 @@ class _Index:
     those whose timing asks for it; whether a place of the net holds nets, a
     subnet place or a nested one, without which no net is ever inside it
     (``Containment.alone``); and whether a transition's tries come to more than 1,
-    without which no firing of the net is ever between tries (``Retries``)."""
+    without which no firing of the net is ever between tries (``Retries``).
+
+    A binding function reads the level of the places of the arcs it decides and of
+    the output arcs it names, a place without a capacity among them (``by_place``,
+    ``by_level``), and the parameters it names (``by_param``). What a firing took
+    from a place without a capacity is out until it lands, and the landing changes
+    nothing else there: ``ends`` is, by transition, each such place it takes from
+    whose level a binding function reads, in this net or, through a port, in the
+    net inside or around, whose readers its landing marks
+    (``KeptAnswers.levels_changed``)."""
 
     by_place: dict[int, tuple[str, ...]]
     by_param: dict[str, tuple[str, ...]]
@@ -9693,6 +9708,8 @@ class _Index:
     timing_by_param: dict[str, tuple[str, ...]] = field(default_factory=dict)
     holds_nets: bool = True
     tries_again: bool = True
+    by_level: dict[int, tuple[str, ...]] = field(default_factory=dict)
+    ends: dict[str, tuple["Place", ...]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -9715,8 +9732,8 @@ class _Tree:
 
 class KeptAnswerError(PetritypeError, AssertionError):
     """What a net kept differs from what it works out afresh, found by the check a
-    test asks for (``NetOperations.check_kept_answers``): a guard, a filter, a key or a
-    priority function depends on something the net does not hold, and its transition
+    test asks for (``NetOperations.check_kept_answers``): a guard, a filter, a key, a
+    priority or a binding function depends on something the net does not hold, and its transition
     does not carry ``reads_external_state``, or the library missed a change."""
 
 
@@ -9753,9 +9770,11 @@ class KeptAnswers:
     guard that said no is not asked again to see whether it now says yes. The notes
     are dropped with the answer.
 
-    **The designer's rule.** A guard, a filter and a priority depend only on the
-    tokens they are handed and the parameters they name, unless the transition
-    carries ``reads_external_state``; a key function depends only on its token. A
+    **The designer's rule.** A guard, a filter, a priority and a binding function
+    depend only on what they are handed, tokens, levels and the parameters they name,
+    unless the transition carries ``reads_external_state``; a key function depends
+    only on its token. A binding function is asked once for what it is handed in a
+    working out (``Bindings._answer``), and its answer is kept with its transition's. A
     transition so marked is asked again at every choice and every reading, its answer
     kept within one alone. What a function raises is kept within one alone too,
     whatever its transition declares: at the next choice or reading it is asked
@@ -9776,6 +9795,7 @@ class KeptAnswers:
             place_nodes = NetOperations.maps(net)[0]
             by_place: dict[int, dict[str, None]] = {}
             by_param: dict[str, dict[str, None]] = {}
+            by_level: dict[int, dict[str, None]] = {}
             for transition in net.transitions:
                 named: set[str] = set()
                 for arc in transition.inputs:
@@ -9793,8 +9813,19 @@ class KeptAnswers:
                         named.update(part.asks)
                 if isinstance(transition.priority, Priority):
                     named.update(transition.priority.asks)
+                if transition.binding_function is not None:
+                    named.update(transition.binding_function.asks)
+                    for node in KeptAnswers._levels_read(transition, place_nodes):
+                        by_place.setdefault(id(node), {})[transition.name] = None
+                        by_level.setdefault(id(node), {})[transition.name] = None
                 for name in named & set(net.params):
                     by_param.setdefault(name, {})[transition.name] = None
+            # Only a net that reads a level, or has a port or a subnet place, has a landing to mark.
+            ends: dict[str, tuple[Place, ...]] = {}
+            if by_level or any([
+                isinstance(place, SubnetPlace) or (isinstance(place, Place) and place.port) for place in net.places
+            ]):
+                ends = KeptAnswers._ends(net, place_nodes, set(by_level))
             external = frozenset(t.name for t in net.transitions if t.reads_external_state is not None)
             timing_by_param: dict[str, dict[str, None]] = {}
             for transition in net.transitions:
@@ -9813,9 +9844,66 @@ class KeptAnswers:
                 timing_by_param={key: tuple(names) for key, names in timing_by_param.items()},
                 holds_nets=any([isinstance(place, SubnetPlace) or place.nested for place in net.places]),
                 tries_again=any([Retries.tries_of(net, t) > 1 for t in net.transitions]),
+                by_level={key: tuple(names) for key, names in by_level.items()},
+                ends=ends,
             )
             net._index = index
         return index
+
+    @staticmethod
+    def _levels_read(transition: Transition, place_nodes: Mapping[PlaceKey, Any]) -> list["Place"]:
+        """The places whose level the binding function of ``transition`` is handed:
+        the place of each arc it decides, and of each output arc it names that names
+        no input arc (``Bindings._answer``)."""
+        binding_function = transition.binding_function
+        if binding_function is None:
+            return []
+        decides = BindingFunctions.decides(binding_function, "")
+        inputs = {arc.name: arc for arc in transition.inputs}
+        outputs = {arc.name: arc for arc in transition.outputs}
+        found = []
+        for name in binding_function.asks:
+            arc: Optional[Union[InputArc, OutputArc]] = inputs.get(name) if name in decides else (
+                outputs.get(name) if name not in inputs else None
+            )
+            node = place_nodes.get(arc.place) if arc is not None else None
+            if isinstance(node, Place):
+                found.append(node)
+        return found
+
+    @staticmethod
+    def _ends(net: Net, place_nodes: Mapping[PlaceKey, Any], read: set[int]) -> dict[str, tuple["Place", ...]]:
+        """``_Index.ends`` of ``net``, ``read`` the places, by ``id``, whose level a
+        binding function of its own reads: with them, a port of a subnet whose own
+        binding function reads its level, and a port of ``net`` whose level a binding
+        function of the net around reads, through the subnet place that holds it. A
+        net and the nets it touches with no binding function look no further."""
+        read = set(read)
+        for place in net.places:
+            if isinstance(place, SubnetPlace):
+                inner = place.subnet
+                if any([transition.binding_function is not None for transition in inner.transitions]):
+                    inner_nodes = NetOperations.maps(inner)[0]
+                    for transition in inner.transitions:
+                        read.update([id(node) for node in KeptAnswers._levels_read(transition, inner_nodes) if node.port])
+        if any([isinstance(place, Place) and place.port for place in net.places]):
+            around = Containment.around(net)
+            if around is not None and any([transition.binding_function is not None for transition in around.transitions]):
+                around_nodes = NetOperations.maps(around)[0]
+                for transition in around.transitions:
+                    read.update([id(node) for node in KeptAnswers._levels_read(transition, around_nodes)])
+        if not read:
+            return {}
+        ends: dict[str, tuple[Place, ...]] = {}
+        for transition in net.transitions:
+            taken = [
+                node for arc in transition.inputs if arc.does == "take"
+                for node in [place_nodes.get(arc.place)]
+                if isinstance(node, Place) and node.capacity is None and id(node) in read
+            ]
+            if taken:
+                ends[transition.name] = tuple({id(node): node for node in taken}.values())
+        return ends
 
     @staticmethod
     def _filter_params(filter: Optional[Filter]) -> set[str]:
@@ -9877,11 +9965,42 @@ class KeptAnswers:
         KeptAnswers.places_of(net, keys)
 
     @staticmethod
-    def transition(net: Net, name: str) -> None:
-        """Mark one transition of ``net``: a switch, or a firing of it launched or ended."""
+    def transition(net: Net, name: str, landed: bool = False) -> None:
+        """Mark one transition of ``net``: a switch, or a firing of it launched or
+        ended; where a firing ``landed``, also the transitions whose binding function
+        reads the level of a place without a capacity it took from, its tokens out no
+        longer (``_Index.ends``)."""
         net._kept.pop(name, None)
-        TimedTransitions.reached(net, (name,))
+        index = TimedTransitions.reached(net, (name,))
+        if landed and index.ends:
+            for place in index.ends.get(name, ()):
+                KeptAnswers.levels_changed(place)
         KeptAnswers.changed(net)
+
+    @staticmethod
+    def levels_changed(place: Place) -> None:
+        """What firings took from ``place``, which has no capacity, changed with no
+        token arriving or leaving there: mark the transitions whose binding function
+        reads its level (``_Index.by_level``), in the net it belongs to and, for a
+        port, in the net around that net's subnet place, and tell each net
+        (``changed``)."""
+        owner = None if place._net is None else _NETS_BY_ID.get(place._net)
+        if owner is None:
+            return
+        nets = [owner]
+        if place.port and owner._inside is not None:
+            outer = _NETS_BY_ID.get(owner._inside[0])
+            if outer is not None and outer is not owner:
+                holder = outer.place_named(owner._inside[1])
+                if isinstance(holder, SubnetPlace) and holder.subnet is owner:
+                    nets.append(outer)
+        for net in nets:
+            names = KeptAnswers.index(net).by_level.get(id(place), ())
+            if names:
+                for name in names:
+                    net._kept.pop(name, None)
+                TimedTransitions.reached(net, names)
+                KeptAnswers.changed(net)
 
     @staticmethod
     def param(net: Net, name: str) -> None:
@@ -10260,8 +10379,8 @@ class KeptAnswers:
     def _differs(net: Net, transition: Transition, what: str) -> NoReturn:
         raise KeptAnswerError(
             f"net {EncapsulatedNets.label(net)!r} kept an answer for transition {transition.name!r} that a fresh "
-            f"working out does not give: {what}. A guard, a filter, a key or a priority function depends on "
-            f"something the net does not hold; mark its transition reads_external_state, or make that state a "
+            f"working out does not give: {what}. A guard, a filter, a key, a priority or a binding function depends "
+            f"on something the net does not hold; mark its transition reads_external_state, or make that state a "
             f"parameter or a token"
         )
 
@@ -10635,17 +10754,18 @@ class TimedTransitions:
                 TimedTransitions.note(net)
 
     @staticmethod
-    def reached(net: Net, names: Iterable[str]) -> None:
+    def reached(net: Net, names: Iterable[str]) -> _Index:
         """A change reached the transitions ``names`` of ``net``: its timed ones are
-        noted again once the event is whole."""
+        noted again once the event is whole. Gives back the net's ``_Index``."""
         index = net._index if net._index is not None else KeptAnswers.index(net)
         timings = index.timings
         if not timings:
-            return
+            return index
         hit = [name for name in names if name in timings]
         if hit:
             net._timed_marked.update(hit)
             TimedTransitions._pending(net)
+        return index
 
     @staticmethod
     def reasked(net: Net, names: Iterable[str]) -> None:
@@ -19687,8 +19807,8 @@ class NetOperations:
         check what it keeps between calls (``KeptAnswers``), for tests: at every choice
         and reading it works each answer out afresh and compares it with the one kept,
         raising ``KeptAnswerError`` naming the net, the transition and what differed.
-        It finds a guard, a filter, a key or a priority function that reads something
-        the net does not hold, its transition not marked ``reads_external_state``. Each
+        It finds a guard, a filter, a key, a priority or a binding function that reads
+        something the net does not hold, its transition not marked ``reads_external_state``. Each
         short cut the engine takes past work the net has no use for, a walk of its tree
         say, is done in full beside it too (``KeptAnswers.agrees``). Off
         unless asked; off, it costs nothing. ``on=False`` stops it. A transition
