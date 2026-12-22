@@ -175,7 +175,23 @@ NetOperations.build([...], params={"budget": 20}, transition_selector=Selectors.
 Transition("Ship", ship, net_time_deadline=Timings.after(timedelta(minutes=5)), inputs=[...])
 ```
 
-**Questions change no net.** A guard, a filter, a key function, a priority, a timing, a deadline and a selector each answer a question, and while one runs every change to any net is refused with `ReadOnlyError`: a drawing shows a guard as a condition, and a token moved between binding a firing and making it could already be promised to that firing. Those handed tokens are handed the tokens themselves, never copies, so changing one is at your own risk, which a frozen token type rules out. A net keeps what it last worked out for each transition and asks again only where a change can reach, so a guard, a filter or a priority that reads anything but its tokens and parameters marks its transition `reads_external_state=ExternalState(...)`, and is then asked again in each piece of work: a choice, a step, a round of a run, a state told. Within one, no function is asked twice of the same tokens, and its one answer stands: a run about to end or to sleep asks nothing again, and rests on its round's answers. `NetOperations.check_kept_answers(net)` finds one left unmarked, for tests. The rules are in `rules/enabling.md`, `rules/nets-and-tokens.md` and `rules/firing.md` 4.
+**Questions change no net.** A guard, a filter, a key function, a priority, a timing, a deadline, a selector and a binding function each answer a question, and while one runs every change to any net is refused with `ReadOnlyError`: a drawing shows a guard as a condition, and a token moved between binding a firing and making it could already be promised to that firing. Those handed tokens are handed the tokens themselves, never copies, so changing one is at your own risk, which a frozen token type rules out. A net keeps what it last worked out for each transition and asks again only where a change can reach, so a guard, a filter, a priority or a binding function that reads anything but its tokens, levels and parameters marks its transition `reads_external_state=ExternalState(...)`, and is then asked again in each piece of work: a choice, a step, a round of a run, a state told. Within one, no function is asked twice of the same tokens, and its one answer stands: a run about to end or to sleep asks nothing again, and rests on its round's answers. `NetOperations.check_kept_answers(net)` finds one left unmarked, for tests. The rules are in `rules/enabling.md`, `rules/nets-and-tokens.md` and `rules/firing.md` 4.
+
+### Binding functions
+
+A transition's **binding function** says what a firing takes, before it starts: the arcs declare the limits, and it chooses within them. Each argument names an input arc, an output arc or a net parameter, and carries a type hint; an arc that takes annotated `Candidates[T]` is one it decides, handed its free tokens, oldest first, with its place's `Level`, and the engine picks every other arc's tokens as before. It answers the tokens each arc it decides takes, or `None` where nothing can move, and the answer is judged against every limit, never cut:
+
+```python
+from petritype import BindingFunctions, Candidates
+
+def heaviest_two(parcels: Candidates[Parcel], pallet: Pallet) -> Optional[dict[str, list[Parcel]]]:
+    return {"parcels": sorted(parcels, key=lambda p: -p.weight)[:2]}
+
+Transition("Load", load, binding_function=BindingFunctions.function(heaviest_two), guard=Guards.function(fits),
+           inputs=[Arcs.take("parcels", "Shelf", list_of=2), Arcs.take("pallet", "Pallets")], outputs=[...])
+```
+
+Three standard ones decide arcs of all, each choosing among their free tokens, oldest first: `BindingFunctions.as_much_as_fits("a", least=..., most=...)`, the most that fits along one arc; `declaration_order(*arcs)`, each in the order declared taking as much as fits; and `even_shares(*arcs)`, each its least, then the room dealt one token at a time. A transition that passes on the tokens of two arcs of all into one place with a capacity, or puts as many there, needs one to say how that room is shared. The drawing writes `binding heaviest_two` in the transition's box and `chosen` at each arc it decides; the rules are in `rules/enabling.md` 16 to 23.
 
 ### Launching and landing
 
@@ -452,7 +468,6 @@ In the literature's terms petritype builds *coloured Petri nets*: a token's valu
 
 ## Not built yet
 
-- **The binding function**, planned for both libraries: a transition's function that decides what a firing takes, seeing its input and output places, for token places and quantitative places alike.
 - **Quantitative places**, planned for both libraries: a place that holds a whole or real number in place of a bag of tokens, and arcs that each move a fixed amount or one the binding function gives at launch.
 
 ## Installation
