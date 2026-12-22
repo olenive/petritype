@@ -5,13 +5,14 @@ that arc. What it is handed, ``Candidates`` and ``Level``, are values it cannot
 change (``petritype.core.binding_functions``)."""
 
 import functools
+import re
 from typing import Annotated, Any, Optional
 
 import pytest
 from pydantic import ValidationError
 
 from petritype import (
-    Arcs, BindingFunction, BindingFunctions, Candidates, Level, Net, NetOperations, Place, Transition,
+    Arcs, BindingFunction, BindingFunctions, Candidates, Filters, Guards, Level, Net, NetOperations, Place, Transition,
 )
 
 
@@ -262,3 +263,61 @@ class TestLevel:
     def test_it_holds_no_negative_number_and_nothing_but_a_whole_number(self, figures):
         with pytest.raises(ValidationError):
             Level(**{**LEVEL.model_dump(), **figures})
+
+
+class TestOneNameOneFunction:
+    """Within one net one name stands for one function among its filters, guards,
+    priorities, selector, timings, deadlines, placement functions and binding
+    functions (``rules/nets-and-tokens.md`` 15)."""
+
+    @staticmethod
+    def made(least: int) -> Any:
+        def share(a: Candidates[int]) -> Optional[dict[str, list[int]]]:
+            return {"a": list(a)} if len(a) >= least else None
+        return share
+
+    def two(self, first: BindingFunction, second: BindingFunction, **more: Any) -> Net:
+        return NetOperations.build([
+            Place("A", int, [1, 2, 3]), Place("B", int, [4]), Place("C", int),
+            Transition("Merge", merge, binding_function=first, inputs=[Arcs.take("a", "A", list_of="all")],
+                       outputs=[Arcs.output("out", "C")]),
+            Transition("Other", merge, binding_function=second, inputs=[Arcs.take("a", "B", list_of="all")],
+                       outputs=[Arcs.output("out", "C")], **more),
+        ])
+
+    def test_two_binding_functions_by_one_name_that_are_two_functions_are_refused(self):
+        with pytest.raises(ValueError, match=re.escape(
+            "the binding function of transition 'Other' is named 'share', as a function of the binding function of "
+            "transition 'Merge' is, but is another function; a name names one function in a net, among its filters, "
+            "guards, priorities, selector, timings, deadlines, placement functions and binding functions: name the "
+            "two apart"
+        )):
+            self.two(BindingFunctions.function(self.made(1)), BindingFunctions.function(self.made(2)))
+
+    def test_one_function_on_two_transitions_is_one_name(self):
+        same = BindingFunctions.function(self.made(1))
+        self.two(same, same)
+        self.two(BindingFunctions.function(share), BindingFunctions.function(share))
+
+    def test_a_guard_named_as_a_binding_function_is_refused(self):
+        def share(a: list[int]) -> bool:
+            return True
+
+        with pytest.raises(ValueError, match=re.escape(
+            "the guard of transition 'Other' is named 'share', as a function of the binding function of transition "
+            "'Merge' is, but is another function"
+        )):
+            same = BindingFunctions.function(self.made(1))
+            self.two(same, same, guard=Guards.function(share))
+
+    def test_a_filter_named_as_a_binding_function_is_refused(self):
+        with pytest.raises(ValueError, match=re.escape(
+            "input arc 'a' of transition 'Merge' has a filter named 'share', as a function of the binding function of "
+            "transition 'Merge' is, but is another function"
+        )):
+            NetOperations.build([
+                Place("A", int, [1, 2, 3]), Place("C", int),
+                Transition("Merge", merge, binding_function=BindingFunctions.function(share),
+                           inputs=[Arcs.take("a", "A", list_of="all", filter=Filters.function(bool, name="share"))],
+                           outputs=[Arcs.output("out", "C")]),
+            ])

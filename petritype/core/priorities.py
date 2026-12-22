@@ -13,7 +13,8 @@ priority. Without one, the net's tie-break chooses (``Net.tie_break``).
 
 A function of either kind is pure: it gives the same answer for the same inputs, and
 the engine may ask it any number of times. Its name names one function in its net,
-among its filters, guards, priorities, selector, timings and placement functions.
+among its filters, guards, priorities, selector, timings, deadlines, placement
+functions and binding functions.
 """
 
 from __future__ import annotations

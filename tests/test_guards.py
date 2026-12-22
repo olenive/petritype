@@ -261,8 +261,8 @@ class TestWhatIsRefusedWhenTheNetIsBuilt:
             return parcel.weight > 50
 
         with pytest.raises(ValueError, match=(
-            "a name names one function in a net, among its filters, guards, priorities, selector, timings and placement "
-            "functions"
+            "a name names one function in a net, among its filters, guards, priorities, selector, timings, deadlines, "
+            "placement functions and binding functions"
         )):
             NetOperations.build([
                 Place("Parcels", Parcel), Place("Loaded", str),

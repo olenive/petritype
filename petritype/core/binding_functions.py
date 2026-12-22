@@ -161,11 +161,13 @@ class BindingFunctions:
         a guard, one token or a list, oldest first; an output arc hands the ``Level``
         of its place; a parameter its value. It answers a dict, by the name of each arc
         it decides, of the tokens that arc takes, some of those it was handed, each
-        once, or ``None`` where nothing can move. It goes by its own name, or by ``name`` for one
-        without a name of its own; a lambda, a partial or a callable object carries
-        no type hint the library reads, so it is wrapped in a function defined with
-        ``def``. It is asked as a question, which changes no net, answers at once, and
-        gives the same answer for the same inputs."""
+        once, or ``None`` where nothing can move. It goes by its own name, or by
+        ``name`` for one without a name of its own, which names one function in its
+        net, among its filters, guards, priorities, selector, timings, deadlines,
+        placement functions and binding functions; a lambda, a partial or a callable
+        object carries no type hint the library reads, so it is wrapped in a function
+        defined with ``def``. It is asked as a question, which changes no net, answers
+        at once, and gives the same answer for the same inputs."""
         return BindingFunction(function=_named(call, name, "BindingFunctions.function", binding=True), call=call)
 
     @staticmethod

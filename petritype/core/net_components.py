@@ -15055,6 +15055,13 @@ class MapTransitionNames:
         return leaving
 
 
+# What one name stands for one function among, in a net (``rules/nets-and-tokens.md`` 15).
+_ONE_NAME = (
+    "among its filters, guards, priorities, selector, timings, deadlines, placement functions and binding functions: "
+    "name the two apart"
+)
+
+
 class NetCheck:
     """Functions that do not alter the net."""
 
@@ -15068,8 +15075,9 @@ class NetCheck:
         value as the net is built with it, not of its key's kind; a parameter the
         net does not have. A designer's filter needs no key, and its name names
         one function in the net, among its filters, guards, priorities, selector,
-        timings, net-time deadlines and placement functions: two functions by one name,
-        which the wire and a definition could not tell apart, are refused."""
+        timings, net-time deadlines, placement functions and binding functions: two
+        functions by one name, which the wire and a definition could not tell apart,
+        are refused."""
         from petritype.core.keys import Filtering  # the module imports this one
 
         places = MapPlaceNames.to_places(net)
@@ -15094,13 +15102,17 @@ class NetCheck:
             (transition.placement_function, f"the placement function of transition {transition.name!r}")
             for transition in net.transitions if transition.placement_function is not None
         )
+        named.extend(
+            (transition.binding_function, f"the binding function of transition {transition.name!r}")
+            for transition in net.transitions
+            if transition.binding_function is not None and transition.binding_function.call is not None
+        )
         for function, said in named:
             first = designers.setdefault(function.function, (function.call, said))
             if first[0] is not function.call:
                 raise ValueError(
                     f"{said} is named {function.function!r}, as a function of {first[1]} is, but is another function; "
-                    f"a name names one function in a net, among its filters, guards, priorities, selector, "
-                    f"timings and placement functions: name the two apart"
+                    f"a name names one function in a net, {_ONE_NAME}"
                 )
         for transition in net.transitions:
             if isinstance(transition.guard, Guard):
@@ -15112,8 +15124,7 @@ class NetCheck:
                     if first[0] is not part.call:
                         raise ValueError(
                             f"{said} is named {part.function!r}, as a function of {first[1]} is, but is another "
-                            f"function; a name names one function in a net, among its filters, guards, priorities, "
-                            f"selector, timings and placement functions: name the two apart"
+                            f"function; a name names one function in a net, {_ONE_NAME}"
                         )
             for arc in transition.inputs:
                 if arc.filter is None:
@@ -15127,8 +15138,7 @@ class NetCheck:
                     if first[0] is not part.call:
                         raise ValueError(
                             f"{said} has a filter named {part.function!r}, as a function of {first[1]} is, but is "
-                            f"another function; a name names one function in a net, among its filters, guards, "
-                            f"priorities, selector, timings and placement functions: name the two apart"
+                            f"another function; a name names one function in a net, {_ONE_NAME}"
                         )
                 if place is not None:
                     why = Filtering.unfit(arc.filter, place.key_kinds, net.params, _named(arc.place))
