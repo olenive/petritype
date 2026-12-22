@@ -23,8 +23,8 @@ from typing import Any, Optional
 import pytest
 
 from petritype import (
-    Arcs, BindingFunctions, Candidates, ClockWaiting, ExecutionMode, Guards, LaunchWaiting, Net, NetOperations, Place,
-    Priorities, RunContext, Runner, SubnetPlace, Timings, Transition,
+    Arcs, BindingFunctions, Candidates, ClockWaiting, ExecutionMode, Filters, Guards, LaunchWaiting, Net, NetOperations,
+    Place, Priorities, RunContext, Runner, SubnetPlace, Timings, Transition,
 )
 from petritype.core.net_components import NestedNets
 from tests.test_a_run_until_an_instant_ends_alike_on_either_clock import (
@@ -400,8 +400,10 @@ def chosen(moved: Candidates[int]) -> Optional[dict[str, list[int]]]:
     return None
 
 
+# By what fails, the keywords ``Judge`` is built with, ``filter`` on its arc.
 JUDGED = {
     "a guard": {"guard": Guards.function(lambda moved: refusing("the guard"), name="judged")},
+    "a filter": {"filter": Filters.function(lambda moved: refusing("the filter"), name="sifted")},
     "a priority": {"priority": Priorities.function(lambda moved: refusing("the priority"), name="ranked")},
     "a timing": {"timing": Timings.function(lambda start: refusing("the timing"), name="timed")},
     "a binding function": {"binding_function": BindingFunctions.function(chosen)},
@@ -415,16 +417,17 @@ def test_an_error_met_at_the_instant_is_raised_by_the_run_on_either_clock(
     mode: ExecutionMode, moving: bool, what: str,
 ):
     """``Move``, in a subnet, puts a token in ``Moved`` in the run's round at nine, and
-    ``Judge``'s guard, priority, timing or binding function raises once ``Judge`` is
-    enabled by it: the run raises it, on either clock. On a clock that moves the run
-    raised a guard's, ended as a limit ends it on a priority's and said the net
-    quiesced on a timing's."""
+    ``Judge``'s guard, the filter of its arc, its priority, timing or binding function
+    raises once ``Judge`` is enabled by it, a filter as it is handed the token: the
+    run raises it, on either clock. On a clock that moves the run raised a guard's,
+    ended as a limit ends it on a priority's and said the net quiesced on a timing's."""
+    judged = dict(JUDGED[what])
     inner = NetOperations.build([
         Place("In", int, [1]), Place("Moved", int), Place("Judged", int),
         Transition("Move", lambda token: token, inputs=[Arcs.take("token", "In")], outputs=[Arcs.output("moved", "Moved")],
                    inline=True),
-        Transition("Judge", lambda moved: moved, inputs=[Arcs.take("moved", "Moved")],
-                   outputs=[Arcs.output("judged", "Judged")], inline=True, **JUDGED[what]),
+        Transition("Judge", lambda moved: moved, inputs=[Arcs.take("moved", "Moved", filter=judged.pop("filter", None))],
+                   outputs=[Arcs.output("judged", "Judged")], inline=True, **judged),
     ], exposed=True)
     outer = NetOperations.build([SubnetPlace("Desk", inner)], clock=clock_of(moving, Listened(NINE)), exposed=True)
     with pytest.raises(Unreadable, match=f"^the {what.removeprefix('a ')} cannot read it$"):
