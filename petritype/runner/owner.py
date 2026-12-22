@@ -1336,7 +1336,7 @@ class Owner:
 
     def _live_inner(self) -> set[int]:
         """The ids of the nets live in the loaded net's tree, each net a firing
-        reserved or in flight is in or holds through a token it took among them
+        reserved, in flight or between tries is in or holds through a token it took among them
         (``_held_nets``); a net gone with its token is not."""
         loaded = self._loaded
         if loaded is None or not loaded.inner:
@@ -1349,8 +1349,8 @@ class Owner:
         return live
 
     def _held_nets(self) -> dict[int, Net]:
-        """The nets that rest in no place because a firing reserved or in flight took
-        a token carrying them, at any depth, a net a firing of such a net took in turn
+        """The nets that rest in no place because a firing reserved, in flight or
+        between tries took a token carrying them, at any depth, a net a firing of such a net took in turn
         among them, by ``net_id``: reached by ``nested_id``
         alone (§12.1), from the library's firings (``NetOperations._tokens_held``)."""
         found: dict[int, Net] = {}
@@ -1372,7 +1372,8 @@ class Owner:
 
     def _find(self, net_id: int) -> Optional[_NetRecord]:
         """The record of the live inner net with this id: one a place holds, at any
-        depth, or one a firing reserved or in flight holds through a token it took (``_held_nets``);
+        depth, or one a firing reserved, in flight or between tries holds through a token
+        it took (``_held_nets``);
         ``None`` for an id that names no live net."""
         loaded = self._loaded
         found = NestedNets.find(loaded.outer.net, net_id)
@@ -1995,7 +1996,7 @@ class Owner:
 
     def _values_of(self, record: _NetRecord, firing: int) -> dict:
         """The tokens firing ``firing`` of ``record`` holds, by place and id, while it is
-        reserved or in flight; none once it has ended."""
+        reserved, in flight or between tries; none once it has ended."""
         return {
             (token.place, token.id): value
             for held_by, token, value in NetOperations._tokens_held(record.net) if held_by == firing

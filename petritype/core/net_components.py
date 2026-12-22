@@ -20731,12 +20731,12 @@ class NetOperations:
 
     @staticmethod
     def _tokens_held(net: Net) -> Iterator[tuple[int, LaunchedToken, Any]]:
-        """Each token a firing of ``net`` reserved or in flight took or reads, with the
-        firing's id and the token itself, for a reader that wants no keys: asks
-        nothing."""
+        """Each token a firing of ``net`` reserved, in flight or between tries took or
+        reads, with the firing's id and the token itself, for a reader that wants no
+        keys: asks nothing."""
         for flight in list(net._live.values()):
             firing_ids = flight.firing_ids
-            if firing_ids.firing is None or (flight.reserved and firing_ids.next_try_ms is not None):
+            if firing_ids.firing is None:
                 continue
             values, _keys = NetOperations._values(net, firing_ids, with_keys=False)
             for token, value in zip(firing_ids.tokens, values):

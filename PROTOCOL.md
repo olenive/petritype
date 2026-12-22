@@ -2268,8 +2268,8 @@ the list counted from 0.
   reports the first change from it. `reset` and `load` retake every
   baseline, the nets being new (since 2026-10-12).
 - **A held net.** A net is *held* while a token that carries it, directly or
-  at any depth, is taken or read by a firing reserved or in flight, or kept by an
-  abandoned function (§5.3), a firing of the net around a subnet at one of
+  at any depth, is taken or read by a firing reserved, in flight or between
+  tries, or kept by an abandoned function (§5.3), a firing of the net around a subnet at one of
   its ports among them. A subnet is held only as a net inside a held net is:
   a firing at one of its ports holds it still (below) and not from a read.
   A change addressed into a subnet so held, or into a net inside it, is
