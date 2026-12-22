@@ -10,11 +10,11 @@
    two input arcs or two output arcs of one transition. No place, key,
    transition, arc, group, template, control or parameter has the empty
    name, nor does a designer's filter, guard, priority, selector, timing,
-   deadline or placement function.
+   deadline, placement function or binding function.
 3. A net may carry named parameters. Its guards, priorities, selector,
-   timings, deadlines and transition functions are handed the ones they
-   name, and a standard filter may compare a key with one. A designer's
-   filter and a key are handed their token alone.
+   timings, deadlines, binding functions and transition functions are
+   handed the ones they name, and a standard filter may compare a key
+   with one. A designer's filter and a key are handed their token alone.
 4. A group is a named set of places and transitions of one net. A node is
    in one group or in none, and groups change nothing about how a net
    runs.
@@ -66,24 +66,26 @@ Drawn: a dotted frame round the group's nodes, titled with its name.
 
 ## The functions a net is given
 
-13. A guard, filter, key, priority, selector, timing or deadline must
-    change nothing and give the same answer for the same inputs: the
-    engine may keep its answer until what it reads changes.
-14. A transition whose guard, filter or priority reads what the net does
-    not hold, such as the time of day, declares that it reads external
-    state, and may say how often to ask again. Its net then asks it again
-    in each piece of work: a choice of what to fire, a step, a round of a
-    run, a state told. The engine asks a function again only about other
-    tokens, after a change in the net that reaches it, or, where it reads
-    external state, in a new piece of work: never twice with the same
-    inputs within one. Its one answer stands there: a transition whose
-    guard says no is not enabled in that piece of work, and holds no
-    lower priority back.
+13. A guard, filter, key, priority, selector, timing, deadline or
+    binding function must change nothing and give the same answer for the
+    same inputs: the engine may keep its answer until what it reads
+    changes.
+14. A transition whose guard, filter, priority or binding function reads
+    what the net does not hold, such as the time of day, declares that it
+    reads external state, and may say how often to ask again. Its net
+    then asks it again in each piece of work: a choice of what to fire, a
+    step, a round of a run, a state told. The engine asks a function
+    again only about other tokens, after a change in the net that reaches
+    it, or, where it reads external state, in a new piece of work: never
+    twice with the same inputs within one. Its one answer stands there: a
+    transition whose guard says no is not enabled in that piece of work,
+    and holds no lower priority back.
 15. Within one net, one name stands for one function among its filters,
-    guards, priorities, selector, timings, deadlines and placement
-    functions. No designer's function takes the name of a standard
-    filter or guard, and no designer's timing or deadline that of a
-    standard timing.
+    guards, priorities, selector, timings, deadlines, placement functions
+    and binding functions. No designer's function takes the name of a
+    standard filter or guard, no designer's timing or deadline that of a
+    standard timing, and no designer's binding function that of a
+    standard binding function.
 
 Drawn: a row in the transition's box, `reads external state`, followed by
 `: the clock` where it says what it reads, and by `, rechecked every 1s`

@@ -191,10 +191,10 @@ Drawn: `10 per thread` in the transition's box, where not 1.
     place with its id, where it stood in order of arrival.
 22. A failure is the firing's outcome, not an error of a fire, step,
     launch or wait; a run it ends (rule 4) ends with it as its error. A
-    guard, filter, priority or selector that fails does so before the
-    firing it was choosing takes any token: that firing is not recorded,
-    and the caller gets the error, while what a step launched before it
-    stays in flight.
+    guard, filter, priority, selector or binding function that fails
+    does so before the firing it was choosing takes any token: that
+    firing is not recorded, and the caller gets the error, while what a
+    step launched before it stays in flight.
 23. Cancelling a net's firings, and those of every net inside it, lands
     what has returned and fails what is out of time, then fails every
     other firing reserved, between tries or in flight as cancelled; a
@@ -301,10 +301,10 @@ it off.
     function gives a list along every output arc.
 34. Refused when the net is built, on a batch transition: a bound that
     is not a whole number of 1 or more, and a least above the most; an
-    arc that takes all; a reach entry; an arc that takes a number and
-    declares no list; no arc that takes a number; and the standard guard
-    "same key" on any arcs but two that take a list of 1, or one such
-    with a read arc of one token that declares no list.
+    arc that takes all; a reach entry; a binding function; an arc that
+    takes a number and declares no list; no arc that takes a number; and
+    the standard guard "same key" on any arcs but two that take a list of
+    1, or one such with a read arc of one token that declares no list.
 35. `times` is told with the firing's first moment, wherever a firing
     reserved, between tries or in flight is listed, in the log, and to
     the function where it asks for its firing (rule 10). A firing of any
