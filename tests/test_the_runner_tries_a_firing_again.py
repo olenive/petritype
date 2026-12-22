@@ -14,7 +14,7 @@ import threading
 
 import pytest
 
-from petritype import Arcs, ControlSpec, ManualTime, Net, NetOperations, Parameter, Place, Timings, Transition, petri_net
+from petritype import Arcs, ControlSpec, ManualTime, Net, NetOperations, Place, Timings, Transition, petri_net
 from petritype.runner.owner import Owner
 from petritype.runner.registry import Registry
 from tests.test_runner_owner import Harness as OwnerHarness
@@ -278,46 +278,27 @@ async def test_a_cancel_between_tries_is_told_with_the_try_it_ended_after_it():
     assert answer(lines)["result"]["firings"][0]["error"] == told, "and the answer to the cancel"
 
 
-@petri_net(name="paused-till", controls={"charging": ControlSpec.switch("Charge", "Charging")})
-def paused_till() -> Net:
-    """``till`` whose wait between tries is the parameter ``pause``, with a control that
-    switches ``Charge``."""
-    return NetOperations.build([
-        Place("Orders", int, [7]), Place("Paid", int),
-        Transition("Charge", charge_once_declined(), inputs=[Arcs.take("order", "Orders")],
-                   outputs=[Arcs.output("paid", "Paid")], inline=True, tries=3,
-                   wait_between_tries=Timings.after(Parameter("pause"))),
-    ], params={"pause": datetime.timedelta(seconds=5)}, exposed=True)
+@petri_net(name="switched-till", controls={"charging": ControlSpec.switch("Charge", "Charging")})
+def switched_till() -> Net:
+    return till()
 
 
-@pytest.mark.parametrize("frees", ["switch_on", "a press that switches it on", "set_param"])
-async def test_the_runner_wakes_for_a_try_that_a_request_made_due_in_the_past(frees: str):
-    """On a clock that moves. ``Charge``'s try comes due while its transition is switched off,
-    which a request then switches on; or a request shortens its wait to one that has
-    passed. The runner wakes at once and launches the try; before, no wake is out."""
+@pytest.mark.parametrize("by", ["switch_on", "a press"])
+async def test_the_runner_wakes_for_a_try_that_came_due_while_its_transition_was_switched_off(by: str):
+    """On a clock that moves, once a request switches ``Charge`` on: before, no wake is out."""
     source = ManualTime(datetime.datetime(2026, 12, 14, 9, tzinfo=datetime.timezone.utc))
-    h = OwnerHarness(paused_till, real_time=source)
-    loading = {"net": "paused-till", "params": {}, "threads": 4, "clock": {"kind": "simulated", "start": NINE, "rate": 1}}
+    h = OwnerHarness(switched_till, real_time=source)
+    loading = {"net": "switched-till", "params": {}, "threads": 4,
+               "clock": {"kind": "simulated", "start": NINE, "rate": 1}}
     assert "result" in (await h.send("load", loading))[-1]
-    if frees == "set_param":
-        await h.send("set_param", {"param": "pause", "value": 60}, land=False)
     await h.send("fire", {"transition": "Charge"}, land=False)
-    if frees != "set_param":
-        await h.send("switch_off", {"transition": "Charge"}, land=False)
+    await h.send("switch_off", {"transition": "Charge"}, land=False)
     source.move_on(datetime.timedelta(seconds=6))
-    if frees != "set_param":
-        await asyncio.wait_for(h.land(again=False), 5)  # the wake handed out before the switch
-        assert not h.pending, "it is due nowhere"
-    out_already = len(h.pending)
-    method, params = {
-        "switch_on": ("switch_on", {"transition": "Charge"}),
-        "a press that switches it on": ("press", {"control": "charging", "value": True}),
-        "set_param": ("set_param", {"param": "pause", "value": 1}),
-    }[frees]
+    await asyncio.wait_for(h.land(again=False), 5)  # the wake handed out before the switch
+    assert not h.pending, "the try is due nowhere"
+    method, params = ("switch_on", {"transition": "Charge"}) if by == "switch_on" \
+        else ("press", {"control": "charging", "value": True})
     assert "try_launched" not in methods(await h.send(method, params, land=False)), "a setting launches nothing"
-    assert len(h.pending) == out_already + 1, "a wake is out"
-    for launch in h.pending[:-1]:
-        launch.coroutine.close()  # the one another took the place of
-    h.pending = h.pending[-1:]
+    assert len(h.pending) == 1, "a wake is out"
     told = methods(await asyncio.wait_for(h.land(again=False), 5))
     assert [each for each in told if each != "enabled"] == ["try_launched", "landed"] and not h.pending

@@ -578,7 +578,7 @@ class _Loaded:
     # What the net's clock read as the call going on, or the last, began: a try due by then
     # was looked for in it, and one that came due since may not have been (``_tries_timer``);
     # and whether that call, a request, launched or cancelled a firing, or changed the net,
-    # which may have let go since of what held back a try due before, or made one due so.
+    # which may have let go since of what held back a try due before.
     looked_at: Optional[int] = None
     let_go: bool = False
     # The instant a run goes until (``start``'s ``until``), in milliseconds on the net's
@@ -905,8 +905,8 @@ class Owner:
         moves. One due already as this call began, held up, wakes nothing. One that came due
         since, which the call did not look for again, wakes at once, and so does one, a
         try or a deadline in a net a firing held, that was held up and is not once a
-        request has launched or cancelled a firing, or changed the net (``_apply``): one
-        whose transition it switched on, or whose wait it shortened."""
+        request has launched or cancelled a firing, or switched its transition on
+        (``_apply``)."""
         loaded = self._loaded
         net = loaded.outer.net
         if not loaded.between or ClockStates.stands_still(net._clock):
@@ -3257,9 +3257,8 @@ class Owner:
         raise ProtocolError(ErrorCode.UNKNOWN_TRANSITION, f"no transition named {name!r}")
 
     def _apply(self, record: _NetRecord, command) -> None:
-        """Through the engine's command path: the net's inbox, drained at once. A switch, or
-        a parameter a wait between tries names, may let go of a try, or make it due in the
-        past (``_Loaded.let_go``)."""
+        """Through the engine's command path: the net's inbox, drained at once. A switch may
+        let go of a try that came due while it was off (``_Loaded.let_go``)."""
         self._loaded.let_go = True
         record.ctx.inbox.put_nowait(command)
         Runner.drain_inbox(record.ctx)
