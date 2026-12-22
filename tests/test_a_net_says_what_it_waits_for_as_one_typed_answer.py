@@ -19,7 +19,8 @@ from petritype import (
     LaunchWaiting, Net, NetOperations, PathStep, Place, Port, RunContext, Runner, SubnetPlace, SwitchWaiting,
     Timings, Transition, TransitionStatuses, Waiting, WaitingHolder, WaitingToken,
 )
-from petritype.core.net_components import EnablingDegrees, HeldTokens
+from petritype.core.net_components import EnablingDegrees, Firable, HeldTokens, NestedNets
+from tests.test_a_hold_is_for_a_firing_in_flight import Gate as WorkGate, boxed
 
 UTC = datetime.timezone.utc
 NINE = datetime.datetime(2026, 12, 12, 9, 0, tzinfo=UTC)
@@ -146,6 +147,51 @@ async def test_a_net_with_a_try_due_waits_for_nothing_though_something_is_due_la
     assert isinstance(found, ClockWaiting) and (found.what, found.at) == ("try", at(20))
     NetOperations.advance(net, to=at(20))
     assert firing.between_tries and NetOperations.waiting(net) is None, "the try is due"
+
+
+@pytest.mark.asyncio
+async def test_a_net_whose_next_choice_ends_a_hold_waits_for_nothing_where_that_lets_a_launch():
+    """The box was held still while ``Work`` was in flight in it; ``Work`` has landed,
+    and the hold lasts until the next choice of the net around ends it, ``Ship``
+    waiting only for ``Check``'s reservation then, which lets ``Note`` launch: so the
+    net waits for nothing, as a run first fires ``Note`` (``rules/time.md`` 20)."""
+    gate = WorkGate()
+    outer = boxed(gate)
+    box = outer.place("Boxes").tokens[0]
+    assert (await NetOperations.fire(outer, "Check")).reserved
+    work = await NetOperations.fire(box, "Work")
+    assert await NetOperations.fire(outer) is None, "the choice holds the box"
+    NestedNets.put(box, "Notes", [1])
+    gate.open.set()
+    await NetOperations.wait(box, [work])
+    assert Firable.holder(box) is not None, "held until the next choice"
+    assert NetOperations.waiting(outer) is None
+    summary = await Runner.run(RunContext(outer))
+    assert box.place("Noted").tokens == [1]
+    assert isinstance(summary.waiting, LaunchWaiting) and summary.waiting.transition == "Check"
+    assert NetOperations.waiting(outer) == summary.waiting
+
+
+@pytest.mark.asyncio
+async def test_a_net_with_a_try_due_in_a_passive_net_waits_for_nothing_beside_a_reservation():
+    """``Charge``'s next try is due in the net of a passive place, which a run launches
+    though it fires nothing new there: the net waits for nothing, ``Hold`` reserved
+    beside it, until the try has landed."""
+    lot = till(20)
+    net = NetOperations.build([
+        Place("Lot", Net, [lot], nested=True, stepping="passive"), Place("Door", int, [1]), Place("Held", int),
+        Transition("Hold", same, inputs=[Arcs.take("x", "Door")], outputs=[Arcs.output("y", "Held")],
+                   waits_for_launch=True, inline=True),
+    ], exposed=True, clock=Clock.simulated(NINE))
+    assert (await NetOperations.fire(net, "Hold")).reserved
+    firing = await NetOperations.fire(lot, "Charge")
+    assert firing is not None and firing.between_tries
+    NetOperations.advance(net, to=at(20))
+    assert NetOperations.waiting(net) is None, "the try is due"
+    summary = await Runner.run(RunContext(net))
+    assert lot.place("Paid").tokens == [7]
+    assert isinstance(summary.waiting, LaunchWaiting) and summary.waiting.transition == "Hold"
+    assert NetOperations.waiting(net) == summary.waiting
 
 
 # --- launch -------------------------------------------------------------------------------------------

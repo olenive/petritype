@@ -205,6 +205,32 @@ async def test_a_state_reads_what_the_net_waits_for_which_moves_no_version():
     assert "waiting" not in state and state["marking_version"] == version, "Ring can launch: nothing waits"
 
 
+def lot_with_a_till() -> list[Any]:
+    """``Charge``, as in ``till_nodes``, in the net of a passive place, and ``Hold``."""
+    return [
+        Place("Lot", Net, [NetOperations.build(till_nodes(), exposed=True)], nested=True, stepping="passive"),
+        *hold_nodes(),
+    ]
+
+
+async def test_a_state_carries_no_waiting_where_a_try_is_due_in_a_passive_net():
+    """``Charge``'s next try is due in the net of a passive place, which a run launches
+    though it fires nothing new there: the state carries no ``waiting``, ``Hold``
+    reserved beside it, and a started net launches the try, then stops waiting for
+    ``Hold``'s launch (``rules/time.md`` 20)."""
+    h = await loaded(factory("lot", lot_with_a_till), clock=STILL, net="lot")
+    await h.send("fire", {"transition": "Hold"})
+    lot = h.owner._loaded.outer.net.place("Lot").tokens[0]
+    firing = await NetOperations.fire(lot, "Charge")
+    assert firing is not None and firing.between_tries
+    await h.send("advance", {})
+    assert result(await h.send("get_state"))["clock"]["now"] == at(20)
+    assert "waiting" not in result(await h.send("get_state")), "the try is due"
+    found = stopped(await h.send("start"))
+    assert lot.place("Paid").tokens == [7]
+    assert (found["reason"], found["waiting"]) == ("waiting", LAUNCH)
+
+
 async def test_the_state_of_a_net_inside_says_where_from_the_loaded_net():
     h = await loaded(factory("desk", lambda: [SubnetPlace("Desk", NetOperations.build(hold_nodes(), exposed=True))]),
                      clock=STILL, net="desk")

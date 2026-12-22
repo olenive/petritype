@@ -273,9 +273,12 @@ tells of a net (`reserved_at`, `launched_at`, `due_at`, `deadline_at`,
 `started_at`) is on that clock; a `duration_ms` is real time.
 
 `waiting`, absent where nothing waits, is what the net waits for, as its
-library answers it (since 2026-12-21), a reading (§4). It is absent where
-something in the net, or in a net its deep step enters (§12.3), can launch,
-and where none of these holds; else it is the first that holds, in this order:
+library answers it (since 2026-12-21), a reading (§4). It is absent where a
+run that went on would launch something (since 2026-12-22): in the net, or in a
+net its deep step enters (§12.3), a net held still counted free where the next
+step of the net around would let it go, or a try due in any net of the tree no
+firing holds still, a passive place's included; and where none of these holds;
+else it is the first that holds, in this order:
 
 | `kind` | the net waits for | fields beside `kind` and `words` |
 |---|---|---|

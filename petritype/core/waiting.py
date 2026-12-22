@@ -15,8 +15,8 @@ from pydantic import BaseModel, ConfigDict, Field
 from petritype.core.clock import ClockStates
 from petritype.core.events import PathStep, PlaceKey, Port
 from petritype.core.net_components import (
-    Containment, EncapsulatedNets, Firable, FiringTokenIds, HeldTokens, KeptAnswers, Net, NestedNets, NetOperations,
-    NetTimeDeadlines, Retries, TimedTransitions, _InUse, _Next, _Refusals,
+    Containment, EncapsulatedNets, Firable, FiringTokenIds, HeldTokens, KeptAnswerError, KeptAnswers, Net, NestedNets,
+    NetOperations, NetTimeDeadlines, Retries, TimedTransitions, _InUse, _Next, _Refusals,
 )
 
 
@@ -186,12 +186,18 @@ class Waits:
     def now(
         net: Net, begun: Iterable[Net] = (), name: Callable[[Net], str] = _Refusals.library_name,
     ) -> Optional[Waiting]:
-        """``NetOperations.waiting``: ``None`` where something can launch
-        (``can_launch``), else the first kind that holds (``first``). One reading of
-        the tree (``begin``), but for the nets in ``begun``, whose reading a caller
-        began already."""
+        """``NetOperations.waiting``: ``None`` where a run that went on would launch
+        something (``would_launch``), as a run's end reads it, or where that reading
+        meets an error, which a step meets rather than waits; else the first kind that
+        holds (``first``). One reading of the tree (``begin``), but for the nets in
+        ``begun``, whose reading a caller began already."""
         Waits.begin(net, begun)
-        if Waits.can_launch(net):
+        try:
+            if Waits.would_launch(net):
+                return None
+        except KeptAnswerError:
+            raise
+        except Exception:
             return None
         return Waits.first(net, name=name)
 
@@ -239,34 +245,6 @@ class Waits:
         if free is not None:
             return free
         return Waits.held(net, ())
-
-    @staticmethod
-    def can_launch(net: Net) -> bool:
-        """Whether something can launch now in ``net`` or a net its deep step enters
-        (``NestedNets.members``), as its choice would find it: a transition offered
-        (``Firable.offer``), one that would be reserved included, or a try due there.
-        A net whose choice meets an error counts: a step meets it rather than waits.
-        The thread limit and an abandoned function, which refuse a launch where it is
-        tried, are not asked."""
-        stack, seen = [net], {id(net)}
-        while stack:
-            current = stack.pop()
-            try:
-                if Firable._offer(current, NetOperations.maps(current)).offered:
-                    return True
-            except Exception:
-                return True
-            reading = ClockStates.reading(current._clock)
-            if any(
-                (at := Retries.due_at(current, flight)) is not None and at <= reading
-                for flight in Retries.between(current)
-            ):
-                return True
-            for member in NestedNets.members(current):
-                if id(member.net) not in seen and not KeptAnswers.quiet(member.net):
-                    seen.add(id(member.net))
-                    stack.append(member.net)
-        return False
 
     @staticmethod
     def would_launch(net: Net) -> bool:
