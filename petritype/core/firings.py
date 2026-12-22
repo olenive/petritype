@@ -1330,6 +1330,27 @@ class Flights:
         return Flights.land(flight)
 
     @staticmethod
+    def _ended_past_deadline(flight: _Flight) -> bool:
+        """Fail ``flight``, between tries, where its deadline has passed
+        (``_end_between``); in a net a firing holds with a token, once that lets go.
+        Whether it failed."""
+        net, firing_ids = flight.net, flight.firing_ids
+        if not NetTimeDeadlines.passed(firing_ids) or HeldTokens.held_still(net) is not None:
+            return False
+        error = NetOperations._deadline_passed(flight.transition, firing_ids, net, between=True)
+        Flights._end_between(flight, error, after_its_try=True)
+        return True
+
+    @staticmethod
+    def _end_past_deadlines(net: Net, handed: list[Firing]) -> None:
+        """Fail each firing of ``net`` between tries whose deadline has passed, as a call
+        that lands does (``launch_due_in``), into ``handed`` (``hand_back``): for a cancel,
+        which launches no try."""
+        for flight in Flights._waiting_for_a_try(net):
+            if Flights._ended_past_deadline(flight):
+                Flights.hand_back([flight.handle], handed)
+
+    @staticmethod
     def launch_due(
         net: Net,
         thread_limit: Optional[ThreadLimit] = None,
@@ -1443,14 +1464,7 @@ class Flights:
                 looked = ClockStates.reading(nets[0]._clock)
             for net in nets:
                 for flight in Flights._waiting_for_a_try(net):
-                    firing_ids = flight.firing_ids
-                    if not NetTimeDeadlines.passed(firing_ids) or not (first or found(net, flight)):
-                        continue
-                    if HeldTokens.held_still(net) is None:  # else it fails once the firing that holds it lets go
-                        Flights._end_between(
-                            flight, NetOperations._deadline_passed(flight.transition, firing_ids, net, between=True),
-                            after_its_try=True,
-                        )
+                    if (first or found(net, flight)) and Flights._ended_past_deadline(flight):
                         moved(flight)
             due: list[tuple[bool, int, int, int, _Flight]] = []
             for at_walk, net in enumerate(nets):
@@ -3147,7 +3161,10 @@ class Launching:
     @staticmethod
     async def cancel_in_flight(net: Net, handed: list[Firing]) -> list[Firing]:
         """``NetOperations.cancel_in_flight``: what has returned in each net of the
-        tree lands first; then the cancel of every firing left in the tree is asked
+        tree lands first, and what is out of time fails, between tries too
+        (``_end_past_deadlines``), but in a net a firing holds with a token, where it fails
+        once the cancel has ended that firing; then the cancel of every other firing left
+        in the tree is asked
         (``Flights.ask_cancel``), so that none of them lands, or has a change taken,
         while the cancel gives another its turn to stop; then each is cancelled
         (``Flights.cancel``), all in one change (``NetEvents.one_change``). A net's own
@@ -3168,13 +3185,18 @@ class Launching:
         ended: list[Firing] = []
         cancelled: list[_Flight] = []
         with NetEvents.one_change():
-            for each in nets:
-                ended.extend(await Flights.land_net(each, handed))
+            # A net is looked for once the net around it has landed, which may let go of it.
+            for each in KeptAnswers.depth_first_afresh(net, Flights._entered):
+                before = len(handed)
+                await Flights.land_net(each, handed)
+                Flights._end_past_deadlines(each, handed)
+                ended.extend(sorted(handed[before:], key=lambda firing: firing.id))
             NestedNets.drain(net)
             nets = Flights.tree(net)
             asked = {id(each): list(each._live.values()) for each in nets}
-            for flights in asked.values():
-                for flight in flights:
+            for flight in (flight for flights in asked.values() for flight in flights):
+                # One past its deadline is still here where its net is held: it fails once this lets go of it.
+                if flight.firing_ids.next_try_ms is None or not NetTimeDeadlines.passed(flight.firing_ids):
                     Flights.ask_cancel(flight)
             # A net whose firings another call ends meanwhile keeps its place in the order.
             for each in KeptAnswers.depth_first_afresh(
@@ -3182,6 +3204,7 @@ class Launching:
             ):
                 flights = list({id(flight): flight for flight in (*asked.pop(id(each), ()), *each._live.values())}.values())
                 cancelled.extend(flights)
+                Flights._end_past_deadlines(each, handed)
                 await Flights.cancel(flights, handed)
             for flights in asked.values():
                 cancelled.extend(flights)  # their net has left the tree since

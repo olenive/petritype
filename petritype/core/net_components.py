@@ -22460,7 +22460,9 @@ class NetOperations:
         a net a token one of them held carries is cancelled too, and nothing is left
         reserved or in flight anywhere in the tree. As
         every call that lands, it first lands what has returned, in each of those
-        nets, and fails what is out of time; each firing still in flight then fails as
+        nets, and fails what is out of time, a firing between tries past its deadline
+        among it, in a net a firing holds with a token once the cancel has ended that one;
+        each firing still in flight then fails as
         ``"cancelled"``: its tokens go back with their ids, ``Failed`` is told to the
         observers and the record, and its ``Firing`` carries that outcome. The cancel
         of every firing left in those nets is asked before any ends: from then its

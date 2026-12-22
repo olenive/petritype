@@ -216,16 +216,18 @@ Drawn: `10 per thread` in the transition's box, where not 1.
     what has returned and fails what is out of time, then fails every
     other firing reserved, between tries or in flight as cancelled; a
     function still running on a thread is abandoned, and an async one
-    stopped (rule 18). It asks every such firing's cancel before it ends
-    any, and hands back each firing it ended or whose cancel it asked, but
-    one that another cancel or a catch-up ended and hands back: first
-    those that landed or failed before the cancel, then the others, each
-    net's in the order launched. Cancelling a run
-    lands nothing first: a firing whose function had failed fails with
-    that failure, and one out of time by its limit. Once a firing's cancel
-    is asked, whichever call lands it ends it as the cancel would and
-    launches no try of it: its result refused, its tokens back, and its
-    function's own failure told after the cancel.
+    stopped (rule 18). In a net a firing holds, what is out of time fails
+    once the cancel has ended that firing (`nets-inside-nets.md` 20). It
+    asks every other firing's cancel before it ends any, and hands back
+    each firing it ended or whose cancel it asked, but one that another
+    cancel or a catch-up ended and hands back: first those that landed or
+    failed before the cancel, then the others, each net's in the order
+    launched. Cancelling a run lands nothing first: a firing whose
+    function had failed fails with that failure, and one out of time by
+    its limit. Once a firing's cancel is asked, whichever call lands it
+    ends it as the cancel would and launches no try of it: its result
+    refused, its tokens back, and its function's own failure told after
+    the cancel.
 
 ## Tries
 
