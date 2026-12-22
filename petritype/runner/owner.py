@@ -2274,8 +2274,8 @@ class Owner:
         turn that reserves a firing hands out the next turn likewise: no turn waits on
         a reservation. With nothing to fire it waits for a landing while anything is
         in flight; and otherwise it is at rest (``_at_rest``), unless a turn more would
-        launch what a hold its choice ended kept back, when it takes that turn, once
-        (``_a_turn_more``). On a clock that moves,
+        launch what a hold its choice ended kept back, or what came due as it looked,
+        when it takes that turn, once (``_a_turn_more``). On a clock that moves,
         the turn that begins once the clock reads the run's ``until``
         (``_until_reached``) is its last (``_Loaded.until_turn``), as the library's
         round at ``until`` is: it goes as any turn, landing, launching the tries due,
@@ -2363,19 +2363,25 @@ class Owner:
 
     def _reads_a_turn_more(self) -> bool:
         """Whether a turn that fired nothing reads whether a turn more would launch
-        something (``_a_turn_more``): only where the loaded net holds nets, since only
-        a net that holds nets holds one still, and its tree is not kept quiet, which
-        launches nothing."""
+        something (``_a_turn_more``): where the loaded net holds nets, since only a net
+        that holds nets holds one still, and its tree is not kept quiet, which launches
+        nothing; and where it holds none, on a clock that moves, where a transition of
+        it declares a timing or tries more than once, since such a transition, or a
+        try of its firing, can come due as the turn looks, after its choice and the
+        tries due were read."""
         net = self._loaded.outer.net
         index = net._index
-        return (index is None or index.holds_nets) and not KeptAnswers.quiet(net)
+        if index is None or index.holds_nets:
+            return not KeptAnswers.quiet(net)
+        return (bool(index.timings) or index.tries_again) and not ClockStates.stands_still(net._clock)
 
     def _a_turn_more(self, begun: list[Net]) -> bool:
         """Whether a running net whose turn fired nothing, with nothing in flight, takes
         a turn more, as the library's run takes a round more: where a turn more would
         launch something (``Waits.would_launch``), the turn's choice having ended a
-        hold (``rules/nets-inside-nets.md`` 21) that kept a net from launching, so that
-        the run stops only once nothing it can launch remains (``rules/firing.md`` 4).
+        hold (``rules/nets-inside-nets.md`` 21) that kept a net from launching, or
+        something having come due as the turn looked, so that the run stops only once
+        nothing it can launch remains (``rules/firing.md`` 4).
         Read in a reading begun here of every net of the tree but those whose choice
         the turn began (``begun``), which its rest then reads (``_at_rest``); never in
         the turn after one that went on so, which stops the run where it too fires
