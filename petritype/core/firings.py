@@ -1287,7 +1287,8 @@ class Flights:
         transition function does not fit ``thread_limit``, that of the tree the nets are
         in at the limit in force there unless given (``ThreadLimits.of_net``), its count
         read from the tree again first, so that what the caller landed before has given
-        its share back (``ThreadLimits._recount``); a try after it in that order may
+        its share back (``ThreadLimits._recount``), a try the machine gives no thread
+        for while a call counts among them; a try after it in that order may
         launch meanwhile. A firing whose deadline the clock reads fails as past it, in
         every net before any try launches, and one whose wait failed when a parameter
         changed fails with its error, and so does one a copy of whose tokens raises as
@@ -1359,7 +1360,7 @@ class Flights:
                     if not thread_limit.refused:
                         raise
                     ThreadLimits._refused(net, True)
-                    return launched
+                    continue  # it waits, as each that needs a thread now does; one that needs none launches
                 if flight.handle.outcome is None and Flights._at_once(flight):
                     with NetEvents.after_launch(observer_error):
                         Flights.land(flight)
