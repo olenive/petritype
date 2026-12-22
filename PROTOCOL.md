@@ -1241,7 +1241,10 @@ request when it arrives.
   it by. A firing cancelled, past its `deadline_at`, a deadline found passed
   between tries included, or whose result cannot be placed is never tried
   again, also where that failure is told after another, and its last try's
-  failure is its `failed`. An F of a firing between
+  failure is its `failed`. In a net held by a token (§12.3) nothing fails: a
+  deadline passed there fails its firing at the first call that lands once the
+  net is let go (since 2026-12-22), which the runner makes itself, at once, on
+  a clock that moves. An F of a firing between
   tries carries no status. `wait: true` on a clock that stands still answers
   with it between tries, unless its try is due and waits for a thread that a
   firing in flight in the tree may give back (since 2026-12-21): then the

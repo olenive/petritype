@@ -19,8 +19,9 @@ Which transitions may fire, and which is chosen, is in `enabling.md`.
    only inside a call on a net of its tree, or a run. A fire, a step, a
    launch, a wait, a catch-up and a cancel first land what has returned
    and fail what is out of time in every net of their tree, from the
-   outermost down, then launch the tries due there (rule 27); a run's
-   round lands and fails so before anything else. A write, a load and a
+   outermost down, but in a net whose token a firing has
+   (`nets-inside-nets.md` 20), then launch the tries due there (rule
+   27); a run's round lands and fails so before anything else. A write, a load and a
    setting land, fail and launch nothing.
 3. A firing by name asks of the other transitions only those whose
    priority could be above its own. One that cannot launch is refused

@@ -1358,7 +1358,9 @@ class Flights:
         its share back (``ThreadLimits._recount``), a try the machine gives no thread
         for while a call counts among them; a try after it in that order may
         launch meanwhile. A firing whose deadline the clock reads fails as past it, in
-        every net before any try launches, and one whose wait failed when a parameter
+        every net before any try launches, but in a net a firing, or its abandoned
+        function, holds with a token (``HeldTokens.held_still``), where nothing fails until
+        that lets go (``rules/nets-inside-nets.md`` 20); and one whose wait failed when a parameter
         changed fails with its error, and so does one a copy of whose tokens raises as
         its try launches (``_launch_try``). An inline try lands here, and where it failed
         and its next is due at once (``Retries.at_once``), that one goes next, before any
@@ -1397,6 +1399,12 @@ class Flights:
             at = Retries.due_at(net, flight)
             return at if at is not None and (flight is again or looked is not None and at <= looked) else None
 
+        def found(net: Net, flight: _Flight) -> bool:
+            """Whether the deadline of ``flight``, which has passed, had as this call looked,
+            its net held then and let go since, or its next try is one this call launches."""
+            deadline = flight.firing_ids.deadline_ms
+            return looked is not None and deadline is not None and deadline <= looked or due_at(net, flight) is not None
+
         while True:
             nets = list(walk())
             first = looked is None and not alone
@@ -1405,7 +1413,9 @@ class Flights:
             for net in nets:
                 for flight in Flights._waiting_for_a_try(net):
                     firing_ids = flight.firing_ids
-                    if NetTimeDeadlines.passed(firing_ids) and (first or due_at(net, flight) is not None):
+                    if not NetTimeDeadlines.passed(firing_ids) or not (first or found(net, flight)):
+                        continue
+                    if HeldTokens.held_still(net) is None:  # else it fails once the firing that holds it lets go
                         Flights._end_between(
                             flight, NetOperations._deadline_passed(flight.transition, firing_ids, net, between=True),
                             after_its_try=True,

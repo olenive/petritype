@@ -127,10 +127,13 @@ as any arc.
 20. A transition function that only reads a carrier only reads its nets.
     No transition function fires or steps a net its firing took or read,
     and a carried net does not run while a firing reads its token. While
-    a firing, reserved or in flight, has taken or reads a token, nothing
-    but its transition function changes the nets the token carries, at
-    any depth: a write, a setting, a fire, a launch, a cancel, a control's
-    press and a load there are refused until it lands.
+    a firing, reserved or in flight, has taken or reads a token, or its
+    abandoned function keeps it (`firing.md` 18), nothing but its
+    transition function changes the nets the token carries, at any depth:
+    a write, a setting, a fire, a launch, a cancel, a control's press and
+    a load there are refused, and nothing there launches or fails, a
+    firing past its deadline between tries included, which fails at the
+    first call that lands once the token is let go.
     As a firing whose arc cancels what is reserved lands, and before its
     landing is told, every firing reserved or between tries in the nets
     of the tokens that arc took, at any depth, is cancelled, whether they

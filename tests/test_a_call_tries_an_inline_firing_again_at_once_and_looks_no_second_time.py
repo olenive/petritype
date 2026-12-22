@@ -369,13 +369,16 @@ async def test_the_runner_wakes_for_a_try_that_came_due_while_its_call_worked(fo
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("due", ["try", "deadline"])
 @pytest.mark.parametrize("ends", ["launch", "cancel"])
-async def test_the_runner_wakes_for_a_due_try_that_a_request_s_own_firing_held_back(ends: str):
+async def test_the_runner_wakes_for_what_was_due_that_a_request_s_own_firing_held_back(ends: str, due: str):
     """Two firings of ``Peek``, reserved, read the token that carries ``Other``'s net, whose
-    try has come due. The request that launches one, or cancels it, looks for tries due
-    before that lets go of the net: once the second has let go, a wake at once launches the
-    try, and none is handed out after the first, nor after that wake."""
+    try has come due, or its firing's deadline. The request that launches one, or cancels
+    it, looks for what is due before that lets go of the net: once the second has let go, a
+    wake at once launches the try, or fails the firing, whose transition is switched off
+    then, and none is handed out after the first, nor after that wake."""
     calls: list[int] = []
+    inners: list[Net] = []
 
     def works_again(job: int) -> None:
         calls.append(job)
@@ -387,8 +390,10 @@ async def test_the_runner_wakes_for_a_due_try_that_a_request_s_own_firing_held_b
         inner = NetOperations.build([
             Place("Others", int, [1]),
             Transition("Other", works_again, inputs=[Arcs.take("job", "Others")], inline=True, tries=2,
-                       wait_between_tries=Timings.after(5 * SECOND)),
+                       wait_between_tries=Timings.after(5 * SECOND),
+                       **({} if due == "try" else {"net_time_deadline": Timings.after(5 * SECOND)})),
         ], exposed=True)
+        inners.append(inner)
         return NetOperations.build([
             Place("Lot", Net, [inner], nested=True, stepping="outer_first"), Place("Peeks", int, [1, 2]),
             Transition("Peek", lambda x, net: None, inputs=[Arcs.take("x", "Peeks"), Arcs.read("net", "Lot")],
@@ -402,6 +407,8 @@ async def test_the_runner_wakes_for_a_due_try_that_a_request_s_own_firing_held_b
     await h.send("switch_off", {"transition": "Peek"}, land=False)
     await h.send("fire", {}, land=False)
     await h.send("switch_on", {"transition": "Peek"}, land=False)
+    if due == "deadline":
+        NetOperations.switch_off(inners[-1], "Other")  # so that no try is due
     for _each in range(2):
         await h.send("fire", {"transition": "Peek"}, land=False)
     source.move_on(6 * SECOND)
@@ -412,5 +419,9 @@ async def test_the_runner_wakes_for_a_due_try_that_a_request_s_own_firing_held_b
     assert calls == [1] and not h.pending, "the other holds it still"
     await h.send(ends, {"transition": "Peek"}, land=False)
     assert calls == [1] and len(h.pending) == 1, "a wake is out"
-    await asyncio.wait_for(h.land(again=False), 5)
-    assert calls == [1, 1] and not h.pending
+    lines = await asyncio.wait_for(h.land(again=False), 5)
+    if due == "try":
+        assert calls == [1, 1] and not h.pending
+        return
+    [failed] = [line["params"]["event"]["params"] for line in lines if line.get("method") == "nested"]
+    assert failed["kind"] == "deadline_passed" and calls == [1] and not h.pending

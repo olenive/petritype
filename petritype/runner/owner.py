@@ -903,8 +903,9 @@ class Owner:
         try or deadline of one, so that a call lands and launches it (``Retries``);
         ``None`` for none, and on a clock that stands still, which only ``advance``
         moves. One due already as this call began, held up, wakes nothing. One that came due
-        since, which the call did not look for again, wakes at once, and so does one that
-        was held up and is not once a request has launched or cancelled a firing."""
+        since, which the call did not look for again, wakes at once, and so does one, a
+        try or a deadline in a net a firing held, that was held up and is not once a
+        request has launched or cancelled a firing."""
         loaded = self._loaded
         net = loaded.outer.net
         if not loaded.between or ClockStates.stands_still(net._clock):
@@ -923,6 +924,9 @@ class Owner:
                         and not AbandonedFunctions.in_tree(flying.net, sweep=False) and not Flights._held(flying.net) \
                         and ThreadLimits.fits_function(ThreadLimits.of_net(flying.net), flight.transition):
                     wakes.append(due)
+                if loaded.let_go and deadline is not None and deadline <= looked \
+                        and HeldTokens.held_still(flying.net) is None:
+                    wakes.append(deadline)
         return min(wakes, default=None)
 
     def _watch(self, out: Outgoing) -> None:
