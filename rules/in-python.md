@@ -175,7 +175,8 @@ library reads each, and when it checks; `in-rust.md` is its twin.
     function meanwhile.
 22. A stopped async transition function (`firing.md` 18) has its task
     cancelled and, where the call that notices runs on the task's loop,
-    given one turn of it. One whose task has not ended after that turn,
+    given one turn of it; one the program had cancelled already has a
+    turn first, so that the cancellation told is the program's. One whose task has not ended after that turn,
     having caught the cancel or awaiting as it cleans up, is abandoned
     until its task ends or its loop closes. A function that raises
     `CancelledError` itself is stopped by something other than the

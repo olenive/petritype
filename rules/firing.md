@@ -11,10 +11,11 @@ Which transitions may fire, and which is chosen, is in `enabling.md`.
    the step.
 2. Fire and step answer at launch unless asked to wait for the end; an
    inline firing, and a firing a fire launches in a net inside, have
-   landed by then, or wait between tries. A fire, a step or a launch
-   that fails first lands what it launched whose function has returned,
-   waits for none still running and launches nothing more, and its error
-   tells beside it each firing it launched that failed. A net changes
+   landed by then, or wait between tries. A fire, a step, a launch, a
+   wait, a catch-up or a cancel that fails first lands what it launched,
+   a later try among it, whose function has returned, waits for none
+   still running and launches nothing more, and its error tells beside it
+   each firing it launched so that failed. A net changes
    only inside a call on a net of its tree, or a run. A fire, a step, a
    launch, a wait, a catch-up and a cancel first land what has returned
    and fail what is out of time in every net of their tree, from the
@@ -168,8 +169,8 @@ Drawn: `waits for launch` in the transition's box.
     it ends a run (rule 4). Where the firing's real-time limit or its
     deadline had passed before the function was stopped so, that goes
     first, as for any late ending (rule 20): the firing fails by it,
-    whatever tries remain, the cancellation told after it, and its
-    transition is switched off where declared (rule 28).
+    whatever tries remain, the cancellation told after it, whether or not
+    its task has had a turn since, and its transition is switched off where declared (rule 28).
 19. While a function is abandoned, no firing launches in its net, the
     nets around it or the nets inside any of them, a due try included,
     and a fire, a step or a launch there is refused, naming the function.

@@ -435,3 +435,70 @@ def test_let_go_of_by_a_run_while_another_call_stops_it_it_fails_by_the_limit_al
         assert "Fetch" in site.net.switched_off
 
     asyncio.run(go())
+
+
+@pytest.mark.parametrize("begun", [True, False], ids=["begun", "not begun yet"])
+@pytest.mark.parametrize("how", ["cancelled_with_words", "cancelled_bare"])
+@pytest.mark.parametrize("limit", ["timed_out", "deadline_passed", None])
+def test_a_cancellation_whose_task_has_had_no_turn_since_is_told_too(limit: Optional[str], how: str, begun: bool):
+    """The program cancels the task and calls the net before the loop has given the task
+    a turn, its limit passed, or, with none, to cancel what is in flight: the limit, or
+    the cancel, leads, and the program's cancellation, in its own words, is told after it
+    and is its cause. It was not told."""
+    async def go() -> tuple[Failed, Optional[BaseException]]:
+        site = Site(limit or "timed_out")
+        firing = await NetOperations.fire(site.net, "Fetch")
+        assert firing is not None
+        if begun:
+            await site.entered.wait()
+        if limit is not None:
+            site.source.move_on(6 * SECOND)
+        site.end(how, firing)
+        await (NetOperations.cancel_in_flight if limit is None else NetOperations.catch_up)(site.net)
+        site.drained()
+        [failed] = site.failed()
+        assert not any(isinstance(event, FunctionReturned) for event in site.events), "nothing was abandoned"
+        assert firing.outcome is not None and firing.outcome.error is not None
+        return failed, firing.outcome.error.__cause__
+
+    failed, cause = asyncio.run(go())
+    assert failed.kind == (limit or "cancelled")
+    assert failed.error.endswith(f"; then its transition function failed: CancelledError: {WORDS[how]}")
+    if limit is not None:
+        assert failed.error.startswith(LIMIT_WORDS[limit]) and cause is not None
+        assert isinstance(cause.__cause__, asyncio.CancelledError) and str(cause.__cause__) == WORDS[how]
+
+
+def test_a_function_that_goes_on_from_the_programs_cancel_is_stopped_at_its_limit():
+    """It swallowed the cancel long before: the library's own ends it, and only the limit
+    is told."""
+    async def go() -> str:
+        entered, gate, swallowed = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+        async def fetch(page: str) -> str:
+            entered.set()
+            try:
+                await gate.wait()
+            except asyncio.CancelledError:
+                swallowed.set()
+            await gate.wait()
+            return page
+
+        source = ManualTime(NINE)
+        net = NetOperations.build([
+            Place("Pages", str, ["home"]), Place("Read", str),
+            Transition("Fetch", fetch, inputs=[Arcs.take("page", "Pages")], outputs=[Arcs.output("page", "Read")],
+                       real_time_limit=5),
+        ], record_events=True, exposed=True, clock=Clock.simulated(NINE, rate=1, source=source))
+        firing = await NetOperations.fire(net, "Fetch")
+        assert firing is not None and firing._flight is not None and firing._flight.task is not None
+        await entered.wait()
+        firing._flight.task.cancel("too slow")
+        await swallowed.wait()
+        source.move_on(6 * SECOND)
+        await NetOperations.catch_up(net)
+        [failed] = [event for event in net.drain_events() if isinstance(event, Failed)]
+        assert failed.kind == "timed_out" and not failed.abandoned
+        return failed.error
+
+    assert "then" not in asyncio.run(go())

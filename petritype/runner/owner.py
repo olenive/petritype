@@ -2647,6 +2647,7 @@ class Owner:
                 changes.append(turn)
                 handle = await Launching.fire(
                     net, None, run_inside=False, begun=begun, goes_on=self._goes_on(at_until=False),
+                    chooses=lambda: not loaded.failures,  # one it lands ends the run
                 )
         except Exception as error:
             events = self._flush(out)
@@ -2663,6 +2664,8 @@ class Owner:
         self._keys_met(turn.failures, self._flush(out), out)
         if loaded.keys_failed:
             return  # the run stops as the call settles, launching nothing more
+        if handle is None and loaded.failures:
+            return  # its fire landed a failure, and launched nothing after it: the run stops as the call settles
         if handle is None:
             if at_until:  # nothing more fires: what is in flight lands after the stop
                 self._ends_at_until(out, begun)

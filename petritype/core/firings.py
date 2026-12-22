@@ -876,13 +876,20 @@ class Flights:
         (``_task_ended``), nothing is abandoned, and the firing lands as one whose
         function has ended does, judged by the readings its task took as the function
         ended (``_land``): in time where it ended before the limit, else the limit, then
-        its failure, a cancellation the library did not ask of it included. One another
+        its failure, a cancellation the library did not ask of it included. So does one
+        the program had cancelled, once it has had the turn that cancel needs
+        (``_let_the_programs_cancel_end``), before the library cancels it. One another
         call ended, or whose try it failed, while its task was given its turn is left as
         that call left it."""
         transition, firing_ids, net = flight.transition, flight.firing_ids, flight.net
         task = flight.task
         if task is not None and task.done() and flight.done is None:
             Flights._task_ended(flight, task)
+            if flight.done is not None:
+                return
+        if task is not None and await Flights._let_the_programs_cancel_end([flight]):
+            if flight.task is not task or flight.handle.ended or firing_ids.timed_out or firing_ids.deadline_passed:
+                return  # another call ended it, or failed its try, meanwhile
             if flight.done is not None:
                 return
         cancelled = False
@@ -927,6 +934,31 @@ class Flights:
             task.exception()  # retrieved: told after the limit, if an error of its own
         if cancelled and flight.later is not None:
             Flights._log_stopped(flight, flight.later.error, kind)
+
+    @staticmethod
+    async def _let_the_programs_cancel_end(flights: Sequence[_Flight]) -> bool:
+        """Give one turn of the loop to the task of each of ``flights`` that the program has
+        cancelled and that has not ended, before the library cancels it: a second cancel
+        would take the place of the first, and its words be lost. What each came to is
+        kept (``_task_ended``), a cancellation the library did not ask of it. One that
+        goes on, having gone on from that cancel, is left running. Whether any was given
+        a turn."""
+        try:
+            running_loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return False
+        ending = [
+            (flight, flight.task) for flight in flights
+            if flight.task is not None and flight.loop is running_loop and flight.done is None and not flight.stopped
+            and not flight.task.done() and flight.task.cancelling()
+        ]
+        if not ending:
+            return False
+        await asyncio.wait([task for _flight, task in ending], timeout=0)
+        for flight, task in ending:
+            if flight.task is task and task.done() and flight.done is None:
+                Flights._task_ended(flight, task)
+        return True
 
     @staticmethod
     async def land_tree(net: Net) -> list[Firing]:
@@ -1860,7 +1892,7 @@ class Flights:
         ]
 
     @staticmethod
-    async def until_ended(net: Net, flights: Sequence[_Flight]) -> None:
+    async def until_ended(net: Net, flights: Sequence[_Flight], into: Optional[list[_Flight]] = None) -> None:
         """Land what has returned in the tree ``net`` is in (and fail what is out of
         time, ``land_tree``), and launch each try that is due in every net of it
         (``launch_due``), until every one of ``flights`` has ended, a reserved one left
@@ -1878,12 +1910,13 @@ class Flights:
         (``_told_failed``). A try due that a function
         abandoned in the tree holds up ends the wait with ``FunctionStillRunningError``,
         or, where each such function's transition is switched off when it fails, is
-        waited for until they have returned (``Retries.ensure_run_may_launch``)."""
+        waited for until they have returned (``Retries.ensure_run_may_launch``). ``into``
+        is as for ``launch_due``."""
         while True:
             await Flights.land_tree(net)
             # Read before the tries due launch: a try that comes due after it is ahead, and waited for.
             reading = ClockStates.reading(net._clock)
-            Flights.launch_due(net)
+            Flights.launch_due(net, into=into)
             pending = [
                 flight for flight in flights
                 if flight.handle.outcome is None and (not flight.reserved or flight.firing_ids.next_try_ms is not None)
@@ -2125,7 +2158,10 @@ class Flights:
         included, so that its firing is not taken for one that runs on; and what a
         function raised other than its cancellation as it stopped is logged at warning
         level, with its traceback (``_log_stopped``). How each firing then ends was
-        settled as its cancel was asked (``ask_cancel``)."""
+        settled as its cancel was asked (``ask_cancel``). A task the program had cancelled
+        has its turn first (``_let_the_programs_cancel_end``)."""
+        if flights:
+            await Flights._let_the_programs_cancel_end(flights)
         stopping = [flight for flight in flights if flight.task is not None and not flight.task.done()]
         tasks = [flight.task for flight in stopping if flight.task is not None]
         for flight in stopping:
@@ -2360,8 +2396,13 @@ class Launching:
         act = Launching.cancel_act(transition, firing)
         EncapsulatedNets.ensure_not_driven(net, act)
         await Flights.land_tree(net)
-        Flights.launch_due(net)
-        return Launching.cancellation(net, transition, firing, act)
+        launched: list[_Flight] = []
+        try:
+            Flights.launch_due(net, into=launched)
+            return Launching.cancellation(net, transition, firing, act)
+        except Exception as error:
+            Launching._land_launched(net, launched, error)
+            raise
 
     @staticmethod
     def _not_enabled(net: Net, transition: Transition, act: str, maps: tuple[dict, dict, dict]) -> NotEnabledError:
@@ -2798,8 +2839,9 @@ class Launching:
 
     @staticmethod
     def _land_launched(net: Net, launched: Sequence[_Flight], error: BaseException) -> None:
-        """Before ``error`` goes on out of a fire, a step or a launch on ``net``, land
-        each firing in ``launched``, those the call launched, in launch order, whose
+        """Before ``error`` goes on out of a call on ``net`` that launches, land
+        each firing in ``launched``, those the call launched or tried again, in launch
+        order, whose
         transition function has returned and that no call has landed
         (``Flights._still_to_land``): an inline one, and one on a thread or async that
         has. It waits for no function still running and launches nothing more, as a
@@ -2834,22 +2876,27 @@ class Launching:
     async def fire(
         net: Net, transition: Optional[str] = None, *, wait: bool = False, threads: Optional[int] = None,
         run_inside: bool = True, begun: Optional[list[Net]] = None, goes_on: Optional[Callable[[], bool]] = None,
+        chooses: Optional[Callable[[], bool]] = None,
     ) -> Optional[Firing]:
         """``NetOperations.fire``. Without ``run_inside`` (the protocol runner), a turn
         that falls to a net inside is handed back in flight unless its transition
         function is inline (``choice``). An unnamed fire notes in ``begun`` each net
         whose choice it begins, where given. ``goes_on``, given, is asked before a try
-        due at once after its firing failed launches (``Flights.launch_due_in``)."""
+        due at once after its firing failed launches (``Flights.launch_due_in``), and
+        ``chooses``, given, once what has returned has landed, before a due try launches
+        and before an unnamed fire chooses: nothing launches once it says no."""
         act = "a firing" if transition is None else f"firing {transition!r} by name"
         EncapsulatedNets.ensure_not_driven(net, act)
         await Flights.land_tree(net)
         launched: list[_Flight] = []
         try:
             thread_limit = Launching.thread_limit(net, threads)
-            Flights.launch_due(net, thread_limit, into=launched)
+            Flights.launch_due(net, thread_limit, into=launched, goes_on=chooses)
             if transition is not None:
                 flight = Launching.named(net, transition, thread_limit, act)
             else:
+                if chooses is not None and not chooses():
+                    return None
                 Launching.none_abandoned(net, act, thread_limit)
                 Launching.held(net, act)
                 found = await Launching.choice(
@@ -2968,7 +3015,12 @@ class Launching:
             flights.append(flight)
         if any(not flight.reserved or flight.firing_ids.next_try_ms is not None for flight in flights):
             EncapsulatedNets.ensure_not_driven(net, "a wait", landing=True)
-            await Flights.until_ended(net, flights)
+            launched: list[_Flight] = []
+            try:
+                await Flights.until_ended(net, flights, launched)
+            except Exception as error:
+                Launching._land_launched(net, launched, error)
+                raise
         return [handle.outcome for handle in firings]
 
     @staticmethod
@@ -2981,7 +3033,12 @@ class Launching:
             return []
         EncapsulatedNets.ensure_not_driven(net, "a catch-up", landing=True)
         ended = await Flights.land_tree(net)
-        Flights.launch_due(net, ended=ended, goes_on=goes_on)
+        launched: list[_Flight] = []
+        try:
+            Flights.launch_due(net, ended=ended, into=launched, goes_on=goes_on)
+        except Exception as error:
+            Launching._land_launched(net, launched, error)
+            raise
         return ended
 
     @staticmethod

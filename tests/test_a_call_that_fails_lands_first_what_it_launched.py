@@ -433,3 +433,62 @@ class TestADueTryTheCallLaunched:
         asyncio.run(go())
         assert list(till.place("Paid").tokens) == [7], "the try the call launched landed"
         assert asked == ["guard(2)"]
+
+
+class TestACallThatLaunchesOnlyWhatIsDue:
+    """A catch-up, a wait and a cancel launch the tries due: one of them that fails tells
+    beside its error each firing whose later try it launched and that failed, as the
+    calls that launch something new do. ``Charge``'s last try, inline, is declined; the
+    call then fails as an observer raises, or, for the cancel, refused."""
+
+    @staticmethod
+    def due(declines: int, seen: bool) -> tuple[Net, ManualTime]:
+        nine = datetime.datetime(2026, 12, 22, 9, tzinfo=datetime.timezone.utc)
+        source = ManualTime(nine)
+        net = NetOperations.build(charging(declines, inline=True, after=5), exposed=True,
+                                  clock=Clock.simulated(nine, rate=1, source=source))
+        if seen:
+            NetOperations.observe(net, seen_at_a_later_try, stop_on_failure=True)
+        return net, source
+
+    @pytest.mark.parametrize("declines", [1, 2], ids=["lands", "fails"])
+    @pytest.mark.parametrize("call", ["catch-up", "wait", "refused cancel", "cancel"])
+    def test_that_fails_notes_the_firing_it_tried_that_failed(self, call: str, declines: int):
+        net, source = self.due(declines, seen=call != "refused cancel")
+
+        async def go() -> BaseException:
+            charged = await NetOperations.fire(net, "Charge")
+            assert charged is not None and charged.between_tries
+            source.move_on(datetime.timedelta(seconds=5))
+            with pytest.raises((KeyError, NotReservedError)) as raised:
+                if call == "catch-up":
+                    await NetOperations.catch_up(net)
+                elif call == "wait":
+                    await NetOperations.wait(net, [charged])
+                else:
+                    await NetOperations.cancel(net, firing=99)
+            assert charged.outcome is not None and charged.try_number == 2
+            return raised.value
+
+        assert getattr(asyncio.run(go()), "__notes__", []) == (
+            [broke("Charge", "order", "Fails: declined at try 2")] if declines == 2 else []
+        )
+
+    def test_a_wait_that_fails_lands_first_a_try_it_launched_that_has_returned(self, on_the_caller_s_thread: None):
+        """``Charge``'s last try is on a thread, and has returned as the observer raises."""
+        nine = datetime.datetime(2026, 12, 22, 9, tzinfo=datetime.timezone.utc)
+        source = ManualTime(nine)
+        net = NetOperations.build(charging(2, after=5), exposed=True, clock=Clock.simulated(nine, rate=1, source=source))
+        NetOperations.observe(net, seen_at_a_later_try, stop_on_failure=True)
+
+        async def go() -> BaseException:
+            charged = await NetOperations.fire(net, "Charge")
+            await NetOperations.catch_up(net)
+            assert charged is not None and charged.between_tries
+            source.move_on(datetime.timedelta(seconds=5))
+            with pytest.raises(KeyError) as raised:
+                await NetOperations.wait(net, [charged])
+            assert charged.outcome is not None
+            return raised.value
+
+        assert asyncio.run(go()).__notes__ == [broke("Charge", "order", "Fails: declined at try 2")]
