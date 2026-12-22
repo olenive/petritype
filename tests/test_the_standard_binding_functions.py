@@ -86,7 +86,7 @@ class TestWorkedExampleOne:
 
     async def test_the_arcs_named_are_decided_and_the_others_left_to_the_default(self):
         net = merging(BindingFunctions.declaration_order("b"))
-        assert BindingFunctions._chosen(net.transitions[0]) == ("b",)
+        assert BindingFunctions.arcs_of(net.transitions[0]) == ("b",)
         await NetOperations.fire(net)
         assert tokens(net) == {"A": ["a2", "a3"], "B": [], "C": ["a1", "b1", "b2", "b3", "b4"]}, (
             "b takes as much as fits, leaving a, left to the default, its least"

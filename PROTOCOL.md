@@ -149,7 +149,7 @@ without parsing `message`:
 | `not_reserved` | a `launch` or a `cancel`, or a press of a launch or cancel control, when nothing is reserved for the transition, the firing named is not reserved, or the transition does not wait for its launch (§6.3) |
 | `clock_not_simulated` | `advance` or `set_clock_rate` on a real clock (§6.3) |
 | `due_first` | `advance` on a clock that stands still while something due has not happened, or past the next time something is due; `message` names what, its net and the instant (§6.3) |
-| `net_function_failed` | a guard, filter, priority, timing or selector, or a copy of a token, raised before any launch (§6.3) |
+| `net_function_failed` | a guard, filter, binding function, priority, timing or selector, or a copy of a token, failed before any launch (§6.3) |
 | `unsupported` | this runtime cannot do this (for example `set_param` in a runtime without it) |
 | `internal` | anything else; `message` says what |
 
@@ -364,8 +364,15 @@ once per generation and lays it out.
   `params`, the parameter type names). A viewer may show
   `detail`; it must not depend on any key in it. `group?`, the name of the
   group the transition is in, present only when it is in one (since
-  2026-11-21). `guard?`, the transition's guard, present only when it has
-  one, in a filter's shape (§13.5): `{"function": "same_key", "arcs":
+  2026-11-21). `binding_function?`, the transition's binding function,
+  present only when it has one, in a filter's shape (§13.5):
+  `{"function": "declaration_order", "arcs": ["a", "b"]}` or `even_shares`
+  alike, `[]` naming none, so every arc of all; `{"function":
+  "as_much_as_fits", "arc": "a", "least"?: 1, "most"?: 4}`, a bound that is
+  a net parameter `{"parameter": name}`; or a designer's by its name
+  alone, `{"function": "heaviest_two"}`. `guard?`, the transition's guard,
+  present only when it has one, in a filter's shape (§13.5):
+  `{"function": "same_key", "arcs":
   [{"arc", "key"}, {"arc", "key"}]}`, `{"function": "all_of", "guards":
   [...]}`, or a designer's guard by its name alone, `{"function": "fits"}`,
   what it reads not listed. `placement_function?`, present only when it has
@@ -387,8 +394,9 @@ once per generation and lays it out.
   always 1 for a function on no thread; and `priority`, a finite number, `0.0` by default, or
   the name of its priority function as a string (§5.2). All six on every
   transition (Python since 2026-12-06 and 2026-12-07). `reads_external_state?`
-  on a transition whose guard, a filter or its priority reads what the net
-  does not hold, so the net asks it again rather than keeping its answer:
+  on a transition whose guard, a filter, its priority or its binding
+  function reads what the net does not hold, so the net asks it again
+  rather than keeping its answer:
   `{}` for the mark alone, with `recheck_every`, seconds as a number, and
   `what`, a short text, when stated: `{"recheck_every": 1.5, "what": "the
   clock"}`. Absent on any other. `timing?`, on a timed transition, when it is
@@ -470,6 +478,9 @@ once per generation and lays it out.
     as its firing lands each firing reserved in those nets, at any depth, is
     cancelled (§12.6). A reader refuses it on an arc that reads or
     inhibits and on an output arc.
+  - `chosen_by?`, `"binding_function"` on an arc that takes whose tokens
+    its transition's binding function chooses (§13.5), absent otherwise;
+    refused as `cancels_reserved` is.
 
   An output arc carries how many tokens a firing produces along it, in one
   of two forms: `count`, a number of 1 or more, `1` where it declares
@@ -525,14 +536,15 @@ once per generation and lays it out.
   each entry naming its arc.
 - **What a reader does with what it does not know.** A reader that meets an
   arc whose `does` it does not know keeps the arc, draws it with a `?` at its
-  head and reads the rest of the topology. A filter, a guard or a timing whose
-  `function` is no standard one's is a designer's, known by its name alone,
-  which a reader keeps (§13.2, §13.5). A reader that meets a field it does not know on an arc, a
+  head and reads the rest of the topology. A filter, a guard, a binding
+  function or a timing whose `function` is no standard one's is a
+  designer's, known by its name alone, which a reader keeps (§13.2, §13.5). A reader that meets a field it does not know on an arc, a
   place, a key, a transition, a control or the topology itself keeps the
   object, keeps the field as it came or leaves it out, and reads the rest of
   the topology. A reader refuses an arc whose `filter`, and a transition whose
-  `guard`, `timing` or `net_time_deadline`, has no `function`, or members that
-  do not fit its function, and a `placement_function` with anything but its
+  `binding_function`, `guard`, `timing` or `net_time_deadline`, has no
+  `function`, or members that do not fit its function, and a
+  `placement_function` with anything but its
   `function`, as it
   refuses a `count` that is no number of tokens, an output arc's or a reach
   entry's number in no form of its own, a reach entry that is no object with
@@ -659,7 +671,9 @@ once per generation and lays it out.
   raises is an error, never a no: `enabled` shows the transition `false` and
   `enabling_failed`, a `fire`, `step` or press that meets the error is answered
   `net_function_failed` and nothing fires, and a run stops with
-  `execution_stopped`, reason `transition_failed` (§6.3).
+  `execution_stopped`, reason `transition_failed` (§6.3). A binding function
+  that raises or answers an error (§13.5) does the same, shown
+  `binding_failed`.
 - `enabling_degree`: how many more firings it could start now. The search
   above, repeated, each firing found setting aside the tokens it would take and
   holding those it would read, as a launch does, until none is found or as many
@@ -741,6 +755,8 @@ once per generation and lays it out.
   otherwise. Both are the library's own reading, never worked out by a
   reader.
 - `enabling_failed?`: `true` when its guard or a filter raised (`enabled`,
+  above); absent otherwise.
+- `binding_failed?`: `true` when its binding function failed (`enabled`,
   above); absent otherwise.
 - `priority_failed?`: `true` when its priority function raised (below), and
   then no `outranked_by`; absent otherwise.
@@ -998,8 +1014,8 @@ request when it arrives.
   function's task; `wait_would_block`, when a request with `wait` would wait
   for an async transition function whose executor runs tasks only on the
   runtime's own thread; and
-  `net_function_failed`, when a guard, filter, priority, timing or
-  selector, or a copy of a token, raised before any launch. An unnamed `fire`
+  `net_function_failed`, when a guard, filter, binding function, priority,
+  timing or selector, or a copy of a token, failed before any launch. An unnamed `fire`
   and a `step` are refused only for what stops the whole net. A refusal
   changes nothing in the net; a `waiting_for_thread` met as the system
   refused a thread follows the `enabled` that tells that refusal (§5).
@@ -1447,7 +1463,7 @@ holds a token there, are changes of the port place, told so.
 | method | params | meaning |
 |---|---|---|
 | `reloaded` | `{generation, reason: "load" \| "reset" \| "resync"}` | the marking was replaced wholesale; refetch state. `resync` is a runtime's way of saying "something changed that I cannot describe as events". |
-| `enabled` | `{transitions: {name: {enabling_degree, waiting_for_free_token, firable, waiting_for_thread, outranked_by?, held_back?, enabling_failed?, priority_failed?, enabled_since?, due?, timing_failed?}}, threads?}` | after a batch of changes, a `launched` included, for each net at any depth any of whose transitions' entries (§5.2) differs from the last one sent: those transitions, in declaration order; and, in the loaded net's, `threads` (§5), when the threads in use, or whether the system refuses a thread, differ from those last sent, also after a call that changed nothing else, `transitions` then perhaps `{}`; nothing when nothing differs. One no longer enabled is sent with 0 and `false` throughout. The nets are found by what changed them: a net the batch changed, a net around one, and a net a firing holds or let go; a net's before those of the nets inside it. A change of the threads in use, or of the refusal, alone is told by the loaded net's `threads`, not to the nets inside (§4) |
+| `enabled` | `{transitions: {name: {enabling_degree, waiting_for_free_token, firable, waiting_for_thread, outranked_by?, held_back?, enabling_failed?, binding_failed?, priority_failed?, enabled_since?, due?, timing_failed?}}, threads?}` | after a batch of changes, a `launched` included, for each net at any depth any of whose transitions' entries (§5.2) differs from the last one sent: those transitions, in declaration order; and, in the loaded net's, `threads` (§5), when the threads in use, or whether the system refuses a thread, differ from those last sent, also after a call that changed nothing else, `transitions` then perhaps `{}`; nothing when nothing differs. One no longer enabled is sent with 0 and `false` throughout. The nets are found by what changed them: a net the batch changed, a net around one, and a net a firing holds or let go; a net's before those of the nets inside it. A change of the threads in use, or of the refusal, alone is told by the loaded net's `threads`, not to the nets inside (§4) |
 | `clock` | `{now, rate, next_due?}` | after an `advance` or a `set_clock_rate` that was done, a run's advance among them: the loaded net's clock, its reading, rate and `next_due` (§5), so that every viewer follows (§6.3) |
 | `idle` | `{idle_since, next_due?, waiting?}` | a `"24/7"` net found nothing to fire; once per idle spell; `next_due` while anything is due in its tree, `waiting` what it waits for (§5), where it waits |
 | `execution_stopped` | `{reason, error_type?, message?, next_due?, waiting?}` | the net stopped running on its own: `reason` `"transition_failed"`, `"waiting"`, with `waiting` (§5) and, where that is the clock, `next_due`, `"no_enabled_transitions"`, nothing waiting, or `"until_reached"` (§6.3) |
@@ -1605,8 +1621,10 @@ enforces that by its own means (§13.4).
   carries `runs`, `"thread"`, `"inline"` or `"async"`, in place of `inline`,
   so that a reader can tell an async transition function, which runs as a task of the
   runtime's executor and uses no thread (§5.1, §6.3), and no message carries
-  `inline`; one with a placement function carries `placement_function`
-  (§5.1); a failure's `kind` `"body"` is `"transition_function"`,
+  `inline`; one with a placement function carries `placement_function`,
+  one with a binding function `binding_function`, the arcs it decides
+  `chosen_by`, and its state and `enabled` entry `binding_failed` (§5.1,
+  §5.2); a failure's `kind` `"body"` is `"transition_function"`,
   `"placement_function"` or `"net_function"`, by the function that failed
   (§6.3, §7.1); `"token_copy"` and `"parameter_copy"` are new kinds; `function_returned` may
   carry `error` (§7.1); and the stop reasons `waiting_for_launch` and
@@ -2946,7 +2964,7 @@ filter:
 - Ids and versions are unchanged by a filter: a token has the same id on
   every connection, and the versions a filtered connection sees are the net's.
 
-### 13.5 Keyed arcs and guards
+### 13.5 Keyed arcs, guards and binding functions
 
 An input arc with a `filter` is given tokens the filter accepts, oldest first
 (§5.2), its count of them or, for `"all"`, every one, or those its filter over
@@ -2989,3 +3007,31 @@ asked is not promised. On the wire (§5.1):
   no `function` and one whose members do not fit it: a designer's has none,
   `same_key` has `arcs` alone, two `{"arc", "key"}` objects, and `all_of`
   has `guards` alone.
+
+A transition's **binding function** says what a firing takes before it
+starts: the tokens of each input arc that takes that it decides, marked
+`chosen_by` (§5.1), within the limits the arcs declare; the engine picks
+the tokens of every other arc (`rules/enabling.md` 16 to 23). On the wire
+(§5.1):
+
+```json
+{"function": "as_much_as_fits", "arc": "parcels", "least": 1, "most": {"parameter": "load"}}
+{"function": "declaration_order", "arcs": ["a", "b"]}
+{"function": "even_shares", "arcs": []}
+{"function": "heaviest_two"}
+```
+
+| `function` | members | decides, among the free tokens, oldest first |
+|---|---|---|
+| `as_much_as_fits` | `arc`, `least?`, `most?` | one arc that takes all: the most that fits, up to `most`, nothing below `least`, the arc's `at_least` unless larger |
+| `declaration_order` | `arcs` | the arcs that take all it names, every one for `[]`: in declared order, each as much as fits, leaving each later one its least |
+| `even_shares` | `arcs` | the same: each its least, then one token more each in turn while one fits |
+
+- Any other `function` is a designer's, known by its name alone; what it
+  reads is not listed. One that raises, or answers what it may not, is an
+  error, as a guard that raises is (`binding_failed`, §5.2).
+- A reader refuses a binding function with no `function` and one whose
+  members do not fit it: a designer's has none, `as_much_as_fits` has `arc`
+  and perhaps `least`, 0 or more, and `most`, 1 or more, each a whole
+  number or `{"parameter": name}`, and the other two `arcs` alone, a list
+  of names.

@@ -297,4 +297,5 @@ async def test_the_runner_loads_and_runs_a_net_with_a_binding_function():
     ], "the binding function's answer is the binding the firing takes"
     state = (await runner.send("get_state"))[-1]["result"]
     assert [token["label"] for token in state["marking"]["places"]["Q"]["tokens"]] == ["1", "2"]
-    assert "binding_function" not in state["topology"]["transitions"][0], "the wire lists it in a later piece"
+    assert state["topology"]["transitions"][0]["binding_function"] == {"function": "bind"}
+    assert [arc["name"] for arc in state["topology"]["arcs"] if arc.get("chosen_by") == "binding_function"] == ["b"]

@@ -355,8 +355,8 @@ class TestRecorded:
 
         net = loading(mixed)
         load = net.transitions[0]
-        assert BindingFunctions._chosen(load) == ("parcels",)
-        assert BindingFunctions._chosen(net.transitions[1]) == ()
+        assert BindingFunctions.arcs_of(load) == ("parcels",)
+        assert BindingFunctions.arcs_of(net.transitions[1]) == ()
 
     async def test_the_place_of_an_arc_it_picks_is_a_level_it_reads(self):
         net = loading(heaviest())

@@ -74,7 +74,7 @@ class TestWhatItMayAskFor:
 
         net = net_of(fixed, inputs=[Arcs.take("a", "A", list_of="all"), Arcs.take("b", "B", list_of=list_of)],
                      function=take if list_of is None else take_two)
-        assert BindingFunctions._chosen(net.transitions[0]) == ("a", "b")
+        assert BindingFunctions.arcs_of(net.transitions[0]) == ("a", "b")
 
     def test_an_arc_of_all_it_does_not_name_is_left_to_the_default(self):
         def none_of_all(b: int) -> None:

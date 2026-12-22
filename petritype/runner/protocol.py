@@ -341,7 +341,12 @@ class TopologySubnetPlace(Tolerant):
 
 
 class TopologyTransition(Tolerant):
-    """``group`` on a transition in a group, and ``guard`` on one with a guard (§5.1).
+    """``group`` on a transition in a group, ``binding_function`` on one with a binding
+    function, and ``guard`` on one with a guard (§5.1). ``binding_function`` is kept as
+    the JSON it came as, in a filter's shape: a standard one with its members, ``arcs``
+    for ``declaration_order`` and ``even_shares``, and ``arc`` and perhaps ``least`` and
+    ``most`` for ``as_much_as_fits``; a designer's by its name alone. One with no
+    ``function``, or whose members do not fit it, refuses the transition.
     ``guard`` is kept as the JSON it came as: a guard with no ``function``, or whose
     members do not fit its function, refuses the transition, and a designer's guard is
     kept by its name (§13.2). ``placement_function`` on one with a placement function,
@@ -369,6 +374,7 @@ class TopologyTransition(Tolerant):
     name: str
     detail: Optional[dict[str, Any]] = None
     group: Optional[str] = None
+    binding_function: Optional[dict[str, Any]] = None
     guard: Optional[dict[str, Any]] = None
     placement_function: Optional[dict[str, Any]] = None
     runs: Literal["thread", "inline", "async"]
@@ -412,6 +418,13 @@ class TopologyTransition(Tolerant):
             GuardJson.read(value, by_name=True)
         return value
 
+    @field_validator("binding_function")
+    @classmethod
+    def _a_binding_function(cls, value: Optional[dict[str, Any]]) -> Optional[dict[str, Any]]:
+        if value is not None:
+            _BindingFunctionJson.read(value)
+        return value
+
     @field_validator("placement_function")
     @classmethod
     def _a_placement_function(cls, value: Optional[dict[str, Any]]) -> Optional[dict[str, Any]]:
@@ -431,6 +444,59 @@ class TopologyTransition(Tolerant):
         if value is not None:
             TimingJson.read(value)
         return value
+
+
+class _BindingFunctionJson:
+    """A binding function as the topology carries it (§5.1), in a filter's shape:
+    ``{"function": "declaration_order", "arcs": [...]}`` or ``even_shares`` alike, the
+    arcs as named, none meaning every arc of all; ``{"function": "as_much_as_fits",
+    "arc", "least"?, "most"?}``, a bound a whole number, the least 0 or more and the
+    most 1 or more, or ``{"parameter": name}``; or a designer's by its name alone."""
+
+    # What each standard binding function needs and may be given.
+    MEMBERS: ClassVar[dict[str, tuple[frozenset[str], frozenset[str]]]] = {
+        "as_much_as_fits": (frozenset({"arc"}), frozenset({"least", "most"})),
+        "declaration_order": (frozenset({"arcs"}), frozenset()),
+        "even_shares": (frozenset({"arcs"}), frozenset()),
+    }
+
+    @staticmethod
+    def read(value: Any) -> None:
+        """Refuse, with ``ValueError``, a binding function with no name as its
+        ``function``, a designer's with anything beside it, and a standard one whose
+        members do not fit it: one missing, one it does not take, or one of the wrong
+        kind."""
+        function = value.get("function") if isinstance(value, dict) else None
+        if not isinstance(function, str) or not function:
+            raise ValueError(f"a binding function is an object with its name as 'function', not {value!r}")
+        given = set(value) - {"function"}
+        if function not in _BindingFunctionJson.MEMBERS:
+            if given:
+                raise ValueError(
+                    f"binding function {function!r} is a designer's, its name alone, with no {', '.join(sorted(given))}"
+                )
+            return
+        required, optional = _BindingFunctionJson.MEMBERS[function]
+        if not required <= given or not given <= required | optional:
+            raise ValueError(
+                f"the binding function {function!r} takes {', '.join(sorted(required))}"
+                + (f" and perhaps {', '.join(sorted(optional))}" if optional else "") + f", not {sorted(given)}"
+            )
+        for member in sorted(given):
+            argument = value[member]
+            if member == "arc":
+                fits = isinstance(argument, str) and bool(argument)
+            elif member == "arcs":
+                fits = isinstance(argument, list) and all(isinstance(arc, str) and arc for arc in argument)
+            elif isinstance(argument, dict):
+                fits = set(argument) == {"parameter"} and isinstance(argument["parameter"], str)
+            else:
+                lowest = 0 if member == "least" else 1
+                fits = isinstance(argument, int) and not isinstance(argument, bool) and argument >= lowest
+            if not fits:
+                raise ValueError(
+                    f"the {member} of the binding function {function!r} is {argument!r}, which does not fit it"
+                )
 
 
 class TimingJson:
@@ -577,7 +643,9 @@ class Arc(Tolerant):
     declared. ``cancels_reserved``, ``true`` and only where declared, on an arc that
     takes from such a place, says it cancels the firings reserved in the nets of the
     tokens it takes; a topology that gives it to an arc that reads or inhibits, or to
-    an output arc, is refused.
+    an output arc, is refused. ``chosen_by``, ``"binding_function"`` and only there, on
+    an arc that takes, says its transition's binding function decides its tokens; on
+    any other arc it is refused too.
 
     An output arc carries how many tokens a firing produces along it: ``count``, a
     number of 1 or more or as many as an input arc took (``AsManyAs``), ``1`` for an
@@ -603,6 +671,7 @@ class Arc(Tolerant):
     filter: Optional[dict[str, Any]] = None
     reaches: Optional[list[ReachEntry]] = None
     cancels_reserved: Optional[Literal[True]] = None
+    chosen_by: Optional[Literal["binding_function"]] = None
 
     @field_validator("filter")
     @classmethod
@@ -617,14 +686,18 @@ class Arc(Tolerant):
         ``count``; an inhibitor arc carries a ``count``, a number of tokens, never
         ``"all"`` or ``list_of``, and a ``count`` on an arc whose ``does`` this
         version does not know is a number too; an output arc carries its number
-        in one of its forms, never ``"all"`` or ``list_of``. ``cancels_reserved`` is on
-        no output arc and no arc that reads or inhibits."""
+        in one of its forms, never ``"all"`` or ``list_of``. ``cancels_reserved`` and
+        ``chosen_by`` are on no output arc and no arc that reads or inhibits."""
         said = f"{'output' if self.direction == 'out' else 'input'} arc {self.name!r}"
-        if self.cancels_reserved and (self.direction == "out" or self.does in ("read", "inhibit")):
+        other = self.direction == "out" or self.does in ("read", "inhibit")
+        has = f"{said} {'' if self.direction == 'out' else f'{self.does}s and '}has"
+        if self.cancels_reserved and other:
             raise ValueError(
-                f"{said} {'' if self.direction == 'out' else self.does + 's and '}has cancels_reserved; only an arc "
-                f"that takes cancels what is reserved in the nets of the tokens it takes"
+                f"{has} cancels_reserved; only an arc that takes cancels what is reserved in the nets of the tokens it "
+                f"takes"
             )
+        if self.chosen_by is not None and other:
+            raise ValueError(f"{has} chosen_by; a binding function decides only arcs that take")
         if self.direction == "in":
             if self.does in ("take", "read") and self.count is not None:
                 raise ValueError(
@@ -828,8 +901,8 @@ class FiringBetweenTries(Wire):
 
 class TransitionState(Wire):
     """A transition's state (§5.2): ``enabling_degree``, ``waiting_for_free_token``,
-    ``firable``, ``waiting_for_thread``, ``outranked_by``, ``held_back``, ``enabling_failed`` and
-    ``priority_failed`` as in ``EnablingEntry``; ``reserved``, its firings reserved, in the order reserved;
+    ``firable``, ``waiting_for_thread``, ``outranked_by``, ``held_back``, ``enabling_failed``,
+    ``binding_failed`` and ``priority_failed`` as in ``EnablingEntry``; ``reserved``, its firings reserved, in the order reserved;
     ``in_flight``, its firings in flight, oldest first; ``between_tries``, its firings
     between tries, in the order first launched; ``priority``
     worked out from its oldest binding, absent when it has none; ``enabled_since``,
@@ -849,6 +922,7 @@ class TransitionState(Wire):
     outranked_by: Optional[OutrankedBy] = None
     held_back: Optional[HeldBack] = None
     enabling_failed: Optional[bool] = None
+    binding_failed: Optional[bool] = None
     priority_failed: Optional[bool] = None
     enabled_since: Optional[str] = None
     due: Optional[str] = None
@@ -1484,7 +1558,8 @@ class EnablingEntry(Wire):
     whether it is firable, whether it waits for a thread, what outranks it when it
     is enabled and outranked, why a place's limit holds it back when that alone keeps
     it from being enabled (``HeldBack``), and ``enabling_failed``, its guard or a filter
-    raised, and ``priority_failed``, each present only as true; for a
+    raised, ``binding_failed``, its binding function failed, and ``priority_failed``,
+    each present only as true; for a
     timed transition enabled, ``enabled_since`` and ``due``, and ``timing_failed``,
     present only as true (§5.2)."""
 
@@ -1495,6 +1570,7 @@ class EnablingEntry(Wire):
     outranked_by: Optional[OutrankedBy] = None
     held_back: Optional[HeldBack] = None
     enabling_failed: Optional[bool] = None
+    binding_failed: Optional[bool] = None
     priority_failed: Optional[bool] = None
     enabled_since: Optional[str] = None
     due: Optional[str] = None

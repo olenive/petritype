@@ -501,13 +501,20 @@ def every_binding_function() -> list[object]:
         BindingFunctions.even_shares("waste"),
     ]
     assert_type(standard[0].call, Optional[Callable[..., Any]])
+    # A standard one's members, as the wire lists them, and the arcs it decides.
+    assert_type(standard[1].arc, Optional[str])
+    assert_type(standard[1].least, Optional[Union[int, Parameter]])
+    assert_type(standard[1].most, Optional[Union[int, Parameter]])
+    assert_type(standard[3].arcs, tuple[str, ...])
+    sweeping = Transition(
+        "Sweep", sweep, binding_function=made,
+        inputs=[Arcs.take("waste", "Waste", list_of="all")], outputs=[Arcs.output("receipts", "Receipts")],
+    )
+    assert_type(BindingFunctions.arcs_of(sweeping), tuple[str, ...])
     return [
         BindingFunctions.function(fill_from_waste, name="fill"),
         handed,
-        Transition(
-            "Sweep", sweep, binding_function=made,
-            inputs=[Arcs.take("waste", "Waste", list_of="all")], outputs=[Arcs.output("receipts", "Receipts")],
-        ),
+        sweeping,
         *[
             Transition(
                 "Sweep", sweep, binding_function=each,

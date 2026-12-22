@@ -8564,7 +8564,7 @@ class PlaceLimits:
             # An arc the binding function decides is never cut; one left to the default
             # takes what fits beside the function's answer. A standard function takes what
             # fits, so only its leasts can fail to: they are judged in place of its answer.
-            decides = frozenset(BindingFunctions._chosen(transition))
+            decides = frozenset(BindingFunctions.arcs_of(transition))
             inputs = {arc.name: arc for arc in transition.inputs}
             if binding_function.call is None:
                 for name in decides:
@@ -15392,7 +15392,7 @@ class NetCheck:
         settle how that room is shared between them (``binding_function_rules`` 14,
         15). An arc the function decides counts at its answer, and one arc of all
         followed by several arcs into one place is not ambiguous."""
-        chosen = frozenset(BindingFunctions._chosen(transition))
+        chosen = frozenset(BindingFunctions.arcs_of(transition))
         left = [
             arc.name for arc in transition.inputs
             if arc.does == "take" and arc.list_of == "all" and arc.name not in chosen
@@ -15587,7 +15587,7 @@ class NetCheck:
                     f"{said} names {NetCheck.arc_words(arc)}, which does not take all; a standard binding function "
                     f"decides only input arcs that take all"
                 )
-        chosen = BindingFunctions._chosen(transition)
+        chosen = BindingFunctions.arcs_of(transition)
         if not chosen:
             raise ValueError(
                 f"{said} names no arc, so it decides every input arc of the transition that takes all, and it has none"
@@ -15624,7 +15624,7 @@ class NetCheck:
                 if len(sharing) < 2:
                     continue
                 chosen = (
-                    frozenset(BindingFunctions._chosen(transition))
+                    frozenset(BindingFunctions.arcs_of(transition))
                     if does == "take" and transition.binding_function is not None else frozenset()
                 )
                 pairs = [
@@ -18225,7 +18225,7 @@ class Bindings:
         would make up its number (``_decided``)."""
         binding_function = transition.binding_function
         assert binding_function is not None
-        decides = frozenset(BindingFunctions._chosen(transition))
+        decides = frozenset(BindingFunctions.arcs_of(transition))
         arcs = [arc for arc in transition.inputs if arc.does != "inhibit"]
         in_use = held if held is not None else free
         whole: frozenset[str] = frozenset()  # ``PassingOn.whole``, worked out where an arc needs it

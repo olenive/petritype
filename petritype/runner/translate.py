@@ -26,6 +26,7 @@ from petritype.core import serialisation as _serialisation
 from petritype.core.clock import EPOCH
 from petritype.core.events import LaunchValue, PathStep, PlaceKey, Port
 from petritype.core.async_functions import AsyncFunctions
+from petritype.core.binding_functions import BindingFunction, BindingFunctions
 from petritype.core.net_components import (
     Arcs, AsManyAs, ExternalState, Net, NestedNets, OutputArc, Place, RealTimeLimits, Reach, Retries, SubnetPlace,
     Transition, _Refusals,
@@ -755,6 +756,28 @@ class Topologies:
         return found
 
     @staticmethod
+    def binding_function(binding_function: Optional[BindingFunction]) -> Optional[dict[str, Any]]:
+        """A transition's ``binding_function`` as the topology carries it (§5.1), in a
+        filter's shape: ``function``, then a standard one's members as declared,
+        ``arcs`` for ``declaration_order`` and ``even_shares``, ``[]`` where it names
+        none, and ``arc`` and, where given, ``least`` and ``most`` for
+        ``as_much_as_fits``, a parameter as ``{"parameter": name}``; a designer's by
+        its name alone. ``None`` for none."""
+        if binding_function is None:
+            return None
+        found: dict[str, Any] = {"function": binding_function.function}
+        if binding_function.call is not None:
+            return found
+        if binding_function.arc is None:
+            found["arcs"] = list(binding_function.arcs)
+            return found
+        found["arc"] = binding_function.arc
+        for member, bound in (("least", binding_function.least), ("most", binding_function.most)):
+            if bound is not None:
+                found[member] = {"parameter": bound.name} if isinstance(bound, Parameter) else bound
+        return found
+
+    @staticmethod
     def batch(transition: Transition) -> dict[str, Any]:
         """A batch transition's bounds as the topology carries them (§5.1):
         ``batch_at_least``, a number, and ``batch_at_most``, a number or ``"any"``;
@@ -823,13 +846,16 @@ class Topologies:
         it has one, and the places it reaches in the nets its place's tokens carry as
         ``reaches``, each with what it declares there (``numbers``), in the order
         declared, left out when it names none; an arc that takes carries
-        ``cancels_reserved``, ``true``, where it declares it, and nothing otherwise.
+        ``cancels_reserved``, ``true``, where it declares it, and ``chosen_by``,
+        ``"binding_function"``, where its transition's binding function decides it
+        (``BindingFunctions.arcs_of``), and nothing otherwise.
         The place of those tokens declares no ports: each token's net shows its own. An output arc carries how many tokens it
         carries and what it passes on (``numbers``). The net's
         own groups are ``groups``, in declared order, and each place, subnet place
         and transition in one carries its ``group``; a port in ``ports`` carries
-        none, its group being its subnet's (§5.1). A transition with a guard carries
-        it as ``guard`` (``GuardJson.write``), a designer's by its name alone, one with a
+        none, its group being its subnet's (§5.1). A transition with a binding function
+        carries it as ``binding_function`` (``binding_function``), and one with a guard
+        carries it as ``guard`` (``GuardJson.write``), each a designer's by its name alone; one with a
         placement function its name as ``placement_function``, ``{"function": name}``, and every
         transition its ``per_thread`` and its ``priority``, a number or its function's
         name; a timed transition its ``timing`` and one with a net-time deadline its
@@ -852,6 +878,7 @@ class Topologies:
 
         # The order of PROTOCOL.md §5.1, transition by transition (``Arcs.in_order``).
         for transition in net.transitions:
+            decided = BindingFunctions.arcs_of(transition)
             for arc in Arcs.in_order(transition):
                 if isinstance(arc, OutputArc):
                     arcs.append(arc_on(arc, transition.name, "out", **Topologies.numbers(arc)))
@@ -861,6 +888,7 @@ class Topologies:
                     at_least=arc.at_least if arc.list_of == "all" else None,
                     filter=WireFilters.to_wire(arc.filter) if arc.filter is not None else None,
                     cancels_reserved=True if arc.cancels_reserved else None,
+                    chosen_by="binding_function" if arc.name in decided else None,
                 ))
         return wire.Topology(
             places=[
@@ -879,6 +907,7 @@ class Topologies:
             transitions=[
                 wire.TopologyTransition(
                     name=transition.name, detail=Details.of(transition.function), group=transition.group,
+                    binding_function=Topologies.binding_function(transition.binding_function),
                     guard=GuardJson.write(transition.guard) if transition.guard is not None else None,
                     placement_function={"function": transition.placement_function.function}
                     if transition.placement_function is not None else None,
