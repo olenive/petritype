@@ -67,25 +67,25 @@ def tanks() -> Net:
     ], exposed=True)
 
 
+# Each way the level of a tank holding 1 and ``amount`` cannot be read: the words of the
+# ``KeyFailedError`` it gives, and its cause, the function's error or the check of its answer.
 UNREADABLE = [
-    (-10, KeyFailedError, "key 'level' of token 1 in 'Tanks' cannot be read: its function raised RuntimeError: a "
-                          "tank below empty"),
-    (200, TypeError, "key 'level' of a token in 'Tanks' is str; the key is declared a number with a fraction (float)"),
-    (49, ValueError, "key 'level' of a token in 'Tanks' is inf; a key with a fraction is a finite number"),
+    (-10, "key 'level' of token 1 in 'Tanks' cannot be read: its function raised RuntimeError: a tank below empty",
+     RuntimeError, "a tank below empty"),
+    (200, "key 'level' of token 1 in 'Tanks' is str; the key is declared a number with a fraction (float)",
+     TypeError, "key 'level' of a token in 'Tanks' is str; the key is declared a number with a fraction (float)"),
+    (49, "key 'level' of token 1 in 'Tanks' is inf; a key with a fraction is a finite number",
+     ValueError, "key 'level' of a token in 'Tanks' is inf; a key with a fraction is a finite number"),
 ]
 
 
-def as_a_landing_raises(raised: BaseException, kind: type, words: str, token_id) -> None:
-    """``raised`` is the error a landing raises for the same key: a function's error
-    behind ``KeyFailedError``, which names the key, the place and the token, and an
-    answer not of its kind or not finite as the check of it raised it."""
-    assert type(raised) is kind and str(raised) == words
-    if kind is KeyFailedError:
-        assert isinstance(raised, KeyFailedError) and isinstance(raised, ValueError)
-        assert (raised.key, raised.place, raised.token_id) == ("level", "Tanks", token_id)
-        assert type(raised.__cause__) is RuntimeError and str(raised.__cause__) == "a tank below empty"
-    else:
-        assert raised.__cause__ is None
+def as_a_landing_raises(raised: BaseException, words: str, cause: type, said: str, token_id) -> None:
+    """``raised`` is the error a landing raises for the same key: ``KeyFailedError``,
+    a ``ValueError``, which names the key, the place and the token, its cause the
+    function's error, or for an answer not of its kind or not finite the check's."""
+    assert type(raised) is KeyFailedError and isinstance(raised, ValueError) and str(raised) == words
+    assert (raised.key, raised.place, raised.token_id) == ("level", "Tanks", token_id)
+    assert type(raised.__cause__) is cause and str(raised.__cause__) == said
 
 
 class TestAKeyThatCannotBeWorkedOutAgain:
@@ -94,8 +94,8 @@ class TestAKeyThatCannotBeWorkedOutAgain:
     the error a landing raises for that key, and the token rests without keys, which
     equal nothing and have no order, until a later change gives it lawful ones."""
 
-    @pytest.mark.parametrize(("amount", "kind", "words"), UNREADABLE)
-    def test_the_change_stands_the_call_raises_and_the_token_rests_without_keys(self, amount, kind, words):
+    @pytest.mark.parametrize(("amount", "words", "cause", "said"), UNREADABLE)
+    def test_the_change_stands_the_call_raises_and_the_token_rests_without_keys(self, amount, words, cause, said):
         pytest.importorskip("rustworkx")
         from petritype import TransitionStatuses
         from petritype.plotting.rustworkx_to_graphviz import NodeLabel
@@ -103,9 +103,9 @@ class TestAKeyThatCannotBeWorkedOutAgain:
         net = tanks()
         place = net.place_named("Tanks")
         tank = place.tokens[0]
-        with pytest.raises(kind) as raised:
+        with pytest.raises(KeyFailedError) as raised:
             NestedNets.put(tank, "Level", [amount])
-        as_a_landing_raises(raised.value, kind, words, 1)
+        as_a_landing_raises(raised.value, words, cause, said, 1)
         assert tank.place_named("Level").tokens == [1, amount], "the change stands"
         assert len(place.tokens) == 1
         assert [match.keys for match in Query.matches(net)] == [{}]
@@ -118,15 +118,15 @@ class TestAKeyThatCannotBeWorkedOutAgain:
         assert not status.enabling.enabled and not status.enabling_failed, "no order: no filter keeps it"
         assert len(place.tokens) == 1
 
-    @pytest.mark.parametrize(("amount", "kind", "words"), UNREADABLE)
-    def test_a_landing_raises_the_same_kind_of_error_and_nothing_lands(self, amount, kind, words):
+    @pytest.mark.parametrize(("amount", "words", "cause", "said"), UNREADABLE)
+    def test_a_landing_raises_the_same_kind_of_error_and_nothing_lands(self, amount, words, cause, said):
         """A token whose key cannot be read as it lands is refused: the same error,
         with no token id, since it never rests in the place."""
         net = tanks()
         tank = NetOperations.build([Place("Level", int, [1, amount])], exposed=True)
-        with pytest.raises(kind) as raised:
+        with pytest.raises(KeyFailedError) as raised:
             NestedNets.put(net, "Tanks", [tank])
-        as_a_landing_raises(raised.value, kind, words.replace("token 1", "a token"), None)
+        as_a_landing_raises(raised.value, words.replace("token 1", "a token"), cause, said, None)
         assert len(net.place_named("Tanks").tokens) == 1, "nothing lands"
 
     @pytest.mark.counts_calls
@@ -216,24 +216,19 @@ class TestAKeyThatCannotBeWorkedOutAgain:
         )
         assert [match.keys for match in Query.matches(inner, places=["Bays"])] == [{}]
 
-    @pytest.mark.parametrize(("amount", "refusal", "words"), [
-        (-10, ValidationError, "key 'level' of a token in 'Tanks' cannot be read: its function raised RuntimeError: "
-                               "a tank below empty"),
-        (200, TypeError, "key 'level' of a token in 'Tanks' is str; the key is declared a number with a fraction "
-                         "(float)"),
-        (49, ValidationError, "key 'level' of a token in 'Tanks' is inf; a key with a fraction is a finite number"),
-    ])
+    @pytest.mark.parametrize(("amount", "words", "cause", "said"), UNREADABLE)
     def test_a_net_built_with_a_seed_whose_net_changed_so_its_key_cannot_be_read_is_refused(
-        self, amount, refusal, words,
+        self, amount, words, cause, said,
     ):
         """As before keys were kept: the seed was checked as its place was built, and
-        is checked again as its net is, its net having changed in between."""
+        is checked again as its net is, its net having changed in between. The key's
+        error is a ``ValueError``, which the build refuses with as pydantic does."""
         tank = NetOperations.build([Place("Level", int, [1])], exposed=True)
         place = Place("Tanks", Net, [tank], nested=True, stepping="passive", keys={"level": level_of})
         NestedNets.put(tank, "Level", [amount])
-        with pytest.raises(refusal) as refused:
+        with pytest.raises(ValidationError) as refused:
             NetOperations.build([place], exposed=True)
-        assert words in str(refused.value)
+        assert words.replace("token 1", "a token") in str(refused.value)
 
 
 # --- the protocol runner answers a request whose change a key failed ---------------------------------
@@ -308,8 +303,8 @@ class TestTheProtocolRunner:
     key, its place and the token, and the state shows the change and the token
     without keys. A net the runner runs stops as for a failed firing."""
 
-    @pytest.mark.parametrize(("amount", "kind", "words"), UNREADABLE)
-    def test_an_inject_into_a_carried_net_is_answered_key_failed(self, amount, kind, words):
+    @pytest.mark.parametrize(("amount", "words", "cause", "said"), UNREADABLE)
+    def test_an_inject_into_a_carried_net_is_answered_key_failed(self, amount, words, cause, said):
         asked: list = []
         wire = Wire(recorded_tanks(asked))
 
@@ -324,7 +319,7 @@ class TestTheProtocolRunner:
             assert told[0]["params"]["event"]["method"] == "added"
             assert told[1]["params"]["transitions"]["Drain"]["enabling_degree"] == 0
             assert answer == {"id": "3", "error": {
-                "message": f"{kind.__name__}: {words}", "code": "key_failed",
+                "message": f"KeyFailedError: {words}", "code": "key_failed",
                 "data": {"key": "level", "place": "Tanks", "token": "1"},
             }}
             assert asked == [1, 1 + amount], "asked once, as the change was whole"
@@ -958,6 +953,42 @@ class TestARun:
             "petritype: the keys of a token whose net changed could not be worked out again either: KeyFailedError: "
             "key 'crates' of token 1 in 'Yards' cannot be read: its function raised RuntimeError: the Yards key broke",
         ]
+
+    @pytest.mark.parametrize(("poured", "cause", "said"), [
+        (199, TypeError, "key 'level' of a token in 'Tanks' is str; the key is declared a number with a fraction "
+                         "(float)"),
+        (49, ValueError, "key 'level' of a token in 'Tanks' is inf; a key with a fraction is a finite number"),
+    ], ids=["another kind", "not finite"])
+    @pytest.mark.parametrize("mode", MODES)
+    def test_a_key_that_answers_what_it_cannot_be_ends_the_run_as_one_that_raises(self, mode, poured, cause, said):
+        """The tank's ``Pour``, inline, lands what its tap held in its ``Level``: the
+        tank's level, asked once its landing is whole, is then of another kind or not
+        finite. The run ends with ``KeyFailedError``, the check of the answer its
+        cause, as for a key function that raises. A concurrent run asks once more, as
+        the launch takes from the tap."""
+        asked: list = []
+
+        def level(tank: Net) -> float:
+            asked.append(sum(tank.place_named("Level").tokens))
+            return level_of(tank)
+
+        tank = NetOperations.build([
+            Place("Level", int, [1]), Place("Tap", int, [poured]),
+            Transition("Pour", ship, inputs=[Arcs.take("crate", "Tap")], outputs=[Arcs.output("out", "Level")],
+                       inline=True),
+        ], exposed=True)
+        net = NetOperations.build([
+            Place("Tanks", Net, [tank], nested=True, stepping="inner_first", keys={"level": Key(level, kind=float)}),
+        ], exposed=True)
+        del asked[:]
+        with pytest.raises(KeyFailedError) as raised:
+            run(Runner.run(RunContext(net=net, mode=mode)))
+        error = raised.value
+        assert (error.key, error.place, error.token_id) == ("level", "Tanks", 1)
+        assert type(error.__cause__) is cause and str(error.__cause__) == said
+        assert tank.place_named("Level").tokens == [1, poured] and tank.place_named("Tap").tokens == []
+        assert asked == ([1 + poured] if mode is ExecutionMode.SEQUENTIAL else [1, 1 + poured])
+        assert [match.keys for match in Query.matches(net)] == [{}], "it rests without keys"
 
     @pytest.mark.parametrize("mode", MODES)
     def test_a_run_of_a_carried_net_whose_input_fails_a_carrier_s_key_launches_nothing(self, mode):

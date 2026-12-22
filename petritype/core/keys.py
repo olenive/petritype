@@ -11,8 +11,8 @@ token then has no value for it, which ``None`` from its function says. A key
 function is handed the token itself, never a copy: changing it there is bad
 practice and at the designer's own risk, which a frozen token type rules out.
 
-A token's keys are worked out once, as it lands in its place, a key function
-that raises refusing it (``Keys.ensure_landing``), and kept with it while it
+A token's keys are worked out once, as it lands in its place, a key that cannot
+be read refusing it (``Keys.ensure_landing``), and kept with it while it
 rests there or a firing holds it: every read of them, by an arc, a query, the
 wire or a drawing, asks no key function (``Keys.kept_at``). They are worked out
 again when the token is replaced, and as a net it carries changes, at any depth,
@@ -76,20 +76,28 @@ class Keys:
         has a value), ``ValueError`` for a number with a fraction that is not
         finite. A whole number is taken as its ``float`` for a key with a
         fraction; ``True`` is not."""
+        value, unlawful = Keys._lawful(key, value)
+        if unlawful is not None:
+            kind, said = unlawful
+            raise kind(f"key {name!r} of a token in {place.name!r} {said}")
+        return value
+
+    @staticmethod
+    def _lawful(key: Key, value: Any) -> tuple[Any, Optional[tuple[type[Exception], str]]]:
+        """``value`` as ``checked`` takes it, and what is unlawful about it, ``None``
+        where nothing is: the kind of error ``checked`` raises and its words after the
+        key and the token are named, ``"is str; the key is declared ..."``."""
         if value is None and key.optional:
-            return None
+            return None, None
         if key.kind is float and type(value) is int:
             value = float(value)
         if type(value) is not key.kind:
-            raise TypeError(
-                f"key {name!r} of a token in {place.name!r} is {type(value).__name__}; "
-                f"the key is declared {_KIND_WORDS[key.kind]} ({key.kind.__name__})"
+            return value, (
+                TypeError, f"is {type(value).__name__}; the key is declared {_KIND_WORDS[key.kind]} ({key.kind.__name__})",
             )
         if key.kind is float and not math.isfinite(value):
-            raise ValueError(
-                f"key {name!r} of a token in {place.name!r} is {value}; a key with a fraction is a finite number"
-            )
-        return value
+            return value, (ValueError, f"is {value}; a key with a fraction is a finite number")
+        return value, None
 
     @staticmethod
     def of(place: Place, token: Any, kept: Optional[Mapping[str, KeyValue]] = None) -> dict[str, KeyValue]:
@@ -298,17 +306,22 @@ class Keys:
     def _landing(place: Place, name: str, key: Key, token: Any, token_id: Optional[int]) -> Optional[KeyValue]:
         """Key ``name`` of ``token`` in ``place``, asked as a question (``Questions``)
         and checked against its kind (``checked``), whose failure is raised as a
-        landing raises it: a value not of its kind as ``checked`` raises, a refusal
-        the function met as it is, and any other error of the function as
+        landing raises it: a refusal the function met as it is, and else
         ``KeyFailedError``, naming the key, the place and the token, ``token_id``,
-        ``None`` for one landing, the function's error its cause."""
+        ``None`` for one landing, its cause the function's error, or for an answer
+        not of its kind or not finite the error ``checked`` raises."""
         try:
-            value = Questions.ask("keys", place.name, key.function, token)
+            answer = Questions.ask("keys", place.name, key.function, token)
         except Exception as error:
             if _Refusals.keeping(error):
                 raise
             raise KeyFailedError(name, place.name, token_id, error) from error
-        return Keys.checked(place, name, key, value)
+        value, unlawful = Keys._lawful(key, answer)
+        if unlawful is None:
+            return value
+        kind, said = unlawful
+        check = kind(f"key {name!r} of a token in {place.name!r} {said}")
+        raise KeyFailedError(name, place.name, token_id, check, _answer=said) from check
 
 
 def _of_kind(value: Any, kind: type) -> bool:

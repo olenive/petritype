@@ -221,7 +221,7 @@ LANDING = {
     "a wrong type": (TypeError, "Expected token to be of type"),
     "a key function that raises": (KeyFailedError, "key 'k' of a token in 'B' cannot be read: its function raised "
                                                    "ZeroDivisionError: no key for 5"),
-    "a key of another kind": (TypeError, "key 'k' of a token in 'B' is str; the key is declared a whole number"),
+    "a key of another kind": (KeyFailedError, "key 'k' of a token in 'B' is str; the key is declared a whole number"),
     "a token that carries no net": (TypeError, "is nested but its token cannot hold nets"),
     "one value that fits two places": (ValueError, "fits more than one of its output arcs, output arc 'a' to place "
                                                    "'A', output arc 'b' to place 'B'; a result given by type goes "
@@ -246,6 +246,12 @@ def failed_as_it_landed(raised: pytest.ExceptionInfo, failure: str) -> None:
     assert f"failed as it landed ({error.__name__}: " in str(failure_)
     if failure == "a key function that raises":
         assert isinstance(failure_.__cause__.__cause__, ZeroDivisionError)
+    if failure == "a key of another kind":
+        check = failure_.__cause__.__cause__
+        assert type(check) is TypeError and str(check) == (
+            "key 'k' of a token in 'B' is str; the key is declared a whole number (int)"
+        )
+    if failure in ("a key function that raises", "a key of another kind"):
         key = failure_.__cause__
         assert isinstance(key, KeyFailedError) and (key.key, key.place, key.token_id) == ("k", "B", None)
 

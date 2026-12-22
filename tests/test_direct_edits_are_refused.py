@@ -23,6 +23,7 @@ from petritype.core.net_components import (
     EncapsulatedNetError,
     HeldByFiringError,
     Key,
+    KeyFailedError,
     Net,
     NetOperations,
     NetParams,
@@ -510,7 +511,7 @@ class TestRemoveAndReplace:
         net = shelf(Item(name="a", size=1))
         with pytest.raises(TypeError):
             NestedNets.replace(net, "Shelf", 1, "not an item")
-        with pytest.raises(TypeError):
+        with pytest.raises(KeyFailedError):
             NestedNets.replace(net, "Shelf", 1, Item.model_construct(name="x", size="big"))  # a key of the wrong kind
         assert net.place_named("Shelf").tokens == [Item(name="a", size=1)] and net.drain_events() == []
 

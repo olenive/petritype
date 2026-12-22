@@ -12,7 +12,7 @@ import asyncio
 import pytest
 from pydantic import BaseModel
 
-from petritype import Arcs, NetOperations, Place, Results, Transition
+from petritype import Arcs, KeyFailedError, NetOperations, Place, Results, Transition
 from petritype.core.net_components import Net
 from petritype.runtime import Extend, Launch, Replace, RunContext, Runner, SetParam
 
@@ -43,8 +43,8 @@ def rejected(command) -> ValueError:
     (Launch(transition="Move", value=[1]), ValueError, "a launch hands its firing None, True or False"),
     (Extend("Shelf", [Results(out=1)]), TypeError, "a Results gives a transition function's result"),
     (Extend("Nets", [5]), TypeError, "Place 'Nets' is nested but its token cannot hold nets"),
-    (Extend("Dock", [Parcel(weight=float("nan"))]), ValueError, "key 'weight'"),
-    (lambda net: Replace("Dock", net.place("Dock")._token_ids[0], Parcel(weight=float("nan"))), ValueError,
+    (Extend("Dock", [Parcel(weight=float("nan"))]), KeyFailedError, "key 'weight'"),
+    (lambda net: Replace("Dock", net.place("Dock")._token_ids[0], Parcel(weight=float("nan"))), KeyFailedError,
      "key 'weight'"),
 ])
 def test_a_rejection_for_an_error_it_met_has_that_error_as_its_cause(command, kind, words):

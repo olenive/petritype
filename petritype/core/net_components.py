@@ -988,13 +988,13 @@ class NotCarriedError(PetritypeError, RuntimeError):
 
 
 class KeyFailedError(PetritypeError, ValueError):
-    """A key function that raised (``Place.keys``), its error the cause: as its token
-    lands, which refuses the token, and a firing that would land it fails; and as a
-    net its token carries changes, at any depth, once the change is whole, where the
-    change stands and the token rests without keys until a later change gives it
-    lawful ones (``rules/nets-and-tokens.md`` 12). A key that answers a value not of
-    its kind or not finite raises as the check of it does, ``TypeError`` or
-    ``ValueError``, in both cases.
+    """A key that cannot be read (``Place.keys``), its function raising, its error the
+    cause, or answering a value not of its kind or not finite, the check of it the
+    cause, a ``TypeError`` or a ``ValueError``: as its token lands, which refuses the
+    token, and a firing that would land it fails; and as a net its token carries
+    changes, at any depth, once the change is whole, where the change stands and the
+    token rests without keys until a later change gives it lawful ones
+    (``rules/nets-and-tokens.md`` 12).
 
     Attributes:
         key: The key's name.
@@ -1003,14 +1003,17 @@ class KeyFailedError(PetritypeError, ValueError):
             refused as it lands, which never rests there.
     """
 
-    def __init__(self, key: str, place: str, token_id: Optional[int], cause: BaseException):
+    def __init__(
+        self, key: str, place: str, token_id: Optional[int], cause: BaseException, *, _answer: Optional[str] = None,
+    ):
         self.key = key
         self.place = place
         self.token_id = token_id
         token = "a token" if token_id is None else f"token {token_id}"
-        super().__init__(
-            f"key {key!r} of {token} in {place!r} cannot be read: its function raised {type(cause).__name__}: {cause}"
-        )
+        # ``_answer``: what is unlawful about the function's answer, as the check words it
+        # (``petritype.core.keys.Keys.checked``), where the function did not raise.
+        why = f"cannot be read: its function raised {type(cause).__name__}: {cause}" if _answer is None else _answer
+        super().__init__(f"key {key!r} of {token} in {place!r} {why}")
 
 
 class _Refusals:
@@ -17324,11 +17327,11 @@ class NetCheck:
     @staticmethod
     def ensure_keys_land(place: Place, tokens: Iterable[Any]) -> list[dict[str, KeyValue]]:
         """The keys of each token as ``place`` works them out, to be kept with it as
-        it lands (``_KeptKeys``), ``[]`` for a place that declares none; raise unless
-        each is of its declared kind: ``TypeError`` for a value of another kind,
-        ``ValueError`` for a number with a fraction that is not finite. A firing
-        that lands such a token fails, and an inject of one is refused, before the
-        place changes (``petritype.core.keys.Keys.ensure_landing``)."""
+        it lands (``_KeptKeys``), ``[]`` for a place that declares none; raise
+        ``KeyFailedError`` unless each can be read and is of its declared kind, a
+        number with a fraction finite. A firing that lands such a token fails, and an
+        inject of one is refused, before the place changes
+        (``petritype.core.keys.Keys.ensure_landing``)."""
         if not place.keys:
             return []
         from petritype.core.keys import Keys  # the module imports this one

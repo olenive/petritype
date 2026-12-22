@@ -13,11 +13,11 @@ import math
 from typing import Annotated, Literal, NewType, Optional
 
 import pytest
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 from petritype import (
-    ArcToken, Arcs, ExecutionMode, Extend, Failed, Guards, Key, Launched, LaunchedToken, NestedNets, NetJson,
-    NetOperations, Place, RunContext, Runner, SetTokens, Transition, TransitionFailedError, petri_net,
+    ArcToken, Arcs, ExecutionMode, Extend, Failed, Guards, Key, KeyFailedError, Launched, LaunchedToken, NestedNets,
+    NetJson, NetOperations, Place, RunContext, Runner, SetTokens, Transition, TransitionFailedError, petri_net,
 )
 from petritype.core.filters import Filters, Parameter
 from petritype.core.keys import Keys, Query
@@ -123,7 +123,8 @@ class TestAFraction:
             Place("Orders", Order, [order(price=value)], keys=("price",))
 
     def test_a_value_of_another_kind_is_refused_where_the_place_is_built(self):
-        with pytest.raises(TypeError, match="key 'table' of a token in 'Orders' is str; the key is declared a whole"):
+        """``KeyFailedError``, a ``ValueError``, which the build refuses with as pydantic does."""
+        with pytest.raises(ValidationError, match="key 'table' of a token in 'Orders' is str; the key is declared a whole"):
             Place("Orders", Order, [order(table="3")], keys=("table",))  # type: ignore[arg-type]
 
     def test_its_distinct_values_are_listed_and_a_query_with_no_filter_finds_it(self):
@@ -205,7 +206,7 @@ class TestAKeyThatMayBeAbsent:
         assert len(Query.matches(net, Filters.less_than("note", "zzz"))) == 1
 
     def test_a_key_that_always_has_a_value_refuses_none_as_its_token_lands(self):
-        with pytest.raises(TypeError, match="key 'note' of a token in 'Orders' is NoneType"):
+        with pytest.raises(ValidationError, match="key 'note' of a token in 'Orders' is NoneType"):
             Place("Orders", Order, [order()], keys={"note": Key(lambda o: o.note, str)})
 
     def test_absent_and_present_on_a_key_that_always_has_a_value_answer_no_and_yes(self):
@@ -268,8 +269,9 @@ class TestAValueOfAnotherKindAsATokenLands:
         (math.inf, ValueError, "is inf; a key with a fraction is a finite number"),
     ], ids=["another kind", "not finite"])
     def test_fails_the_firing_as_a_token_that_does_not_fit_its_place_does(self, how, price, error, said):
-        """A deposit that raises fails the firing, the error its cause: the firing
-        is told as failed, nothing lands, and the order it took is back with its id."""
+        """A deposit that raises fails the firing, the error its cause, ``KeyFailedError``
+        behind which is the check of the key: the firing is told as failed, nothing
+        lands, and the order it took is back with its id."""
         net = billing(priced(price))
 
         async def go():
@@ -280,14 +282,15 @@ class TestAValueOfAnotherKindAsATokenLands:
 
         with pytest.raises(TransitionFailedError, match="'Bill' failed as it landed") as raised:
             asyncio.run(go())
-        assert isinstance(raised.value.__cause__, error) and said in str(raised.value.__cause__)
+        key = raised.value.__cause__
+        assert type(key) is KeyFailedError and said in str(key) and type(key.__cause__) is error
         assert raised.value.consumed == {"order": order()}
         assert net.place("Bills").tokens == [] and net.place("Orders").tokens == [order()]
         assert net.place("Orders").token_ids == (1,)
         assert net.drain_events() == [
             Launched(1, "Bill", ANY, (LaunchedToken("order", "Orders", 1, "take"),)),
             Failed(
-                1, "Bill", "result", f"{error.__name__}: {raised.value.__cause__}", (ArcToken("order", "Orders", 1),),
+                1, "Bill", "result", f"KeyFailedError: {key}", (ArcToken("order", "Orders", 1),),
             ),
         ]
 
