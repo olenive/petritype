@@ -1,0 +1,195 @@
+"""A wait between tries that fails as a parameter changes fails its firing with its error
+at the next call that lands (rules/time.md 23), a cancel among them, which had not been
+asked when it failed (rules/firing.md 23), its transition switched on or off. In a net a
+firing holds with a token nothing fails until that lets go (rules/nets-inside-nets.md 20).
+No test waits by time: the clocks stand still."""
+
+import asyncio
+import datetime
+from typing import Any
+
+import pytest
+
+from petritype import (
+    Arcs, Clock, Failed, Fire, Net, NetOperations, NotReservedError, Place, RunContext, Runner, Timings, Transition,
+    TryLaunched, petri_net,
+)
+from petritype.core.net_components import NetParams
+from tests.test_runner_owner import Harness, methods
+
+NINE = datetime.datetime(2026, 12, 12, 9, tzinfo=datetime.timezone.utc)
+SECOND = datetime.timedelta(seconds=1)
+FAILED = "ValueError: no wait below nothing"
+SWITCHED = pytest.mark.parametrize("on", [True, False], ids=["switched on", "switched off"])
+
+
+def declined(x: int) -> None:
+    raise ValueError("declined")
+
+
+def pausing(start: datetime.datetime, _number: int, pause: float) -> datetime.datetime:
+    if pause < 0:
+        raise ValueError("no wait below nothing")
+    return start + pause * SECOND
+
+
+def till(name: str = "Charge", **charge: Any) -> Net:
+    """``Hold``, to reserve; and the transition ``name``, declined, which waits ``pause``
+    seconds between its tries, below 0 a failure."""
+    return NetOperations.build([
+        Place("Boards", int, [1]), Place("Orders", int, [7]),
+        Transition("Hold", lambda x: None, inputs=[Arcs.take("x", "Boards")], waits_for_launch=True, inline=True),
+        Transition(name, declined, inputs=[Arcs.take("x", "Orders")], inline=True, tries=3,
+                   wait_between_tries=Timings.wait_function(pausing), **charge),
+    ], params={"pause": 60.0}, clock=Clock.simulated(NINE), record_events=True, exposed=True)
+
+
+async def wait_failed(net: Net, on: bool = True, name: str = "Charge") -> Any:
+    """``name``, between tries, its wait failed as ``pause`` was set, nothing called since."""
+    firing = await NetOperations.fire(net, name)
+    assert firing is not None and firing.between_tries
+    if not on:
+        NetOperations.switch_off(net, name)
+    NetParams.set(net, "pause", -1.0)
+    assert firing.outcome is None, "a setting fails nothing"
+    return firing
+
+
+def ends(firings: list[Any]) -> list[tuple[str, Any]]:
+    return [(each.transition, each.outcome.kind) for each in firings]
+
+
+@SWITCHED
+def test_a_cancel_of_all_under_way_fails_it_by_the_wait_first(on: bool):
+    """``Hold`` was reserved first, and comes after it: it is cancelled."""
+    async def go() -> None:
+        net = till()
+        await NetOperations.fire(net, "Hold")
+        await wait_failed(net, on)
+        net.drain_events()
+        assert ends(await NetOperations.cancel_in_flight(net)) == [("Charge", "net_function"), ("Hold", "cancelled")]
+        first, _hold = [event for event in net.drain_events() if isinstance(event, Failed)]
+        assert (first.transition, first.kind, first.error) == ("Charge", "net_function", FAILED)
+
+    asyncio.run(go())
+
+
+@SWITCHED
+def test_a_cancel_of_that_firing_fails_it_by_the_wait_and_finds_nothing_to_cancel(on: bool):
+    async def go() -> None:
+        net = till()
+        firing = await wait_failed(net, on)
+        with pytest.raises(NotReservedError):
+            await NetOperations.cancel(net, firing=firing.id)
+        assert firing.outcome.kind == "net_function"
+
+    asyncio.run(go())
+
+
+@SWITCHED
+def test_a_catch_up_fails_it_by_the_wait(on: bool):
+    async def go() -> None:
+        net = till()
+        firing = await wait_failed(net, on)
+        assert await NetOperations.catch_up(net) == [firing] and firing.outcome.kind == "net_function"
+
+    asyncio.run(go())
+
+
+def test_a_wait_set_right_again_before_the_cancel_has_not_failed():
+    async def go() -> None:
+        net = till()
+        await wait_failed(net)
+        NetParams.set(net, "pause", 60.0)
+        assert ends(await NetOperations.cancel_in_flight(net)) == [("Charge", "cancelled")]
+
+    asyncio.run(go())
+
+
+def test_a_deadline_passed_too_goes_first():
+    async def go() -> None:
+        net = till(net_time_deadline=Timings.after(SECOND))
+        await NetOperations.fire(net, "Charge")
+        NetOperations.advance(net, by=SECOND)
+        NetParams.set(net, "pause", -1.0)
+        assert ends(await NetOperations.cancel_in_flight(net)) == [("Charge", "deadline_passed")]
+
+    asyncio.run(go())
+
+
+def test_a_failure_by_the_wait_the_cancel_found_switches_its_transition_off():
+    async def go() -> None:
+        net = till(switched_off_when_failed=True)
+        await wait_failed(net)
+        await NetOperations.cancel_in_flight(net)
+        assert "Charge" in net.switched_off
+
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize("call", ["cancel_in_flight", "catch_up"])
+def test_in_a_net_a_firing_holds_it_fails_once_that_lets_go(call: str):
+    """``Move`` is reserved by a command, which lands nothing, once the wait has failed."""
+    async def go() -> None:
+        inner = till()
+        net = NetOperations.build([
+            Place("Bay", Net, [inner], nested=True, stepping="passive"),
+            Transition("Move", lambda till: None, inputs=[Arcs.read("till", "Bay")], waits_for_launch=True, inline=True),
+        ], clock=Clock.simulated(NINE), exposed=True)
+        firing = await wait_failed(inner)
+        ctx = RunContext(net, inbox=asyncio.Queue())
+        ctx.inbox.put_nowait(Fire("Move"))
+        assert Runner.drain_inbox(ctx) == 1
+        if call == "cancel_in_flight":
+            assert ends(await NetOperations.cancel_in_flight(net)) == [("Move", "cancelled"), ("Charge", "net_function")]
+            return
+        await NetOperations.catch_up(net)
+        assert firing.outcome is None
+        await NetOperations.cancel(net, "Move")
+        await NetOperations.catch_up(net)
+        assert firing.outcome.kind == "net_function"
+
+    asyncio.run(go())
+
+
+def test_a_try_whose_wait_an_observer_makes_fail_as_the_call_works_does_not_launch():
+    """``Charge`` fails by its deadline as the call looks, and the program sets ``pause`` as
+    it is told: ``Again``'s try, due, whose wait has failed then, launches no more."""
+    async def go() -> None:
+        shop = [node for name, more in (("Again", {}), ("Charge", {"net_time_deadline": Timings.after(60 * SECOND)}))
+                for node in (Place(f"{name} in", int, [1]), Transition(
+                    name, declined, inputs=[Arcs.take("x", f"{name} in")], inline=True, tries=3,
+                    wait_between_tries=Timings.wait_function(pausing), **more))]
+        net = NetOperations.build(shop, params={"pause": 60.0}, clock=Clock.simulated(NINE), exposed=True)
+        again = await NetOperations.fire(net, "Again")
+        await NetOperations.fire(net, "Charge")
+        NetOperations.advance(net, by=60 * SECOND)
+        tried: list[str] = []
+
+        def heard(event: Any, _path: Any, _net: Net) -> None:
+            if isinstance(event, Failed) and event.transition == "Charge":
+                NetParams.set(net, "pause", -1.0)
+            if isinstance(event, TryLaunched):
+                tried.append(event.transition)
+
+        NetOperations.observe(net, heard)
+        await NetOperations.catch_up(net)
+        assert tried == [] and again.outcome.kind == "net_function"
+
+    asyncio.run(go())
+
+
+@pytest.mark.asyncio
+async def test_the_wire_s_reset_tells_the_failure_by_the_wait():
+    @petri_net(name="till")
+    def build() -> Net:
+        return till()
+
+    h = Harness(build)
+    clock = {"kind": "simulated", "start": "2026-12-12T09:00:00.000Z", "rate": 0}
+    await h.send("load", {"net": "till", "params": {}, "threads": 4, "clock": clock})
+    await h.send("fire", {"transition": "Charge"})
+    await h.send("set_param", {"param": "pause", "value": -1.0})
+    lines = await h.send("reset")
+    assert methods(lines)[0] == "failed"
+    assert (lines[0]["params"]["kind"], lines[0]["params"]["error"]) == ("net_function", FAILED)
