@@ -123,11 +123,11 @@ and nothing for the default.
     minimum, and `room`, the capacity less what the place holds
     (`places.md` 4), in whole numbers of tokens, none below 0, and no
     capacity or room where none is declared. It is the level the
-    engine's picks leave, what they take gone from `amount`, and the
-    tokens set aside for an earlier firing in the enabling degree out. At
-    a place with a capacity, the room that firing and the transition's
-    output arcs of a fixed number reserve there (a number, or as many as
-    an arc of a number takes) is coming. At a place without one, `out`
+    engine's picks leave: what they take is gone from `amount`, and an
+    earlier firing in the enabling degree has its tokens out and its
+    room coming. At a place with a capacity the room the transition's
+    output arcs of a fixed number (a number, or as many as an arc of a
+    number takes) reserve there is coming too; at one without, `out`
     counts what firings reserved, in flight or between tries took from
     it, and `coming` is 0.
 19. It answers the tokens each arc it decides takes, of those it was
