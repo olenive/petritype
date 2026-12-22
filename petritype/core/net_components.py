@@ -5990,6 +5990,13 @@ class Retries:
         return at
 
     @staticmethod
+    def at_once(flight: Any) -> bool:
+        """Whether the next try of ``flight``, between tries, is due at the instant its try
+        was found failed: no wait between them."""
+        firing_ids = flight.firing_ids
+        return firing_ids.next_try_ms is not None and firing_ids.next_try_ms == firing_ids.try_failed_at
+
+    @staticmethod
     def waited_for(record: "AbandonedFunction") -> bool:
         """Whether a run waits for the return of the abandoned function ``record``
         rather than ending: its transition, in the net its firing was in, resolves to
@@ -22176,7 +22183,9 @@ class NetOperations:
         what has returned and fails what is out of time in every net of the tree, from
         the outermost down, before it judges its thread limit, then launches the tries
         due there, the earliest due first, before anything new is chosen. An inline
-        transition function runs within the launch and lands before this returns. With
+        transition function runs within the launch and lands before this returns, and one
+        that fails with its next try due at once, no wait between its tries, is tried again
+        first; any other try that comes due meanwhile waits for the next call. With
         ``wait`` it returns once the firing has ended, its outcome on the handle.
 
         Naming ``transition``, it launches that transition, chosen by no selector, or

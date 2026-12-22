@@ -575,6 +575,12 @@ class _Loaded:
     # the last such instant a wake came at, since one comes once for each.
     wake_at: Optional[int] = None
     timed_at: Optional[int] = None
+    # What the net's clock read as the call going on, or the last, began: a try due by then
+    # was looked for in it, and one that came due since may not have been (``_tries_timer``);
+    # and whether that call, a request, launched or cancelled a firing, which may have let go
+    # since of what held back a try due before.
+    looked_at: Optional[int] = None
+    let_go: bool = False
     # The instant a run goes until (``start``'s ``until``), in milliseconds on the net's
     # clock, while one is running; and, on a clock that moves, once the run's turn at
     # ``until``, its last, launched something, the nets whose choice that turn began,
@@ -708,6 +714,7 @@ class Owner:
         if isinstance(parsed, Malformed):
             out.lines.append(Lines.error(parsed.id, ErrorCode.INVALID_PARAMS, parsed.message))
             return out
+        self._begins()
         self._look_at_until()
         if await self._serve(parsed, out):
             return out
@@ -723,6 +730,7 @@ class Owner:
         loaded = self._loaded
         if loaded is None or landing.generation != self.generation:
             return out  # of a generation a load or a reset has replaced
+        self._begins()
         if landing.wake is None:
             loaded.turn_due = False
         else:
@@ -745,6 +753,7 @@ class Owner:
         out = Outgoing()
         if self._loaded is None:
             return out
+        self._begins()
         self._look_at_until()
         await self._catch_up(out, telling=True)
         await self._after(out)
@@ -778,6 +787,12 @@ class Owner:
         if goes_on is not None and not at_until and _launches_in(events) and self._until_passed():
             loaded.over = loaded.tries_held = True  # an inline try ran as ``until`` passed
         self._keys_met(change.failures, events, out)
+
+    def _begins(self) -> None:
+        """A call begins: note what the net's clock reads (``_Loaded.looked_at``)."""
+        loaded = self._loaded
+        if loaded is not None:
+            loaded.looked_at, loaded.let_go = ClockStates.reading(loaded.outer.net._clock), False
 
     def _look_at_until(self) -> None:
         """As a call begins, before it lands anything: a run whose clock has passed its
@@ -887,18 +902,27 @@ class Owner:
         between tries, running or not, in milliseconds on its clock: the earliest next
         try or deadline of one, so that a call lands and launches it (``Retries``);
         ``None`` for none, and on a clock that stands still, which only ``advance``
-        moves. One that is due already, held up, wakes nothing."""
+        moves. One due already as this call began, held up, wakes nothing. One that came due
+        since, which the call did not look for again, wakes at once, and so does one that
+        was held up and is not once a request has launched or cancelled a firing."""
         loaded = self._loaded
         net = loaded.outer.net
         if not loaded.between or ClockStates.stands_still(net._clock):
             return None
-        reading = ClockStates.reading(net._clock)
-        wakes = [
-            at for flying in loaded.between.values() if flying.net is not None
-            for flight in Flights.between_tries(flying.net) if flight.handle.id == flying.firing
-            for at in (Retries.due_at(flying.net, flight), flight.firing_ids.deadline_ms)
-            if at is not None and at > reading
-        ]
+        looked = loaded.looked_at if loaded.looked_at is not None else ClockStates.reading(net._clock)
+        wakes: list[int] = []
+        for flying in loaded.between.values():
+            if flying.net is None:
+                continue
+            for flight in Flights.between_tries(flying.net):
+                if flight.handle.id != flying.firing:
+                    continue
+                due, deadline = Retries.due_at(flying.net, flight), flight.firing_ids.deadline_ms
+                wakes += [at for at in (due, deadline) if at is not None and at > looked]
+                if loaded.let_go and due is not None and due <= looked \
+                        and not AbandonedFunctions.in_tree(flying.net, sweep=False) and not Flights._held(flying.net) \
+                        and ThreadLimits.fits_function(ThreadLimits.of_net(flying.net), flight.transition):
+                    wakes.append(due)
         return min(wakes, default=None)
 
     def _watch(self, out: Outgoing) -> None:
@@ -2165,9 +2189,12 @@ class Owner:
         Its words say how many launches the call had made by then, a later try's
         counted (``_launches_in``); those, and what the call landed, are told before
         the error. A due try it was refused a thread for is told by the answer that
-        waits for that try's firing too (``_Loaded.no_thread_answered``)."""
+        waits for that try's firing too (``_Loaded.no_thread_answered``). A try due
+        that the firing held back has a wake of its own to launch it (``_tries_timer``)."""
         try:
-            return await call()
+            handles = await call()
+            self._loaded.let_go = True
+            return handles
         except Exception as error:
             launches = _launches_in(self._flush(out))
             if isinstance(error, ThreadUnavailableError) and error._firing is not None:

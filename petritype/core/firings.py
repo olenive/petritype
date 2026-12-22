@@ -1313,6 +1313,18 @@ class Flights:
         )
 
     @staticmethod
+    def try_again(
+        flight: _Flight, thread_limit: ThreadLimit, into: Optional[list[_Flight]] = None,
+        goes_on: Optional[Callable[[int], bool]] = None,
+    ) -> None:
+        """A call that launched ``flight``, a firing whose function is inline, has landed
+        it: where its try failed and its next is due at once (``Retries.at_once``), run
+        that, and so on until it ends or a wait follows a try, looking for no other try
+        due (``launch_due_in``)."""
+        if Retries.at_once(flight):
+            Flights.launch_due_in(lambda: [flight.net], thread_limit, into=into, goes_on=goes_on, again=flight)
+
+    @staticmethod
     def launch_due_in(
         walk: Callable[[], Sequence[Net]],
         thread_limit: Optional[ThreadLimit] = None,
@@ -1322,6 +1334,7 @@ class Flights:
         after: Optional[Callable[[], None]] = None,
         into: Optional[list[_Flight]] = None,
         goes_on: Optional[Callable[[int], bool]] = None,
+        again: Optional[_Flight] = None,
     ) -> list[_Flight]:
         """Launch each try that is due in the nets ``walk`` gives, in the order the
         tree is walked (``tree``), one clock for them all (``Retries``): the earliest
@@ -1337,22 +1350,26 @@ class Flights:
         launch meanwhile. A firing whose deadline the clock reads fails as past it, in
         every net before any try launches, and one whose wait failed when a parameter
         changed fails with its error, and so does one a copy of whose tokens raises as
-        its try launches (``_launch_try``). An inline try lands here, and once a try has
-        landed or failed here the nets are walked and the order judged afresh, since what
-        it gave back may let a try before it launch, one of its own due at once included.
-        A firing whose cancel was asked is passed over (``_waiting_for_a_try``).
-        ``after`` is called once each firing has ended here or each try has launched,
-        an inline one landed: what it raises ends the call, nothing more launched.
-        ``goes_on``, given, is asked before each try that would launch, handed the instant
-        it was due: once it says no, none does, as past a run's instant
-        (``rules/time.md`` 21); what is out of time fails all the same. Hands back the
-        tries launched whose transition functions run on; ``into``, given, has the firing
-        of each try that launches appended as it does, an inline one too and none twice,
-        so that a caller that fails meanwhile has them; when ``ended`` is given, appends
-        every firing that ended here, in order, or those of ``own`` alone where given.
-        What an observer attached with ``stop_on_failure`` raised as a try's launch was
-        told is raised once that launch is whole, an inline try landed, and no other try
-        launches."""
+        its try launches (``_launch_try``). An inline try lands here, and where it failed
+        and its next is due at once (``Retries.at_once``), that one goes next, before any
+        other. Once a try has landed or failed here the nets are walked and the order
+        judged afresh, since what it gave back may let a try before it launch; but what
+        came due since the call first looked, by the clock's reading then, waits for the
+        next call that lands, a deadline that passed too, but for one of a firing whose
+        try was due. ``again``, given, is a firing whose inline try the caller landed,
+        failed, its next due at once: that alone is tried. A firing whose cancel was asked
+        is passed over (``_waiting_for_a_try``). ``after`` is called once each firing has
+        ended here or each try has launched, an inline one landed: what it raises ends the
+        call, nothing more launched. ``goes_on``, given, is asked before each try that
+        would launch, handed the instant it was due: once it says no, none does, as past a
+        run's instant (``rules/time.md`` 21); what is out of time fails all the same.
+        Hands back the tries launched whose transition functions run on; ``into``, given,
+        has the firing of each try that launches appended as it does, an inline one too
+        and none twice, so that a caller that fails meanwhile has them; when ``ended`` is
+        given, appends every firing that ended here, in order, or those of ``own`` alone
+        where given. What an observer attached with ``stop_on_failure`` raised as a try's
+        launch was told is raised once that launch is whole, an inline try landed, and no
+        other try launches."""
         launched: list[_Flight] = []
 
         def moved(flight: _Flight) -> None:
@@ -1361,30 +1378,38 @@ class Flights:
             if after is not None:
                 after()
 
+        alone = again is not None
+        looked: Optional[int] = None  # the clock's reading as this call looked for what is due
+
+        def due_at(net: Net, flight: _Flight) -> Optional[int]:
+            """The instant the next try of ``flight`` was due, where it was as this call looked
+            or is due at once after one that failed here."""
+            at = Retries.due_at(net, flight)
+            return at if at is not None and (flight is again or looked is not None and at <= looked) else None
+
         while True:
             nets = list(walk())
+            first = looked is None and not alone
+            if first and nets:
+                looked = ClockStates.reading(nets[0]._clock)
             for net in nets:
                 for flight in Flights._waiting_for_a_try(net):
                     firing_ids = flight.firing_ids
-                    if NetTimeDeadlines.passed(firing_ids):
+                    if NetTimeDeadlines.passed(firing_ids) and (first or due_at(net, flight) is not None):
                         Flights._end_between(
                             flight, NetOperations._deadline_passed(flight.transition, firing_ids, net, between=True),
                             after_its_try=True,
                         )
                         moved(flight)
-            due: list[tuple[int, int, int, _Flight]] = []
+            due: list[tuple[bool, int, int, int, _Flight]] = []
             for at_walk, net in enumerate(nets):
-                between = Flights._waiting_for_a_try(net)
-                if not between:
-                    continue
-                reading = ClockStates.reading(net._clock)
                 due.extend(
-                    (at, at_walk, flight.handle.id, flight) for flight in between
-                    if (at := Retries.due_at(net, flight)) is not None and at <= reading
+                    (flight is not again, at, at_walk, flight.handle.id, flight)
+                    for flight in Flights._waiting_for_a_try(net) if (at := due_at(net, flight)) is not None
                 )
-            due.sort(key=lambda entry: entry[:3])
+            due.sort(key=lambda entry: entry[:4])
             pending: list[tuple[int, _Flight]] = []
-            for at, _at_walk, _firing, flight in due:
+            for _others, at, _at_walk, _firing, flight in due:
                 wait_failure = flight.firing_ids.wait_failure
                 if wait_failure is not None:
                     Flights._end_between(flight, _FunctionFailed(wait_failure, "net_function"))
@@ -1424,6 +1449,7 @@ class Flights:
                 if observer_error is not None:
                     raise observer_error
                 if not launched or launched[-1] is not flight:
+                    again = flight if Retries.at_once(flight) else None
                     break  # it landed or failed: what it gave back is judged afresh
             else:
                 return launched
@@ -2624,8 +2650,7 @@ class Launching:
         if not run_inside:
             if Flights._at_once(flight):
                 Flights.land(flight)
-                # Its own try due at once, if it failed.
-                Flights.launch_due_in(lambda: [inner], thread_limit, into=into, goes_on=goes_on)
+                Flights.try_again(flight, thread_limit, into, goes_on)
             return flight.handle
         try:
             await Flights.function_ended(flight)
@@ -2637,8 +2662,7 @@ class Launching:
             if Flights._still_to_land(flight):
                 Flights.land(flight)
             if at_once:
-                # Its own try due at once, if it failed.
-                Flights.launch_due_in(lambda: [inner], thread_limit, into=into, goes_on=goes_on)
+                Flights.try_again(flight, thread_limit, into, goes_on)
             return flight.handle
         assert later is not None
         later.append(flight)
@@ -2926,8 +2950,7 @@ class Launching:
             if Flights._at_once(flight) and not flight.reserved:
                 with NetEvents.after_launch(observer_error):
                     Flights.land(flight)
-                    # A try due at once after its failure.
-                    Flights.launch_due(net, thread_limit, into=launched, goes_on=goes_on)
+                    Flights.try_again(flight, thread_limit, launched, goes_on)
             if observer_error is not None:
                 raise observer_error
         except Exception as error:
@@ -2964,7 +2987,7 @@ class Launching:
             if Flights._at_once(flight):
                 with NetEvents.after_launch(observer_error):
                     Flights.land(flight)
-                    Flights.launch_due(net, thread_limit, into=launched)  # a try due at once after its failure
+                    Flights.try_again(flight, thread_limit, launched)
             if observer_error is not None:
                 raise observer_error
         except Exception as error:
@@ -3006,7 +3029,9 @@ class Launching:
             for flight in launched:
                 if Flights._at_once(flight) and flight.handle.outcome is None and not flight.reserved:
                     Flights.land(flight)
-            Flights.launch_due(net, thread_limit, into=so_far)  # a try due at once after a failure the step found
+            for flight in launched:
+                if Flights._at_once(flight):
+                    Flights.try_again(flight, thread_limit, so_far)
         except BaseException as error:
             Launching._land_launched(net, so_far, error)
             raise
