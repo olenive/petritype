@@ -262,10 +262,12 @@ async def test_a_started_net_with_a_firing_in_flight_names_what_a_net_no_run_fir
     assert (found["waiting"]["transition"], found["waiting"]["path"][0]["place"]) == ("Ping", "Lot")
 
 
+@pytest.mark.parametrize("beside", [False, True], ids=["alone", "beside something else timed"])
 @pytest.mark.parametrize("port", [False, True], ids=["from its own place", "from a port of a subnet"])
-async def test_a_started_net_names_what_is_due_in_a_net_its_firing_in_flight_took(port: bool):
+async def test_a_started_net_names_what_is_due_in_a_net_its_firing_in_flight_took(port: bool, beside: bool):
     """``Mix``, in flight at the instant, took the token whose net has ``Ping`` due: the
-    stop says where that token was taken from, and the net's nested id."""
+    stop says where that token was taken from, and the net's nested id, whether or not
+    the net it was taken from has something timed of its own."""
     held, nested = Held(), []
 
     def mix(job: Net) -> Net:
@@ -280,8 +282,9 @@ async def test_a_started_net_names_what_is_due_in_a_net_its_firing_in_flight_too
         ], exposed=True)
         nested.append(str(inner.net_id))
         jobs = Place("Jobs", Net, [inner], nested=True, stepping="passive", port=port)
+        ring = ring_nodes(60) if beside else []
         return NetOperations.build([
-            SubnetPlace("Hall", NetOperations.build([jobs, *ring_nodes(60)], exposed=True)) if port else jobs,
+            *([SubnetPlace("Hall", NetOperations.build([jobs, *ring], exposed=True))] if port else [jobs, *ring]),
             Place("Done", Net, nested=True, stepping="passive"),
             Transition("Mix", mix, inputs=[Arcs.take("job", Port("Hall", "Jobs") if port else "Jobs")],
                        outputs=[Arcs.output("done", "Done")], real_time_limit=600),

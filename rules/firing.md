@@ -56,9 +56,9 @@ Which transitions may fire, and which is chosen, is in `enabling.md`.
    however many tries it makes. A firing that does not wait for its
    launch counts as reserved and launched together. A net's counts are
    the sums over its own transitions. A net's summary counts the firings
-   reserved, in flight and between tries, and the abandoned functions, in
-   it and every net inside it now, a net whose token a firing took
-   counting where the token was taken from until that firing ends.
+   reserved, in flight and between tries in it and every net inside it,
+   and the abandoned functions of its tree; a net whose token a firing
+   took counts where the token was taken from until that firing ends.
 8. A transition may declare that its firings wait for their launch. A
    firing chosen for it is then reserved: it has its id and holds its
    tokens, but takes no thread, runs no time limit and does not start its

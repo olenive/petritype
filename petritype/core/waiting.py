@@ -368,11 +368,12 @@ class Waits:
 
     @staticmethod
     def launch(net: Net, clock: Optional[ClockWaiting]) -> Optional[LaunchWaiting]:
-        """The first firing reserved in ``net``, or else in a net inside it, in the order
+        """The first firing reserved in ``net``, or else in a net inside it, one whose
+        token a firing took among them (``KeptAnswers.with_firings``), in the order
         the tree is walked, each net's in the order reserved, a firing between tries
         not among them; ``clock`` beside it."""
         from petritype.core.firings import Flights
-        for each in Flights.tree(net):
+        for each in KeptAnswers.with_firings(net):
             reserved = Flights.reserved(each)
             if not reserved:
                 continue

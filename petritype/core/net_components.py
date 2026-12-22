@@ -10736,6 +10736,17 @@ class KeptAnswers:
         return KeptAnswers.depth_first(net, lambda current: (inner for _step, inner in NestedNets.walk(current)), enters)
 
     @staticmethod
+    def with_firings(net: Net) -> list[Net]:
+        """``net`` and every net inside it, at any depth, at rest or its token taken by
+        a firing (``inside``), that a walk looking for firings enters
+        (``has_firings``), in the order the tree is walked. A net no place of which
+        holds nets is not walked."""
+        index = net._index
+        if index is not None and not index.holds_nets:
+            return [net]
+        return KeptAnswers.depth_first(net, KeptAnswers._inside, KeptAnswers.has_firings)
+
+    @staticmethod
     def depth_first(
         net: Net, inside: Callable[[Net], Iterable[Net]], enters: Callable[[Net], bool],
     ) -> list[Net]:
@@ -10846,7 +10857,7 @@ class KeptAnswers:
 
         def enters(inner: Net) -> bool:
             tree = KeptAnswers.tree(inner)
-            return tree.external or tree.timed or tree.in_flight or tree.between
+            return tree.external or tree.timed or KeptAnswers.has_firings(inner)
 
         for current in KeptAnswers.depth_first(net, KeptAnswers._inside, enters):
             index = KeptAnswers.index(current)

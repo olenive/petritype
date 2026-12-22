@@ -1346,7 +1346,8 @@ class Owner:
 
     def _held_nets(self) -> dict[int, Net]:
         """The nets that rest in no place because a firing reserved or in flight took
-        a token carrying them, at any depth, by ``net_id``: reached by ``nested_id``
+        a token carrying them, at any depth, a net a firing of such a net took in turn
+        among them, by ``net_id``: reached by ``nested_id``
         alone (§12.1), from the library's firings (``NetOperations._tokens_held``)."""
         found: dict[int, Net] = {}
         stack: list[Net] = []
@@ -1362,7 +1363,7 @@ class Owner:
             if net.net_id in found:
                 continue
             found[net.net_id] = net
-            stack.extend(inner for _step, inner in NestedNets.walk(net))
+            stack.extend(inner for _step, inner in KeptAnswers.inside(net))
         return found
 
     def _find(self, net_id: int) -> Optional[_NetRecord]:
