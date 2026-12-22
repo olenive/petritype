@@ -1,0 +1,265 @@
+"""A step, a fire or a launch that fails lands, before its error goes on, what it
+launched in the call whose function has returned: an inline firing, and a firing
+whose function on a thread has returned, a try due that the call launched among
+them. It waits for no function still running and launches nothing more, as a run's
+round does that meets a failure (``rules/firing.md`` 2). What an observer raises as
+one lands, and a key that fails as the landing changes a net a token carries, are
+noted on the error that goes on.
+
+``Ship`` takes a parcel from ``Parcels`` (1, then 2) and puts it in ``Shipped``, two
+firings at once; the function a test fails raises for parcel 2, after the first
+firing has launched. Each function records its calls in order. No test waits by
+time: a function on a thread either runs on the caller's thread as it is handed its
+thread (``on_the_caller_s_thread``), so it has returned before the call goes on, or
+waits at a gate (``HeldStarts``)."""
+
+import asyncio
+import datetime
+from typing import Any, Optional
+
+import pytest
+
+from firing_helpers import HeldStarts
+from petritype import (
+    Arcs, BindingFunctions, Candidates, Filters, Guards, Key, Landed, Net, NetOperations, NotReservedError, Place,
+    Priorities, Selectors, SubnetPlace, ThreadLimits, Timings, Transition,
+)
+
+FAILS = ("guard", "filter", "binding function", "priority", "selector")
+
+
+class Fails(Exception):
+    """A designer's function failed."""
+
+
+def shipping(failing: Optional[str], asked: list[str], *, inline: bool = True, parcels: tuple[int, ...] = (1, 2),
+             **more: Any) -> Net:
+    """``Parcels -(Ship)-> Shipped``, ``Ship`` two at once with the function ``failing``
+    names, which raises for parcel 2; its events kept."""
+
+    def fails(kind: str, parcel: int) -> None:
+        if failing == kind and parcel == 2:
+            raise Fails(f"the {kind} fails for parcel 2")
+
+    def guard(parcel: int) -> bool:
+        asked.append(f"guard({parcel})")
+        fails("guard", parcel)
+        return True
+
+    def accepts(parcel: int) -> bool:
+        asked.append(f"filter({parcel})")
+        fails("filter", parcel)
+        return True
+
+    def urgency(parcel: int) -> float:
+        asked.append(f"priority({parcel})")
+        fails("priority", parcel)
+        return 1.0
+
+    def pick(parcel: Candidates[int]) -> dict[str, list[int]]:
+        asked.append(f"pick({list(parcel)})")
+        fails("binding function", parcel[0])
+        return {"parcel": [parcel[0]]}
+
+    chosen: list[int] = []
+
+    def choose(transitions: list[str]) -> str:
+        asked.append(f"choose({transitions})")
+        chosen.append(len(chosen))
+        fails("selector", len(chosen))
+        return transitions[0]
+
+    def ship(parcel: int) -> int:
+        asked.append(f"ship({parcel})")
+        return parcel
+
+    declared: dict[str, Any] = {
+        "guard": {"guard": Guards.function(guard)},
+        "priority": {"priority": Priorities.function(urgency)},
+        "binding function": {"binding_function": BindingFunctions.function(pick)},
+    }.get(failing or "", {})
+    return NetOperations.build([
+        Place("Parcels", int, list(parcels)), Place("Shipped", int),
+        Transition("Ship", ship, inline=inline, auto_concurrency=2,
+                   inputs=[Arcs.take("parcel", "Parcels",
+                                     filter=Filters.function(accepts) if failing == "filter" else None)],
+                   outputs=[Arcs.output("shipped", "Shipped")], **declared),
+        *more.pop("others", ()),
+    ], transition_selector=Selectors.function(choose) if failing == "selector" else None, record_events=True,
+        exposed=True, **more)
+
+
+ASKED = {
+    "guard": ["guard(1)", "ship(1)", "guard(2)"],
+    "filter": ["filter(1)", "ship(1)", "filter(2)"],
+    "binding function": ["pick([1, 2])", "ship(1)", "pick([2])"],
+    "priority": ["priority(1)", "ship(1)", "priority(2)"],
+    "selector": ["choose(['Ship'])", "ship(1)", "choose(['Ship'])"],
+}
+
+
+def kinds(net: Net) -> list[str]:
+    return [type(event).__name__ for event in net.drain_events()]
+
+
+@pytest.fixture
+def on_the_caller_s_thread(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A transition function on a thread runs to its return on the caller's thread as
+    it is handed its thread, the thread let go: it has returned before the call that
+    launched it goes on."""
+    hand = ThreadLimits.hand
+
+    def at_once(thread: Any, run: Any) -> None:
+        hand(thread, lambda: None)
+        run()
+
+    monkeypatch.setattr(ThreadLimits, "hand", staticmethod(at_once))
+
+
+class TestAStep:
+    @pytest.mark.counts_calls
+    @pytest.mark.parametrize("failing", FAILS)
+    def test_lands_its_inline_firing_then_raises_the_error(self, failing: str):
+        asked: list[str] = []
+        net = shipping(failing, asked)
+        with pytest.raises(Fails, match=f"the {failing} fails for parcel 2"):
+            asyncio.run(NetOperations.step(net))
+        assert asked == ASKED[failing], "nothing more is asked or launched after the failure"
+        assert (list(net.place("Parcels").tokens), list(net.place("Shipped").tokens)) == ([2], [1])
+        assert kinds(net) == ["Launched", "Landed"]
+
+    @pytest.mark.counts_calls
+    def test_lands_a_firing_whose_function_on_a_thread_has_returned(self, on_the_caller_s_thread: None):
+        asked: list[str] = []
+        net = shipping("guard", asked, inline=False)
+        with pytest.raises(Fails):
+            asyncio.run(NetOperations.step(net))
+        assert asked == ASKED["guard"]
+        assert list(net.place("Shipped").tokens) == [1] and kinds(net) == ["Launched", "Landed"]
+
+    def test_waits_for_no_function_still_running(self, monkeypatch: pytest.MonkeyPatch):
+        gate = HeldStarts(monkeypatch)
+        asked: list[str] = []
+        net = shipping("guard", asked, inline=False)
+
+        async def go() -> None:
+            with pytest.raises(Fails):
+                await NetOperations.step(net)
+            assert list(net.place("Shipped").tokens) == [] and kinds(net) == ["Launched"], "still in flight"
+            await gate.at_the_gate()
+            await gate.let_through(1)
+            await NetOperations.catch_up(net)
+
+        asyncio.run(go())
+        assert list(net.place("Shipped").tokens) == [1], "the next call lands it"
+
+    @pytest.mark.counts_calls
+    def test_where_an_observer_raises_as_it_lands_the_step_s_error_goes_on_the_observer_s_noted(self):
+        asked: list[str] = []
+        net = shipping("guard", asked)
+
+        def at_the_landing(event: Any, _path: Any, _net: Any) -> None:
+            if isinstance(event, Landed):
+                raise KeyError("seen Landed")
+
+        NetOperations.observe(net, at_the_landing, stop_on_failure=True)
+        with pytest.raises(Fails) as raised:
+            asyncio.run(NetOperations.step(net))
+        assert raised.value.__notes__ == ["petritype: an observer raised too: KeyError: 'seen Landed'"]
+        assert list(net.place("Shipped").tokens) == [1], "the landing is whole"
+
+    @pytest.mark.counts_calls
+    def test_a_key_its_landing_fails_is_noted_on_the_step_s_error(self):
+        """The step's net is carried by a token in ``Depots``, whose key counts the
+        parcels shipped and fails once one is: only the landing changes that."""
+        asked: list[str] = []
+        depot = shipping("guard", asked)
+
+        def shipped(net: Net) -> int:
+            found = len(net.place("Shipped").tokens)
+            if found:
+                raise RuntimeError("a depot that shipped is not counted")
+            return found
+
+        depots = NetOperations.build([
+            Place("Depots", Net, [depot], nested=True, stepping="passive", keys={"shipped": Key(shipped, kind=int)}),
+        ], exposed=True)
+        with pytest.raises(Fails) as raised:
+            asyncio.run(NetOperations.step(depot))
+        assert list(depot.place("Shipped").tokens) == [1] and depots.place("Depots").tokens == [depot]
+        assert raised.value.__notes__ == [
+            "petritype: the keys of a token whose net changed could not be worked out again either: KeyFailedError: "
+            "key 'shipped' of token 1 in 'Depots' cannot be read: its function raised RuntimeError: a depot that "
+            "shipped is not counted",
+        ]
+
+
+def charging() -> list[Any]:
+    """``Orders -(Charge)-> Paid``, ``Charge`` on a thread, one order; its first try is
+    declined, and its next is due at once."""
+    calls: list[int] = []
+
+    def charge(order: int) -> int:
+        calls.append(order)
+        if len(calls) == 1:
+            raise Fails("declined")
+        return order
+
+    return [
+        Place("Orders", int, [7]), Place("Paid", int),
+        Transition("Charge", charge, inputs=[Arcs.take("order", "Orders")], outputs=[Arcs.output("paid", "Paid")],
+                   tries=2, wait_between_tries=Timings.after(datetime.timedelta(0))),
+    ]
+
+
+class TestADueTryTheCallLaunched:
+    """A call launches the tries due before anything new: a try on a thread whose
+    function has returned when the call fails lands first. ``Charge``'s first try,
+    launched by a fire before, has failed; the call lands that, launches its next try,
+    which returns, and then fails: ``Ship``'s guard for the step and the fires, and
+    for the launch a firing that is not reserved."""
+
+    @pytest.mark.counts_calls
+    @pytest.mark.parametrize("call", ["step", "fire", "named fire", "launch"])
+    def test_lands_before_the_error_goes_on(self, call: str, on_the_caller_s_thread: None):
+        asked: list[str] = []
+        net = shipping("guard", asked, parcels=(2,), others=charging())
+
+        async def go() -> BaseException:
+            first = await NetOperations.fire(net, "Charge")
+            assert first is not None and first.outcome is None, "its first try has failed, and is not landed"
+            act = {
+                "step": lambda: NetOperations.step(net),
+                "fire": lambda: NetOperations.fire(net),
+                "named fire": lambda: NetOperations.fire(net, "Ship"),
+                "launch": lambda: NetOperations.launch(net, firing=99),
+            }[call]
+            with pytest.raises((Fails, NotReservedError)) as raised:
+                await act()
+            return raised.value
+
+        raised = asyncio.run(go())
+        assert isinstance(raised, NotReservedError if call == "launch" else Fails)
+        assert list(net.place("Paid").tokens) == [7], "the try the call launched landed"
+        assert [kind for kind in kinds(net) if kind in ("TryFailed", "TryLaunched", "Landed")] == [
+            "TryFailed", "TryLaunched", "Landed",
+        ]
+
+    @pytest.mark.counts_calls
+    def test_lands_a_try_in_a_net_inside_that_the_deep_step_entered(self, on_the_caller_s_thread: None):
+        """``Charge`` is in ``Till``, a subnet whose turn comes first; the unnamed fire
+        of the net around launches its try, enters it, finds nothing to fire there, and
+        meets the failure of ``Ship``'s guard in its own net."""
+        asked: list[str] = []
+        till = NetOperations.build(charging(), exposed=True, record_events=True)
+        net = shipping("guard", asked, parcels=(2,), others=[SubnetPlace("Till", till)])
+
+        async def go() -> None:
+            first = await NetOperations.fire(till, "Charge")
+            assert first is not None and first.outcome is None
+            with pytest.raises(Fails):
+                await NetOperations.fire(net)
+
+        asyncio.run(go())
+        assert list(till.place("Paid").tokens) == [7], "the try the call launched landed"
+        assert asked == ["guard(2)"]

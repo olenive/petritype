@@ -1235,6 +1235,7 @@ class Flights:
         thread_limit: Optional[ThreadLimit] = None,
         *,
         ended: Optional[list[Firing]] = None,
+        into: Optional[list[_Flight]] = None,
     ) -> list[_Flight]:
         """What a call on ``net`` that lands does once it has landed and failed and
         before it chooses anything new: launch the tries due in every net of the tree
@@ -1242,11 +1243,12 @@ class Flights:
         events of the nets inside gathered into the outermost net's log as each try
         moves (``NestedNets.drain``), so that the log keeps them in the order they
         happened. ``ended``, given, has the firings of ``net`` that ended here appended,
-        in order; those of the other nets are told to their nets' observers and logs."""
+        in order; those of the other nets are told to their nets' observers and logs.
+        ``into``, given, has each try appended as it launches whose function runs on."""
         outermost = Containment.outermost(net)
         return Flights.launch_due_in(
             lambda: Flights.tree(outermost), thread_limit, ended=ended, own=net,
-            after=lambda: NestedNets.drain(outermost),
+            after=lambda: NestedNets.drain(outermost), into=into,
         )
 
     @staticmethod
@@ -1257,6 +1259,7 @@ class Flights:
         ended: Optional[list[Firing]] = None,
         own: Optional[Net] = None,
         after: Optional[Callable[[], None]] = None,
+        into: Optional[list[_Flight]] = None,
     ) -> list[_Flight]:
         """Launch each try that is due in the nets ``walk`` gives, in the order the
         tree is walked (``tree``), one clock for them all (``Retries``): the earliest
@@ -1277,12 +1280,13 @@ class Flights:
         A firing whose cancel was asked is passed over (``_waiting_for_a_try``).
         ``after`` is called once each firing has ended here or each try has launched,
         an inline one landed: what it raises ends the call, nothing more launched.
-        Hands back the tries launched whose transition functions run on; when ``ended``
-        is given, appends every firing that ended here, in order, or those of ``own``
-        alone where given. What an observer attached with ``stop_on_failure`` raised as a
-        try's launch was told is raised once that launch is whole, an inline try landed,
-        and no other try launches."""
-        launched: list[_Flight] = []
+        Hands back the tries launched whose transition functions run on, appended to
+        ``into`` where given as each launches, so that a caller that fails meanwhile
+        has them; when ``ended`` is given, appends every firing that ended here, in
+        order, or those of ``own`` alone where given. What an observer attached with
+        ``stop_on_failure`` raised as a try's launch was told is raised once that launch
+        is whole, an inline try landed, and no other try launches."""
+        launched: list[_Flight] = [] if into is None else into
 
         def moved(flight: _Flight) -> None:
             if ended is not None and flight.handle.ended and (own is None or flight.net is own):
@@ -2731,6 +2735,27 @@ class Launching:
         return ThreadLimits.of_net(net, None if threads is None else ThreadLimits._state(net, threads))
 
     @staticmethod
+    def _land_launched(net: Net, launched: Sequence[_Flight], error: BaseException) -> None:
+        """Before ``error`` goes on out of a fire, a step or a launch on ``net``, land
+        each firing in ``launched``, those the call launched, in launch order, whose
+        transition function has returned and that no call has landed
+        (``Flights._still_to_land``): an inline one, and one on a thread or async that
+        has. It waits for no function still running and launches nothing more, as a
+        run's round that meets a failure. What an observer raises as one lands is noted
+        on ``error``, the first raised (``NetEvents.note_raised``), the landing whole;
+        a key that a landing's change fails is noted on it as the call's change ends
+        (``_KeptKeys.change``). The events of the nets inside are gathered into the
+        outermost net's log."""
+        for flight in launched:
+            if not Flights._still_to_land(flight):
+                continue
+            try:
+                Flights.land(flight)
+            except Exception as raised:  # an observer's, the landing whole
+                NetEvents.note_raised(error, raised)
+        NestedNets.drain(Containment.outermost(net))
+
+    @staticmethod
     async def fire(
         net: Net, transition: Optional[str] = None, *, wait: bool = False, threads: Optional[int] = None,
         run_inside: bool = True, begun: Optional[list[Net]] = None,
@@ -2742,26 +2767,32 @@ class Launching:
         act = "a firing" if transition is None else f"firing {transition!r} by name"
         EncapsulatedNets.ensure_not_driven(net, act)
         await Flights.land_tree(net)
-        thread_limit = Launching.thread_limit(net, threads)
-        Flights.launch_due(net, thread_limit)
-        if transition is not None:
-            flight = Launching.named(net, transition, thread_limit, act)
-        else:
-            Launching.none_abandoned(net, act, thread_limit)
-            Launching.held(net, act)
-            found = await Launching.choice(net, thread_limit, land=True, run_inside=run_inside, begun=begun)
-            if found is None:
-                return None
-            if isinstance(found, Firing):
-                return found
-            flight = found
-        observer_error = flight.observer_error
-        if Flights._at_once(flight) and not flight.reserved:
-            with NetEvents.after_launch(observer_error):
-                Flights.land(flight)
-                Flights.launch_due(net, thread_limit)  # a try due at once after the failure it found
-        if observer_error is not None:
-            raise observer_error
+        launched: list[_Flight] = []
+        try:
+            thread_limit = Launching.thread_limit(net, threads)
+            Flights.launch_due(net, thread_limit, into=launched)
+            if transition is not None:
+                flight = Launching.named(net, transition, thread_limit, act)
+            else:
+                Launching.none_abandoned(net, act, thread_limit)
+                Launching.held(net, act)
+                found = await Launching.choice(net, thread_limit, land=True, run_inside=run_inside, begun=begun)
+                if found is None:
+                    return None
+                if isinstance(found, Firing):
+                    return found
+                flight = found
+            launched.append(flight)
+            observer_error = flight.observer_error
+            if Flights._at_once(flight) and not flight.reserved:
+                with NetEvents.after_launch(observer_error):
+                    Flights.land(flight)
+                    Flights.launch_due(net, thread_limit, into=launched)  # a try due at once after its failure
+            if observer_error is not None:
+                raise observer_error
+        except Exception as error:
+            Launching._land_launched(net, launched, error)
+            raise
         if wait:
             await Flights.until_ended(net, [flight])
         return flight.handle
@@ -2783,36 +2814,36 @@ class Launching:
         act = Launching.act(transition, firing)
         EncapsulatedNets.ensure_not_driven(net, act)
         await Flights.land_tree(net)
-        thread_limit = Launching.thread_limit(net, threads)
-        Flights.launch_due(net, thread_limit)
-        flight = Launching.reservation(net, transition, firing, thread_limit, act, value)
-        observer_error = flight.observer_error
-        if Flights._at_once(flight):
-            with NetEvents.after_launch(observer_error):
-                Flights.land(flight)
-                Flights.launch_due(net, thread_limit)  # a try due at once after the failure it found
-        if observer_error is not None:
-            raise observer_error
+        launched: list[_Flight] = []
+        try:
+            thread_limit = Launching.thread_limit(net, threads)
+            Flights.launch_due(net, thread_limit, into=launched)
+            flight = Launching.reservation(net, transition, firing, thread_limit, act, value)
+            launched.append(flight)
+            observer_error = flight.observer_error
+            if Flights._at_once(flight):
+                with NetEvents.after_launch(observer_error):
+                    Flights.land(flight)
+                    Flights.launch_due(net, thread_limit, into=launched)  # a try due at once after its failure
+            if observer_error is not None:
+                raise observer_error
+        except Exception as error:
+            Launching._land_launched(net, launched, error)
+            raise
         if wait:
             await Flights.until_ended(net, [flight])
         return flight.handle
 
     @staticmethod
     async def step(net: Net, *, wait: bool = False, threads: Optional[int] = None) -> list[Firing]:
-        """``NetOperations.step``. Where an inline function of the step raises what no
-        firing catches, its firing ended (``Flights._end_and_raise``), the step's inline
-        firings launched before it, whose functions have returned, land before the error
-        leaves the call, as a run lands what has returned as it ends so
-        (``runtime._land_what_has_returned``); what an observer raises as one lands is
-        noted on the error."""
+        """``NetOperations.step``. Where it fails, an error a designer's function or an
+        observer raised, or what no firing catches raised by an inline function of the
+        step, its firing ended (``Flights._end_and_raise``), what the step launched
+        whose function has returned lands before the error leaves the call
+        (``_land_launched``)."""
         act = "a step"
         EncapsulatedNets.ensure_not_driven(net, act)
         await Flights.land_tree(net)
-        thread_limit = Launching.thread_limit(net, threads)
-        Flights.launch_due(net, thread_limit)
-        Launching.none_abandoned(net, act, thread_limit)
-        Launching.held(net, act)
-        NestedNets.drain(net)
         raised: list[Exception] = []
         so_far: list[_Flight] = []
 
@@ -2823,22 +2854,22 @@ class Launching:
                 raise _StepStopped()
 
         try:
-            launched = Launching.maximal_step(net, thread_limit, after_launch=after)
-        except _StepStopped:
-            raise raised[0] from None
+            thread_limit = Launching.thread_limit(net, threads)
+            Flights.launch_due(net, thread_limit, into=so_far)
+            Launching.none_abandoned(net, act, thread_limit)
+            Launching.held(net, act)
+            NestedNets.drain(net)
+            try:
+                launched = Launching.maximal_step(net, thread_limit, after_launch=after)
+            except _StepStopped:
+                raise raised[0] from None
+            for flight in launched:
+                if Flights._at_once(flight) and flight.handle.outcome is None and not flight.reserved:
+                    Flights.land(flight)
+            Flights.launch_due(net, thread_limit, into=so_far)  # a try due at once after a failure the step found
         except BaseException as error:
-            if not isinstance(error, Exception):
-                for flight in so_far:
-                    if Flights._at_once(flight) and flight.handle.outcome is None and not flight.reserved:
-                        try:
-                            Flights.land(flight)
-                        except Exception as observer_error:  # the landing is whole
-                            NetEvents.note_raised(error, observer_error)
+            Launching._land_launched(net, so_far, error)
             raise
-        for flight in launched:
-            if Flights._at_once(flight) and flight.handle.outcome is None and not flight.reserved:
-                Flights.land(flight)
-        Flights.launch_due(net, thread_limit)  # a try due at once after a failure the step found
         if wait:
             await Flights.until_ended(net, launched)
         return [flight.handle for flight in launched]

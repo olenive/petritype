@@ -21927,9 +21927,12 @@ class NetOperations:
         judges by the one in force, 16 where none was ever stated in the tree. A
         transition function on a thread launches only while what is in use in the tree
         the net is in, its outermost net and every net inside that, whoever launched
-        them, leaves room for it. A guard, a filter, a priority or a selector that fails raises as it is,
-        before anything launches. An observer that raises when told of the launch does
-        not stop it: the firing is in flight, and the observer's error is raised.
+        them, leaves room for it. A guard, a filter, a binding function, a priority or a
+        selector that fails raises as it is, before its firing launches. An observer
+        that raises when told of the launch does not stop it: the firing is in flight,
+        and the observer's error is raised. A fire that fails lands first what it
+        launched whose function has returned, a try due among them, and launches
+        nothing more.
 
         A firing of a transition that waits for its launch is reserved, not launched
         (``Transition.waits_for_launch``): the handle says so (``Firing.reserved``), no
@@ -21967,7 +21970,9 @@ class NetOperations:
         transition does not wait for its launch; ``NotEnabledError`` while the
         firing's transition is switched off, the firing launched as if nothing had
         happened once it is switched on; ``WaitingForThreadError`` or
-        ``ThreadUnavailableError`` as ``fire``. ``threads`` is as for ``fire``.
+        ``ThreadUnavailableError`` as ``fire``. ``threads`` is as for ``fire``. A
+        launch that fails lands first what it launched whose function has returned, as
+        ``fire`` does.
 
         A reservation in a net inside, a subnet's or a net a token carries, encapsulated
         or exposed alike, is launched as a firing by name there is: on that net
@@ -22018,7 +22023,11 @@ class NetOperations:
         the net is held still. Where the system refuses a thread with no transition function
         of the net on a thread, ``ThreadUnavailableError`` is raised, unless the step
         launched something already, which it keeps and hands back. A firing of a
-        transition that waits for its launch is reserved, as for ``fire``."""
+        transition that waits for its launch is reserved, as for ``fire``. A step that
+        fails, a guard, a filter, a binding function, a priority or the selector
+        raising as it chooses the next firing, lands first what it launched whose
+        function has returned, waiting for none still running, and launches nothing
+        more."""
         from petritype.core.firings import Launching
         with _KeptKeys.change():
             return await Launching.step(net, wait=wait, threads=threads)

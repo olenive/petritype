@@ -11,13 +11,15 @@ Which transitions may fire, and which is chosen, is in `enabling.md`.
    the step.
 2. Fire and step answer at launch unless asked to wait for the end; an
    inline firing, and a firing a fire launches in a net inside, have
-   landed by then, or wait between tries. A net changes only inside a
-   call on a net of its tree, or a run. A fire, a step, a launch, a
-   wait, a catch-up and a cancel first land what has returned and fail
-   what is out of time in every net of their tree, from the outermost
-   down, then launch the tries due there (rule 27); a run's round lands
-   and fails so before anything else. A write, a load and a setting
-   land, fail and launch nothing.
+   landed by then, or wait between tries. A fire, a step or a launch
+   that fails first lands what it launched whose function has returned,
+   waits for none still running and launches nothing more. A net
+   changes only inside a call on a net of its tree, or a run. A fire, a
+   step, a launch, a wait, a catch-up and a cancel first land what has
+   returned and fail what is out of time in every net of their tree,
+   from the outermost down, then launch the tries due there (rule 27);
+   a run's round lands and fails so before anything else. A write, a
+   load and a setting land, fail and launch nothing.
 3. A firing by name asks of the other transitions only those whose
    priority could be above its own. One that cannot launch is refused
    with the reason, and nothing is launched or reserved.
@@ -194,8 +196,8 @@ Drawn: `10 per thread` in the transition's box, where not 1.
     launch or wait; a run it ends (rule 4) ends with it as its error. A
     guard, filter, priority, selector or binding function that fails
     does so before the firing it was choosing takes any token: that
-    firing is not recorded, and the caller gets the error, while what a
-    step launched before it stays in flight.
+    firing is not recorded, and the caller gets the error once what the
+    call launched before it has landed or is left in flight (rule 2).
 23. Cancelling a net's firings, and those of every net inside it, lands
     what has returned and fails what is out of time, then fails every
     other firing reserved, between tries or in flight as cancelled; a

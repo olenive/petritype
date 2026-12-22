@@ -162,8 +162,7 @@ async def test_a_fire_takes_the_lawful_binding_and_the_next_call_meets_the_failu
 async def test_a_step_launches_the_lawful_binding_and_meets_the_failure_at_the_next_firing(fails: str):
     """A step after the listing launches ``Ship`` with parcel 1, asking nothing, then
     looks for the next firing its auto-concurrency allows, asks of parcel 2 and raises,
-    what it launched staying in flight until the next call lands it
-    (``rules/firing.md`` 22)."""
+    landing first what it launched (``rules/firing.md`` 2, 22)."""
     calls: list[str] = []
     net = harbour(calls, fails)
     TransitionStatuses.of_net(net)
@@ -171,8 +170,7 @@ async def test_a_step_launches_the_lawful_binding_and_meets_the_failure_at_the_n
     with pytest.raises(RuntimeError) as raised:
         await NetOperations.step(net)
     assert str(raised.value) == WORDS[fails] and calls == COUNTED[fails][1:]
-    assert net.in_flight == {"Ship"} and list(net.place("Dock").tokens) == [2]
-    await NetOperations.catch_up(net)
+    assert net.in_flight == set() and list(net.place("Dock").tokens) == [2]
     assert list(net.place("Shipped").tokens) == [1]
 
 
