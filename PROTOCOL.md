@@ -2168,7 +2168,7 @@ the list counted from 0.
 
   | `stepping` | the nets in this place |
   |---|---|
-  | `inner_first` (the default) | fire until they are at rest before the net around them fires |
+  | `inner_first` (the default) | fire until they have nothing to launch, and what a run launched in them has landed, before the net around them fires |
   | `take_turns` | fire in turn with the net around them and with the nets of its other take-turns places |
   | `outer_first` | fire only when the net around them and its turn-takers have nothing to fire |
   | `passive` | are never entered by deep stepping; the program alone steps them |
