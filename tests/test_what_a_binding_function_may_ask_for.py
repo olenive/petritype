@@ -53,7 +53,7 @@ class TestWhatItMayAskFor:
             return None
 
         net = net_of(every, params={"limit": 2})
-        assert BindingFunctions.decides(net.transitions[0].binding_function, "") == {"a"}  # type: ignore[arg-type]
+        assert BindingFunctions._decides(net.transitions[0].binding_function, "") == {"a"}  # type: ignore[arg-type]
 
     def test_an_input_and_an_output_arc_of_one_name_into_one_place(self):
         def same(a: Candidates[int]) -> None:

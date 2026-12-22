@@ -166,7 +166,7 @@ class TestItsTypeHints:
         made = BindingFunctions.function(Sharer().share)
         assert made.asks == ("a",)
         net_with(made)
-        assert BindingFunctions.decides(made, "") == frozenset({"a"})
+        assert BindingFunctions._decides(made, "") == frozenset({"a"})
 
     def test_hints_that_cannot_be_read_are_refused(self):
         def unreadable(a: "Nowhere") -> None:  # type: ignore[name-defined]  # noqa: F821
@@ -183,7 +183,7 @@ class TestItsTypeHints:
         made = BindingFunctions.function(namespace["later"])
         namespace["Later"] = Candidates[int]
         net_with(made)
-        assert BindingFunctions.decides(made, "") == frozenset({"a"})
+        assert BindingFunctions._decides(made, "") == frozenset({"a"})
 
     def test_a_function_wrapped_with_functools_wraps_is_read_through(self):
         @functools.wraps(share)
@@ -193,7 +193,7 @@ class TestItsTypeHints:
         made = BindingFunctions.function(recorded)
         assert made.asks == ("a", "out")
         net_with(made)
-        assert BindingFunctions.decides(made, "") == frozenset({"a"})
+        assert BindingFunctions._decides(made, "") == frozenset({"a"})
 
 
 class TestCandidatesAsked:
@@ -201,18 +201,18 @@ class TestCandidatesAsked:
         Candidates[int], Candidates, Annotated[Candidates[int], "decided"], Pots, Candidates[list[int]],
     ])
     def test_these_ask_for_candidates(self, hint):
-        assert BindingFunctions.asks_for_candidates(hint)
+        assert BindingFunctions._asks_for_candidates(hint)
 
     @pytest.mark.parametrize("hint", [int, list[int], Level, Optional[Candidates[int]], Any, list[Candidates[int]]])
     def test_these_do_not(self, hint):
-        assert not BindingFunctions.asks_for_candidates(hint)
+        assert not BindingFunctions._asks_for_candidates(hint)
 
     def test_the_arcs_it_decides_are_its_arguments_annotated_candidates(self):
         def reads(a: Pots, b: Annotated[Candidates[int], "x"], c: list[int], out: Level, limit: int) -> None:
             return None
 
         made = BindingFunctions.function(reads)
-        assert BindingFunctions.decides(made, "") == frozenset({"a", "b"})
+        assert BindingFunctions._decides(made, "") == frozenset({"a", "b"})
 
 
 class TestCandidates:

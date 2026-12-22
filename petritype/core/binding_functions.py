@@ -117,7 +117,7 @@ class BindingFunction(BaseModel):
     call: Callable[..., Any]
 
     # The arguments it asks for, read once; and those it asks for as candidates, read
-    # from its type hints when a net is first built with it (``BindingFunctions.decides``).
+    # from its type hints when a net is first built with it (``BindingFunctions._decides``).
     _asks: tuple[str, ...] = PrivateAttr(default=())
     _decides: Optional[frozenset[str]] = PrivateAttr(default=None)
 
@@ -167,7 +167,7 @@ class BindingFunctions:
         return BindingFunction(function=_named(call, name, "BindingFunctions.function", binding=True), call=call)
 
     @staticmethod
-    def hints(binding_function: BindingFunction, said: str) -> dict[str, Any]:
+    def _hints(binding_function: BindingFunction, said: str) -> dict[str, Any]:
         """The type hint of each argument of ``binding_function``, by its name, ``said``
         naming the function in a refusal. ``ValueError`` for a ``functools.partial`` or
         a callable object, whose hints the library does not read; for hints that
@@ -197,7 +197,7 @@ class BindingFunctions:
         return {name: hints[name] for name in binding_function.asks}
 
     @staticmethod
-    def asks_for_candidates(hint: Any) -> bool:
+    def _asks_for_candidates(hint: Any) -> bool:
         """Whether ``hint``, an argument's type hint, is ``Candidates``, given its
         type or not, ``Annotated`` and a type alias looked through."""
         while True:
@@ -211,13 +211,13 @@ class BindingFunctions:
             return hint is Candidates or origin is Candidates
 
     @staticmethod
-    def decides(binding_function: BindingFunction, said: str) -> frozenset[str]:
+    def _decides(binding_function: BindingFunction, said: str) -> frozenset[str]:
         """The arguments of ``binding_function`` annotated ``Candidates``: the arcs it
-        decides, by name. Read from its type hints once (``hints``), when a net is
+        decides, by name. Read from its type hints once (``_hints``), when a net is
         first built with it, and kept with it; ``said`` names it in a refusal."""
         found = binding_function._decides
         if found is None:
-            hints = BindingFunctions.hints(binding_function, said)
-            found = frozenset(name for name, hint in hints.items() if BindingFunctions.asks_for_candidates(hint))
+            hints = BindingFunctions._hints(binding_function, said)
+            found = frozenset(name for name, hint in hints.items() if BindingFunctions._asks_for_candidates(hint))
             binding_function._decides = found
         return found

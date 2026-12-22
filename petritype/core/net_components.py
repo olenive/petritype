@@ -8559,7 +8559,7 @@ class PlaceLimits:
         else:
             # An arc the binding function decides is never cut; one left to the default
             # takes what fits beside the function's answer.
-            decides = BindingFunctions.decides(binding_function, "")
+            decides = BindingFunctions._decides(binding_function, "")
             inputs = {arc.name: arc for arc in transition.inputs}
             fixed = {name: count for name, count in counts.items() if name in decides or inputs[name].list_of != "all"}
             bounds = {}
@@ -9858,7 +9858,7 @@ class KeptAnswers:
         binding_function = transition.binding_function
         if binding_function is None:
             return []
-        decides = BindingFunctions.decides(binding_function, "")
+        decides = BindingFunctions._decides(binding_function, "")
         inputs = {arc.name: arc for arc in transition.inputs}
         outputs = {arc.name: arc for arc in transition.outputs}
         found = []
@@ -15324,8 +15324,8 @@ class NetCheck:
 
         - one whose arguments carry no type hint the library reads, a
           ``functools.partial`` or a callable object among them
-          (``BindingFunctions.hints``); its hints are read here, once, and say which
-          arcs it decides (``BindingFunctions.decides``);
+          (``BindingFunctions._hints``); its hints are read here, once, and say which
+          arcs it decides (``BindingFunctions._decides``);
         - an argument that names neither an arc of the transition nor a parameter of
           the net; one that names both an input arc and an output arc into another
           place, or both an output arc and a parameter, which could be handed either;
@@ -15348,7 +15348,7 @@ class NetCheck:
             if binding_function is None:
                 continue
             said = f"the binding function {binding_function.function!r} of transition {transition.name!r}"
-            decides = BindingFunctions.decides(binding_function, said)
+            decides = BindingFunctions._decides(binding_function, said)
             inputs = {arc.name: arc for arc in transition.inputs}
             outputs = {arc.name: arc for arc in transition.outputs}
             for name in binding_function.asks:
@@ -18067,7 +18067,7 @@ class Bindings:
         same, never waiting for one."""
         binding_function = transition.binding_function
         assert binding_function is not None
-        decides = BindingFunctions.decides(
+        decides = BindingFunctions._decides(
             binding_function, f"the binding function {binding_function.function!r} of transition {transition.name!r}",
         )
         arcs = [arc for arc in transition.inputs if arc.does != "inhibit"]
