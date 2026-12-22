@@ -16,7 +16,7 @@ from petritype.core.net_components import (
     DEFAULT_WAIT_BETWEEN_TRIES, Arcs, EncapsulatedNets, Firable, InputArc, Net, NetOperations, OutputArc,
     PlaceLimits, Reach, Transition, Place, NestedNets, SubnetPlace,
 )
-from petritype.core.filters import Filter, Guard
+from petritype.core.filters import Filter, Guard, Parameter
 from petritype.core.timings import Timing
 from petritype.core.priorities import Priority
 from petritype.core.keys import Filtering, Keys
@@ -162,6 +162,10 @@ class NodeLabel:
         ``after 30s``, ``daily at 08:00 +01:00`` or a designer's timing by its name;
         its net-time deadline, ``lands by after 5min``, ``lands by daily at 17:00
         +00:00`` or ``lands by`` and a designer's function's name;
+        its binding function, ``binding heaviest_two`` for a designer's named
+        ``heaviest_two``, ``binding declaration order``, ``binding even shares`` or
+        ``binding parcels as much as fits, at least 1, up to <load>``, each bound
+        where given and a net parameter in angle brackets;
         its guard (``guard_label``) as one bracketed line,
         as coloured Petri nets draw a guard; ``placement interleave`` for a placement
         function named ``interleave``; its mark when it reads external state,
@@ -207,6 +211,19 @@ class NodeLabel:
                 f"lands by {node.net_time_deadline.words()}",
                 "its net-time deadline: each firing must have landed by the instant this answers for its launch, on "
                 "the net's clock, or it fails",
+            ))
+        binding_function = node.binding_function
+        if binding_function is not None:
+            words = binding_function.function.replace("_", " ") if binding_function.call is None else (
+                binding_function.function
+            )
+            if binding_function.arc is not None:
+                words = f"{binding_function.arc} {words}"
+                for said, bound in (("at least", binding_function.least), ("up to", binding_function.most)):
+                    if bound is not None:
+                        words += f", {said} {f'<{bound.name}>' if isinstance(bound, Parameter) else bound}"
+            rows.append((
+                f"binding {words}", "binding function, which says what a firing takes from each arc marked chosen",
             ))
         if node.guard is not None:
             rows.append((
@@ -503,9 +520,12 @@ class ArcMarks:
       arrow's shape. A bare number is exact and a number at a square a least. An
       arc that cancels what is reserved in the nets its tokens carry writes
       ``cancels reserved`` there too, on a line of its own above the number, as an
-      output arc writes ``passes on``.
+      output arc writes ``passes on``; and an arc whose tokens its transition's
+      binding function chooses writes ``chosen``, on a line of its own above the
+      number and below ``cancels reserved``.
 
-    What the filter is, is the arc's ``tooltip``. An arc that takes or reads and
+    What the filter is, and that the binding function chooses the arc's tokens,
+    each a line, is the arc's ``tooltip``. An arc that takes or reads and
     shares its place with another arc of its transition that takes or reads has
     its name written at it (``name_of``), as has an output arc that shares its
     place with another output arc of its transition.
@@ -524,10 +544,11 @@ class ArcMarks:
     would."""
 
     @staticmethod
-    def of(arc: InputArc, fired: bool = False) -> dict[str, str]:
+    def of(arc: InputArc, fired: bool = False, chosen: bool = False) -> dict[str, str]:
         """The Graphviz attributes of ``arc``, recoloured magenta when its
         transition fired last (``fired``), as every arc that takes or reads is;
-        an arc that takes is then drawn thicker."""
+        an arc that takes is then drawn thicker. ``chosen`` where its transition's
+        binding function chooses its tokens (``BindingFunctions.arcs_of``)."""
         stays = arc.does != "take"
         colour = "magenta" if fired else ("dimgray" if stays else "black")
         attrs: dict[str, str] = {}
@@ -552,12 +573,17 @@ class ArcMarks:
             attrs["taillabel"] = str(arc.list_of)
         elif arc.does == "inhibit" and arc.count != 1:
             attrs["taillabel"] = str(arc.count)
-        if arc.cancels_reserved:
+        above = [words for words, marked in (("cancels reserved", arc.cancels_reserved), ("chosen", chosen)) if marked]
+        if above:
             number = attrs.get("taillabel")
-            words = "cancels reserved" if number is None else f"cancels reserved\n{number}"
+            words = "\n".join([*above, *([] if number is None else [number])])
             attrs["taillabel"] = f'"{NodeLabel.quoted_text(words)}"'
-        if arc.filter is not None:
-            attrs["tooltip"] = NodeLabel.quoted_text(NodeLabel.filter_label(arc.filter))
+        tooltip = [
+            *([] if arc.filter is None else [NodeLabel.filter_label(arc.filter)]),
+            *(["chosen: the transition's binding function chooses the tokens it takes"] if chosen else []),
+        ]
+        if tooltip:
+            attrs["tooltip"] = NodeLabel.quoted_text("\n".join(tooltip))
         return attrs
 
     @staticmethod
@@ -634,7 +660,7 @@ class ArcMarks:
         reach entry's arrow, each arc with its name where it shares its place
         (``name_of``)."""
         if isinstance(edge, RustworkxInputArcData):
-            return {**ArcMarks.of(edge.arc), **ArcMarks.name_of(edge)}
+            return {**ArcMarks.of(edge.arc, chosen=edge.chosen), **ArcMarks.name_of(edge)}
         if isinstance(edge, RustworkxOutputArcData):
             return {**ArcMarks.of_output(edge.arc, edge.passes_on_arc), **ArcMarks.name_of(edge)}
         if isinstance(edge, RustworkxReachArcData):
@@ -931,7 +957,7 @@ class RustworkxToGraphviz:
             if declared is not None:
                 # An inhibitor arc touches nothing, so it is never recoloured.
                 fired = declared.does != "inhibit" and should_be_magenta(arc)
-                return {**ArcMarks.of(declared, fired), **ArcMarks.name_of(arc), **port}
+                return {**ArcMarks.of(declared, fired, arc.chosen), **ArcMarks.name_of(arc), **port}
 
             if should_be_magenta(arc):
                 attrs = {'color': 'magenta', 'penwidth': '2'}

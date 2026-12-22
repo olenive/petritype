@@ -12,6 +12,7 @@ from rustworkx import PyDiGraph
 from petritype.core.data_structures import (
     FunctionFullName, NodeIndex, TransitionNodeName, TypeName, TypeRelationship
 )
+from petritype.core.binding_functions import BindingFunctions
 from petritype.core.events import PlaceKey, Port
 from petritype.core.net_components import (
     Arcs, EncapsulatedNets, InputArc, Net, OutputArc, Reach, Retries, SubnetPlace, Transition,
@@ -24,15 +25,18 @@ logger = logging.getLogger(__name__)
 
 class RustworkxInputArcData(BaseModel):
     """An input arc as an edge of a net's drawing: the transition it leads to, the
-    arc as its transition declares it, which says how it is drawn, and whether it
+    arc as its transition declares it, which says how it is drawn, whether it
     takes or reads and shares its place with another arc of its transition that
-    takes or reads (``shares_its_place``), so that its name is written at it."""
+    takes or reads (``shares_its_place``), so that its name is written at it, and
+    whether its transition's binding function chooses its tokens (``chosen``), so
+    that ``chosen`` is written at it."""
 
     model_config = {"frozen": True}
 
     transition: TransitionNodeName
     arc: InputArc
     shares_its_place: bool = False
+    chosen: bool = False
 
     @property
     def place(self) -> PlaceKey:
@@ -124,11 +128,13 @@ class RustworkxGraph:
         with another arc of its transition that takes or reads says so
         (``shares_its_place``), as does an output arc that shares its place with
         another output arc of its transition; an inhibitor arc is neither counted
-        nor named."""
+        nor named. An arc its transition's binding function decides says so
+        (``chosen``, ``BindingFunctions.arcs_of``)."""
         out: list = []
         for transition in transitions:
             here = transition_names_to_indices[transition.name]
             inputs = {arc.name: arc for arc in transition.inputs}
+            decided = BindingFunctions.arcs_of(transition)
             ins = Counter(arc.place for arc in transition.inputs if arc.does != "inhibit")
             outs = Counter(arc.place for arc in transition.outputs)
             for arc in Arcs.in_order(transition):
@@ -142,6 +148,7 @@ class RustworkxGraph:
                 there = place_names_to_indices[arc.place]
                 out.append((there, here, RustworkxInputArcData(
                     transition=transition.name, arc=arc, shares_its_place=arc.does != "inhibit" and ins[arc.place] > 1,
+                    chosen=arc.name in decided,
                 )))
                 for entry in arc.reaches:
                     passes_on_arc = inputs[entry.passes_on] if entry.passes_on is not None else None

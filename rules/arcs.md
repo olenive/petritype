@@ -69,11 +69,12 @@ the number wherever a list is declared, a 1 included, so that a number
 says the transition function gets a list; an inhibitor arc's count above
 1; a square for all, hollow for a least of 0 and filled for more, a least
 above 1 written in or beside it. An arc that cancels what is reserved
-writes `cancels reserved` there, on a line above any number. An arc that
-takes is a solid line, dashed where it has a filter; a read or inhibitor
-arc with no filter is dotted grey. An arc that takes or reads has its
-name written at it where another arc of its transition takes or reads at
-its place; an inhibitor arc is neither named nor counted.
+writes `cancels reserved` there, and one its binding function decides
+`chosen`, each on a line above any number, `cancels reserved` first. An
+arc that takes is a solid line, dashed where it has a filter; a read or
+inhibitor arc with no filter is dotted grey. An arc that takes or reads
+has its name written at it where another arc of its transition takes or
+reads at its place; an inhibitor arc is neither named nor counted.
 
 ## Filters
 

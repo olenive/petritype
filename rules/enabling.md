@@ -183,3 +183,10 @@ and nothing for the default.
     none; a parameter the net lacks or that holds no such number; and a
     least above the most. A parameter set later to such a value is the
     function's error.
+
+Drawn: a row in the transition's box above the guard, `binding` and the
+function: `binding heaviest_two` for a designer's so named,
+`binding declaration order`, `binding even shares`, or
+`binding parcels as much as fits, at least 1, up to <load>`, each bound
+where given, a net parameter in angle brackets; and `chosen` at each arc
+it decides (`arcs.md`).
