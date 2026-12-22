@@ -589,6 +589,162 @@ class TestTheProtocolRunner:
         run(go())
 
 
+def yard_of_bays(fails: AbstractSet[str], *, breaks: bool = False, on_a_thread: bool = True, observed: bool = False):
+    """The factory of a net whose ``Yards``, stepped inner first, holds a bay keyed by
+    its crates, a key in ``fails`` raising. The bay's ``Load`` moves its one crate
+    out, on a thread or inline; with ``breaks`` its function raises, so the crate is
+    put back. ``observed``: an observer that stops on failure raises as a landing is
+    told."""
+    def crates(bay: Net) -> int:
+        if "Yards" in fails:
+            raise RuntimeError("the Yards key broke")
+        return len(bay.place_named("Crates").tokens)
+
+    def load(crate: int) -> int:
+        if breaks:
+            raise ValueError("the crane broke")
+        return crate
+
+    def at_a_landing(event, _path, _net) -> None:
+        if type(event).__name__ == "Landed":
+            raise LookupError("the observer broke")
+
+    @petri_net(name="yard-of-bays")
+    def factory() -> Net:
+        bay = NetOperations.build([
+            Place("Crates", int, [1]), Place("Loaded", int),
+            Transition("Load", load, inline=not on_a_thread, inputs=[Arcs.take("crate", "Crates")],
+                       outputs=[Arcs.output("out", "Loaded")]),
+        ], exposed=True)
+        net = NetOperations.build([
+            Place("Yards", Net, [bay], nested=True, stepping="inner_first", keys={"crates": Key(crates, kind=int)}),
+        ], exposed=True)
+        if observed:
+            NetOperations.observe(net, at_a_landing, inside=True, stop_on_failure=True)
+        return net
+
+    return factory
+
+
+@pytest.mark.counts_calls
+class TestAKeyThatFailsWhereAnotherFailureStopsTheRun:
+    """A run stops once, for one reason, and a key that failed beside it, in the same
+    call, is told all the same: by the answer that waits for the firing whose end it
+    was, or else by a ``key_failed`` notification after the change's own lines and
+    before the ``execution_stopped`` (PROTOCOL.md §13.1)."""
+
+    WORDS = "key 'crates' of token 1 in 'Yards' cannot be read: its function raised RuntimeError: the Yards key broke"
+    DATA = {"key": "crates", "place": "Yards", "token": "1"}
+
+    @classmethod
+    def told(cls, version: int) -> dict:
+        return {"method": "key_failed", "params": {
+            "data": cls.DATA, "error_type": "KeyFailedError", "message": cls.WORDS, "marking_version": version,
+            "running": True,
+        }}
+
+    @staticmethod
+    def stopped(version: int, error_type: str, message: str) -> dict:
+        return {"method": "execution_stopped", "params": {
+            "reason": "transition_failed", "error_type": error_type, "message": message, "marking_version": version,
+            "running": False,
+        }}
+
+    @staticmethod
+    def order(lines: list) -> list[str]:
+        """Each line in a word: a notification's method, a nested one's own after
+        ``nested``, an answer's id."""
+        return [
+            f"nested {line['params']['event']['method']}" if line.get("method") == "nested"
+            else line.get("method") or f"answer {line['id']}" for line in lines
+        ]
+
+    @pytest.mark.parametrize("on_a_thread", [False, True], ids=["in its turn", "at a wake"])
+    def test_with_a_failed_firing_that_stops_it(self, on_a_thread, caplog):
+        """``Load`` fails, which puts the crate back in the bay, whose key fails: the
+        failed firing stops the run, and the key is told first."""
+        fails: set[str] = set()
+        wire = Wire(yard_of_bays(fails, breaks=True, on_a_thread=on_a_thread))
+
+        async def go():
+            await wire.send("load", {"net": "yard-of-bays"})
+            if not on_a_thread:
+                fails.add("Yards")
+            started = await wire.send("start")
+            fails.add("Yards")
+            with caplog.at_level("WARNING", logger="petritype.runner.owner"):
+                lines = await wire.woken(started) if on_a_thread else list(started.lines)
+            version = wire.owner.marking_version
+            assert lines[-2:] == [self.told(version), self.stopped(version, "ValueError", "the crane broke")]
+            assert "nested failed" in self.order(lines[:-2]), "after the change's own lines"
+            assert self.order(lines).count("key_failed") == 1, "one telling"
+            return caplog.records
+
+        records = run(go())
+        if on_a_thread:
+            assert ["could not be worked out" in each.getMessage() for each in records] == [True], "logged as well"
+
+    def test_with_a_failed_firing_an_answer_waits_for_the_answer_tells_it(self):
+        """The host's ``fire`` waits for the firing: its answer is ``key_failed``, the one
+        telling of the key, and then the failed firing stops the run."""
+        fails: set[str] = set()
+        wire = Wire(yard_of_bays(fails, breaks=True))
+
+        async def go():
+            await wire.send("load", {"net": "yard-of-bays"})
+            fired = await wire.send("fire", {"wait": True})
+            await wire.send("start")
+            fails.add("Yards")
+            lines = await wire.woken(fired)
+            assert lines[-2:] == [
+                {"id": "2", "error": {"message": f"KeyFailedError: {self.WORDS}", "code": "key_failed", "data": self.DATA}},
+                self.stopped(wire.owner.marking_version, "ValueError", "the crane broke"),
+            ]
+            assert "key_failed" not in self.order(lines)
+
+        run(go())
+
+    def test_with_a_choice_that_fails(self):
+        """The turn's choice fires the bay's inline ``Load``, whose landing an observer
+        meets with an error: the choice fails, and the key the landing failed is told
+        before the stop."""
+        fails: set[str] = set()
+        wire = Wire(yard_of_bays(fails, on_a_thread=False, observed=True))
+
+        async def go():
+            await wire.send("load", {"net": "yard-of-bays"})
+            fails.add("Yards")
+            lines = list((await wire.send("start")).lines)
+            version = wire.owner.marking_version
+            assert lines[-2:] == [self.told(version), self.stopped(version, "LookupError", "the observer broke")]
+            assert "nested landed" in self.order(lines[:-2])
+            assert self.order(lines).count("key_failed") == 1, "one telling"
+
+        run(go())
+
+    def test_with_a_turn_that_fails_as_it_lands_what_had_returned(self):
+        """The host's firing has returned as the run's first turn begins: the turn lands
+        it, which fails the key, and an observer raises at the landing, so the run stops
+        before it chooses. The answer that waits for the firing tells the key."""
+        fails: set[str] = set()
+        wire = Wire(yard_of_bays(fails, observed=True))
+
+        async def go():
+            await wire.send("load", {"net": "yard-of-bays"})
+            [wake] = (await wire.send("fire")).launches
+            await wake.coroutine  # Load has returned, and nothing has landed it
+            fails.add("Yards")
+            lines = list((await wire.send("start")).lines)
+            assert self.stopped(wire.owner.marking_version, "LookupError", "the observer broke") in lines
+            [answer] = [line for line in lines if line.get("id") == "2"]
+            assert answer["error"] == {
+                "message": f"KeyFailedError: {self.WORDS}", "code": "key_failed", "data": self.DATA,
+            }
+            assert "nested landed" in self.order(lines) and "key_failed" not in self.order(lines), "one telling"
+
+        run(go())
+
+
 # --- each key function is asked once per token landed, and by no read ---------------------------
 
 

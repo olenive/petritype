@@ -946,30 +946,36 @@ class Owner:
         """Keys that failed in a change no request made, a wake's or a run's turn,
         ``events`` its events as written (``_flush``). Each is told by the answer that
         waits for a firing whose end it was (``_to_answers``); while the net runs, all
-        stop it, ``key_failed`` (``_settle``, ``_stop_keys``); otherwise they are
-        logged (``_log_keys``), and those no answer tells are told by a ``key_failed``
-        notification after the change's own lines (``_tell_keys``)."""
+        stop it, ``key_failed`` (``_settle``, ``_stop_keys``); otherwise they stop
+        nothing (``_unstopped``)."""
         if not failures:
             return
         loaded = self._loaded
-        answered = self._to_answers(failures, events)
+        self._to_answers(failures, events)
         if loaded.running:
             loaded.keys_failed.extend(failures)
             return
+        self._unstopped(failures, out)
+
+    def _unstopped(self, failures: list[_KeyFailure], out: Outgoing) -> None:
+        """Keys that failed in a change no request made and that stop nothing, the net
+        not running or its run stopped by another failure: logged (``_log_keys``), and
+        those no answer that waits tells (``_to_answers``) told by a ``key_failed``
+        notification after the change's own lines (``_tell_keys``)."""
+        answered = [failure for pending in self._loaded.pending for failure in pending.keys_failed]
         self._log_keys(failures)
         self._tell_keys([failure for failure in failures if all(failure is not each for each in answered)], out)
 
-    def _to_answers(self, failures: list[_KeyFailure], events: list) -> list[_KeyFailure]:
-        """Of ``failures``, those an answer that waits tells: each kept on the first
-        answer, in the order asked, that waits for a firing whose end ``events`` tell
+    def _to_answers(self, failures: list[_KeyFailure], events: list) -> None:
+        """Keep each of ``failures`` that an answer that waits tells on that answer: the
+        first, in the order asked, that waits for a firing whose end ``events`` tell
         (``_ended_in``) in a net the failing key's token carries, at any depth
         (``_carries``), since that end changed the net. Such an answer is
         ``key_failed`` once each of its firings has ended (``_settle``)."""
         loaded = self._loaded
         ended = _ended_in(events) if loaded.pending else set()
         if not ended:
-            return []
-        told: list[_KeyFailure] = []
+            return
         for failure in failures:
             for pending in loaded.pending:
                 if any(
@@ -977,9 +983,7 @@ class Owner:
                     for key, _entry in pending.entries
                 ):
                     pending.keys_failed.append(failure)
-                    told.append(failure)
                     break
-        return told
 
     def _tell_keys(self, failures: list[_KeyFailure], out: Outgoing) -> None:
         """Keys that failed where no answer and no stop tells them: a ``key_failed``
@@ -2237,13 +2241,19 @@ class Owner:
         (``_failed_while_running``), or else by a key that failed as its turn or a wake
         changed a net a token carries (``_keys_met``, ``_stop_keys``). So the answer of
         a request whose firing failed comes before the ``execution_stopped`` that
-        failure gives."""
+        failure gives. A key that failed in the same call as a firing whose failure
+        stops the run is told before those answers (``_unstopped``)."""
         loaded = self._loaded
         if loaded is None:
             return
         own = loaded.run_firing
         if own is not None and own.outcome is not None and not loaded.turn_due:
             loaded.run_firing = None
+        failures, loaded.failures = loaded.failures, []
+        keys, loaded.keys_failed = loaded.keys_failed, []
+        stopped_by_keys = bool(keys) and loaded.running and not failures
+        if keys and not stopped_by_keys:
+            self._unstopped(keys, out)
         if loaded.pending:
             waiting: list[_Pending] = []
             for pending in loaded.pending:
@@ -2260,16 +2270,11 @@ class Owner:
             loaded.pending = waiting
         wanted = {key for pending in loaded.pending for key, _entry in pending.entries}
         loaded.ends = {key: ended for key, ended in loaded.ends.items() if key in wanted}
-        failures, loaded.failures = loaded.failures, []
-        keys, loaded.keys_failed = loaded.keys_failed, []
         if failures and loaded.running:
             first = failures[0].outcome
             self._stop_failed(first.error if first is not None else None, out)
-            self._log_keys(keys)
-        elif keys and loaded.running:
+        elif stopped_by_keys:
             self._stop_keys(keys, out)
-        else:
-            self._log_keys(keys)
 
     def _try_waits_for_a_thread(self, key: tuple[Optional[int], int]) -> bool:
         """Whether an answer that waits for the firing ``key``, between tries on a
@@ -2452,7 +2457,8 @@ class Owner:
         function abandoned, what is in flight landing after. A choice that fails, or a
         refusal of the whole net, stops it, and so, as the call settles, does a key that
         fails as the turn's catch-up or its firing changes a net a token carries
-        (``_keys_met``): the turn launches nothing more. A key that fails in a turn whose choice fails is logged."""
+        (``_keys_met``): the turn launches nothing more. A key that fails in a turn
+        whose choice fails is told before the stop (``_unstopped``)."""
         loaded = self._loaded
         if loaded is None or not loaded.running or loaded.turn_due:
             return
@@ -2467,9 +2473,10 @@ class Owner:
             return
         net = loaded.outer.net
         begun: list[Net] = []  # the nets whose choice the turn begins, whose answers its rest reads
-        turn = None  # the change of the turn's choice, whose keys a failure of the choice leaves unanswered
+        changes: list[_Change] = []  # the turn's, whose keys a failure of the choice does not stop the run on
         try:
             with _KeptKeys.collected() as landing:
+                changes.append(landing)
                 await NetOperations.catch_up(net)
             if landing.failures:
                 self._keys_met(landing.failures, self._flush(out), out)
@@ -2484,12 +2491,15 @@ class Owner:
                     self._ends_at_until(out, begun)
                 return
             with _KeptKeys.collected() as turn:
+                changes.append(turn)
                 handle = await Launching.fire(net, None, run_inside=False, begun=begun)
         except Exception as error:
-            self._flush(out)
+            events = self._flush(out)
+            keys = [failure for change in changes for failure in change.failures]
+            if keys:
+                self._to_answers(keys, events)
+                self._unstopped(keys, out)
             self._failed_choice(error, out)
-            if turn is not None:
-                self._log_keys(turn.failures)
             return
         went_on, loaded.went_on = loaded.went_on, False
         self._keys_met(turn.failures, self._flush(out), out)

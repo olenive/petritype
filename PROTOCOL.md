@@ -1480,7 +1480,7 @@ holds a token there, are changes of the port place, told so.
 | `clock` | `{now, rate, next_due?}` | after an `advance` or a `set_clock_rate` that was done, a run's advance among them: the loaded net's clock, its reading, rate and `next_due` (§5), so that every viewer follows (§6.3) |
 | `idle` | `{idle_since, next_due?, waiting?}` | a `"24/7"` net found nothing to fire; once per idle spell; `next_due` while anything is due in its tree, `waiting` what it waits for (§5), where it waits |
 | `execution_stopped` | `{reason, error_type?, message?, next_due?, waiting?, data?}` | the net stopped running on its own: `reason` `"transition_failed"`, `"key_failed"`, with `data` (§13.1), `"waiting"`, with `waiting` (§5) and, where that is the clock, `next_due`, `"no_enabled_transitions"`, nothing waiting, or `"until_reached"`, a run at its `until` that names nothing it left due (§6.3) |
-| `key_failed` | `{data: {key, place, token, path?, nested_id?}, error_type, message}` | a key of a token could not be worked out again as a net it carries changed, and neither an answer nor a stop tells it: after the change's own lines, at a landing in a net not running that no request waits for, or before the answer of a request answered with an error of its own; `data` as the error `key_failed` carries it (§13.1) |
+| `key_failed` | `{data: {key, place, token, path?, nested_id?}, error_type, message}` | a key of a token could not be worked out again as a net it carries changed, and neither an answer nor a stop tells it: after the change's own lines, at a landing in a net not running that no request waits for, before the answer of a request answered with an error of its own, or, with `running: true`, before the `execution_stopped` of a run another failure stops; `data` as the error `key_failed` carries it (§13.1) |
 | `heartbeat` | `{reserved, in_flight, between_tries, abandoned, longest?: {firing, transition, launched_at, path?, nested_id?}}` | periodic while loaded: `reserved`, the firings reserved in the loaded net and every net inside it, those between tries apart; `in_flight`, the firings in flight in the loaded net and every net inside it, one whose function has returned and that has not landed included; `between_tries`, those between tries; `abandoned`, the abandoned functions that make the tree refuse launches, each until its `function_returned`, so it agrees with the states' `abandoned` lists, and those carried over a `reset` or `load` and not listed until they return (§6.3); `longest`, the firing in flight launched earliest, absent when none is, with `path` and `nested_id` when its net is a net inside, as an F names it (§6.3). An abandoned function and a reservation are never the longest |
 | `load_progress` | `{step, message}` | during `load` |
 | `nested` | `{path, nested_id, event: {method, params}}` | a notification of an inner net, an event in it or a `held`, wrapped (§12.4); moves the inner net's version, carried inside `event`, and moves the loaded net's, carried by the wrapper, only when the event changed one of the loaded net's port places (§12.7) |
@@ -2858,7 +2858,9 @@ implement this section.
   neither an answer nor a stop tells a key that failed, the notification
   `key_failed {data, error_type, message}` does, these three as the stop's,
   after the change's own lines: a landing in a net not running that no
-  request waits for, and a request answered with an error of its own.
+  request waits for; a request answered with an error of its own; and a run
+  stopped, reason `transition_failed`, by a firing that failed in the same
+  call or by its turn's choice, before the `execution_stopped`.
 
 ### 13.2 Filters
 
