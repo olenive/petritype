@@ -18,8 +18,9 @@ Which transitions may fire, and which is chosen, is in `enabling.md`.
    down, then launch the tries due there (rule 27); a run's round lands
    and fails so before anything else. A write, a load and a setting
    land, fail and launch nothing.
-3. A firing by name that cannot launch is refused with the reason, and
-   nothing is launched or reserved.
+3. A firing by name asks of the other transitions only those whose
+   priority could be above its own. One that cannot launch is refused
+   with the reason, and nothing is launched or reserved.
 4. A net is at rest when nothing more will happen in it without an input
    from outside. A run that is not meant to go on until stopped, and has
    no instant to run until (`time.md`), ends at a limit it was given or

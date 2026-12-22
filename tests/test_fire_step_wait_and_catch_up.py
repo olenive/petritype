@@ -382,8 +382,8 @@ class TestTheThreadLimit:
         assert (refused.value.in_flight, refused.value.refused) == ({1: 2}, False)
         assert str(refused.value) == (
             "firing 'Work' by name is refused: transition 'Work' waits for a thread, since 2 of the thread limit of 2 "
-            "is in use, by functions running on threads: 2 on a thread of its own; it may launch once a call's share "
-            "is given back"
+            "is in use, by functions running on threads: 2 on a thread of its own; it may launch once the threads in "
+            "use leave room for it"
         )
         thread_limit = ThreadLimits.of_net(net)
         assert (thread_limit.limit, thread_limit.in_flight, thread_limit.refused) == (
@@ -420,7 +420,7 @@ class TestTheThreadLimit:
             assert str(refused.value) == (
                 "firing 'Big' by name is refused: transition 'Big' waits for a thread, since 3/2 of the thread limit "
                 "of 2 is in use, by functions running on threads: 1 on a thread of its own, 2 at 4 to a thread; it "
-                "may launch once a call's share is given back"
+                "may launch once the threads in use leave room for it"
             )
         finally:
             own.open.set()

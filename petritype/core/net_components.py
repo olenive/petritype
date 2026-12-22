@@ -765,9 +765,9 @@ class WaitingForThreadError(PetritypeError, RuntimeError):
     """A ``fire`` naming a transition whose transition function needs a thread when
     its share would take the threads in use in its tree over the thread limit
     (``ThreadLimits``), or when the system refused a thread while a transition
-    function in the tree was on one. Nothing changed; asked again once a call's share
-    is given back, or, after a refusal, once the tree next records how a try on a
-    thread ended, it may launch.
+    function in the tree was on one. Nothing changed; asked again once the threads in
+    use leave room for it, or, after a refusal, once the tree next records how a try
+    on a thread ended, it may launch.
 
     Attributes:
         transition: The transition named.
@@ -799,7 +799,7 @@ class WaitingForThreadError(PetritypeError, RuntimeError):
         how = f"{said} of the thread limit of {limit} is in use{by}"
         if refused:
             how = f"the system refused a thread while a transition function in the net's tree runs on one, and {how}"
-        when = "the tree next records how a try on a thread ended" if refused else "a call's share is given back"
+        when = "the tree next records how a try on a thread ended" if refused else "the threads in use leave room for it"
         super().__init__(
             f"{act} is refused: transition {transition!r} waits for a thread, since {how}; it may launch once {when}"
         )
@@ -22062,8 +22062,8 @@ class NetOperations:
         but its place holds ``None`` where nothing the wait waits for can end: on a
         clock that stands still while its next try is not due, and on either clock while
         its try, due, is held by its transition switched off or by a net held still. A
-        try due that waits for a thread is waited for, on either clock, until a call's
-        share is given back anywhere in the tree, or, where the system refused a
+        try due that waits for a thread is waited for, on either clock, until the
+        threads in use in the tree leave room for it, or, where the system refused a
         thread, a try on a thread there ends, which the wait lands; at the latest
         the function that holds the thread reaches its real-time limit and is
         abandoned, and a try held by an abandoned function ends the wait with

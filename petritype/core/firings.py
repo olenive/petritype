@@ -1823,8 +1823,8 @@ class Flights:
         clock that stands still, which only an advance moves, the wait ends with it
         between tries, as it does while its try is held up and nothing it waits for can
         end. A try due that waits only for a thread (``_waits_for_thread``),
-        on either clock, is waited for until a share is given back, or, where the
-        system refused a thread, a try on a thread ends: the wait wakes as
+        on either clock, is waited for until the threads in use leave room for it,
+        or, where the system refused a thread, a try on a thread ends: the wait wakes as
         a firing in flight anywhere in the tree comes to something, or at the earliest
         of their limits, and lands it at its next look. The wait looks again too as a
         firing of the net fails, so that one another call cancels answers at once
