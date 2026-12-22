@@ -32,6 +32,7 @@ import threading
 import weakref
 
 from petritype.core.async_functions import AsyncFunctions
+from petritype.core.binding_functions import BindingFunction, BindingFunctions
 from petritype.core.clock import EPOCH, LAST_WORDS, Clock, ClockState, ClockStates, RealTime, _LAST_MS, _instant, _length
 from petritype.core.data_structures import ArgumentName, PlaceNodeName
 from petritype.core.events import (
@@ -3404,6 +3405,15 @@ class Transition(PositionalArgsBaseModel):
     Attributes:
         name: Unique identifier for the transition
         function: Its transition function, called when the transition fires
+        binding_function: Given by keyword alone. Optional ``BindingFunction`` made by
+            ``BindingFunctions.function``, never a bare function: what a firing takes,
+            before it starts. It decides each input arc of all it asks for as
+            ``Candidates``, handed the free tokens the arc's filter accepts, oldest
+            first, with the level of its place, and answers the tokens the arc takes;
+            the engine picks every other arc's tokens by its search, and judges the
+            answer against every limit, never cutting it. Every argument carries a type
+            hint, read when the net is built. Asked as a question, which changes no net
+            (``Questions``), within the search for a binding (``Bindings``).
         inputs, outputs: Its arcs (``InputArc``, ``OutputArc``, made by ``Arcs``), in
             order, given by keyword alone: ``Transition("Bill", bill,
             inputs=[Arcs.take("order", "Orders")], outputs=[Arcs.output("invoice",
@@ -3534,13 +3544,15 @@ class Transition(PositionalArgsBaseModel):
 
     _keyword_only: ClassVar[frozenset[str]] = frozenset(
         {
-            "placement_function", "inputs", "outputs", "inline", "real_time_limit", "auto_concurrency", "per_thread",
+            "binding_function", "placement_function", "inputs", "outputs", "inline", "real_time_limit",
+            "auto_concurrency", "per_thread",
             "reads_external_state", "waits_for_launch", "timing", "net_time_deadline", "tries",
             "wait_between_tries", "switched_off_when_failed", "batch", "batch_at_least", "batch_at_most",
         },
     )
     name: str
     function: Callable
+    binding_function: Optional[BindingFunction] = None
     placement_function: Optional[PlacementFunction] = None
     kwargs: Optional[ReadOnlyConstants] = None
     guard: Optional[Guard] = None
@@ -3582,6 +3594,7 @@ class Transition(PositionalArgsBaseModel):
             priority: Union[float, Priority] = 0.0,
             group: Optional[str] = None,
             *,
+            binding_function: Optional[BindingFunction] = None,
             placement_function: Optional[Union[Callable[[Any], Placement], PlacementFunction]] = None,
             inputs: Sequence[InputArc] = (),
             outputs: Sequence[OutputArc] = (),
@@ -3998,6 +4011,21 @@ class Transition(PositionalArgsBaseModel):
                 f"Placements.function(f, name=\"...\"), or define the function with def"
             )
         return Placements.function(cast(Callable[[Any], Placement], value))
+
+    @field_validator("binding_function", mode="before")
+    @classmethod
+    def _a_binding_function(cls, value: Any, info: ValidationInfo) -> Any:
+        """A ``BindingFunction`` or nothing: a bare function is refused with what to write."""
+        if value is not None and not isinstance(value, BindingFunction):
+            said = f"the binding function of transition {info.data.get('name')!r}"
+            if callable(value):
+                raise TypeError(
+                    f"{said} is a BindingFunction made by BindingFunctions, not a bare function: "
+                    f"BindingFunctions.function(f) for a function that names the arcs and parameters it asks for as "
+                    f"its arguments, each with its type hint"
+                )
+            raise TypeError(f"{said} is a BindingFunction made by BindingFunctions, not {type(value).__name__}")
+        return value
 
     @field_validator("guard", mode="before")
     @classmethod
@@ -5010,6 +5038,7 @@ class Net(BaseModel):
         NetCheck.ensure_filters_are_sound(self)
         NetCheck.ensure_guards_are_sound(self)
         NetCheck.ensure_priorities_are_sound(self)
+        NetCheck.ensure_binding_functions_are_sound(self)
         return self
 
     @field_validator("transition_selector", mode="before")
@@ -15013,6 +15042,20 @@ class NetCheck:
                         f"a selector is handed the names of the transitions it chooses among, then the parameters "
                         f"its other arguments name"
                     )
+
+    @staticmethod
+    def ensure_binding_functions_are_sound(net: Net) -> None:
+        """Raise ``ValueError`` for a binding function its transition cannot ask as
+        declared, naming the transition and the function: one whose arguments carry
+        no type hint the library reads, a ``functools.partial`` or a callable object
+        among them (``BindingFunctions.hints``). Its hints are read here, once, and
+        say which arcs it decides (``BindingFunctions.decides``)."""
+        for transition in net.transitions:
+            binding_function = transition.binding_function
+            if binding_function is None:
+                continue
+            said = f"the binding function {binding_function.function!r} of transition {transition.name!r}"
+            BindingFunctions.decides(binding_function, said)
 
     @staticmethod
     def hands_a_list(arc: InputArc) -> bool:

@@ -53,6 +53,8 @@ STANDARD = COMPARISONS | {"one_of", "all_of", "absent", "present"}
 GUARDS = frozenset({"same_key", "all_of"})
 # The standard timings (``petritype.core.timings``).
 TIMINGS = frozenset({"after", "every", "daily_at", "doubling"})
+# The standard binding functions (``petritype.core.binding_functions``).
+BINDING_FUNCTIONS = frozenset({"as_much_as_fits", "declaration_order", "even_shares"})
 
 # The members a filter may have beside its function, in the order the wire writes them.
 MEMBERS = ("key", "value", "parameter", "values", "filters", "over", "call")
@@ -218,26 +220,32 @@ def _made(function: str, **given: Any) -> Filter:
     return Filter(function=function, **given)
 
 
-def unfit_name(function: str, what: str, timing: bool = False) -> Optional[str]:
+def unfit_name(function: str, what: str, timing: bool = False, binding: bool = False) -> Optional[str]:
     """Why ``function`` cannot name a designer's ``what`` (``"priority"``), or
-    ``None``: the empty name; a standard filter's or guard's, and, for a
-    ``timing``, a standard timing's, since the wire names a standard function by
-    its name alone. Asked however the object is built; its maker asks first
-    (``_named``)."""
+    ``None``: the empty name; a standard filter's or guard's, for a ``timing``, a
+    standard timing's, and for a ``binding`` function, a standard binding
+    function's, since the wire names a standard function by its name alone. Asked
+    however the object is built; its maker asks first (``_named``)."""
     if not function:
         return f"a {what}'s function is named by the empty string; a name holds at least one character"
     if function in STANDARD | GUARDS:
         return f"{function!r} is a standard filter's or guard's name; a designer's {what} is named otherwise"
     if timing and function in TIMINGS:
         return f"{function!r} is a standard timing's name; a designer's {what} is named otherwise"
+    if binding and function in BINDING_FUNCTIONS:
+        return f"{function!r} is a standard binding function's name; a designer's {what} is named otherwise"
     return None
 
 
-def _named(call: Any, name: Optional[str], made_by: str, timing: bool = False, async_refused: bool = True) -> str:
+def _named(
+    call: Any, name: Optional[str], made_by: str, timing: bool = False, async_refused: bool = True,
+    binding: bool = False,
+) -> str:
     """The name a designer's function goes by: ``name`` when given, else its own.
     ``ValueError`` for a lambda, a partial or a callable object given without
-    one, and for a standard filter's or guard's name, and, for a ``timing``, a
-    standard timing's. ``TypeError`` for an async function, unless not
+    one, and for a standard filter's or guard's name, for a ``timing``, a
+    standard timing's, and for a ``binding`` function, a standard binding
+    function's. ``TypeError`` for an async function, unless not
     ``async_refused``, for a function whose transition refuses it when the net is
     built (a placement function, ``NetCheck.ensure_placement_asks_for_the_result_alone``)."""
     if not callable(call):
@@ -258,6 +266,10 @@ def _named(call: Any, name: Optional[str], made_by: str, timing: bool = False, a
         raise ValueError(f"{name!r} is a standard filter's or guard's name; a designer's function is named otherwise")
     if timing and name in TIMINGS:
         raise ValueError(f"{name!r} is a standard timing's name; a designer's timing is named otherwise")
+    if binding and name in BINDING_FUNCTIONS:
+        raise ValueError(
+            f"{name!r} is a standard binding function's name; a designer's binding function is named otherwise"
+        )
     return name
 
 
@@ -457,7 +469,10 @@ def _asked(call: Callable[..., Any], function: str, what: str = "guard") -> tupl
             )
         names.append(name)
     if not names:
-        instead = "To hold a transition back, switch it off" if what == "guard" else "Declare the number instead"
+        instead = {
+            "guard": "To hold a transition back, switch it off",
+            "binding function": "It names each arc of all it decides, and what it reads",
+        }.get(what, "Declare the number instead")
         raise TypeError(
             f"the {what} {function!r} asks for nothing, so it gives one answer always; it names the input arcs and "
             f"parameters it asks for as its arguments. {instead}"

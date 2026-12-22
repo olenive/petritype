@@ -21,7 +21,8 @@ import pytest
 from pydantic import ValidationError
 
 from petritype import (
-    Arcs, ExternalState, Guards, NetOperations, Place, Placement, Priorities, ReadOnlyConstants, Timings, Transition,
+    Arcs, BindingFunctions, ExternalState, Guards, NetOperations, Place, Placement, Priorities, ReadOnlyConstants,
+    Timings, Transition,
 )
 from firing_helpers import fire_and_land
 
@@ -46,6 +47,10 @@ def urgency(order: int) -> float:
     return float(order)
 
 
+def any_order(order: int) -> dict[str, list[int]]:
+    return {}
+
+
 def built() -> Transition:
     """A transition that gives every field a value of its own, but ``per_thread``,
     which an inline transition function, using no thread, leaves at 1."""
@@ -65,6 +70,7 @@ def net_of(transition: Transition):
 VALID = {
     "name": "Charge",
     "function": pay,
+    "binding_function": BindingFunctions.function(any_order),
     "placement_function": None,
     "kwargs": {"rate": 3},
     "guard": None,

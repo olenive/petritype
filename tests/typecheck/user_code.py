@@ -28,6 +28,9 @@ from petritype import (
     AbandonedFunctions,
     ArcToken,
     Arcs,
+    BindingFunction,
+    BindingFunctions,
+    Candidates,
     CarrierBusyError,
     Clock,
     ClockNotSimulatedError,
@@ -52,6 +55,7 @@ from petritype import (
     Key,
     KeptAnswerError,
     LaterFailure,
+    Level,
     ManualTime,
     LaunchedToken,
     LongestFiring,
@@ -463,6 +467,39 @@ def every_guard() -> list[Guard]:
         Guards.function(lambda courier: courier.parcels == 0, name="idle"),
         Guards.same_key(("order", "courier"), ("courier", "name")),
         Guards.all_of(Guards.function(same_courier), Guards.same_key(("inspection", "courier"), ("courier", "name"))),
+    ]
+
+
+def sweep(waste: list[str]) -> str:
+    return f"{len(waste)} swept"
+
+
+def fill_from_waste(waste: Candidates[str], receipts: Level, most_parcels: int) -> Optional[dict[str, list[str]]]:
+    """A binding function: it decides the arc of all it asks for as ``Candidates``,
+    handed the free tokens there, oldest first, with their place's level, and reads
+    the level of an output arc's place and a parameter. Every argument carries its
+    type hint."""
+    room = receipts.room if receipts.room is not None else most_parcels
+    chosen = list(waste)[:min(room, waste.level.available)]
+    return {"waste": chosen} if chosen else None
+
+
+def every_binding_function() -> list[object]:
+    """A binding function, named by its own name or by the name given, declared by
+    keyword on a transition; and what it is handed."""
+    made: BindingFunction = BindingFunctions.function(fill_from_waste)
+    level = Level(amount=1, out=0, coming=0, minimum=0, capacity=None, available=1, room=None)
+    handed: Candidates[str] = Candidates(["Box"], level)
+    assert_type(handed[0], str)
+    assert_type(handed.level, Level)
+    assert_type(made.asks, tuple[str, ...])
+    return [
+        BindingFunctions.function(fill_from_waste, name="fill"),
+        handed,
+        Transition(
+            "Sweep", sweep, binding_function=made,
+            inputs=[Arcs.take("waste", "Waste", list_of="all")], outputs=[Arcs.output("receipts", "Receipts")],
+        ),
     ]
 
 
@@ -1129,6 +1166,7 @@ async def main() -> None:
     await run_the_quickstart()
     every_arc_by_keyword()
     every_guard()
+    every_binding_function()
     await query_the_depot()
     await run_the_world()
     await drive()
