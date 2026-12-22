@@ -634,6 +634,8 @@ class TestTheConformanceDepot:
         assert where == {
             "Dock": [], "Heavy": [], "Light": [], "Held": ["p8"], "Crane": ["p3", "p4", "p5", "p6"],
             "Van": ["p2", "p9"], "Truck": ["p7"], "Claimed": ["p1"],
+            "Shelf": [], "Pallets": [], "Picked": [], "North Bay": [], "South Bay": [], "Bookings": [],
+            "Trailer": [], "Returns": [],
         }
         older, heavier, newer = (DepotParcel(id=name, weight=weight, zone=1) for name, weight in
                                  (("a", 35.0), ("b", 45.0), ("c", 35.0)))
