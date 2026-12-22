@@ -95,10 +95,10 @@ class TestWhatItReads:
         ])
         held = await NetOperations.fire(net, "Hold")
         assert held is not None
-        assert not enabled(net, "Take") and asked == [0, 1], "the fire's choice asked it first"
+        assert not enabled(net, "Take") and asked == [1], "the fire by name asked nothing of Take, no higher"
         await NetOperations.launch(net, firing=held.id)
         assert list(net.place("Held").tokens) == [1], "landed"
-        assert enabled(net, "Take") and asked == [0, 1, 0], "its token is out no longer"
+        assert enabled(net, "Take") and asked == [1, 0], "its token is out no longer"
 
     async def test_a_firing_of_the_net_around_that_took_from_a_port_landing_asks_it_again(self):
         asked: list[int] = []

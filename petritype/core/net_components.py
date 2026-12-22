@@ -9372,12 +9372,103 @@ class Firable:
         """Why the enabled ``transition`` is not firable, in words naming what
         outranks it (``_outranker``), or ``None`` when it is firable or not enabled."""
         EncapsulatedNets.ensure_may_read(net, "reading what outranks a transition")
-        found = Firable._outranker(net, offer.priorities, offer.level, offer.priorities.get(transition.name))
+        return Firable._outranked_words(
+            Firable._outranker(net, offer.priorities, offer.level, offer.priorities.get(transition.name)),
+        )
+
+    @staticmethod
+    def _outranked_words(found: Optional[Outranker]) -> Optional[str]:
+        """What outranks a transition, ``found``, in the words a refusal gives."""
         if found is None:
             return None
         if found.firing is None:
             return f"transition {found.transition!r}, of priority {Firable.words(found.priority)}, is firable"
         return f"a firing of transition {found.transition!r}, of priority {Firable.words(found.priority)}, is in flight"
+
+    @staticmethod
+    def _outranking(
+        net: Net, transition: Transition, priority: float, maps: tuple[dict, dict, dict],
+    ) -> Optional[Outranker]:
+        """What outranks ``transition``, enabled and of ``priority``, now, or ``None``
+        where it is not outranked, asking of the other transitions only those whose
+        priority could be above its own (``_counted_above``), as a firing by name
+        does: what one of them raises, in its search for a binding, its priority
+        function or its timing, is raised, as a choice raises it. Within a choice or
+        reading that has begun (``KeptAnswers.begin``)."""
+        counted = Firable._counted_above(net, transition, priority, maps, raises=True)
+        counted[transition.name] = priority
+        ordered = {each.name: counted[each.name] for each in net.transitions if each.name in counted}
+        return Firable._outranker(net, ordered, Firable._level(net, ordered.values()), priority)
+
+    @staticmethod
+    def _counted(
+        net: Net, transition: Transition, maps: tuple[dict, dict, dict], raises: bool = False,
+    ) -> Optional[float]:
+        """The priority ``transition`` holds lower ones back by now, as
+        ``TransitionStatuses.of_net`` counts it: that of its oldest binding, ``None``
+        where it has none or it is timed and not yet due. Its enabling degree is not
+        asked: whatever its count meets, a transition with a binding is enabled
+        (``KeptAnswers.counted``). Where its search for a binding, its priority
+        function or its timing failed, it is raised with ``raises``, as a choice meets
+        it, and else counts ``None``, holding nothing back, as a status tells it; what
+        failed is kept for the piece of work (``KeptAnswers.answer``)."""
+        timed = transition.timing is not None
+        if timed:
+            TimedTransitions.settled(net, (transition.name,))
+        try:
+            answer = KeptAnswers.answer(net, transition, maps)
+        except KeptAnswerError:
+            raise
+        except Exception:
+            if raises:
+                raise
+            return None
+        if answer.binding is None:
+            return None
+        if answer.failure is not None:
+            if raises:
+                raise answer.failure
+            return None
+        if timed:
+            state = net._timed.get(transition.name)
+            if raises and state is not None and state.failure is not None:
+                raise state.failure
+            if not TimedTransitions.is_due(state, ClockStates.reading(net._clock)):
+                return None
+        return answer.priority
+
+    @staticmethod
+    def _counted_above(
+        net: Net, transition: Transition, priority: float, maps: tuple[dict, dict, dict], raises: bool = False,
+    ) -> dict[str, Optional[float]]:
+        """What each other transition of ``net`` that could hold ``transition``, of
+        ``priority``, back counts (``_counted``, which raises what fails with
+        ``raises``), by name: each whose priority is a function, then of those that
+        declare a number above ``priority``, highest first and in declared order among
+        equals, each until one at or above it is known, a transition counted earlier in
+        declared order at that height among them. The rest cannot change the highest
+        priority above ``priority`` or the first transition at it, and are not asked."""
+        found: dict[str, Optional[float]] = {}
+        declared: list[Transition] = []
+        for other in net.transitions:
+            if other is transition:
+                continue
+            if isinstance(other.priority, Priority):
+                found[other.name] = Firable._counted(net, other, maps, raises)
+            elif other.priority > priority:
+                declared.append(other)
+        place = {each.name: position for position, each in enumerate(net.transitions)}
+        for other in sorted(declared, key=lambda each: -float(each.priority)):  # stable: declared order among equals
+            level = Firable._level(net, found.values())
+            number = float(other.priority)
+            if level is not None and number < level:
+                break
+            if level is not None and number == level and any(
+                value == level and place[each] < place[other.name] for each, value in found.items()
+            ):
+                continue
+            found[other.name] = Firable._counted(net, other, maps, raises)
+        return found
 
     @staticmethod
     def _hold(net: Net, offer: Offer, record: bool = True) -> dict[str, frozenset[int]]:
@@ -9511,7 +9602,7 @@ class TransitionStatuses:
         failed; else each whose priority is a function, and of those that declare a
         higher number, highest first, each until the highest firable one is known. Of
         each it asks its binding and priority, never its enabling degree, which holds
-        nothing back (``_counted``).
+        nothing back (``Firable._counted``).
         Answers the net keeps are read, not asked again (``KeptAnswers``), and a
         function that fails is told as ``of_net`` tells it, never raised here.
         ``UnknownTransitionError`` for a name the net has no transition by."""
@@ -9530,7 +9621,7 @@ class TransitionStatuses:
         priority = answer.priority
         firable, outranker = False, None
         if enabling.enabled and priority is not None:
-            counted = TransitionStatuses._counted_above(net, transition, priority, maps)
+            counted = Firable._counted_above(net, transition, priority, maps)
             # A timed transition holds nothing back until it is due.
             due = transition.timing is None or TimedTransitions.is_due(state, ClockStates.reading(net._clock))
             counted[name] = priority if due else None
@@ -9555,60 +9646,6 @@ class TransitionStatuses:
         if stopped is None:
             return {}
         return {"binding_failed": True} if _Refusals.is_of_binding(stopped) else {"enabling_failed": True}
-
-    @staticmethod
-    def _counted(net: Net, transition: Transition, maps: tuple[dict, dict, dict]) -> Optional[float]:
-        """The priority ``transition`` holds lower ones back by now, as ``of_net``
-        counts it: that of its oldest binding, ``None`` where it has none, its search
-        for a binding or its priority function failed, or it is timed and its timing
-        failed or it is not yet due. Its enabling degree is not asked: whatever the
-        count meets, a transition with a binding is enabled (``KeptAnswers.counted``)."""
-        if transition.timing is not None:
-            TimedTransitions.settled(net, (transition.name,))
-        try:
-            answer = KeptAnswers.answer(net, transition, maps)
-        except KeptAnswerError:
-            raise
-        except Exception:
-            return None  # kept for the piece of work (``KeptAnswers.answer``)
-        if answer.priority is None or (transition.timing is not None and not TimedTransitions.is_due(
-            net._timed.get(transition.name), ClockStates.reading(net._clock),
-        )):
-            return None
-        return answer.priority
-
-    @staticmethod
-    def _counted_above(
-        net: Net, transition: Transition, priority: float, maps: tuple[dict, dict, dict],
-    ) -> dict[str, Optional[float]]:
-        """What each other transition of ``net`` that could hold ``transition``, of
-        ``priority``, back counts (``_counted``), by name: each whose priority is a
-        function, then of those that declare a number above ``priority``, highest
-        first and in declared order among equals, each until one at or above it is
-        known, a transition counted earlier in declared order at that height among
-        them. The rest cannot change the highest priority above ``priority`` or the
-        first transition at it."""
-        found: dict[str, Optional[float]] = {}
-        declared: list[Transition] = []
-        for other in net.transitions:
-            if other is transition:
-                continue
-            if isinstance(other.priority, Priority):
-                found[other.name] = TransitionStatuses._counted(net, other, maps)
-            elif other.priority > priority:
-                declared.append(other)
-        place = {each.name: position for position, each in enumerate(net.transitions)}
-        for other in sorted(declared, key=lambda each: -float(each.priority)):  # stable: declared order among equals
-            level = Firable._level(net, found.values())
-            number = float(other.priority)
-            if level is not None and number < level:
-                break
-            if level is not None and number == level and any(
-                value == level and place[each] < place[other.name] for each, value in found.items()
-            ):
-                continue
-            found[other.name] = TransitionStatuses._counted(net, other, maps)
-        return found
 
     @staticmethod
     def _enabling(
@@ -11063,10 +11100,11 @@ class TimedTransitions:
     @staticmethod
     def ensure_due(net: Net, transition: Transition, act: str) -> None:
         """Refuse ``act``, a firing by name of ``transition``, enabled, while it is not
-        yet due, with ``NotDueError``; raise what its timing raised where it failed."""
+        yet due, with ``NotDueError``; raise what its timing raised where it failed.
+        Only ``transition`` is noted again where it reads external state."""
         if transition.timing is None:
             return
-        TimedTransitions.settled(net)
+        TimedTransitions.settled(net, (transition.name,))
         state = net._timed.get(transition.name)
         if state is None:
             net._timed_marked.add(transition.name)

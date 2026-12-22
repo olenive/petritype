@@ -2132,10 +2132,12 @@ class Launching:
     ) -> _Flight:
         """Launch the transition named ``name``, chosen by no selector, and start its
         transition function, or refuse with the first reason that applies (``Flights``
-        module docstring); nothing changes on a refusal. A guard, a filter or a
-        priority that raises as it is asked raises as it is. ``before_launch`` is
-        handed the net and the transition once it would launch or reserve (a run's
-        fuse)."""
+        module docstring); nothing changes on a refusal. It asks its own transition and,
+        of the others, only those whose priority could be above its own
+        (``Firable._outranking``): a guard, a filter, a binding function, a priority or
+        a timing of one of them that raises as it is asked raises as it is, and any
+        other is not asked. ``before_launch`` is handed the net and the transition once
+        it would launch or reserve (a run's fuse)."""
         transition = net.transition_named(name) if isinstance(name, str) else None
         if transition is None:
             raise UnknownTransitionError(name, act)
@@ -2154,8 +2156,11 @@ class Launching:
         if binding is None:
             raise Launching._not_enabled(net, transition, act, maps)
         TimedTransitions.ensure_due(net, transition, act)
-        offer = Firable._offer(net, maps, thread_limit=thread_limit)
-        outranked = Firable.outranked(net, offer, transition)
+        if answer.failure is not None:
+            raise answer.failure
+        priority = answer.priority
+        assert priority is not None
+        outranked = Firable._outranked_words(Firable._outranking(net, transition, priority, maps))
         if outranked is not None:
             raise OutrankedError(transition.name, act, outranked)
         if not launchable:
@@ -2169,7 +2174,7 @@ class Launching:
             before_launch(net, transition)
         NestedNets.drain(net)
         try:
-            flight = Flights._launch(net, transition, maps, binding, offer.priorities[transition.name], thread_limit)
+            flight = Flights._launch(net, transition, maps, binding, priority, thread_limit)
         except ThreadUnavailableError:
             if not thread_limit.refused:
                 raise
