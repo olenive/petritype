@@ -2,8 +2,8 @@
 as ``Candidates``, it is handed every free token the arc's filter accepts that no arc
 the engine picks chose, oldest first, and answers exactly the arc's number of them
 (``binding_function_rules`` 6, 8, 9, 16). With fewer candidates than the number it
-is not asked and there is no binding; where tokens in use would make up the number,
-the transition waits for a free token, as an arc of a number does.
+is not asked and there is no binding, whether or not tokens in use would make up the
+number: unlike an arc of a number the engine picks, it waits for none.
 
 Worked example 2 of the rules is here: ``Load`` takes the two heaviest parcels of
 ``Shelf``, which its binding function picks, and a pallet, which the engine picks,
@@ -16,8 +16,8 @@ from pydantic import BaseModel, ConfigDict
 
 from firing_helpers import landed
 from petritype import (
-    Arcs, BindingFunctions, Candidates, Filters, Guards, Level, NestedNets, Net, NetOperations, Place, Transition,
-    TransitionStatuses,
+    Arcs, BindingFunctions, Candidates, Filters, Guards, Level, NestedNets, Net, NetOperations, Place, Priorities,
+    Transition, TransitionStatuses,
 )
 from petritype.core.net_components import KeptAnswers
 from tests.protocol_nets import depot as depot_net
@@ -166,7 +166,7 @@ class TestLoad:
         assert asked == []
 
     @pytest.mark.counts_calls
-    async def test_where_a_token_in_use_would_make_up_its_number_it_waits_for_a_free_one(self):
+    async def test_where_a_token_in_use_would_make_up_its_number_it_is_not_enabled_until_the_token_is_free(self):
         asked: list[list[str]] = []
         loaded: list[tuple[list[str], str]] = []
         net = loading(heaviest(asked), parcels=shelf(2), loaded=loaded, reader=second)
@@ -174,9 +174,7 @@ class TestLoad:
         assert weighing is not None
         asked.clear()
         told = status(net)
-        assert (told.enabling.enabled, told.enabling.enabling_degree, told.enabling.waiting_for_free_token) == (
-            True, 0, True,
-        )
+        assert (told.enabling.enabled, told.enabling.waiting_for_free_token, told.held_back) == (False, False, None)
         assert asked == [], "handed fewer candidates than its number, it is not asked"
         await NetOperations.launch(net, firing=weighing.id)
         await NetOperations.fire(net, "Load")
@@ -199,6 +197,108 @@ class TestLoad:
         ])
         await NetOperations.fire(net)
         assert handed == [Parcel(name="p5", weight=1)]
+
+
+def small_pallet(pallet: Pallet) -> bool:
+    return pallet.name == "small"
+
+
+class TestShortOfFreeTokens:
+    """``Load``, of priority 1, takes two parcels, which ``heaviest_two`` picks, and the
+    one pallet, which the engine picks; ``Idle``, of priority 0, has a job to do.
+    ``Weigh`` and ``Inspect``, of priority 2, reserved, read p2 and the pallet, ``Inspect``
+    only where a test declares it. An arc the
+    function decides that has fewer free candidates than its number has no binding,
+    whether or not a token in use would make up the number; an arc the engine picks
+    waits for a token in use, as it does without a binding function."""
+
+    @staticmethod
+    def net(asked: list[str], parcels: int, inspect: bool = False) -> Net:
+        def heaviest_two(parcels: Candidates[Parcel], pallet: Pallet) -> dict[str, list[Parcel]]:
+            asked.append(f"heaviest_two({names(parcels)}, {pallet.name})")
+            return {"parcels": sorted(parcels, key=lambda parcel: -parcel.weight)[:2]}
+
+        def light_enough(parcels: list[Parcel], pallet: Pallet) -> bool:
+            asked.append(f"light_enough({names(parcels)}, {pallet.name})")
+            return True
+
+        def urgency(parcels: list[Parcel], pallet: Pallet) -> float:
+            asked.append(f"urgency({names(parcels)}, {pallet.name})")
+            return 1.0
+
+        def load(parcels: list[Parcel], pallet: Pallet) -> str:
+            return pallet.name
+
+        def look(pallet: Pallet) -> str:
+            return pallet.name
+
+        def idle(job: int) -> int:
+            return job
+
+        return NetOperations.build([
+            Place("Shelf", Parcel, shelf(parcels)), Place("Pallets", Pallet, [Pallet(name="small", limit=15)]),
+            Place("Vans", str), Place("Weighed", str), Place("Seen", str), Place("Jobs", int, [1]), Place("Done", int),
+            Transition(
+                "Load", load, inline=True, guard=Guards.function(light_enough), priority=Priorities.function(urgency),
+                binding_function=BindingFunctions.function(heaviest_two),
+                inputs=[Arcs.take("parcels", "Shelf", list_of=2), Arcs.take("pallet", "Pallets")],
+                outputs=[Arcs.output("van", "Vans")],
+            ),
+            Transition("Weigh", weigh, inline=True, waits_for_launch=True, priority=2.0,
+                       inputs=[Arcs.read("parcel", "Shelf", filter=Filters.function(second))],
+                       outputs=[Arcs.output("weighed", "Weighed")]),
+            *[Transition("Inspect", look, inline=True, waits_for_launch=True, priority=2.0,
+                         inputs=[Arcs.read("pallet", "Pallets", filter=Filters.function(small_pallet))],
+                         outputs=[Arcs.output("seen", "Seen")])] * inspect,
+            Transition("Idle", idle, inline=True, inputs=[Arcs.take("job", "Jobs")], outputs=[Arcs.output("done", "Done")]),
+        ], exposed=True)
+
+    @pytest.mark.counts_calls
+    async def test_its_arc_short_holds_nothing_back_and_no_function_is_asked_of_tokens_in_use(self):
+        asked: list[str] = []
+        net = self.net(asked, 2)
+        weighing = await NetOperations.fire(net, "Weigh")
+        assert weighing is not None
+        asked.clear()
+        listing = TransitionStatuses.of_net(net)
+        load, idle = listing["Load"], listing["Idle"]
+        assert (load.enabling.enabled, load.enabling.waiting_for_free_token, load.firable, load.priority) == (
+            False, False, False, None,
+        )
+        assert (idle.firable, idle.outranked_by) == (True, None), "Load has no binding, so it holds Idle back by none"
+        assert asked == [], "no guard, priority or binding function is asked about p2, which is in use"
+        await NetOperations.launch(net, firing=weighing.id)
+        assert TransitionStatuses.of_net(net)["Load"].enabling.enabled, "p2 is free"
+        assert asked == ["heaviest_two(['p1', 'p2'], small)", "light_enough(['p1', 'p2'], small)",
+                         "urgency(['p1', 'p2'], small)"]
+
+    @pytest.mark.counts_calls
+    async def test_the_engine_s_arc_short_beside_its_arc_with_enough_waits_for_a_free_token(self):
+        asked: list[str] = []
+        net = self.net(asked, 3, inspect=True)
+        assert await NetOperations.fire(net, "Weigh") is not None
+        assert await NetOperations.fire(net, "Inspect") is not None
+        asked.clear()
+        listing = TransitionStatuses.of_net(net)
+        load, idle = listing["Load"], listing["Idle"]
+        assert (load.enabling.enabled, load.enabling.enabling_degree, load.enabling.waiting_for_free_token) == (
+            True, 0, True,
+        ), "the pallet, which the engine picks, is in use: it waits, as without a binding function"
+        assert idle.outranked_by is not None and idle.outranked_by.transition == "Load"
+        assert asked == ["heaviest_two(['p1', 'p3'], small)", "light_enough(['p1', 'p3'], small)",
+                         "urgency(['p1', 'p3'], small)"], "asked of the pallet in use, its own arc's candidates free"
+
+    @pytest.mark.counts_calls
+    async def test_both_arcs_short_it_is_not_enabled(self):
+        asked: list[str] = []
+        net = self.net(asked, 2, inspect=True)
+        assert await NetOperations.fire(net, "Weigh") is not None
+        assert await NetOperations.fire(net, "Inspect") is not None
+        asked.clear()
+        listing = TransitionStatuses.of_net(net)
+        assert (listing["Load"].enabling.enabled, listing["Load"].enabling.waiting_for_free_token) == (False, False)
+        assert listing["Idle"].firable and listing["Idle"].outranked_by is None
+        assert asked == []
 
 
 def split(first: list[int], second: list[int]) -> int:

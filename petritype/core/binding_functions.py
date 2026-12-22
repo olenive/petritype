@@ -215,18 +215,19 @@ class BindingFunctions:
         input arc that takes whose argument is annotated ``Candidates[T]`` is one it
         decides: it is handed that arc's ``Candidates`` and answers the tokens the arc
         takes, exactly its number on an arc of a number. With fewer candidates than
-        that number, or than an arc of all's ``at_least``, it is not asked. An input
-        arc the engine picks hands what it hands a guard, one token or a list, oldest
-        first; an output arc hands the ``Level`` of its place; a parameter its value.
-        It answers a dict, by the name of each arc it decides, of the tokens that arc
-        takes, some of those it was handed, each once, or ``None`` where nothing can
-        move. It goes by its own name, or by
-        ``name`` for one without a name of its own, which names one function in its
-        net, among its filters, guards, priorities, selector, timings, deadlines,
-        placement functions and binding functions; a lambda, a partial or a callable
-        object carries no type hint the library reads, so it is wrapped in a function
-        defined with ``def``. It is asked as a question, which changes no net, answers
-        at once, and gives the same answer for the same inputs."""
+        that number, or than an arc of all's ``at_least``, it is not asked and that
+        choice has no binding, whether or not tokens in use would make up the number.
+        An input arc the engine picks hands what it hands a guard, one token or a list,
+        oldest first; an output arc hands the ``Level`` of its place; a parameter its
+        value. It answers a dict, by the name of each arc it decides, of the tokens that
+        arc takes, some of those it was handed, each once, or ``None`` where nothing can
+        move. It goes by its own name, or by ``name`` for one without a name of its own,
+        which names one function in its net, among its filters, guards, priorities,
+        selector, timings, deadlines, placement functions and binding functions; a
+        lambda, a partial or a callable object carries no type hint the library reads,
+        so it is wrapped in a function defined with ``def``. It is asked as a question,
+        which changes no net, answers at once, and gives the same answer for the same
+        inputs."""
         return BindingFunction(function=_named(call, name, "BindingFunctions.function", binding=True), call=call)
 
     @staticmethod

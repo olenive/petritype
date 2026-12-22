@@ -108,14 +108,11 @@ and nothing for the default.
     arc the engine picks chose, oldest first: none in use, none set aside
     for an earlier firing in the enabling degree, and on an arc that
     reaches none whose net lacks the room (`nets-inside-nets.md` 18). Two
-    arcs it decides on one place are handed the same candidates. An arc
-    of all it decides never waits for a token in use. Where an arc of a
-    number it decides has fewer candidates than its number, the function
-    is not asked and that choice has no binding; where tokens in use
-    would make up the number, the transition waits for a free token, the
-    function not asked, with each arc of a number it decides given the
-    oldest tokens its filter accepts, counting those in use, and each arc
-    of all it decides its oldest candidates for its `at least`.
+    arcs it decides on one place are handed the same candidates. No arc
+    it decides waits for a token in use: where an arc of a number it
+    decides has fewer candidates than its number, the function is not
+    asked and that choice has no binding, whether or not tokens in use
+    would make up the number.
 18. It is handed what a guard is handed of the arcs the engine picks
     (rule 4); the candidates of each arc it decides, with the level of
     its place; what a survey arc it names reads of what the engine's

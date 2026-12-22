@@ -17898,14 +17898,9 @@ class _Node:
         """Whether this arc passes over the token at ``index``: one set aside
         (``gone``), one other than ``only``, in a search for a launch one in use
         (``in_use``), and one whose nets have no room for its reach (``room``)."""
-        return self.passes_over_in_use(index) or self.in_use(index)
-
-    def passes_over_in_use(self, index: int) -> bool:
-        """``passes_over`` with a token in use counted as free: one set aside, one
-        other than ``only``, and one whose nets have no room for its reach."""
         return (
             (self.gone is not None and index in self.gone) or (self.only is not None and index not in self.only)
-            or (self.room is not None and not self.room.fits(index))
+            or (self.room is not None and not self.room.fits(index)) or self.in_use(index)
         )
 
     def in_use(self, index: int) -> bool:
@@ -18445,8 +18440,8 @@ class Bindings:
         search goes back to the engine's next choice: the binding is the first that
         every part accepts. ``free`` is the tokens in use where ``held`` is not given,
         the search that counts them: the arcs it decides pass over them all the same,
-        an arc of all never waiting for one, and an arc of a number waiting where they
-        would make up its number (``_decided``)."""
+        so that none waits for one; an arc the engine picks waits for one as it does
+        without a binding function."""
         binding_function = transition.binding_function
         assert binding_function is not None
         decides = frozenset(BindingFunctions.arcs_of(transition))
@@ -18468,7 +18463,6 @@ class Bindings:
 
         group = [node_of(arc, held) for arc in arcs if Arcs.weight(arc) != "all" and arc.name not in decides]
         deciding = [node_of(arc, in_use, bound=False) for arc in arcs if arc.name in decides]
-        counting = held is None and free is not None
         following = [
             node_of(arc, held) for arc in arcs
             if Arcs.weight(arc) == "all" and arc.name not in decides and arc.does == "take"
@@ -18502,7 +18496,7 @@ class Bindings:
             engine = {group[at].arc.name: indices for at, indices in picked.items()}
             settled = Bindings._decided(
                 transition, engine, group, deciding, following, after, place_names_to_nodes, params, aside, bounds,
-                fits, answers, limits, reserved, counting,
+                fits, answers, limits, reserved,
             )
             found[:] = [settled]
             return settled is not None
@@ -18536,7 +18530,6 @@ class Bindings:
         answers: Optional[dict],
         limits: Optional[_Limits],
         reserved: Optional[Mapping[int, int]],
-        counting: bool,
     ) -> Optional[tuple[dict[ArgumentName, Sequence[int]], dict[str, int], dict[str, _Bound]]]:
         """What follows the engine's choice ``engine`` in ``_search_deciding``: the
         binding, what each arc of all left to the default left behind for a limit, and
@@ -18546,13 +18539,10 @@ class Bindings:
         an arc it decides refuses. The binding function is asked of what it is handed
         once in a working out (``_Asks``).
 
-        It is not asked where an arc of all it decides has fewer candidates than its
-        ``at_least``, or than the least of ``as_much_as_fits`` (``_least_of``), which
-        no answer could make up: that choice has no binding. Nor where an arc of a
-        number it decides has fewer than its number, unless ``counting``, the search
-        that counts the tokens in use, finds that tokens in use would make up the
-        number. Then the transition waits for a free token, as an arc of a number
-        does, with the binding ``_waiting`` gives in place of an answer."""
+        It is not asked where an arc of a number it decides has fewer candidates than
+        its number, or an arc of all fewer than its ``at_least`` or the least of
+        ``as_much_as_fits`` (``_least_of``), which no answer could make up: that choice
+        has no binding, whether or not tokens in use would make up the number."""
         taken: dict[int, set[int]] = {}
         for node in group:
             taken.setdefault(id(node.place), set()).update(engine[node.arc.name])
@@ -18563,25 +18553,13 @@ class Bindings:
             ]
             for node in deciding
         }
-        waits = False
         for node in deciding:
-            number = Arcs.weight(node.arc)
-            if number == "all":
-                count = len(handed[node.arc.name])
-                if count < node.arc.at_least or count < Bindings._least_of(transition, node.arc, params):
-                    return None
-                continue
-            if len(handed[node.arc.name]) >= number:
-                continue
-            if not counting or len([
-                index for index in node.accepted.every()
-                if index not in taken.get(id(node.place), ()) and not node.passes_over_in_use(index)
-            ]) < number:
+            number, count = Arcs.weight(node.arc), len(handed[node.arc.name])
+            if count < (node.arc.at_least if number == "all" else number) or (
+                number == "all" and count < Bindings._least_of(transition, node.arc, params)
+            ):
                 return None
-            waits = True
-        if waits:
-            answer = Bindings._waiting(deciding, handed, taken)
-        elif transition.binding_function is not None and transition.binding_function.call is None:
+        if transition.binding_function is not None and transition.binding_function.call is None:
             answer = Bindings._standard(
                 transition, engine, handed, deciding, following, params, aside, limits, reserved,
             )
@@ -18765,37 +18743,6 @@ class Bindings:
                 return False
             taken.update(free[:leasts[each.arc.name]])
         return True
-
-    @staticmethod
-    def _waiting(
-        deciding: list[_Node], handed: Mapping[str, list[int]], taken: Mapping[int, set[int]],
-    ) -> Optional[dict[str, tuple[int, ...]]]:
-        """The binding a transition waits with, in the search that counts the tokens in
-        use, where tokens in use would make up the number of an arc of a number its
-        binding function decides (``_decided``), the function not asked: each arc of a
-        number it decides is given its oldest tokens, counting those in use, as an arc
-        of a number the engine picks would wait with, and each arc of all it decides
-        the oldest of its candidates its least needs, each token to one arc; ``None``
-        where an arc of all has fewer candidates than its least."""
-        given: dict[int, set[int]] = {}
-        chosen: dict[str, tuple[int, ...]] = {}
-        for node in deciding:
-            used = given.setdefault(id(node.place), set())
-            number = Arcs.weight(node.arc)
-            if number == "all":
-                pool = [index for index in handed[node.arc.name] if index not in used]
-                number = node.arc.at_least
-            else:
-                pool = [
-                    index for index in node.accepted.every()
-                    if index not in taken.get(id(node.place), ()) and index not in used
-                    and not node.passes_over_in_use(index)
-                ]
-            if len(pool) < number:
-                return None
-            chosen[node.arc.name] = tuple(pool[:number])
-            used.update(pool[:number])
-        return chosen
 
     @staticmethod
     def _answer(

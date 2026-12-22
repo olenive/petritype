@@ -9,11 +9,10 @@ its guard ``fits`` asks that the parcels are within the pallet's limit. The engi
 picks ``small``; ``heaviest_two`` answers p2 and p4, 18 kg; ``fits`` refuses; the
 search goes back to ``large``, where ``heaviest_two`` is handed the same and its kept
 answer serves; ``fits`` passes. ``Weigh``, reserved before the act, reads one parcel,
-which is then no candidate; where that leaves fewer parcels than two, ``heaviest_two`` is
-not asked and ``Load`` waits for a free parcel with the oldest two, which ``fits`` is
-asked of, as of any binding a transition waits with. ``|`` marks where a program's
-next call begins. Nothing
-waits: every transition function is inline, and nothing reads a clock."""
+which is then no candidate; where that leaves fewer parcels than two, ``Load`` has no
+binding, though the parcel read would make up two: nothing is asked of it until it is
+free. ``|`` marks where a program's next call begins. Nothing waits: every transition
+function is inline, and nothing reads a clock."""
 
 import functools
 from typing import Any, Callable, Optional
@@ -142,7 +141,7 @@ ASKED: dict[str, dict[str, str]] = {
         "runner_step": f"heaviest_two({ALL})",
     },
     "short": {"listing": "| |"},
-    "waiting": {"listing": "fits([p1, p2], small) | |"},
+    "waiting": {"listing": "| |"},
 }
 
 # Why a situation's functions are asked of several inputs, and why that is right.
@@ -218,14 +217,14 @@ async def test_every_situation_that_asks_of_several_inputs_says_why():
     assert several <= set(DIFFERENT_INPUTS)
 
 
-async def test_where_a_token_in_use_would_make_up_its_number_the_status_says_it_waits():
+async def test_where_a_token_in_use_would_make_up_its_number_the_status_says_it_is_not_enabled():
     asked = Asked()
     net = net_of("waiting", asked)
     assert TransitionStatuses.of_net(net)["Load"].enabling.enabled
     assert await NetOperations.fire(net, "Weigh") is not None
     told = TransitionStatuses.of_net(net)["Load"]
-    assert (told.enabling.enabled, told.enabling.waiting_for_free_token, told.firable) == (True, True, True), (
-        "firable, it cannot launch until p2 is free"
+    assert (told.enabling.enabled, told.enabling.waiting_for_free_token, told.firable) == (False, False, False), (
+        "no binding until p2 is free"
     )
 
 
