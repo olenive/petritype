@@ -136,10 +136,10 @@ without parsing `message`:
 | `held_by_firing` | a change addressed into a net a firing holds, a subnet held by a firing at one of its ports included: an `inject`, a `launch`, a `cancel` (§12.3) or a press's command (§6.6) |
 | `place_full` | a request's write would take a place over its capacity (§5.1): an `inject`, after every other refusal, or a press's command (§6.6); nothing changes |
 | `below_minimum` | a request's write would leave fewer tokens present than before and fewer than the place's minimum (§5.1): a press's command (§6.6); nothing changes |
-| `function_still_running` | a launch (`fire`, `step`, `launch`, `start`, a `press` that fires or launches) while a function the engine abandoned has not returned (§6.3); the message names each such function and says why it was abandoned: its firing ran out of time, passed its deadline or was cancelled |
+| `function_still_running` | a launch (`fire`, `step`, `launch`, `start`, a `press` that fires or launches) while a function the engine abandoned has not returned (§6.3); the message names each such function, where it is and why it was abandoned: its firing ran out of time, passed its deadline or was cancelled |
 | `net_held` | a launch in a net held still: a `launch` addressed to a net inside (§12.3) |
 | `not_enabled` | a `fire` or press of a transition that is not enabled, a place's limit holding it back included (§5.2), the `message` saying why where one reason is plain; a `launch` or a launch control's press of a reservation whose transition is switched off (§6.3) |
-| `not_due` | a `fire` or press of a timed transition enabled and not yet due, the `message` naming it, its net and the instant it is due (§6.3) |
+| `not_due` | a `fire` or press of a timed transition enabled and not yet due, the `message` naming it, its net, the instant it is due and the clock's reading (§6.3) |
 | `outranked` | a `fire` or press of a transition a transition of higher priority holds back (§5.2) |
 | `tokens_being_read`, `carrier_busy` | a `fire` or press of a transition that waits for a free token: one a firing reads, or one carrying a net with a firing in flight, or reserved to an arc that does not pass on every token it takes or cancel what is reserved (§5.2); `tokens_being_read` also a press's command that removes or replaces a token a firing reads, and `carrier_busy` one that would send away a token whose net has a firing reserved or in flight, at any depth (§6.6) |
 | `waiting_for_thread` | a `fire`, a `launch` or a press whose transition function does not fit the thread limit, or needs a thread while the system refuses one (§6.3) |
@@ -987,8 +987,8 @@ request when it arrives.
   `not_enabled`, whose `message` says why where one reason is plain
   (switched off, its auto-concurrency reached, a place's limit as
   `held_back` tells it, no binding); `not_due`, a timed
-  transition enabled and not yet due, the `message` naming it, its net and the
-  instant it is due; `outranked`;
+  transition enabled and not yet due, the `message` naming it, its net, the
+  instant it is due and the clock's reading; `outranked`;
   `tokens_being_read` or `carrier_busy`; `waiting_for_thread`. Then
   `thread_unavailable`, when the system refused a thread with nothing in
   flight; `no_spawner`, when no executor takes an async transition

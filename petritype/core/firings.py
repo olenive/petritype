@@ -392,7 +392,7 @@ class Flights:
         Flights._ensure_loop(transition)
         if priority is None:
             priority = Firable.priority(net, transition, binding)
-        thread = ThreadLimits.make_sure(transition, thread_limit)
+        thread = ThreadLimits.make_sure(transition, thread_limit, net)
         firing_ids = FiringTokenIds(
             priority=priority, net=net, transition=transition.name, within=_ACTIVE_FIRING_IDS.get(),
             due_at=TimedTransitions.due_at(net, transition),
@@ -523,7 +523,7 @@ class Flights:
         """``_launch_reserved`` within one event (``TimedTransitions.event``)."""
         net, transition, firing_ids = flight.net, flight.transition, flight.firing_ids
         Flights._ensure_loop(transition)
-        flight.thread = ThreadLimits.make_sure(transition, thread_limit)
+        flight.thread = ThreadLimits.make_sure(transition, thread_limit, net)
         flight.reserved = False
         firing_ids.launch_value = value
         firing_ids.launched_at = ClockStates.now(net._clock)
@@ -1172,7 +1172,7 @@ class Flights:
         on what no firing catches that its inline function raises (``_end_and_raise``)."""
         net, transition, firing_ids = flight.net, flight.transition, flight.firing_ids
         Flights._ensure_loop(transition)
-        flight.thread = ThreadLimits.make_sure(transition, thread_limit)
+        flight.thread = ThreadLimits.make_sure(transition, thread_limit, net)
         try:
             arguments = NetOperations._handed_again(net, transition, firing_ids)
         except Exception as error:
@@ -1326,7 +1326,7 @@ class Flights:
                 if Flights._held(net):
                     continue
                 if thread_limit is None:
-                    thread_limit = ThreadLimits.of_net(net)
+                    thread_limit = ThreadLimits.of_net(net if own is None else own)
                 elif not recounted:
                     ThreadLimits._recount(thread_limit)  # what the call landed before, or the last round, gave back
                 recounted = True
@@ -2163,6 +2163,7 @@ class Launching:
         if not ThreadLimits.fits(thread_limit, transition):
             raise WaitingForThreadError(
                 transition.name, act, thread_limit.limit, ThreadLimits.in_use(thread_limit), thread_limit.refused,
+                thread_limit.in_flight,
             )
         if before_launch is not None:
             before_launch(net, transition)
@@ -2175,6 +2176,7 @@ class Launching:
             ThreadLimits._refused(net, True)
             raise WaitingForThreadError(
                 transition.name, act, thread_limit.limit, ThreadLimits.in_use(thread_limit), True,
+                thread_limit.in_flight,
             ) from None
         Flights.start(flight)
         return flight
@@ -2222,10 +2224,11 @@ class Launching:
         flight = Launching._reserved(net, named, firing, act)
         chosen = flight.transition
         if chosen.name in net.switched_off:
-            raise NotEnabledError(chosen.name, act, f"switched off; firing {flight.handle.id} stays reserved")
+            raise NotEnabledError(chosen.name, act, f"switched off; its firing {flight.handle.id} stays reserved")
         if not ThreadLimits.fits_function(thread_limit, chosen):
             raise WaitingForThreadError(
                 chosen.name, act, thread_limit.limit, ThreadLimits.in_use(thread_limit), thread_limit.refused,
+                thread_limit.in_flight,
             )
         if before_launch is not None:
             before_launch(net, chosen)
@@ -2238,6 +2241,7 @@ class Launching:
             ThreadLimits._refused(net, True)
             raise WaitingForThreadError(
                 chosen.name, act, thread_limit.limit, ThreadLimits.in_use(thread_limit), True,
+                thread_limit.in_flight,
             ) from None
         Flights.start(flight)
         return flight

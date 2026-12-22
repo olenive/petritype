@@ -213,8 +213,8 @@ def test_a_swap_at_a_place_of_exactly_one_waits_for_the_room_its_reach_needs():
     net = depot(carried, lambda truck: (NestedNets.take(truck, "Driver"), NestedNets.put(truck, "Driver", ["new"])))
     transition = net.transition_named("Shift")
     assert transition is not None and TransitionStatuses.of(net, transition.name).enabling == Enabling()
-    with pytest.raises(NotEnabledError, match="no room in place 'Driver' of net 'Truck': it has room for 0 and the "
-                                              "firing needs 1"):
+    with pytest.raises(NotEnabledError, match="no room in place 'Driver' of net 'Truck', which token 1 of place 'Dock' "
+                                              "carries: it has room for 0 and the firing needs 1"):
         shift(net)
     assert carried.place("Driver").tokens == ["old"]
 

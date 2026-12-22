@@ -1917,7 +1917,8 @@ class Owner:
         (``AbandonedFunctions``): from its ``failed`` to its ``function_returned``."""
         found = AbandonedFunctions.in_tree(self._loaded.outer.net, sweep=False)
         if found:
-            raise ProtocolError(ErrorCode.FUNCTION_STILL_RUNNING, str(AbandonedFunctions._refusal(act, found)))
+            refusal = AbandonedFunctions._refusal(act, found, self._loaded.outer.net)
+            raise ProtocolError(ErrorCode.FUNCTION_STILL_RUNNING, str(refusal))
 
     async def _launching(self, act: str, call: Callable[[], Awaitable[Any]], out: Outgoing) -> Any:
         """Await ``call``, a launch or a cancel through the library, and answer what
@@ -2173,7 +2174,8 @@ class Owner:
         found = AbandonedFunctions.in_tree(loaded.outer.net, sweep=False)
         blocking = [record for record in found if not Retries.waited_for(record)]
         if blocking:  # a run waits only for functions of transitions switched off when they fail
-            raise ProtocolError(ErrorCode.FUNCTION_STILL_RUNNING, str(AbandonedFunctions._refusal("a start", blocking)))
+            refusal = AbandonedFunctions._refusal("a start", blocking, loaded.outer.net)
+            raise ProtocolError(ErrorCode.FUNCTION_STILL_RUNNING, str(refusal))
         loaded.running = True
         loaded.idle = False
         loaded.until = int(until) if until is not None else None

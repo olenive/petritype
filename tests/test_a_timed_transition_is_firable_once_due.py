@@ -103,8 +103,23 @@ def test_a_firing_by_name_before_the_due_instant_is_refused_naming_the_net_the_t
     assert (error.net, error.transition, error.due, error.act) == (
         f"#{net.net_id}", "Ping", at(5), "firing 'Ping' by name",
     )
-    assert "2026-12-12T09:00:05.000Z" in str(error) and "not yet due" in str(error)
+    assert str(error) == (
+        f"firing 'Ping' by name is refused: transition 'Ping' of net '#{net.net_id}' is not due until "
+        f"2026-12-12T09:00:05.000Z, and the clock reads 2026-12-12T09:00:00.000Z"
+    )
     assert NetOperations.now(net) == NINE and TransitionStatuses.of(net, "Ping").due == at(5), "nothing changed"
+
+
+def test_not_due_says_the_clock_s_reading_as_it_refused():
+    """The clock read two seconds past nine as it refused: the words say so, the
+    reading the refusal was judged by."""
+    net = NetOperations.build(looping("Ping", "P", Timings.after(5 * SECOND)), clock=Clock.simulated(NINE))
+    NetOperations.advance(net, by=2 * SECOND)
+    with pytest.raises(NotDueError) as refused:
+        asyncio.run(NetOperations.fire(net, "Ping"))
+    assert str(refused.value).endswith(
+        "is not due until 2026-12-12T09:00:05.000Z, and the clock reads 2026-12-12T09:00:02.000Z"
+    )
 
 
 def test_not_due_tells_the_net_the_transition_and_the_due_instant_as_due_first_does_and_nothing_else():
@@ -152,10 +167,10 @@ def test_a_fire_control_of_a_transition_not_yet_due_is_refused_and_the_run_goes_
     net = NetOperations.build(looping("Ping", "P", Timings.after(5 * SECOND)), clock=Clock.simulated(NINE))
     ctx = RunContext(net, inbox=asyncio.Queue(), strict=True)
     apply_control(ctx, ControlSpec.fire("Ping", "Ping now"), None)
-    with pytest.raises(ValueError, match="not yet due"):
+    with pytest.raises(ValueError, match="is not due until"):
         Runner.drain_inbox(ctx)
     ctx.inbox.put_nowait(Fire("Ping"))
-    with pytest.raises(ValueError, match="not yet due"):
+    with pytest.raises(ValueError, match="is not due until"):
         Runner.drain_inbox(ctx)
 
 

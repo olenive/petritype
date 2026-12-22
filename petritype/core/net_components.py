@@ -608,7 +608,8 @@ class NetHeldError(PetritypeError, RuntimeError):
 
 class NotEnabledError(PetritypeError, ValueError):
     """A ``fire`` naming a transition that is not enabled. ``why``
-    says which, where one reason is plain: ``"switched off"``, ``"its
+    says which, where one reason is plain: ``"switched off"``, with ``"; its
+    firing N stays reserved"`` for a launch of a firing reserved, ``"its
     auto-concurrency, N, is reached"``, a place's limit that holds it back
     (``PlaceLimits.why_held_back``), ``"no room in place 'Out': ..."`` or
     ``"place 'Stock' keeps 2: ..."``, or ``"no binding"``, which a shortage of
@@ -700,19 +701,23 @@ class NotDueError(PetritypeError, ValueError):
         net: The net, by the template that built it, or ``#`` and its ``net_id``.
         transition: The transition named.
         due: The instant it is due, on the net's clock.
+
+    Its message says the clock's reading it was refused at.
     """
 
     _nets: tuple = ()  # the net, kept so that the protocol runner names it as it addresses it
 
-    def __init__(self, act: str, net: str, transition: str, due: datetime.datetime):
+    def __init__(
+        self, act: str, net: str, transition: str, due: datetime.datetime, *,
+        _now: Optional[datetime.datetime] = None,
+    ):
         self.act = act
         self.net = net
         self.transition = transition
         self.due = due
-        super().__init__(
-            f"{act} is refused: transition {transition!r} of {_Refusals.library_words(net)[0]} is not yet due; it "
-            f"is due at {ClockStates.words(due)}"
-        )
+        # The clock's reading the refusal was judged by, for the message, as ``DueFirstError`` keeps what it says.
+        self._now = _now
+        super().__init__(_Refusals.not_due_words(act, _Refusals.library_words(net)[0], transition, due, _now))
 
 
 class TokensBeingReadError(PetritypeError, ValueError):
@@ -774,19 +779,32 @@ class WaitingForThreadError(PetritypeError, RuntimeError):
         act: What was refused, in a few words.
         limit: The thread limit the call judged by.
         in_use: The threads in use, exactly.
+        in_flight: The functions running on threads that use them, how many at each
+            ``per_thread`` value, as ``ThreadLimit.in_flight`` counts them.
+        refused: Whether the system refused a thread while a transition function in
+            the tree ran on one.
     """
 
-    def __init__(self, transition: str, act: str, limit: int, in_use: Fraction, refused: bool = False):
+    def __init__(
+        self, transition: str, act: str, limit: int, in_use: Fraction, refused: bool = False,
+        in_flight: Optional[Mapping[int, int]] = None,
+    ):
         self.transition = transition
         self.act = act
         self.limit = limit
         self.in_use = in_use
+        self.in_flight = dict(in_flight or {})
+        self.refused = refused
         said = f"{in_use.numerator}" if in_use.denominator == 1 else f"{in_use.numerator}/{in_use.denominator}"
-        how, when = (
-            ("the system refused a thread while a transition function in the net's tree runs on one",
-             "the tree next records how a try on a thread ended")
-            if refused else (f"{said} of the thread limit of {limit} is in use", "a call's share is given back")
-        )
+        used = [
+            f"{count} on a thread of its own" if per_thread == 1 else f"{count} at {per_thread} to a thread"
+            for per_thread, count in sorted(self.in_flight.items()) if count
+        ]
+        by = f", by functions running on threads: {', '.join(used)}" if used else ""
+        how = f"{said} of the thread limit of {limit} is in use{by}"
+        if refused:
+            how = f"the system refused a thread while a transition function in the net's tree runs on one, and {how}"
+        when = "the tree next records how a try on a thread ended" if refused else "a call's share is given back"
         super().__init__(
             f"{act} is refused: transition {transition!r} waits for a thread, since {how}; it may launch once {when}"
         )
@@ -1138,6 +1156,17 @@ class _Refusals:
         return refusal
 
     @staticmethod
+    def not_due_words(
+        act: str, net: str, transition: str, due: datetime.datetime, now: Optional[datetime.datetime],
+    ) -> str:
+        """``NotDueError``'s sentence, ``net`` named as first named: when the transition
+        is due and, where known, what the clock read."""
+        reads = "" if now is None else f", and the clock reads {ClockStates.words(now)}"
+        return (
+            f"{act} is refused: transition {transition!r} of {net} is not due until {ClockStates.words(due)}{reads}"
+        )
+
+    @staticmethod
     def due_first_words(
         act: str, net: str, transition: str, due: datetime.datetime, reached: bool,
         what: Literal["due", "recheck", "deadline", "try"] = "recheck", firing: Optional[int] = None,
@@ -1437,9 +1466,9 @@ class _Refusals:
                 error._reached, error._what, error._firing,
             )
         if isinstance(error, NotDueError) and error._nets:
-            return (
-                f"{error.act if act is None else act} is refused: transition {error.transition!r} of "
-                f"{name(error._nets[0], False)[0]} is not yet due; it is due at {ClockStates.words(error.due)}"
+            return _Refusals.not_due_words(
+                error.act if act is None else act, name(error._nets[0], False)[0], error.transition, error.due,
+                error._now,
             )
         if isinstance(error, NotReservedError) and error._nets:
             return _Refusals.not_reserved_words(
@@ -1667,36 +1696,46 @@ class FunctionStillRunningError(PetritypeError, RuntimeError):
     wherever the abandoned firing's transition sits: a firing, a step, a run, the
     runtime's ``Fire``, and the protocol runner's ``step``, ``start`` and a press that
     fires (``function_still_running``). Reading and saving are not. Its message names
-    each function and why the engine abandoned it (``_words``).
+    each function, where it is and why the engine abandoned it (``_words``).
 
     Attributes:
         act: What was refused, in a few words (``"a step"``).
         firings: The abandoned functions, each as ``(transition, firing)``.
+        paths: Where each is, index for index with ``firings``: the way down from the
+            net the launch was asked of to the net its firing was in, as what a net
+            waits for names it (``PathStep``), ``()`` for that net's own; ``None`` for
+            one outside it and the nets inside it, in a net around it or beside it, or
+            in a net inside one it replaced.
     """
 
     def __init__(
         self, act: str, firings: tuple[tuple[str, int], ...], *,
+        paths: tuple[Optional[tuple[PathStep, ...]], ...] = (),
         _kinds: tuple[Literal["timed_out", "deadline_passed", "cancelled"], ...] = (),
     ):
         self.act = act
         self.firings = firings
-        super().__init__(f"{act} is refused: {FunctionStillRunningError._words(firings, _kinds)}")
+        self.paths = tuple(paths[index] if index < len(paths) else () for index in range(len(firings)))
+        super().__init__(f"{act} is refused: {FunctionStillRunningError._words(firings, _kinds, self.paths)}")
 
     @staticmethod
     def _words(
         firings: tuple[tuple[str, int], ...], kinds: tuple[Literal["timed_out", "deadline_passed", "cancelled"], ...],
+        paths: tuple[Optional[tuple[PathStep, ...]], ...],
     ) -> str:
-        """Which functions have not returned, and why the engine abandoned each, by its
+        """Which functions have not returned, where each is (``paths``, said as
+        ``Containment.where`` says a way), and why the engine abandoned each, by its
         record's kind (``AbandonedFunction.kind``), ``kinds`` index for index with
         ``firings``, ``"cancelled"`` where none is given, as a record's is: its firing
         ran out of time, passed its deadline or was cancelled. One function: ``the
-        function of firing 1 of transition 'Sort' has not returned, and ... until it
-        returns: it was abandoned when its firing ran out of time``; several: ``these
-        functions have not returned, and ... until they return: the function of firing 1
-        of transition 'Sort', abandoned when its firing ran out of time; the function of
-        firing 2 ..., abandoned when its firing was cancelled``."""
+        function of firing 1 of transition 'Sort' (in the net of the subnet place
+        'Kiln') has not returned, and ... until it returns: it was abandoned when its
+        firing ran out of time``; several: ``these functions have not returned, and ...
+        until they return: the function of firing 1 of transition 'Sort', abandoned when
+        its firing ran out of time; the function of firing 2 ..., abandoned when its
+        firing was cancelled``."""
         named = [
-            (f"the function of firing {firing} of transition {transition!r}",
+            (f"the function of firing {firing} of transition {transition!r}{Containment.where(paths[index])}",
              AbandonedFunctions.why(kinds[index] if index < len(kinds) else "cancelled"))
             for index, (transition, firing) in enumerate(firings)
         ]
@@ -1727,14 +1766,20 @@ class ThreadUnavailableError(PetritypeError, RuntimeError):
 
     Attributes:
         transition: The transition whose launch was refused.
+        path: Where it is: the way down from the net the launching call was made on to
+            the net the transition is in, as what a net waits for names it
+            (``PathStep``), ``()`` for that net's own; ``None`` for one outside it and
+            the nets inside it, a try due in a net around it, which a call on any net
+            of the tree launches.
     """
 
-    def __init__(self, transition: str, error: BaseException):
+    def __init__(self, transition: str, error: BaseException, path: Optional[tuple[PathStep, ...]] = ()):
         self.transition = transition
+        self.path = path
         super().__init__(
-            f"transition {transition!r} did not launch: no thread could be had for its transition function "
-            f"({type(error).__name__}: {error}), so nothing was taken and no firing was recorded; a transition "
-            f"function runs on a thread of its own unless its transition is declared inline"
+            f"transition {transition!r}{Containment.where(path)} did not launch: no thread could be had for its "
+            f"transition function ({type(error).__name__}: {error}), so nothing was taken and no firing was recorded; "
+            f"a transition function runs on a thread of its own unless its transition is declared inline"
         )
 
 
@@ -5875,7 +5920,7 @@ class Retries:
         found = AbandonedFunctions.in_tree(net)
         blocking = [record for record in found if not Retries.waited_for(record)]
         if blocking:
-            raise AbandonedFunctions._refusal(act, blocking)
+            raise AbandonedFunctions._refusal(act, blocking, net)
         return found
 
     @staticmethod
@@ -6305,6 +6350,9 @@ class ThreadLimit:
     # The outermost net the count was read from (``ThreadLimits.of_net``), read again by
     # ``ThreadLimits._recount``; ``None`` for one built by hand.
     _net: Optional["Net"] = field(default=None, init=False, repr=False)
+    # The net the call that judges by it was made on, from which a launch refused for want of a
+    # thread says where its transition is (``ThreadLimits.make_sure``); ``None`` for one built by hand.
+    _asked: Optional["Net"] = field(default=None, init=False, repr=False)
 
 
 class ThreadLimits:
@@ -6355,23 +6403,26 @@ class ThreadLimits:
 
     @staticmethod
     def make_sure(
-        transition: "Transition", thread_limit: Optional[ThreadLimit] = None,
+        transition: "Transition", thread_limit: Optional[ThreadLimit] = None, net: Optional["Net"] = None,
     ) -> Optional[_FunctionThread]:
         """A thread waiting for ``transition``'s transition function, or ``None``
         for one that runs on none: a daemon thread the library starts for it, never
         one of a pool of the program's own, since a pool does not say how many
         of its threads are free. A start that raises is ``ThreadUnavailableError``,
-        with that error its cause. Where a call counts against ``thread_limit``
-        (``busy``), it is marked ``refused`` first, so that the caller takes the error
-        as a wait for a thread."""
+        with that error its cause, saying where ``transition``, of ``net``, is from the
+        net the call that judges by ``thread_limit`` was made on. Where a call counts
+        against ``thread_limit`` (``busy``), it is marked ``refused`` first, so that the
+        caller takes the error as a wait for a thread."""
         if not ThreadLimits.needs_one(transition):
             return None
         try:
             return ThreadLimits.start(transition)
-        except ThreadUnavailableError:
+        except Exception as error:
             if thread_limit is not None and ThreadLimits.busy(thread_limit):
                 thread_limit.refused = True
-            raise
+            asked = net if thread_limit is None or thread_limit._asked is None else thread_limit._asked
+            path = () if net is None or asked is None else Containment.way(asked, net)
+            raise ThreadUnavailableError(transition.name, error, path) from error
 
     @staticmethod
     def available() -> int:
@@ -6497,6 +6548,7 @@ class ThreadLimits:
             limit = tree._threads if tree._threads is not None else ThreadLimits.available()
         found = ThreadLimit(limit=limit, in_flight=ThreadLimits.in_flight_of(tree), refused=tree._thread_refused)
         found._net = tree
+        found._asked = net
         return found
 
     @staticmethod
@@ -6540,14 +6592,11 @@ class ThreadLimits:
     @staticmethod
     def start(transition: "Transition") -> _FunctionThread:
         """A daemon thread waiting for ``transition``'s transition function
-        (``make_sure``), whatever the function."""
+        (``make_sure``), whatever the function; what a start raises is raised."""
         slot: queue.SimpleQueue = queue.SimpleQueue()
-        try:
-            threading.Thread(
-                target=ThreadLimits._wait, args=(slot,), name=f"petritype call of {transition.name!r}", daemon=True,
-            ).start()
-        except Exception as error:
-            raise ThreadUnavailableError(transition.name, error) from error
+        threading.Thread(
+            target=ThreadLimits._wait, args=(slot,), name=f"petritype call of {transition.name!r}", daemon=True,
+        ).start()
         return _FunctionThread(slot)
 
     @staticmethod
@@ -6904,14 +6953,17 @@ class AbandonedFunctions:
         a function abandoned in its tree has not returned (``in_tree``)."""
         found = AbandonedFunctions.in_tree(net)
         if found:
-            raise AbandonedFunctions._refusal(act, found)
+            raise AbandonedFunctions._refusal(act, found, net)
 
     @staticmethod
-    def _refusal(act: str, records: Sequence[AbandonedFunction]) -> FunctionStillRunningError:
-        """``FunctionStillRunningError`` refusing ``act`` while the functions ``records``
-        name have not returned, each with why it was abandoned (``AbandonedFunction.kind``)."""
+    def _refusal(act: str, records: Sequence[AbandonedFunction], asked: "Net") -> FunctionStillRunningError:
+        """``FunctionStillRunningError`` refusing ``act``, a launch asked of ``asked``,
+        while the functions ``records`` name have not returned, each with where it is
+        from ``asked`` (``Containment.way``) and why it was abandoned
+        (``AbandonedFunction.kind``)."""
         return FunctionStillRunningError(
             act, tuple((record.transition, record.firing) for record in records),
+            paths=tuple(Containment.way(asked, record.net) for record in records),
             _kinds=tuple(record.kind for record in records),
         )
 
@@ -8253,14 +8305,21 @@ class PlaceLimits:
         """``why`` in words: ``no room in place 'Out': it has room for 1 and the
         firing needs 2``, or ``place 'Stock' keeps 2: 3 are present and the firing
         would take 2``. A place of a carried net is named with its net, as ``name``
-        names it: ``no room in place 'Orders In' of net 'Unit': ...``. For a batch
-        firing that a limit stopped below its least, the numbers are the whole
-        firing's at its least (``Batches``)."""
+        names it, and the token that carries the net and the place it is in, as the
+        transition names it: ``no room in place 'Orders In' of net 'Unit', which token
+        3 of place 'Field' carries: ...``. For a batch firing that a limit stopped
+        below its least, the numbers are the whole firing's at its least
+        (``Batches``)."""
         if why.limit == "room":
-            where = (
-                _place_words(why.place) if why.net is None or not isinstance(why.place, CarriedPlace)
-                else f"{_place_words(why.place.place)} of {name(why.net)}"
-            )
+            if why.net is None or not isinstance(why.place, CarriedPlace):
+                where = _place_words(why.place)
+            else:
+                *through, carrier = why.place.path
+                token_place = Port(through[-1].place, carrier.place) if through else carrier.place
+                where = (
+                    f"{_place_words(why.place.place)} of {name(why.net)}, which token {carrier.token} of "
+                    f"{_place_words(token_place)} carries"
+                )
             return f"no room in {where}: it has room for {why.has} and the firing needs {why.needs}"
         present = "1 is" if why.has == 1 else f"{why.has} are"
         return f"{_place_words(why.place)} keeps {why.keeps}: {present} present and the firing would take {why.needs}"
@@ -10547,8 +10606,12 @@ class TimedTransitions:
         if state.failure is not None:
             raise state.failure
         assert state.due is not None
-        if state.due > ClockStates.reading(net._clock):
-            refusal = NotDueError(act, EncapsulatedNets.label(net), transition.name, ClockStates.instant(state.due))
+        reading = ClockStates.reading(net._clock)
+        if state.due > reading:
+            refusal = NotDueError(
+                act, EncapsulatedNets.label(net), transition.name, ClockStates.instant(state.due),
+                _now=ClockStates.instant(reading),
+            )
             refusal._nets = (net,)
             raise refusal
 
@@ -11137,6 +11200,27 @@ class Containment:
             current, step = found
             steps.append(step)
         return tuple(reversed(steps))
+
+    @staticmethod
+    def where(path: Optional[tuple[PathStep, ...]]) -> str:
+        """Where ``path``, a way down from a net, leads, said after words about the net
+        it leads to, innermost first, once for each step: ``" (in the net 'cabin' of
+        token 1 of place 'Depot')"``, ``" (in the net of token 1 of place 'Tills')"`` for
+        a token that is itself a net, ``" (in the net of the subnet place 'Desk')"``;
+        nothing for the net itself. ``None``, where no way down leads, says the net is
+        outside it and the nets inside it."""
+        if path is None:
+            return " (outside this net and the nets inside it)"
+        words = ""
+        for step in reversed(path):
+            if step.is_subnet:
+                at = f"the net of the subnet place {step.place!r}"
+            elif step.net:
+                at = f"the net {step.net!r} of token {step.token} of place {step.place!r}"
+            else:
+                at = f"the net of token {step.token} of place {step.place!r}"
+            words += f" (in {at})"
+        return words
 
     @staticmethod
     def way_into(place: PlaceKey, token: Optional[int], name: str) -> tuple[PathStep, ...]:

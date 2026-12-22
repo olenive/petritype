@@ -35,6 +35,7 @@ from petritype import (
     NestedNets,
     NetJson,
     NetOperations,
+    PathStep,
     PetritypeError,
     Place,
     RunContext,
@@ -404,6 +405,80 @@ class TestTheWholeTree:
             assert outer.place("Done").tokens == [4] and sibling.place("Out").tokens == [3]
 
         asyncio.run(go())
+
+    def test_a_refusal_says_where_the_function_is_from_the_net_asked(self):
+        """From the outer net, the way down to the net the function was in; from that
+        net, nothing; from its sibling, which the way down from it does not reach, that
+        it is outside it. ``paths`` gives the same, index for index with ``firings``."""
+        gate = Gate()
+        outer, inner, sibling = self.tree(gate)
+        why = (
+            "has not returned, and neither its net, the nets around it nor the nets inside them launch anything "
+            "until it returns: it was abandoned when its firing ran out of time"
+        )
+
+        async def go():
+            await abandon(inner, gate)
+            seen = {}
+            for name, net in (("outer", outer), ("inner", inner), ("sibling", sibling)):
+                with pytest.raises(FunctionStillRunningError) as refused:
+                    await NetOperations.step(net)
+                seen[name] = (refused.value.firings, refused.value.paths, str(refused.value))
+            gate.open.set()
+            await told(inner)
+            return seen
+
+        seen = asyncio.run(go())
+        assert seen["outer"] == (
+            (("Work", 1),), (((PathStep("Shelf", 1, ""),)),),
+            f"a step is refused: the function of firing 1 of transition 'Work' (in the net of token 1 of place "
+            f"'Shelf') {why}",
+        )
+        assert seen["inner"] == (
+            (("Work", 1),), ((),), f"a step is refused: the function of firing 1 of transition 'Work' {why}",
+        )
+        assert seen["sibling"] == (
+            (("Work", 1),), (None,),
+            f"a step is refused: the function of firing 1 of transition 'Work' (outside this net and the nets "
+            f"inside it) {why}",
+        )
+
+    def test_a_refusal_naming_several_functions_says_where_each_is(self):
+        """The outer net's own ``Work`` and the inner net's: the outer's with no way, the
+        inner's with its way down."""
+        gate, own = Gate(), Gate()
+        inner = gated(gate)
+        outer = NetOperations.build([
+            Place("Shelf", Net, [inner], nested=True, stepping="passive"),
+            Place("Jobs", int, [4]), Place("Done", int),
+            Transition("Own", own.function, inputs=[Arcs.take("x", "Jobs")], outputs=[Arcs.output("y", "Done")],
+                       real_time_limit=LIMIT),
+        ], clock=Clock.real(gate.source))
+
+        async def go():
+            firings = [await NetOperations.fire(outer, "Own"), await NetOperations.fire(inner, "Work")]
+            assert None not in firings
+            await own.has_begun()
+            await gate.has_begun()
+            gate.source.move_on(PAST_THE_LIMIT)
+            await NetOperations.catch_up(outer)
+            assert [firing.outcome.kind for firing in firings if firing and firing.outcome] == ["timed_out"] * 2
+            with pytest.raises(FunctionStillRunningError) as refused:
+                await NetOperations.step(outer)
+            gate.open.set()
+            own.open.set()
+            await told(inner)
+            await told(outer)
+            return refused.value
+
+        refused = asyncio.run(go())
+        assert refused.firings == (("Own", 1), ("Work", 1))
+        assert refused.paths == ((), (PathStep("Shelf", 1, ""),))
+        assert str(refused).endswith(
+            "launch anything until they return: the function of firing 1 of transition 'Own', abandoned when its "
+            "firing ran out of time; the function of firing 1 of transition 'Work' (in the net of token 1 of place "
+            "'Shelf'), abandoned when its firing ran out of time"
+        )
 
     def test_an_outer_nets_abandoned_function_holds_every_net_inside_it(self):
         gate = Gate()

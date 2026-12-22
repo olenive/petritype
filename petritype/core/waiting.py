@@ -349,7 +349,7 @@ class Waits:
             path = Waits.path(net, each)
             firing, transition = first.handle.id, first.transition.name
             return LaunchWaiting(
-                words=f"firing {firing} of transition {transition!r} waits for a launch{Waits.where(path)}",
+                words=f"firing {firing} of transition {transition!r} waits for a launch{Containment.where(path)}",
                 firing=firing, transition=transition, path=path, clock=clock,
             )
         return None
@@ -400,7 +400,7 @@ class Waits:
             else:
                 words = f"firing {due.firing} of transition {name!r} {reaches}"
         return ClockWaiting(
-            words=f"waits for the clock: {words}{Waits.where(path)}", at=ClockStates.instant(due.at),
+            words=f"waits for the clock: {words}{Containment.where(path)}", at=ClockStates.instant(due.at),
             what=_WHAT[due.kind], transition=name, firing=due.firing, path=path, switched_off=switched_off,
         )
 
@@ -416,7 +416,7 @@ class Waits:
                     path = Waits.path(net, each)
                     firing, transition = flight.handle.id, flight.transition.name
                     return SwitchWaiting(
-                        words=f"{Waits.switch_words(firing, transition)}{Waits.where(path)}",
+                        words=f"{Waits.switch_words(firing, transition)}{Containment.where(path)}",
                         firing=firing, transition=transition, path=path,
                     )
         return None
@@ -462,7 +462,7 @@ class Waits:
         why = found.why[:-1] if found.why.endswith(".") else found.why
         who = found.who if found.who_of is None else found.who_of(name)
         return FreeTokenWaiting(
-            words=f"transition {transition!r} waits for a free token: {who}, and {why}{Waits.where(path)}",
+            words=f"transition {transition!r} waits for a free token: {who}, and {why}{Containment.where(path)}",
             transition=transition, path=path, token=WaitingToken(place=found.place, id=found.token), use=found.use,
             holder=WaitingHolder(
                 firing=found.busy if found.carrier else found.firing, transition=found.holder,
@@ -507,7 +507,7 @@ class Waits:
             return HeldWaiting(
                 words=(
                     f"a net of token {step.token} of place {step.place!r} has something enabled and is held still: "
-                    f"{who}{Waits.where(path)}"
+                    f"{who}{Containment.where(path)}"
                 ),
                 path=path, token=WaitingToken(place=step.place, id=step.token),
                 holder=WaitingHolder(firing=firing, transition=transition, path=path, state="keeps" if keeps else "reads"),
@@ -536,17 +536,3 @@ class Waits:
         assert found is not None
         return found
 
-    @staticmethod
-    def where(path: tuple[PathStep, ...]) -> str:
-        """Where ``path`` leads, said after words about the net it leads to, innermost
-        first, once for each step."""
-        words = ""
-        for step in reversed(path):
-            if step.is_subnet:
-                at = f"the net of the subnet place {step.place!r}"
-            elif step.net:
-                at = f"the net {step.net!r} of token {step.token} of place {step.place!r}"
-            else:
-                at = f"the net of token {step.token} of place {step.place!r}"
-            words += f" (in {at})"
-        return words

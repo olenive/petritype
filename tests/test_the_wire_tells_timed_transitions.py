@@ -541,7 +541,9 @@ async def test_a_named_fire_and_a_press_of_a_timed_transition_not_yet_due_are_re
     for lines in (await h.send("fire", {"transition": "Tick"}), await h.send("press", {"control": "tick"})):
         assert code(lines) == "not_due", lines
         message = error(lines)["message"]
-        assert "'Tick'" in message and "'timed'" in message and at(10) in message, message
+        assert message.endswith(
+            f"transition 'Tick' of net 'timed' is not due until {at(10)}, and the clock reads {at(0)}"
+        ), message
     await h.send("switch_off", {"transition": "Tick"})
     assert code(await h.send("fire", {"transition": "Tick"})) == "not_enabled", "not enabled is told first"
 

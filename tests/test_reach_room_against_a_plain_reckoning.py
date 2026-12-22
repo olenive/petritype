@@ -256,7 +256,10 @@ def reckon(net: Net, spec: Spec, now: State) -> tuple[Optional[tuple[int, int]],
     garage, token = accepted[0]
     needs = spec.least if spec.bus_arc == "buses" else reserves(spec, fixed)
     left = room(token, now.coming[garage])
-    return None, f"no room in place 'Bays' of net {token.template!r}: it has room for {left} and the firing needs {needs}"
+    return None, (
+        f"no room in place 'Bays' of net {token.template!r}, which token {garage} of place 'Garages' carries: it has "
+        f"room for {left} and the firing needs {needs}"
+    )
 
 
 def bay_key(garage: int) -> CarriedPlace:

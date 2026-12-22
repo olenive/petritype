@@ -87,7 +87,7 @@ async def test_a_launch_of_a_reservation_switched_off_is_not_enabled_by_every_pa
     await h.send("fire", {"transition": "Load"})
     await h.send("press", {"control": "load_switch", "value": False})
     version = result(await h.send("get_state"))["marking_version"]
-    words = "transition 'Load' is not enabled: switched off; firing 1 stays reserved"
+    words = "transition 'Load' is not enabled: switched off; its firing 1 stays reserved"
     for params, act in (
         ({"transition": "Load"}, "launching 'Load'"), ({"firing": 1, "value": 2}, "launching firing 1"),
     ):

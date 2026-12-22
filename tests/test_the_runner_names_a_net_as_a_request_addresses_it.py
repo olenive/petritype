@@ -240,8 +240,8 @@ async def test_a_fire_refused_for_a_carried_place_s_limit_names_its_net(template
     h = Harness(build)
     await h.loaded("depot")
     said = (
-        "firing 'Park' by name is refused: transition 'Park' is not enabled: no room in place 'Bays' of {}: it has "
-        "room for 0 and the firing needs 2"
+        "firing 'Park' by name is refused: transition 'Park' is not enabled: no room in place 'Bays' of {}, which "
+        "token 1 of place 'Garages' carries: it has room for 0 and the firing needs 2"
     )
     [refused] = await h.send("fire", {"transition": "Park"})
     assert refused["error"] == {"code": "not_enabled", "message": said.format(named(full))}

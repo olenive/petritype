@@ -549,7 +549,10 @@ class TestRoomInACarriedNet:
         assert not TransitionStatuses.of(net, "Park").enabling.enabled
         with pytest.raises(NotEnabledError) as refused:
             fire(net)
-        assert refused.value.why == "no room in place 'Bays' of net 'Full': it has room for 0 and the firing needs 2"
+        assert refused.value.why == (
+            "no room in place 'Bays' of net 'Full', which token 1 of place 'Garages' carries: it has room for 0 and "
+            "the firing needs 2"
+        )
 
     def test_a_place_with_no_capacity_and_a_net_without_the_place_ask_nothing(self):
         net = depot(putting(5), [Arcs.reach("Bays", count=1)], garage())

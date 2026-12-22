@@ -12,6 +12,7 @@ its own is in flight (``test_a_run_has_a_thread_limit.py``)."""
 
 from unittest.mock import ANY
 import asyncio
+import datetime
 import threading
 from concurrent.futures import ThreadPoolExecutor
 
@@ -19,6 +20,7 @@ import pytest
 
 from petritype import (
     Arcs,
+    Clock,
     ControlSpec,
     Counts,
     ExecutionMode,
@@ -28,13 +30,18 @@ from petritype import (
     LaunchedToken,
     Net,
     NetOperations,
+    PathStep,
     Place,
     RunContext,
     Runner,
+    SubnetPlace,
     ThreadUnavailableError,
+    Timings,
     Transition,
     petri_net,
 )
+
+NINE = datetime.datetime(2026, 12, 12, 9, tzinfo=datetime.timezone.utc)
 from petritype.runner.owner import Owner
 from petritype.runner.registry import Registry
 from firing_helpers import fire_and_land, run_one
@@ -128,12 +135,85 @@ def test_a_thread_that_cannot_be_started_refuses_the_launch(way, monkeypatch):
     with pytest.raises(ThreadUnavailableError) as raised:
         WAYS[way](net)
     monkeypatch.undo()
-    assert raised.value.transition == "Work"
+    assert raised.value.transition == "Work" and raised.value.path == ()
     assert isinstance(raised.value.__cause__, RuntimeError)
     assert "can't start new thread" in str(raised.value)
     assert "'Work' did not launch" in str(raised.value) and "nothing was taken" in str(raised.value)
     assert_untouched(net, called)
     assert_next_firing_is_the_first(net)
+
+
+# Each way of launching that reaches a net inside the net it is asked of.
+INSIDE = {
+    "a fire of the net's choice": lambda net: asyncio.run(NetOperations.fire(net, wait=True)),
+    "a sequential run": lambda net: asyncio.run(Runner.run(RunContext(net=net))),
+    "a concurrent run": lambda net: asyncio.run(Runner.run(RunContext(net=net, mode=ExecutionMode.CONCURRENT))),
+}
+
+NO_THREAD = (
+    " did not launch: no thread could be had for its transition function (RuntimeError: can't start new thread), so "
+    "nothing was taken and no firing was recorded; a transition function runs on a thread of its own unless its "
+    "transition is declared inline"
+)
+
+
+@pytest.mark.parametrize("way", INSIDE)
+def test_a_launch_refused_in_a_net_inside_says_where_its_transition_is(way, monkeypatch):
+    """The way down from the net asked to the subnet ``Work`` is in, as what a net
+    waits for names it."""
+    called: list = []
+    inner = one_step(counting(called))
+    outer = NetOperations.build([SubnetPlace("Room", inner)], exposed=True)
+    monkeypatch.setattr(threading.Thread, "start", cannot_start)
+    with pytest.raises(ThreadUnavailableError) as raised:
+        INSIDE[way](outer)
+    monkeypatch.undo()
+    assert (raised.value.transition, raised.value.path) == ("Work", (PathStep("Room"),))
+    assert str(raised.value) == f"transition 'Work' (in the net of the subnet place 'Room'){NO_THREAD}"
+    assert_untouched(inner, called)
+
+
+def a_try_due(tries_in: str) -> tuple[Net, Net]:
+    """``Work``, on a thread, in the net ``tries_in`` names, ``outer`` or the subnet
+    ``Room``'s ``inner``, failed its first try; its next is due at nine and a second,
+    where the clock, standing still, now reads."""
+    def fails_first(x: int) -> int:
+        if x == 1:
+            raise ValueError("not yet")
+        return x
+
+    work = Transition("Work", fails_first, inputs=[Arcs.take("x", "In")], outputs=[Arcs.output("y", "Out")],
+                      tries=2, wait_between_tries=Timings.after(datetime.timedelta(seconds=1)))
+    own = [Place("In", int, [1]), Place("Out", int), work]
+    inner = NetOperations.build(own if tries_in == "inner" else [Place("Idle", int)], exposed=True)
+    outer = NetOperations.build(
+        [SubnetPlace("Room", inner), *(own if tries_in == "outer" else [])], exposed=True,
+        clock=Clock.simulated(NINE),
+    )
+    where = inner if tries_in == "inner" else outer
+    asyncio.run(NetOperations.fire(where, "Work", wait=True))
+    assert NetOperations.in_flight_summary(where).between_tries == 1
+    NetOperations.advance(outer, by=datetime.timedelta(seconds=1))
+    return outer, inner
+
+
+@pytest.mark.parametrize("tries_in, asked, path, words", [
+    ("inner", "outer", (PathStep("Room"),), " (in the net of the subnet place 'Room')"),
+    ("inner", "inner", (), ""),
+    ("outer", "inner", None, " (outside this net and the nets inside it)"),
+])
+def test_a_try_refused_a_thread_says_where_its_transition_is_from_the_net_asked(
+    tries_in, asked, path, words, monkeypatch,
+):
+    """A step launches the tries due anywhere in its tree first: one in a net around
+    the net asked has no way down from it, and the words say it is outside it."""
+    outer, inner = a_try_due(tries_in)
+    monkeypatch.setattr(threading.Thread, "start", cannot_start)
+    with pytest.raises(ThreadUnavailableError) as raised:
+        asyncio.run(NetOperations.step(outer if asked == "outer" else inner))
+    monkeypatch.undo()
+    assert (raised.value.transition, raised.value.path) == ("Work", path)
+    assert str(raised.value) == f"transition 'Work'{words}{NO_THREAD}"
 
 
 # The ways of launching a firing, each given a pool of the program's own, an executor,

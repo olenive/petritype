@@ -12,6 +12,7 @@ import datetime
 import gc
 import threading
 import weakref
+from fractions import Fraction
 
 import pytest
 
@@ -378,6 +379,12 @@ class TestTheThreadLimit:
         with pytest.raises(WaitingForThreadError) as refused:
             await NetOperations.fire(net, "Work", threads=2)
         assert (refused.value.transition, refused.value.limit, refused.value.in_use) == ("Work", 2, 2)
+        assert (refused.value.in_flight, refused.value.refused) == ({1: 2}, False)
+        assert str(refused.value) == (
+            "firing 'Work' by name is refused: transition 'Work' waits for a thread, since 2 of the thread limit of 2 "
+            "is in use, by functions running on threads: 2 on a thread of its own; it may launch once a call's share "
+            "is given back"
+        )
         thread_limit = ThreadLimits.of_net(net)
         assert (thread_limit.limit, thread_limit.in_flight, thread_limit.refused) == (
             2, {1: 2}, False,
@@ -386,6 +393,39 @@ class TestTheThreadLimit:
         gate.open.set()
         await NetOperations.wait(net, firings)
         assert ThreadLimits.of_net(net).in_flight == {}
+
+    @pytest.mark.asyncio
+    async def test_a_wait_for_a_thread_says_which_functions_use_the_threads_in_use(self):
+        """Rule 16: ``Own`` on a thread of its own and two ``Shared`` at 4 to a thread use
+        3/2 of a limit of 2, so ``Big``, on a thread of its own, waits; the words say
+        what uses the threads, by share, fewest to a thread first."""
+        own, shared = Gate(), Gate()
+        net = construct([
+            Place("A", int, [1]), Place("B", int, [1, 2]), Place("C", int, [1]), Place("Out", int),
+            Transition("Shared", shared.function, per_thread=4, auto_concurrency=2,
+                       inputs=[Arcs.take("x", "B")], outputs=[Arcs.output("y", "Out")]),
+            Transition("Own", own.function, inputs=[Arcs.take("x", "A")], outputs=[Arcs.output("y", "Out")]),
+            Transition("Big", double, inputs=[Arcs.take("x", "C")], outputs=[Arcs.output("y", "Out")]),
+        ])
+        firings = [
+            await NetOperations.fire(net, "Shared", threads=2), await NetOperations.fire(net, "Shared", threads=2),
+            await NetOperations.fire(net, "Own", threads=2),
+        ]
+        try:
+            with pytest.raises(WaitingForThreadError) as refused:
+                await NetOperations.fire(net, "Big", threads=2)
+            assert (refused.value.in_use, refused.value.in_flight, refused.value.refused) == (
+                Fraction(3, 2), {1: 1, 4: 2}, False,
+            )
+            assert str(refused.value) == (
+                "firing 'Big' by name is refused: transition 'Big' waits for a thread, since 3/2 of the thread limit "
+                "of 2 is in use, by functions running on threads: 1 on a thread of its own, 2 at 4 to a thread; it "
+                "may launch once a call's share is given back"
+            )
+        finally:
+            own.open.set()
+            shared.open.set()
+        await NetOperations.wait(net, [firing for firing in firings if firing is not None])
 
     @pytest.mark.asyncio
     async def test_a_fire_naming_none_passes_over_a_transition_that_does_not_fit_which_holds_lower_ones_back(self):
@@ -488,9 +528,11 @@ class TestTheThreadLimit:
         monkeypatch.undo()
         assert str(waits.value) == (
             "firing 'Own' by name is refused: transition 'Own' waits for a thread, since the system refused a thread "
-            "while a transition function in the net's tree runs on one; it may launch once the tree next records how "
-            "a try on a thread ended"
+            "while a transition function in the net's tree runs on one, and 1 of the thread limit of 8 is in use, by "
+            "functions running on threads: 1 on a thread of its own; it may launch once the tree next records how a "
+            "try on a thread ended"
         )
+        assert (waits.value.in_use, waits.value.in_flight, waits.value.refused) == (1, {1: 1}, True)
         assert readings(outer, inner) == (True, True)
         gate.open.set()
         await NetOperations.wait(inner, [work])

@@ -1277,8 +1277,8 @@ def _fuse_spent(ctx: RunContext) -> bool:
 def _blow_fuse(ctx: RunContext, net: Net, transition: str) -> NoReturn:
     """Raise ``TooManyFiringsError``: the fuse is spent, and ``transition`` of ``net``,
     the run's net or one inside it, is about to launch. Its net is named by where it
-    is from the run's net, as what a net waits for names it (``Waits.where``)."""
-    where = Waits.where(Waits.path(ctx.net, net)) if net is not ctx.net else ""
+    is from the run's net, as what a net waits for names it (``Containment.where``)."""
+    where = Containment.where(Waits.path(ctx.net, net)) if net is not ctx.net else ""
     raise TooManyFiringsError(
         f"error_after_n_firings={ctx.error_after_n_firings} spent after {ctx.n_launched} firings, and transition "
         f"{transition!r}{where} was about to launch"

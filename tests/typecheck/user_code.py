@@ -43,6 +43,7 @@ from petritype import (
     FiringInFlight,
     FiringOutcome,
     FiringReserved,
+    FunctionStillRunningError,
     Guard,
     Guards,
     Holder,
@@ -92,6 +93,7 @@ from petritype import (
     Shared,
     SubnetPlace,
     ThreadLimit,
+    ThreadUnavailableError,
     TokensBeingReadError,
     TooManyFiringsError,
     TransitionFailedError,
@@ -219,7 +221,14 @@ async def run_the_quickstart() -> None:
     try:
         await NetOperations.fire(net, "Double")
     except WaitingForThreadError as waiting:
-        print("waits for a thread:", waiting.limit, waiting.in_use)
+        in_flight: dict[int, int] = waiting.in_flight
+        print("waits for a thread:", waiting.limit, waiting.in_use, in_flight, waiting.refused)
+    except FunctionStillRunningError as still:
+        paths: tuple[Optional[tuple[PathStep, ...]], ...] = still.paths
+        print("still running:", still.firings, paths)
+    except ThreadUnavailableError as unavailable:
+        path: Optional[tuple[PathStep, ...]] = unavailable.path
+        print("no thread:", unavailable.transition, path)
     except refusals as refused:
         print("refused:", refused)
 

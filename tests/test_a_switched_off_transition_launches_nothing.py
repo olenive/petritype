@@ -88,7 +88,7 @@ def test_a_launch_of_a_reservation_switched_off_is_refused_as_a_fire_of_it_and_t
                 await NetOperations.launch(net, firing=reserved.id, value=1)
         act = "launching 'Load'" if named == "transition" else f"launching firing {reserved.id}"
         assert str(refused.value) == (
-            f"{act} is refused: transition 'Load' is not enabled: switched off; firing {reserved.id} stays reserved"
+            f"{act} is refused: transition 'Load' is not enabled: switched off; its firing {reserved.id} stays reserved"
         )
         assert (refused.value.transition, refused.value.act) == ("Load", act)
         with pytest.raises(NotEnabledError, match="switched off$"):
@@ -150,13 +150,13 @@ def test_a_launch_given_as_input_or_by_a_launch_control_is_refused_while_switche
         inbox.put_nowait(Launch("Load", 2))
         inbox.put_nowait(Launch(firing=reserved.id))
         assert Runner.drain_inbox(ctx) == 0 and ctx.n_launched == 0, "both refused, and dropped"
-        assert caplog.text.count("transition 'Load' is not enabled: switched off; firing 1 stays reserved") == 2
+        assert caplog.text.count("transition 'Load' is not enabled: switched off; its firing 1 stays reserved") == 2
         command = apply_control(ctx, ControlSpec.launch("Load", "Launch Load"), None)
         assert command == Launch("Load", None)
         assert Runner.drain_inbox(ctx) == 0, "a launch control's press is refused alike"
         strict = RunContext(net, inbox=inbox, strict=True)
         inbox.put_nowait(Launch(firing=reserved.id))
-        with pytest.raises(NotEnabledError, match="switched off; firing 1 stays reserved"):
+        with pytest.raises(NotEnabledError, match="switched off; its firing 1 stays reserved"):
             Runner.drain_inbox(strict)
         stands(net, reserved.id)
 
