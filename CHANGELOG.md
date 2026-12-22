@@ -81,6 +81,7 @@ A guard or a filter that raises raises from a status, where those five `NetOpera
 - **A state is one reading**: a transition that reads external state is asked once a reading or a choice, `held_back` and `waiting` included.
 - **A command the runtime rejects keeps the error it was rejected for as its cause.**
 - **`ThreadLimits.set(net, limit)` states the thread limit and launches nothing**, checked and refused as a launching call's `threads=` is. The runner states `load`'s `threads` with it as it builds the net, at a `reset` too, so the limit is in force before anything launches.
+- **Small nets run faster.** The engine reads and writes its own state without pydantic's slower path, and works out once, as a transition is built, whether its function is async and what its arguments are named, where it did so at every firing. Over many short runs of a net of one transition, a firing takes about a third less time inline and about a quarter less async or on a thread, and a run about a quarter to a third less. Nothing else changes.
 - **The wire's `threads` says while the system refuses a thread**: `refused: true`, sent only while the refusal holds, so a reader works out from `threads` alone which firable transitions wait for a thread. The loaded net's `enabled` tells it as the refusal begins and ends, also after a step, a fire or a named fire's `waiting_for_thread` that told nothing else; `petritype.runner.protocol.ThreadLimit.refused` (PROTOCOL.md §5, §7.2; `rules/firing.md` 15).
 
 ### Fixes

@@ -71,7 +71,6 @@ from pydantic import BaseModel, ConfigDict
 
 from petritype.core.clock import ClockState, ClockStates, RealTime
 from petritype.core.events import ArcToken, InnerFiring, LaunchValue, PathStep, TryFailed, TryLaunched
-from petritype.core.async_functions import AsyncFunctions
 from petritype.core.net_components import (
     _ACTIVE_FIRING_IDS,
     AbandonedFunctions,
@@ -435,7 +434,7 @@ class Flights:
     def _ensure_loop(transition: Transition) -> None:
         """Refuse with ``RuntimeError`` the launch of an async transition function while
         no event loop runs: it is a task on the loop running at its launch."""
-        if not AsyncFunctions.is_async(transition.function):
+        if not transition._is_async:
             return
         try:
             asyncio.get_running_loop()
@@ -604,12 +603,13 @@ class Flights:
                 Flights._end_and_raise(flight, came[1])
             return
         kwargs = NetOperations._handed(transition, flight.arguments, net.params, firing_ids)
-        running = _Running(on_thread=not AsyncFunctions.is_async(transition.function), per_thread=transition.per_thread)
+        is_async = transition._is_async
+        running = _Running(on_thread=not is_async, per_thread=transition.per_thread)
         firing_ids.running = running
         Flights._look_again(net)
         active = _ACTIVE_FIRING_IDS.set(firing_ids)
         try:
-            if AsyncFunctions.is_async(transition.function):
+            if is_async:
                 loop = asyncio.get_running_loop()
                 flight.loop = loop
                 task = loop.create_task(Flights._call_async(running, firing_ids, transition, kwargs))
@@ -1430,8 +1430,7 @@ class Flights:
         stop its task (``stopped`` false), and a failure of a function the net is given
         or of a copy of a token."""
         error, function = Flights._failure_of(value)
-        if isinstance(error, asyncio.CancelledError) and AsyncFunctions.is_async(flight.transition.function) \
-                and stopped:
+        if isinstance(error, asyncio.CancelledError) and flight.transition._is_async and stopped:
             return None
         if function == "transition_function" or function == "placement_function":
             return LaterFailure(function, error)

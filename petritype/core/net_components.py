@@ -3509,6 +3509,12 @@ class Transition(PositionalArgsBaseModel):
     batch: bool = False
     batch_at_least: Optional[int] = None
     batch_at_most: Optional[int] = None
+    # What the engine asks of the transition function at every firing, worked out once
+    # as the transition is built (``model_post_init``): the names of its arguments, none
+    # for a signature that cannot be read (``NetOperations._handed``), ``None`` where
+    # reading it raised; and whether it is async (``AsyncFunctions.is_async``).
+    _argument_names: Optional[frozenset[str]] = PrivateAttr(default=None)
+    _is_async: bool = PrivateAttr(default=False)
 
     if TYPE_CHECKING:
         # The constructor as it is at runtime (PositionalArgsBaseModel).
@@ -3545,6 +3551,23 @@ class Transition(PositionalArgsBaseModel):
 
     def __delattr__(self, name: str) -> None:
         raise AttributeError(_frozen_words(self, name, "deleted from it"))
+
+    def model_post_init(self, context: Any, /) -> None:
+        """Work out what is fixed once the transition is built and the engine asks at
+        every firing: whether its function is async and the names of its arguments. A
+        copy keeps them, as it keeps the function.
+
+        A function whose reading raises is refused where it was before, and in the same
+        words, by the checks that read it again: the transition's own
+        (``check_how_it_runs``) and its net's. So nothing raises here, and the names
+        of a function whose signature raised as it was read are read at each firing,
+        as before (``NetOperations._handed``)."""
+        private = self.__pydantic_private__
+        try:
+            private["_is_async"] = AsyncFunctions.is_async(self.function)
+            private["_argument_names"] = frozenset(NetOperations._parameters_of(self.function))
+        except Exception:
+            pass
 
     def model_copy(self, *, update: Optional[Mapping[str, Any]] = None, deep: bool = False) -> Self:
         """A copy of the transition; with ``update``, a new transition built from its
@@ -6318,7 +6341,7 @@ class ThreadLimits:
     def needs_one(transition: "Transition") -> bool:
         """Whether ``transition``'s transition function runs on a thread: a synchronous
         one whose transition is not declared inline."""
-        return not transition.inline and not AsyncFunctions.is_async(transition.function)
+        return not transition.inline and not transition._is_async
 
     @staticmethod
     def make_sure(
@@ -18384,7 +18407,7 @@ class ResultsByArc:
         lands, saying so; so does one whose placement function answered with an
         awaitable, and one that returned a ``Placement``, which only a placement
         function gives."""
-        if not AsyncFunctions.is_async(transition.function):
+        if not transition._is_async:
             hidden = AsyncFunctions.hidden(returned)
             if hidden is not None:
                 return _Refused(
@@ -19728,12 +19751,14 @@ class NetOperations:
             merged_kwargs = SafeMerge.dictionaries(tokens_kwargs, Constants.handed(transition.kwargs))
         else:
             merged_kwargs = dict(tokens_kwargs)
-        parameters = NetOperations._parameters_of(transition.function)
+        arguments = transition._argument_names
+        if arguments is None:
+            arguments = NetOperations._parameters_of(transition.function)
         if net_params:
             for name in net_params:
-                if name in parameters and name not in merged_kwargs:
+                if name in arguments and name not in merged_kwargs:
                     merged_kwargs[name] = net_params[name]
-        if firing_ids is not None and FIRING_ARGUMENT in parameters and FIRING_ARGUMENT not in merged_kwargs:
+        if firing_ids is not None and FIRING_ARGUMENT in arguments and FIRING_ARGUMENT not in merged_kwargs:
             merged_kwargs[FIRING_ARGUMENT] = FiringInfo(firing_ids)
         return merged_kwargs
 
