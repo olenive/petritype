@@ -168,6 +168,46 @@ def passing(source: ManualTime, seconds: int = 15) -> Any:
     return work
 
 
+@pytest.mark.parametrize("due", ["a timed transition", "a try", "one past the instant", "nothing"])
+@pytest.mark.parametrize("lands", [15, 8])
+@pytest.mark.parametrize("mode", MODES)
+def test_a_run_whose_limit_is_spent_before_its_instant_names_what_came_due_as_it_landed_what_was_in_flight(
+    mode: ExecutionMode, lands: int, due: str,
+):
+    """The one launch the run may make is ``Tick``'s, at nine; it lands ``Mix``, which the
+    program launched in the net of a passive place, before the instant or after it."""
+    source, held = Listened(NINE), Held()
+    lot = NetOperations.build(mix(held), exposed=True)
+    what = {"a timed transition": timed("Bake", 5), "a try": charge_nodes(5),
+            "one past the instant": timed("Late", 12), "nothing": []}[due]
+    net = built(source, Place("Lot", Net, [lot], nested=True, stepping="passive"), *timed("Tick", None, inline=True), *what)
+
+    async def go() -> RunSummary:
+        if due == "a try":
+            await declined(net)
+        mixing = await NetOperations.fire(lot, "Mix", threads=1)
+        source._heard.clear()
+        run = asyncio.ensure_future(Runner.run(
+            RunContext(net, mode=mode, threads=1), until=UNTIL, stop_after_n_firings=1,
+        ))
+        try:
+            await asyncio.wait_for(source.until_heard(), 5)
+            source.move_on(lands * SECOND)
+            assert not run.done(), "a run lands what is in flight"
+        finally:
+            held.gate.set()
+        summary = await asyncio.wait_for(run, 5)
+        assert mixing.outcome is not None and mixing.outcome.landed
+        return summary
+
+    summary = asyncio.run(go())
+    assert summary.counts.launched == 1 and summary.quiesced is False and tokens(net, "Out Tick") == [1]
+    if lands == 8 or due not in ("a timed transition", "a try"):
+        assert summary.waiting is None
+    else:
+        assert named(summary.waiting, "Bake" if due == "a timed transition" else "Charge", 5)
+
+
 @pytest.mark.parametrize("inside", [False, True], ids=["its own net", "a subnet"])
 @pytest.mark.parametrize("mode", MODES)
 def test_an_inline_firing_that_passes_the_instant_is_the_last_of_its_round(mode: ExecutionMode, inside: bool):

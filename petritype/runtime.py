@@ -2495,7 +2495,8 @@ class Runner:
         not end, a stop (``_wait_for_a_change``). Returns whether the net quiesced, and
         why not when nothing could fire though a transition is enabled
         (``Waits.at_rest``): False if ``stop_after_n_firings`` ended the call first (work
-        may remain), or with the reason."""
+        may remain), naming what was due by ``until`` where a clock that moves reads that
+        once what was in flight has landed (``_at_until``); or with the reason."""
         net = ctx.net
         maps = _prepare(net)
         threads = None if ctx.threads is None else ThreadLimits.checked_limit(ctx.threads)
@@ -2512,7 +2513,12 @@ class Runner:
                 if not ends and _stopped(ctx):
                     return False, None
                 if _launches_left(ctx, stop_after_n_firings, at_start) == 0:
-                    return False, None
+                    if until is None or ClockStates.stands_still(net._clock):
+                        return False, None
+                    await _land_all(ctx, later)
+                    if not _until_reached(net, until):
+                        return False, None
+                    return await _at_until(ctx, maps, later, True, [])
                 last = _until_reached(net, until)
                 started = net._clock.source.elapsed()
                 ctx._looked_at = ClockStates.reading(net._clock)
