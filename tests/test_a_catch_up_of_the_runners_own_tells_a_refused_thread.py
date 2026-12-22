@@ -2,7 +2,8 @@
 catches up on its own, at a wake no request made, and no call counts, a started net stops
 ``transition_failed`` with that error, as the library's run ends (rules/firing.md 27),
 and a request that waits for the firing is answered ``thread_unavailable``, as the
-library's wait raises (PROTOCOL.md §6.3). It was only logged. No test sleeps or polls: the
+library's wait raises (PROTOCOL.md §6.3); where neither tells it, a
+``thread_unavailable`` notification does. It was only logged. No test sleeps or polls: the
 clock reads a source moved by hand."""
 
 import asyncio
@@ -11,7 +12,7 @@ from typing import Any
 
 import pytest
 
-from petritype import Arcs, ManualTime, Net, NetOperations, Place, SubnetPlace, Timings, Transition, petri_net
+from petritype import Arcs, Key, ManualTime, Net, NetOperations, Place, SubnetPlace, Timings, Transition, petri_net
 from tests.test_a_launch_with_no_thread_is_refused import TRY_STAYS, cannot_start
 from tests.test_a_run_until_an_instant_ends_alike_on_either_clock import MOVING, NINE, SECOND, Declined
 from tests.test_runner_owner import Harness, methods, result
@@ -73,7 +74,9 @@ async def test_a_started_net_stops_on_a_try_refused_a_thread_at_a_wake(monkeypat
     assert "try_failed" in methods(await h.land(again=False))
     while h.pending[0].coroutine.cr_code.co_name == "_turn":
         await h.land(again=False)
-    found = stopped(await due_with_no_thread(h, monkeypatch))
+    lines = await due_with_no_thread(h, monkeypatch)
+    assert "thread_unavailable" not in methods(lines), "told once"
+    found = stopped(lines)
     assert found == {
         "reason": "transition_failed", "error_type": "ThreadUnavailableError", "message": REFUSED,
         "marking_version": 2, "running": False,
@@ -165,3 +168,129 @@ async def test_a_request_that_waits_for_another_firing_waits_on(monkeypatch):
     go_on.set()
     lines = await h.land()
     assert [line["result"]["firings"][0]["status"] for line in lines if "result" in line] == ["landed"]
+
+
+def unavailable(version: int, message: str = REFUSED, running: bool = False, **net: Any) -> dict:
+    """The ``thread_unavailable`` notification of ``Charge``'s first firing."""
+    return {"method": "thread_unavailable", "params": {
+        "error_type": "ThreadUnavailableError", "message": message, "firing": 1, "transition": "Charge", **net,
+        "marking_version": version, "running": running,
+    }}
+
+
+async def test_with_no_request_waiting_and_the_net_not_running_a_notification_tells_it(monkeypatch):
+    """It was only logged."""
+    h = await till()
+    await h.send("fire", {"transition": "Charge"}, land=False)
+    await h.land(again=False)
+    lines = await due_with_no_thread(h, monkeypatch)
+    assert lines == [unavailable(version=2)]
+    assert list(lines[0]["params"]) == [
+        "error_type", "message", "firing", "transition", "marking_version", "running",
+    ]
+    await tries_again(h)
+
+
+async def test_the_notification_names_the_net_inside_its_firing_is_in(monkeypatch):
+    """``Charge`` in the subnet ``Till``, launched by a run since stopped."""
+    h = await till(inside=True)
+    await h.send("start", land=False)
+    assert "try_failed" in str(await h.land(again=False))
+    await h.send("stop", land=False)
+    while h.pending[0].coroutine.cr_code.co_name == "_turn":
+        await h.land(again=False)
+    assert h.owner._loaded is not None
+    [told] = await due_with_no_thread(h, monkeypatch)
+    subnet = h.owner._loaded.outer.net.subnet("Till")
+    assert subnet is not None
+    assert told == unavailable(
+        version=told["params"]["marking_version"],
+        message=f"transition 'Charge' (in the net of the subnet place 'Till'){TRY_STAYS}",
+        path=[{"place": "Till"}], nested_id=str(subnet.net_id),
+    )
+
+
+async def test_it_comes_after_what_the_catch_up_landed_and_before_the_answers_that_completes(monkeypatch):
+    """The wake that finds ``Charge``'s try due lands ``Pour`` first, whose
+    request waits."""
+    go_on = asyncio.Event()
+
+    async def pour(cup: int) -> int:
+        await go_on.wait()
+        return cup
+
+    h = await till(
+        Place("Cups", int, [1]), Place("Poured", int),
+        Transition("Pour", pour, inputs=[Arcs.take("cup", "Cups")], outputs=[Arcs.output("poured", "Poured")]),
+    )
+    await h.send("fire", {"transition": "Charge"}, land=False)
+    await h.land(again=False)
+    await h.send("fire", {"transition": "Pour", "wait": True}, land=False)
+    assert h.owner._loaded is not None
+    [pouring] = [each for each in h.owner._loaded.outer.net._live.values() if each.transition.name == "Pour"]
+    go_on.set()
+    assert pouring.task is not None
+    await asyncio.wait([pouring.task])
+    lines = await due_with_no_thread(h, monkeypatch)
+    assert methods(lines) == ["landed", "thread_unavailable", "result"]
+    assert lines[1] == unavailable(version=4)
+    await tries_again(h)
+
+
+async def test_where_another_failure_stops_the_run_it_is_told_before_the_stop(monkeypatch):
+    """``Pour`` fails as the wake lands it, which stops the net: the stop names that
+    failure, and the notification the thread."""
+    go_on = asyncio.Event()
+
+    async def pour(cup: int) -> int:
+        await go_on.wait()
+        raise ValueError("spilt")
+
+    h = await till(
+        Place("Cups", int, [1]), Place("Poured", int),
+        Transition("Pour", pour, inputs=[Arcs.take("cup", "Cups")], outputs=[Arcs.output("poured", "Poured")]),
+    )
+    await h.send("fire", {"transition": "Charge"}, land=False)
+    await h.land(again=False)
+    await h.send("start", land=False)
+    assert h.owner._loaded is not None
+    [pouring] = [each for each in h.owner._loaded.outer.net._live.values() if each.transition.name == "Pour"]
+    go_on.set()
+    assert pouring.task is not None
+    await asyncio.wait([pouring.task])
+    lines = await due_with_no_thread(h, monkeypatch)
+    assert methods(lines) == ["failed", "enabled", "thread_unavailable", "execution_stopped"], lines
+    assert lines[2] == unavailable(version=4, running=True)
+    assert (stopped(lines)["reason"], stopped(lines)["message"]) == ("transition_failed", "spilt")
+
+
+async def test_where_a_key_that_fails_stops_the_run_it_is_told_before_the_stop(monkeypatch):
+    """``Load`` lands in the bay ``Yards`` holds as the wake comes, and the bay's key
+    fails, which stops the net: the stop names the key, and the notification the thread."""
+    go_on = asyncio.Event()
+
+    async def load(crate: int) -> int:
+        await go_on.wait()
+        return crate
+
+    def crates(bay: Net) -> int:
+        if bay.place("Loaded").tokens:
+            raise RuntimeError("the Yards key broke")
+        return len(bay.place("Crates").tokens)
+
+    bay = NetOperations.build([
+        Place("Crates", int, [1]), Place("Loaded", int),
+        Transition("Load", load, inputs=[Arcs.take("crate", "Crates")], outputs=[Arcs.output("out", "Loaded")]),
+    ], exposed=True)
+    h = await till(Place("Yards", Net, [bay], nested=True, keys={"crates": Key(crates, kind=int)}))
+    await h.send("fire", {"transition": "Charge"}, land=False)
+    await h.land(again=False)
+    await h.send("start", land=False)
+    [loading] = bay._live.values()
+    go_on.set()
+    assert loading.task is not None
+    await asyncio.wait([loading.task])
+    lines = await due_with_no_thread(h, monkeypatch)
+    assert methods(lines)[-2:] == ["thread_unavailable", "execution_stopped"], lines
+    assert lines[-2] == unavailable(version=2, running=True)
+    assert (stopped(lines)["reason"], "the Yards key broke" in stopped(lines)["message"]) == ("key_failed", True)

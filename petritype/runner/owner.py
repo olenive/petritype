@@ -597,7 +597,7 @@ class _Loaded:
     keys_failed: list[_KeyFailure] = field(default_factory=list)
     # The try due that a wake, or a turn's catch-up, could launch no thread for, until the
     # call that met it settles (``_settle``): the answer that waits for its firing tells
-    # it, and it stops the run.
+    # it, and it stops the run, or else a notification tells it.
     no_thread: Optional[ThreadUnavailableError] = None
     # The threads in use, and whether the system refuses a thread, as ``enabled`` last
     # told them (§7.2).
@@ -2255,7 +2255,8 @@ class Owner:
         gave no thread for in the runner's own catch-up (``_Loaded.no_thread``) is
         answered ``thread_unavailable`` where an answer waits for its firing, which
         stays between tries, and stops a running net that nothing else stops, as it
-        ends the library's run; where neither tells it, it is logged."""
+        ends the library's run; where neither tells it, a notification does, before
+        those answers and that stop (``_tell_no_thread``)."""
         loaded = self._loaded
         if loaded is None:
             return
@@ -2268,7 +2269,9 @@ class Owner:
         stopped_by_keys = bool(keys) and loaded.running and not failures
         if keys and not stopped_by_keys:
             self._unstopped(keys, out)
-        told = self._answer_pending(out, no_thread)
+        if no_thread is not None and (failures or keys or not loaded.running) and not self._waited_for(no_thread):
+            self._tell_no_thread(no_thread, out)
+        self._answer_pending(out, no_thread)
         if failures and loaded.running:
             first = failures[0].outcome
             self._stop_failed(first.error if first is not None else None, out)
@@ -2276,19 +2279,37 @@ class Owner:
             self._stop_keys(keys, out)
         elif no_thread is not None and loaded.running:
             self._failed_choice(no_thread, out)
-        elif no_thread is not None and not told:
-            _log.warning("a try that came due did not launch: %s", self._said(no_thread))
 
-    def _answer_pending(self, out: Outgoing, no_thread: Optional[ThreadUnavailableError] = None) -> bool:
+    def _waited_for(self, no_thread: ThreadUnavailableError) -> bool:
+        """Whether an answer waits for the firing whose due try got no thread."""
+        unlaunched = self._firing_of(no_thread)
+        return any(key == unlaunched for pending in self._loaded.pending for key, _entry in pending.entries)
+
+    def _tell_no_thread(self, error: ThreadUnavailableError, out: Outgoing) -> None:
+        """A due try the machine gave no thread for, where no answer and no stop tells
+        it: logged, and told by a ``thread_unavailable`` notification (§7.2), with the
+        ``error_type`` and ``message`` a stop gives it, its firing and transition, and
+        the ``path`` and ``nested_id`` of its net where that is a net inside."""
+        net_id, firing = self._firing_of(error)
+        record = self._net_by_id(net_id)
+        inner = record is not None and not record.is_outer
+        _log.warning("a try that came due did not launch: %s", self._said(error))
+        out.lines.append(wire.ThreadUnavailable(
+            error_type=type(error).__name__, message=self._said(error), firing=firing, transition=error.transition,
+            path=list(self._path_of(record)) if inner else None, nested_id=None if net_id is None else str(net_id),
+            marking_version=self.marking_version, running=self._loaded.running,
+        ).line())
+
+    def _answer_pending(self, out: Outgoing, no_thread: Optional[ThreadUnavailableError] = None) -> None:
         """Write each answer whose firings have all ended, in the order asked,
         ``key_failed`` where a key failed as one of them ended (``_to_answers``), or
         ``thread_unavailable`` where it waits for the firing whose due try got no
-        thread, ``no_thread``; whether one told that. Called as a call settles
+        thread, ``no_thread``. Called as a call settles
         (``_settle``), and before a turn's stop is written, whatever stops it
         (``_stopped``, ``_failed_choice``), so that every answer what the turn landed
         completes comes before it (§6.3)."""
         loaded = self._loaded
-        unlaunched, told = self._firing_of(no_thread), False
+        unlaunched = None if no_thread is None else self._firing_of(no_thread)
         if loaded.pending:
             waiting: list[_Pending] = []
             for pending in loaded.pending:
@@ -2296,7 +2317,6 @@ class Owner:
                     out.lines.append(Lines.error(
                         pending.request_id, ErrorCode.THREAD_UNAVAILABLE, self._said(no_thread),
                     ))
-                    told = True
                 elif not all(
                     key in loaded.ends and not self._try_waits_for_a_thread(key) for key, _entry in pending.entries
                 ):
@@ -2310,12 +2330,11 @@ class Owner:
             loaded.pending = waiting
         wanted = {key for pending in loaded.pending for key, _entry in pending.entries}
         loaded.ends = {key: ended for key, ended in loaded.ends.items() if key in wanted}
-        return told
 
-    def _firing_of(self, error: Optional[ThreadUnavailableError]) -> Optional[tuple[Optional[int], int]]:
-        """The firing the machine gave no thread for, as ``_Loaded.pending`` names it."""
-        if error is None or error._firing is None:
-            return None
+    def _firing_of(self, error: ThreadUnavailableError) -> tuple[Optional[int], int]:
+        """The firing whose due try the machine gave no thread for, as
+        ``_Loaded.pending`` names it."""
+        assert error._firing is not None, "a due try's refusal names its firing"
         net_id, firing = error._firing
         return None if net_id == self._loaded.outer.net.net_id else net_id, firing
 

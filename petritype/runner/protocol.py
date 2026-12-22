@@ -1646,6 +1646,23 @@ class KeyFailed(Notification):
     message: str
 
 
+class ThreadUnavailable(Notification):
+    """``thread_unavailable`` (§6.3, §7.2): a due try of a firing that the system gave
+    no thread for, the firing staying between tries, where no answer tells it, nor the
+    stop of a running net: ``error_type`` and ``message`` as such a stop gives them,
+    the firing and its transition, and ``path`` and ``nested_id`` of its net when that
+    is not the loaded net."""
+
+    method: ClassVar[str] = "thread_unavailable"
+
+    error_type: str
+    message: str
+    firing: int
+    transition: str
+    path: Optional[list[PathStep]] = None
+    nested_id: Optional[str] = None
+
+
 class Longest(Wire):
     """The firing in flight launched earliest, in a ``heartbeat`` (§7.2): its id,
     transition and launch time, and ``path`` and ``nested_id`` of its net when that

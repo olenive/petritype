@@ -143,7 +143,7 @@ without parsing `message`:
 | `outranked` | a `fire` or press of a transition a transition of higher priority holds back (§5.2) |
 | `tokens_being_read`, `carrier_busy` | a `fire` or press of a transition that waits for a free token: one a firing reads, or one carrying a net with a firing in flight, or reserved to an arc that does not pass on every token it takes or cancel what is reserved (§5.2); `tokens_being_read` also a press's command that removes or replaces a token a firing reads, and `carrier_busy` one that would send away a token whose net has a firing reserved or in flight, at any depth (§6.6) |
 | `waiting_for_thread` | a `fire`, a `launch` or a press whose transition function does not fit the thread limit, or needs a thread while the system refuses one (§6.3) |
-| `thread_unavailable` | the system refused a thread, nothing being in flight (§6.3) |
+| `thread_unavailable` | the system refused a thread, nothing being in flight (§6.3); a notification of the same name tells a due try refused one where no answer does (§7.2) |
 | `no_spawner` | a launch of an async transition function that no executor takes: the runtime was handed none, or its executor refused the task; nothing was taken (§6.3) |
 | `wait_would_block` | a request that would wait for an async transition function whose executor runs tasks only on the runtime's own thread, a `fire`, `step` or `launch` with `wait` among them; nothing changes (§6.3) |
 | `not_reserved` | a `launch` or a `cancel`, or a press of a launch or cancel control, when nothing is reserved for the transition, the firing named is not reserved, or the transition does not wait for its launch (§6.3) |
@@ -1044,8 +1044,9 @@ request when it arrives.
   none counting it is `thread_unavailable`. So is the answer that waits for a
   firing whose try comes due at a wake or a run's turn and gets none, the
   firing staying between tries, and a running net stops on it, reason
-  `transition_failed` (since 2026-12-22); with neither, no line tells it, and
-  the try stays due until a later call lands. Every launch anywhere
+  `transition_failed` (since 2026-12-22); where neither tells it, the
+  notification `thread_unavailable` does (§7.2), and the try stays due until a
+  later call lands. Every launch anywhere
   in the tree is judged against it, a try due included: `fire`, `step`,
   `launch`, `cancel`, a press, a wake and a run; the launch of an async
   function changes no `threads`. Each of these first lands what has
@@ -1497,6 +1498,7 @@ holds a token there, are changes of the port place, told so.
 | `idle` | `{idle_since, next_due?, waiting?}` | a `"24/7"` net found nothing to fire; once per idle spell; `next_due` while anything is due in its tree, `waiting` what it waits for (§5), where it waits |
 | `execution_stopped` | `{reason, error_type?, message?, next_due?, waiting?, data?}` | the net stopped running on its own: `reason` `"transition_failed"`, `"key_failed"`, with `data` (§13.1), `"waiting"`, with `waiting` (§5) and, where that is the clock, `next_due`, `"no_enabled_transitions"`, nothing waiting, or `"until_reached"`, a run at its `until`, with `waiting` and `next_due` as `"waiting"` has them where a firing was in flight and something due by then had not launched (§6.3) |
 | `key_failed` | `{data: {key, place, token, path?, nested_id?}, error_type, message}` | a key of a token could not be worked out again as a net it carries changed, and neither an answer nor a stop tells it: after the change's own lines, at a landing in a net not running that no request waits for, before the answer of a request answered with an error of its own, or, with `running: true`, before the `execution_stopped` of a run another failure stops; `data` as the error `key_failed` carries it (§13.1) |
+| `thread_unavailable` | `{error_type, message, firing, transition, path?, nested_id?}` | the system refused a thread, no call counting, to a due try of the firing named, which stays between tries, as the runner caught up on its own, and neither an answer nor a stop tells it (§6.3, since 2026-12-22): after the lines of what that landed, before the answers that completes, or, with `running: true`, before the `execution_stopped` of a run another failure stops; `error_type` and `message` as a stop on it gives them, `path` and `nested_id` where the firing's net is a net inside, as an F names it |
 | `heartbeat` | `{reserved, in_flight, between_tries, abandoned, longest?: {firing, transition, launched_at, path?, nested_id?}}` | periodic while loaded: `reserved`, the firings reserved in the loaded net and every net inside it, those between tries apart; `in_flight`, the firings in flight in the loaded net and every net inside it, one whose function has returned and that has not landed included; `between_tries`, those between tries; `abandoned`, the abandoned functions that make the tree refuse launches, each until its `function_returned`, so it agrees with the states' `abandoned` lists, and those carried over a `reset` or `load` and not listed until they return (§6.3); `longest`, the firing in flight launched earliest, absent when none is, with `path` and `nested_id` when its net is a net inside, as an F names it (§6.3). An abandoned function and a reservation are never the longest |
 | `load_progress` | `{step, message}` | during `load` |
 | `nested` | `{path, nested_id, event: {method, params}}` | a notification of an inner net, an event in it or a `held`, wrapped (§12.4); moves the inner net's version, carried inside `event`, and moves the loaded net's, carried by the wrapper, only when the event changed one of the loaded net's port places (§12.7) |

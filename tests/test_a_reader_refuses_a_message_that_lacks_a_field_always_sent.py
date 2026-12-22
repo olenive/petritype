@@ -119,6 +119,11 @@ def heartbeat() -> dict:
     return {"marking_version": 4, "running": True, "reserved": 0, "in_flight": 0, "between_tries": 0, "abandoned": 0}
 
 
+def thread_unavailable() -> dict:
+    return {"error_type": "ThreadUnavailableError", "message": "no thread could be had", "firing": 7,
+            "transition": "Sort", "marking_version": 4, "running": False}
+
+
 def longest() -> dict:
     return {"firing": 7, "transition": "Sort", "launched_at": "2026-12-08T10:00:00.000Z"}
 
@@ -167,6 +172,10 @@ ALWAYS_SENT = {
     "what outranks": (wire.OutrankedBy, outranked_by, ["transition", "priority"]),
     "a heartbeat": (
         wire.Heartbeat, heartbeat, ["marking_version", "running", "reserved", "in_flight", "between_tries", "abandoned"],
+    ),
+    "a due try that got no thread": (
+        wire.ThreadUnavailable, thread_unavailable, ["error_type", "message", "firing", "transition",
+                                                     "marking_version", "running"],
     ),
     "the firing a heartbeat names": (wire.Longest, longest, ["firing", "transition", "launched_at"]),
 }
@@ -247,6 +256,9 @@ OPTIONAL = [
     (wire.FiringInFlight, lambda: {**in_flight(), "try_number": 2}, "try_number"),
     (wire.HeldBy, lambda: {**held_by(), "between_tries": True}, "between_tries"),
     (wire.Heartbeat, lambda: {**heartbeat(), "longest": longest()}, "longest"),
+    (wire.ThreadUnavailable, lambda: {**thread_unavailable(), "path": [{"place": "Hold"}], "nested_id": "3"}, "path"),
+    (wire.ThreadUnavailable, lambda: {**thread_unavailable(), "path": [{"place": "Hold"}], "nested_id": "3"},
+     "nested_id"),
     (wire.Longest, lambda: {**longest(), "path": [{"place": "Hold"}], "nested_id": "3"}, "path"),
     (wire.Longest, lambda: {**longest(), "path": [{"place": "Hold"}], "nested_id": "3"}, "nested_id"),
     (wire.Enabled, enabled, "threads"),
