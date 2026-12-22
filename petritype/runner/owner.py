@@ -577,6 +577,8 @@ class _Loaded:
     # The run's own last firing, and whether its next turn has been handed out.
     run_firing: Optional[Firing] = None
     turn_due: bool = False
+    # Whether the run's last turn fired nothing and went on to a turn more (``_a_turn_more``).
+    went_on: bool = False
     # The firings that failed in the tree while the net ran, a cancelled one left out, in
     # the order told, until the call that saw them settles (``_settle``); and what tells
     # them, watching the net for this generation (``Flights.watch``).
@@ -2180,6 +2182,7 @@ class Owner:
         loaded.idle = False
         loaded.until = int(until) if until is not None else None
         loaded.until_turn = False
+        loaded.went_on = False
         out.lines.append(Lines.result(request_id, {
             "status": "started", "marking_version": self.marking_version, "running": True,
         }))
@@ -2268,7 +2271,9 @@ class Owner:
         firing), so that requests are served between turns. A
         turn that reserves a firing hands out the next turn likewise: no turn waits on
         a reservation. With nothing to fire it waits for a landing while anything is
-        in flight; and otherwise it is at rest (``_at_rest``). On a clock that moves,
+        in flight; and otherwise it is at rest (``_at_rest``), unless a turn more would
+        launch what a hold its choice ended kept back, when it takes that turn, once
+        (``_a_turn_more``). On a clock that moves,
         the turn that begins once the clock reads the run's ``until``
         (``_until_reached``) is its last (``_Loaded.until_turn``), as the library's
         round at ``until`` is: it goes as any turn, landing, launching the tries due,
@@ -2306,20 +2311,25 @@ class Owner:
             handle = await Launching.fire(net, None, run_inside=False, begun=begun)
         except Exception as error:
             self._flush(out)
-            loaded.running = False
-            loaded.until = None
-            loaded.until_turn = False
-            out.lines.append(wire.ExecutionStopped(
-                reason="transition_failed", error_type=type(error).__name__, message=self._said(error),
-                marking_version=self.marking_version, running=False,
-            ).line())
+            self._failed_choice(error, out)
             return
+        went_on, loaded.went_on = loaded.went_on, False
         self._flush(out)
         if handle is None:
             if at_until:  # nothing more fires: what is in flight lands after the stop
                 self._stopped("until_reached", out)
             elif not loaded.flying:  # a landing may let something fire
-                self._at_rest(out, begun)
+                read = not went_on and self._reads_a_turn_more()
+                try:
+                    going_on = read and self._a_turn_more(begun)
+                except Exception as error:  # what the next turn's choice would meet
+                    self._failed_choice(error, out)
+                    return
+                if going_on:
+                    loaded.went_on = loaded.turn_due = True
+                    out.launches.append(Launch(_turn(self.generation)))
+                    return
+                self._at_rest(out, begun, read)
             return
         loaded.idle = False
         loaded.until_turn = at_until
@@ -2337,12 +2347,50 @@ class Owner:
         loaded.turn_due = True
         out.launches.append(Launch(_turn(self.generation)))
 
-    def _at_rest(self, out: Outgoing, begun: list[Net]) -> None:
+    def _failed_choice(self, error: Exception, out: Outgoing) -> None:
+        """A running net whose turn's choice failed, or met a refusal of the whole net,
+        stops: ``execution_stopped``, ``"transition_failed"``, saying the error."""
+        loaded = self._loaded
+        loaded.running = False
+        loaded.until = None
+        loaded.until_turn = False
+        out.lines.append(wire.ExecutionStopped(
+            reason="transition_failed", error_type=type(error).__name__, message=self._said(error),
+            marking_version=self.marking_version, running=False,
+        ).line())
+
+    def _reads_a_turn_more(self) -> bool:
+        """Whether a turn that fired nothing reads whether a turn more would launch
+        something (``_a_turn_more``): only where the loaded net holds nets, since only
+        a net that holds nets holds one still, and its tree is not kept quiet, which
+        launches nothing."""
+        net = self._loaded.outer.net
+        index = net._index
+        return (index is None or index.holds_nets) and not KeptAnswers.quiet(net)
+
+    def _a_turn_more(self, begun: list[Net]) -> bool:
+        """Whether a running net whose turn fired nothing, with nothing in flight, takes
+        a turn more, as the library's run takes a round more: where a turn more would
+        launch something (``Waits.would_launch``), the turn's choice having ended a
+        hold (``rules/nets-inside-nets.md`` 21) that kept a net from launching, so that
+        the run stops only once nothing it can launch remains (``rules/firing.md`` 4).
+        Read in a reading begun here of every net of the tree but those whose choice
+        the turn began (``begun``), which its rest then reads (``_at_rest``); never in
+        the turn after one that went on so, which stops the run where it too fires
+        nothing, so that a reading the next choice did not bear out cannot keep it
+        going (``_drive``). What a guard, a filter, a priority or a timing raises
+        here is raised, as the next turn's choice would meet it."""
+        net = self._loaded.outer.net
+        Waits.begin(net, begun)
+        return Waits.would_launch(net)
+
+    def _at_rest(self, out: Outgoing, begun: list[Net], read: bool = False) -> None:
         """A running net with nothing to fire and nothing in flight (§6.3), as the
         library's run at rest, on the answers of the turn that found nothing to fire:
         that turn began the choices of the nets in ``begun``, which are asked nothing
-        again. Given ``until``, on a clock that stands still it advances the clock to
-        the next instant anything is due at or before ``until``
+        again, and with ``read`` the reading of every other net of the tree began
+        already (``_a_turn_more``). Given ``until``, on a clock that stands still it
+        advances the clock to the next instant anything is due at or before ``until``
         and takes its next turn, each advance told by ``clock`` first, and with
         nothing more due by then advances it to ``until`` and stops,
         ``"until_reached"``; on a clock that moves it waits for the timer
@@ -2376,7 +2424,10 @@ class Owner:
             stuck = found  # due by ``until`` and not brought about by the run: it ends where the clock got to
         if not still and Waits.clock(net) is not None:
             return  # as the library's run sleeps, asking nothing again
-        found_waiting = Waits.at_rest(net, stuck=stuck, begun=begun, name=self._net_named)
+        if read:
+            found_waiting = Waits.first(net, stuck=stuck, name=self._net_named)
+        else:
+            found_waiting = Waits.at_rest(net, stuck=stuck, begun=begun, name=self._net_named)
         waiting = self._waiting(loaded.outer, found_waiting)
         if loaded.entry.mode == CONTINUOUS_MODE:
             if not loaded.idle:

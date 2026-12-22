@@ -23,11 +23,13 @@ import pytest
 
 from petritype import (
     Arcs, Clock, Counts, Enabling, ExecutionMode, FreeTokenWaiting, LaunchWaiting, ManualTime, Net, NetOperations,
-    Place, RunContext, Runner, Transition, TransitionStatuses,
+    Place, RunContext, Runner, Transition, TransitionStatuses, petri_net,
 )
 from petritype.core.firings import Firing
 from petritype.core.net_components import Firable, NestedNets, NetHeldError
 from petritype.core.waiting import Waits
+from tests.test_runner_owner import result
+from tests.test_the_wire_tells_the_clock import AT_NINE, loaded
 
 NINE = datetime.datetime(2026, 12, 12, 9, tzinfo=datetime.timezone.utc)
 
@@ -429,3 +431,107 @@ async def test_a_round_more_that_launches_nothing_ends_the_run_whatever_the_read
     summary = await asyncio.wait_for(Runner.run(RunContext(net, mode=mode)), 5)
     assert (summary.quiesced, summary.waiting is not None and summary.waiting.transition) == (False, "Check")
     assert reads == [net], "read once, by the round after the reservation"
+
+
+# --- the runner's started net goes on as the library's run does -----------------------------------------
+
+
+class Gate:
+    """An async transition function that waits until the test opens it."""
+
+    def __init__(self) -> None:
+        self.open = asyncio.Event()
+
+    async def work(self, job: int) -> int:
+        await self.open.wait()
+        return job
+
+
+def boxed(gate: Gate) -> Net:
+    """``lifting`` without ``Release``: ``Work``, in the box, is async and waits for
+    ``gate``, so that the test lands it before the run's first turn; ``Check``,
+    reserved, reads the order ``Ship`` would take with the box."""
+    box = NetOperations.build([
+        Place("Jobs", int, [1]), Place("Worked", int), Place("Notes", int), Place("Noted", int),
+        Transition("Work", gate.work, inputs=[Arcs.take("job", "Jobs")], outputs=[Arcs.output("worked", "Worked")]),
+        Transition("Note", lambda note: note, inputs=[Arcs.take("note", "Notes")],
+                   outputs=[Arcs.output("noted", "Noted")], inline=True),
+    ], exposed=True)
+    return NetOperations.build([
+        Place("Orders", int, [7]), Place("Boxes", Net, [box], nested=True), Place("Shipped", int),
+        Transition("Check", lambda order: None, inputs=[Arcs.read("order", "Orders")], inline=True,
+                   waits_for_launch=True, priority=2),
+        Transition("Ship", lambda box, order: order, inputs=[Arcs.take("box", "Boxes"), Arcs.take("order", "Orders")],
+                   outputs=[Arcs.output("shipped", "Shipped")], inline=True),
+    ], exposed=True)
+
+
+def stopped(lines: list[dict]) -> dict:
+    [found] = [line["params"] for line in lines if line.get("method") == "execution_stopped"]
+    return found
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("moving", [False, True], ids=["stands still", "moves"])
+async def test_a_started_net_fires_in_a_net_whose_hold_its_turn_ended_where_the_landing_came_first(moving):
+    """``Work`` lands before the run's first turn, the box still held; that turn's
+    choice ends the hold and fires nothing, ``Ship`` waiting only for the reservation.
+    A turn more fires ``Note``, so the run takes it, and then stops waiting for
+    ``Check``'s launch, as the library's run ends (rules/firing.md 4)."""
+    gate = Gate()
+
+    @petri_net(name="boxed")
+    def factory() -> Net:
+        return boxed(gate)
+
+    clock = {"kind": "simulated", "start": AT_NINE, **({"rate": 1} if moving else {})}
+    h = await loaded(factory, clock=clock, real_time=ManualTime(NINE) if moving else None, net="boxed")
+    outer = h.owner._loaded.outer.net
+    box = outer.place("Boxes").tokens[0]
+    address = {"nested_id": result(await h.send("get_state"))["marking"]["places"]["Boxes"]["tokens"][0]["nets"][0][
+        "nested_id"
+    ]}
+    assert result(await h.send("fire", {"transition": "Check"}))["reserved"] == [{"firing": 1, "transition": "Check"}]
+    assert not (await NetOperations.fire(box, "Work")).reserved
+    assert result(await h.send("step", land=False))["firings"] == [], "the choice holds the box, its wake held"
+    assert Firable.holder(box) == held_by(outer).replace("'Eat'", "'Ship'")
+    await h.send("inject", {"place": "Notes", "token": 1, **address})
+    gate.open.set()
+    await h.land()
+    assert box.place("Worked").tokens == [1], "Work landed before the run began"
+    found = stopped(await h.send("start"))
+    assert box.place("Noted").tokens == [1], "the run stopped before the launch its turn's choice let"
+    assert (found["reason"], found["waiting"]["kind"], found["waiting"]["transition"]) == ("waiting", "launch", "Check")
+    assert Firable.holder(box) is None
+
+
+@pytest.mark.asyncio
+async def test_a_turn_more_that_launches_nothing_stops_the_started_net_whatever_the_reading_said(monkeypatch):
+    """Were the reading to say a turn more would launch something where the next
+    turn's choice launches nothing, the started net takes that turn and then stops:
+    it never spins."""
+    reads: list[Net] = []
+
+    def always(net: Net) -> bool:
+        reads.append(net)
+        if len(reads) > 3:
+            raise RuntimeError("the run spins")  # stops it, failed, rather than hang the test
+        return True
+
+    @petri_net(name="till")
+    def factory() -> Net:
+        return NetOperations.build([
+            Place("Boxes", Net, [NetOperations.build([Place("Idle", int)])], nested=True),
+            Place("Orders", int, [7]), Place("Paid", int),
+            Transition("Check", lambda order: None, inputs=[Arcs.read("order", "Orders")], inline=True,
+                       waits_for_launch=True, priority=2),
+            Transition("Charge", lambda order: order, inputs=[Arcs.take("order", "Orders")],
+                       outputs=[Arcs.output("paid", "Paid")], inline=True),
+        ])
+
+    h = await loaded(factory, clock={"kind": "simulated", "start": AT_NINE}, net="till")
+    outer = h.owner._loaded.outer.net
+    monkeypatch.setattr(Waits, "would_launch", staticmethod(always))
+    found = stopped(await h.send("start"))
+    assert (found["reason"], found["waiting"]["transition"]) == ("waiting", "Check")
+    assert reads == [outer], "read once, by the turn after the reservation"
