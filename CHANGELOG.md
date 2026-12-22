@@ -132,6 +132,7 @@ No status raises for a designer's function that fails. A guard or a filter that 
 - On a clock that stands still, a started `"24/7"` net given `until` stops at the first thing due by then that it cannot bring about, `waiting`, as any other net does, where it idled and ran on (PROTOCOL.md §6.3).
 - A run on a net inside another, given an instant on a clock that moves, names what was due by then and waited for a thread that a firing of the net around it had, as on a clock that stands still, where it ended as a limit ends it, naming nothing (`rules/time.md` 21).
 - Where the machine gives no thread for a try that comes due as the runner catches up on its own, a request that waits for its firing is answered `thread_unavailable`, where it was left waiting, and a started net stops `transition_failed` also with a firing of its own in flight, where it ran on; both were only logged (PROTOCOL.md §6.3).
+- `NetOperations.in_flight_summary`, and the wire's `heartbeat`, count the firings of a net whose token a firing reserved or in flight took, where it was taken from, as at rest, where they left them out (`rules/firing.md` 7, PROTOCOL.md §6.3).
 - `ThreadUnavailableError` says what became of the firing: `its firing 1 stays between tries, its next try due`, or `its firing 1 stays reserved`, where it said of every launch that nothing was taken and no firing was recorded, which is true only of a firing not yet chosen (`rules/firing.md` 27).
 
 ## 0.7.0, 2026-12-15

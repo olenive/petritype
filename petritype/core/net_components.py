@@ -10874,39 +10874,75 @@ class KeptAnswers:
 
     @staticmethod
     def _inside(net: Net) -> Iterator[Net]:
-        """Every net one level inside ``net``, in walk order (``NestedNets.walk``),
-        passive places and nets held still included, and in each place that holds
-        nets, after the tokens at rest there, the tokens a firing reserved or in
-        flight took from it, firings in the order they were reserved or launched: a
-        firing of ``net``, and, for a subnet, a firing of the net around it through
-        one of its ports."""
-        taken: dict[str, list[Any]] = {}
+        """Every net one level inside ``net``, as ``inside`` gives them."""
+        return (inner for _step, inner in KeptAnswers.inside(net))
 
-        def gather(flights: Iterable[Any], place_of: Callable[[PlaceKey], Optional[str]]) -> None:
-            for flight in flights:
-                firing_ids = flight.firing_ids
-                for arc, (key, _ids) in list(firing_ids.consumed.items()):
-                    place = place_of(key)
-                    if place is not None:
-                        taken.setdefault(place, []).extend(firing_ids.taken.get(arc, ()))
-
-        gather(list(net._live.values()), lambda key: key if isinstance(key, str) else None)
-        around = Containment.around(net)
-        if around is not None and net._inside is not None:
-            window = net._inside[1]
-            if isinstance(around.place_named(window), SubnetPlace):
-                gather(
-                    list(around._live.values()),
-                    lambda key: key.port if isinstance(key, Port) and key.place == window else None,
-                )
+    @staticmethod
+    def inside(net: Net) -> Iterator[tuple[PathStep, Net]]:
+        """Yield ``(step, inner)`` for every net one level inside ``net``, in walk order
+        (``NestedNets.walk``), passive places and nets held still included, and in each
+        place that holds nets, after the tokens at rest there, the tokens a firing
+        reserved or in flight took from it (``_taken``), whose step says where the
+        token was taken from."""
+        taken = KeptAnswers._taken(net)
         for place in net.places:
             if isinstance(place, SubnetPlace):
-                yield place.subnet
+                yield PathStep(place.name), place.subnet
                 continue
             if not place.nested:
                 continue
-            for token in [*list(place.tokens), *taken.get(place.name, ())]:
-                yield from Containment.carried(token)
+            resting = zip(list(place._token_ids), list(place.tokens))
+            for token_id, token in (*resting, *taken.get(place.name, ())):
+                for name, inner in Containment.named(token):
+                    yield PathStep(place.name, token_id, name), inner
+
+    @staticmethod
+    def _taken(net: Net) -> dict[str, list[tuple[int, Any]]]:
+        """The tokens, each with its id, that a firing reserved, between tries or in
+        flight took from each place of ``net``, firings in the order they were reserved
+        or launched: a firing of ``net``, and, for a subnet, a firing of the net around
+        it through one of its ports (``_taken_through``)."""
+        taken = KeptAnswers._gather(net, lambda key: key if isinstance(key, str) else None)
+        for place, tokens in KeptAnswers._taken_through(net).items():
+            taken.setdefault(place, []).extend(tokens)
+        return taken
+
+    @staticmethod
+    def _taken_through(net: Net) -> dict[str, list[tuple[int, Any]]]:
+        """The tokens firings of the net around ``net``, a subnet, took through its
+        ports, by port, as ``_taken`` gives them; none for any other net."""
+        around = None if net._inside is None else _NETS_BY_ID.get(net._inside[0])
+        if around is None or net._inside is None or not around._live:
+            return {}
+        window = around.place_named(net._inside[1])
+        if not isinstance(window, SubnetPlace) or window.subnet is not net:
+            return {}
+        return KeptAnswers._gather(
+            around, lambda key: key.port if isinstance(key, Port) and key.place == window.name else None,
+        )
+
+    @staticmethod
+    def _gather(net: Net, place_of: Callable[[PlaceKey], Optional[str]]) -> dict[str, list[tuple[int, Any]]]:
+        """The tokens ``net``'s firings took, each with its id, by what ``place_of``
+        names the place each was taken from, but for those it answers ``None`` for."""
+        taken: dict[str, list[tuple[int, Any]]] = {}
+        for flight in list(net._live.values()):
+            firing_ids = flight.firing_ids
+            for arc, (key, ids) in list(firing_ids.consumed.items()):
+                place = place_of(key)
+                if place is not None:
+                    taken.setdefault(place, []).extend(zip(ids, firing_ids.taken.get(arc, ())))
+        return taken
+
+    @staticmethod
+    def has_firings(net: Net) -> bool:
+        """Whether a walk over ``inside`` that looks for firings enters ``net``: a firing
+        is reserved, between tries or in flight in it or a net inside it (``tree``), or
+        one of the net around it took a token through its port, whose nets what
+        ``net`` keeps of its tree leaves out. A net taken from a place of its own, or
+        from a net inside it, was taken by a firing there."""
+        tree = KeptAnswers.tree(net)
+        return tree.in_flight or tree.reserved or bool(KeptAnswers._taken_through(net))
 
 
 class _Next(NamedTuple):
@@ -11873,6 +11909,14 @@ class Containment:
     def carried(token: Any) -> list[Net]:
         """The nets ``token`` carries, none for a token that carries none or whose
         ``__petritype_nets__`` raises or answers what is no dict."""
+        if getattr(token, NESTED_NETS_METHOD, None) is None:
+            return []  # as most tokens, at no further call
+        return [inner for _name, inner in Containment.named(token)]
+
+    @staticmethod
+    def named(token: Any) -> list[tuple[str, Net]]:
+        """The nets ``token`` carries with their names in it, in their declared order,
+        as ``carried`` finds them."""
         method = getattr(token, NESTED_NETS_METHOD, None)
         if method is None:
             return []
@@ -11880,7 +11924,7 @@ class Containment:
             nets = method()
         except Exception:
             return []
-        return [inner for inner in nets.values() if isinstance(inner, Net)] if isinstance(nets, dict) else []
+        return [(name, inner) for name, inner in nets.items() if isinstance(inner, Net)] if isinstance(nets, dict) else []
 
     @staticmethod
     def firing_in_flight(token: Any) -> Optional[tuple[Net, Net, str]]:
@@ -19685,7 +19729,7 @@ class CancelsReserved:
                 continue
             _source, ids = firing_ids.consumed[arc.name]
             for token_id, token in zip(ids, firing_ids.taken.get(arc.name, [])):
-                for name, carried in CancelsReserved._nets(token):
+                for name, carried in Containment.named(token):
                     if not KeptAnswers.tree(carried).reserved:
                         continue
                     inside = carried._inside
@@ -19702,19 +19746,6 @@ class CancelsReserved:
                     finally:
                         carried._taken_from = None
         return cancelled
-
-    @staticmethod
-    def _nets(token: Any) -> list[tuple[str, Net]]:
-        """The nets ``token`` carries with their names in it, in their declared order,
-        as ``Containment.carried`` finds them."""
-        method = getattr(token, NESTED_NETS_METHOD, None)
-        if method is None:
-            return []
-        try:
-            nets = method()
-        except Exception:
-            return []
-        return [(name, inner) for name, inner in nets.items() if isinstance(inner, Net)] if isinstance(nets, dict) else []
 
 
 @dataclass(eq=False)
@@ -20739,9 +20770,11 @@ class NetOperations:
         inside it, at any depth, how many abandoned functions make its tree refuse
         launches, and the firing in flight launched earliest (``InFlightSummary``): the
         counts and the firings a state of each net lists (``firings_reserved``,
-        ``firings_in_flight``, ``AbandonedFunctions``), so they agree. Looks only into
-        the nets where what the net keeps of those inside it says a firing is reserved
-        or flies (``KeptAnswers.tree``); records nothing."""
+        ``firings_in_flight``, ``AbandonedFunctions``), so they agree. A net whose token
+        a firing reserved or in flight took counts where it was taken from, as it does
+        at rest (``KeptAnswers.inside``). Looks only into the nets where a firing is
+        reserved or flies, or through whose port one took a token
+        (``KeptAnswers.has_firings``); records nothing."""
         EncapsulatedNets.ensure_may_read(net, "reading the firings in flight")
         count = reserved = between = 0
         longest: Optional[LongestFiring] = None
@@ -20767,9 +20800,8 @@ class NetOperations:
                         firing_ids.firing, flight.transition.name, firing_ids.launched_at, path, current,
                     )
             below = []
-            for step, inner in NestedNets.walk(current):
-                tree = KeptAnswers.tree(inner)
-                if id(inner) not in seen and (tree.in_flight or tree.reserved):
+            for step, inner in KeptAnswers.inside(current):
+                if id(inner) not in seen and KeptAnswers.has_firings(inner):
                     seen.add(id(inner))
                     below.append((inner, (*path, step)))
             stack.extend(reversed(below))

@@ -1247,10 +1247,11 @@ request when it arrives.
   addressed into a net a firing holds included (§12.3). A token a firing took
   is in no place, and `get_token` of it is `unknown_token`.
 - **The heartbeat** (§7.2) counts the firings reserved, those in flight, those
-  between tries and the abandoned functions in the loaded net's tree, and names the firing in flight launched
-  earliest, from the readings a state uses, so a reader can check its picture
-  against the counts and read the state again when they differ. No heartbeat
-  can tell a slow transition function from one that never returns.
+  between tries and the abandoned functions in the loaded net's tree, a held
+  net's included (§12.3), and names the firing in flight launched earliest,
+  from the readings a state uses, so a reader can check its picture against
+  the counts and read the state again when they differ. No heartbeat can tell
+  a slow transition function from one that never returns.
 - A firing that fails emits `failed`; a running net stops on it with
   `execution_stopped`, `reason: "transition_failed"` and the failure's
   `error_type` and `message`. Each runner words a failure its own way: the

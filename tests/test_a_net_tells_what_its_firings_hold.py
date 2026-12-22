@@ -724,10 +724,10 @@ class Declined(Exception):
 def test_a_net_taken_through_a_window_leaves_the_subnet_s_summary_as_it_lands():
     """A till whose ``Charge`` is between tries sits at the port ``Bay`` of the subnet
     ``Desk``; ``Move``, of the net around, takes it through that port, reserved, then
-    launched, and passes it on to ``Moved``. Each summary counts the till's firing where
-    the till is: in both at the port; in neither while ``Move``'s reservation has taken
-    it out of its place (``rules/arcs.md`` 7), so that no walk finds it; and in the net
-    around alone once ``Move`` has landed, the subnet counting it no longer."""
+    launched, and passes it on to ``Moved``. Each summary counts the till's firing: in
+    both nets at the port, and while ``Move``'s reservation holds the till, which was
+    taken from there (``rules/firing.md`` 7); and in the net around alone once ``Move``
+    has landed, the subnet counting it no longer."""
 
     def charge(order: int) -> int:
         raise Declined(f"order {order} declined")
@@ -759,7 +759,7 @@ def test_a_net_taken_through_a_window_leaves_the_subnet_s_summary_as_it_lands():
         assert counted() == (0, 1, 1), "at the port"
         reserved = await NetOperations.fire(net, "Move")
         assert reserved is not None and reserved.reserved
-        assert counted() == (1, 0, 0), "taken from the port by the reservation"
+        assert counted() == (1, 1, 1), "taken from the port by the reservation"
         landed = await NetOperations.launch(net, "Move", wait=True)
         assert landed is not None and landed.outcome is not None and landed.outcome.landed
         assert net.place("Moved").tokens == [till] and desk.place("Bay").tokens == []
