@@ -12,8 +12,8 @@ On the wire a state and ``enabled`` carry ``enabling_failed: true`` while it hol
 import pytest
 
 from petritype import (
-    Arcs, Enabling, Filters, Firable, Guards, NestedNets, Net, NetOperations, Place, RunContext, Runner, Transition,
-    TransitionStatus, TransitionStatuses, petri_net,
+    Arcs, Counts, Enabling, Filters, Firable, FiringCounts, Guards, Net, NetOperations, Place, RunContext, Runner,
+    Transition, TransitionStatus, TransitionStatuses, petri_net,
 )
 from tests.test_runner_owner import Harness, result
 
@@ -205,7 +205,8 @@ async def test_a_fire_a_step_and_a_run_still_raise_the_function_s_error(where: s
         with pytest.raises(RuntimeError) as raised:
             await act(net)
         assert raised.value is broken.error
-        assert NestedNets.token_count(net) == 5, "nothing fired"
+        assert FiringCounts.by_transition(net) == {"High": Counts(), "Low": Counts()}, "nothing fired"
+        assert (net.place("Q").tokens, net.place("S").tokens) == ([], []), "nothing landed"
 
 
 @pytest.mark.counts_calls
