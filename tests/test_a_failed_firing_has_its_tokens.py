@@ -10,7 +10,7 @@ import asyncio
 
 import pytest
 
-from petritype import Results, petri_net
+from petritype import KeyFailedError, Results, petri_net
 from petritype.core.events import ArcToken, Failed, Landed, Launched, LaunchedToken, Nested
 from petritype.core.filters import Filters
 from petritype.core.keys import Key
@@ -219,8 +219,8 @@ def landing(failure: str) -> Net:
 # Each way to fail as it lands: the error met, which becomes the cause, and what it says.
 LANDING = {
     "a wrong type": (TypeError, "Expected token to be of type"),
-    "a key function that raises": (ValueError, "key 'k' of a token in 'B' cannot be read: its function raised "
-                                               "ZeroDivisionError: no key for 5"),
+    "a key function that raises": (KeyFailedError, "key 'k' of a token in 'B' cannot be read: its function raised "
+                                                   "ZeroDivisionError: no key for 5"),
     "a key of another kind": (TypeError, "key 'k' of a token in 'B' is str; the key is declared a whole number"),
     "a token that carries no net": (TypeError, "is nested but its token cannot hold nets"),
     "one value that fits two places": (ValueError, "fits more than one of its output arcs, output arc 'a' to place "
@@ -246,6 +246,8 @@ def failed_as_it_landed(raised: pytest.ExceptionInfo, failure: str) -> None:
     assert f"failed as it landed ({error.__name__}: " in str(failure_)
     if failure == "a key function that raises":
         assert isinstance(failure_.__cause__.__cause__, ZeroDivisionError)
+        key = failure_.__cause__
+        assert isinstance(key, KeyFailedError) and (key.key, key.place, key.token_id) == ("k", "B", None)
 
 
 @petri_net(name="landing", description="A firing that fails as it lands, in the way the load parameter names")

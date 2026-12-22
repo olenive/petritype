@@ -54,6 +54,7 @@ from petritype import (
     InputArc,
     Key,
     KeptAnswerError,
+    KeyFailedError,
     LaterFailure,
     Level,
     ManualTime,
@@ -541,6 +542,12 @@ async def query_the_depot() -> None:
     print(Query.matches(net, prefix="On"), len(Query.matches(net, Filters.present("name"), places=["Couriers"])))
     print(Query.distinct(net, "name"))
     print(tokens_of(net, "Reports"), net.drain_events()[:1], FiringCounts.by_transition(net))
+
+
+def a_key_that_failed(error: KeyFailedError) -> str:
+    """A key that cannot be worked out, by its fields: the key, its place and the token."""
+    token_id: Optional[int] = error.token_id
+    return f"{error.key} of {token_id} in {error.place}"
 
 
 # --- Nets as tokens, ports and subnet places -------------------------------------------------

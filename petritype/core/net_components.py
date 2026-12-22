@@ -993,6 +993,32 @@ class NotCarriedError(PetritypeError, RuntimeError):
         super().__init__(_Refusals.not_carried_words(asked, _Refusals.library_words(net)[0], act, why))
 
 
+class KeyFailedError(PetritypeError, ValueError):
+    """A key function that raised (``Place.keys``), its error the cause: as its token
+    lands, which refuses the token, and a firing that would land it fails; and as a
+    net its token carries changes, at any depth, once the change is whole, where the
+    change stands and the token rests without keys until a later change gives it
+    lawful ones (``rules/nets-and-tokens.md`` 12). A key that answers a value not of
+    its kind or not finite raises as the check of it does, ``TypeError`` or
+    ``ValueError``, in both cases.
+
+    Attributes:
+        key: The key's name.
+        place: The name of the place that declares it.
+        token_id: The id of the token resting in the place, ``None`` for a token
+            refused as it lands, which never rests there.
+    """
+
+    def __init__(self, key: str, place: str, token_id: Optional[int], cause: BaseException):
+        self.key = key
+        self.place = place
+        self.token_id = token_id
+        token = "a token" if token_id is None else f"token {token_id}"
+        super().__init__(
+            f"key {key!r} of {token} in {place!r} cannot be read: its function raised {type(cause).__name__}: {cause}"
+        )
+
+
 class _Refusals:
     """The refusals that name a net (``EncapsulatedNetError``, ``UndeclaredReachError``,
     ``HeldByFiringError``, ``ReadOnlyError``, ``NotCarriedError``) and their sentences, with each net named as

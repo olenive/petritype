@@ -43,7 +43,8 @@ from typing import Any, Callable, Iterator, Mapping, Optional, Sequence
 from petritype.core.events import PlaceKey, Port
 from petritype.core.filters import COMPARISONS, EQUALITIES, ORDERS, STANDARD, Filter, KeyValue
 from petritype.core.net_components import (
-    _ASKED, _NETS_BY_ID, Containment, EncapsulatedNets, Key, KeptAnswerError, Net, Place, MapPlaceNames, Questions,
+    _ASKED, _NETS_BY_ID, Containment, EncapsulatedNets, Key, KeptAnswerError, KeyFailedError, Net, Place,
+    MapPlaceNames, Questions,
     _Asked, _Change, _Keyless, _KeptKeys, _KIND_WORDS, _named, _Refusals,
 )
 
@@ -234,12 +235,18 @@ class Keys:
     def _as_changed(place: Place, index: int, token: Any, change: _Change) -> dict[str, KeyValue]:
         """The keys of ``token``, resting at ``index`` of ``place``, worked out again
         for ``change`` and kept beside it with its nets' counts of changes as they
-        stand: where a key function raises, or gives a value not of its kind or not
-        finite (``checked``), the token rests without keys (``_Keyless``) and the
-        error goes to ``change``, for its call to raise once the change is whole."""
+        stand, each key asked as a landing asks it (``_landing``): where one fails,
+        the token rests without keys (``_Keyless``) and the error goes to ``change``,
+        for its call to raise once the change is whole."""
         carried = _KeptKeys.carried(place, token)
+        ids = place._token_ids
+        token_id = ids[index] if index < len(ids) else None
+        keys: dict[str, KeyValue] = {}
         try:
-            keys: dict[str, KeyValue] = Keys._now(place, token)
+            for name, key in (place.keys or {}).items():
+                value = Keys._landing(place, name, key, token, token_id)
+                if value is not None:
+                    keys[name] = value
         except Exception as error:
             keys = _Keyless()
             change.failures.append(error)
@@ -272,30 +279,35 @@ class Keys:
         ``[]`` for a place that declares no key. Raise for the first key of the
         first token that cannot be read, before any of ``tokens`` lands: what fails
         a firing that lands it, and refuses an inject or a place built with it, so
-        that no token lies in a place with a key nobody can read. A value not of its
-        kind raises as ``checked`` does; a key function that raises raises
-        ``ValueError`` naming the key and the place, its error the cause, and a
-        refusal it met (``Questions``) is raised as it is."""
+        that no token lies in a place with a key nobody can read; each key asked as
+        ``_landing`` asks it."""
         landing: list[dict[str, KeyValue]] = []
         if not place.keys:
             return landing
         for token in tokens:
             keys: dict[str, KeyValue] = {}
             for name, key in place.keys.items():
-                try:
-                    value = Questions.ask("keys", place.name, key.function, token)
-                except Exception as error:
-                    if _Refusals.keeping(error):
-                        raise
-                    raise ValueError(
-                        f"key {name!r} of a token in {place.name!r} cannot be read: its function raised "
-                        f"{type(error).__name__}: {error}"
-                    ) from error
-                value = Keys.checked(place, name, key, value)
+                value = Keys._landing(place, name, key, token, None)
                 if value is not None:
                     keys[name] = value
             landing.append(keys)
         return landing
+
+    @staticmethod
+    def _landing(place: Place, name: str, key: Key, token: Any, token_id: Optional[int]) -> Optional[KeyValue]:
+        """Key ``name`` of ``token`` in ``place``, asked as a question (``Questions``)
+        and checked against its kind (``checked``), whose failure is raised as a
+        landing raises it: a value not of its kind as ``checked`` raises, a refusal
+        the function met as it is, and any other error of the function as
+        ``KeyFailedError``, naming the key, the place and the token, ``token_id``,
+        ``None`` for one landing, the function's error its cause."""
+        try:
+            value = Questions.ask("keys", place.name, key.function, token)
+        except Exception as error:
+            if _Refusals.keeping(error):
+                raise
+            raise KeyFailedError(name, place.name, token_id, error) from error
+        return Keys.checked(place, name, key, value)
 
 
 def _of_kind(value: Any, kind: type) -> bool:
