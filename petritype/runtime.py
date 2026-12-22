@@ -1461,7 +1461,9 @@ def _launch_due(ctx: RunContext) -> int:
     (``Flights.launch_due_in``). Judged against the run's thread limit, its
     count read from the tree again: what a round does once it has landed and before it
     chooses anything new. An inline try lands as it launches, and a failure told then
-    ends the run, nothing more launched. Returns how many tries launched or ended."""
+    ends the run, nothing more launched. Returns how many tries launched or ended. A
+    net that holds no nets and none of whose transitions' tries come to more than 1
+    (``_Index``) has no firing between tries, and is not looked at."""
     def walk() -> list[Net]:
         return Flights.tree(ctx.net)
 
@@ -1474,6 +1476,14 @@ def _launch_due(ctx: RunContext) -> int:
         NestedNets.drain(ctx.net)
         _ends_on_a_failure(ctx)
 
+    net = ctx.net
+    index = net._index
+    if index is None:
+        index = KeptAnswers.index(net)
+    if not index.holds_nets and not index.tries_again:
+        if net._check:
+            KeptAnswers.agrees(net, "the firings between tries in its tree", 0, len(between()))
+        return 0
     before = between()
     if not before:
         return 0

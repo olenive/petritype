@@ -9375,9 +9375,10 @@ class _Index:
     whose guard, priority or a filter of an input arc names it; the transitions
     that read external state, with those of them rechecked after a time; and the
     transitions that declare a timing (``TimedTransitions``), with, by parameter,
-    those whose timing asks for it; and whether a place of the net holds nets, a
+    those whose timing asks for it; whether a place of the net holds nets, a
     subnet place or a nested one, without which no net is ever inside it
-    (``Containment.alone``)."""
+    (``Containment.alone``); and whether a transition's tries come to more than 1,
+    without which no firing of the net is ever between tries (``Retries``)."""
 
     by_place: dict[int, tuple[str, ...]]
     by_param: dict[str, tuple[str, ...]]
@@ -9386,6 +9387,7 @@ class _Index:
     timings: frozenset[str] = frozenset()
     timing_by_param: dict[str, tuple[str, ...]] = field(default_factory=dict)
     holds_nets: bool = True
+    tries_again: bool = True
 
 
 @dataclass(frozen=True)
@@ -9503,6 +9505,7 @@ class KeptAnswers:
                 timings=frozenset(t.name for t in net.transitions if t.timing is not None),
                 timing_by_param={key: tuple(names) for key, names in timing_by_param.items()},
                 holds_nets=any([isinstance(place, SubnetPlace) or place.nested for place in net.places]),
+                tries_again=any([Retries.tries_of(net, t) > 1 for t in net.transitions]),
             )
             net._index = index
         return index
