@@ -68,6 +68,29 @@ def test_envelopes():
     }
 
 
+def test_a_key_that_failed_is_told_with_the_data_of_its_answer_in_the_order_written():
+    """``key_failed`` (§7.2, §13.1) and a stop for a key carry the ``data`` the error
+    ``key_failed`` carries, their members in the order the protocol writes them; the
+    notification moves no version, and a reader reads both back."""
+    data = {"key": "crates", "place": "Bays", "token": "1", "path": [{"place": "Yards", "token": "1"}],
+            "nested_id": "4"}
+    told = wire.KeyFailed(data=data, error_type="KeyFailedError", message="no", marking_version=3, running=False).line()
+    assert told == {"method": "key_failed", "params": {
+        "data": data, "error_type": "KeyFailedError", "message": "no", "marking_version": 3, "running": False,
+    }}
+    assert list(told["params"]) == ["data", "error_type", "message", "marking_version", "running"]
+    assert not wire.KeyFailed.moves_version
+    assert wire.KeyFailed.model_validate(told["params"]).line() == told
+    stopped = wire.ExecutionStopped(
+        reason="key_failed", error_type="KeyFailedError", message="no", data=data, marking_version=3, running=False,
+    ).line()
+    assert list(stopped["params"]) == ["reason", "error_type", "message", "data", "marking_version", "running"]
+    assert wire.ExecutionStopped.model_validate(stopped["params"]).line() == stopped
+    with pytest.raises(ValueError, match="'data'"):
+        wire.KeyFailed.model_validate({"error_type": "KeyFailedError", "message": "no", "marking_version": 3,
+                                       "running": False})
+
+
 def test_the_error_codes_are_the_closed_set():
     assert {str(code) for code in ErrorCode} == {
         "unknown_method", "invalid_params", "not_loaded", "unknown_net", "load_failed",

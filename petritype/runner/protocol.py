@@ -88,8 +88,9 @@ class ErrorCode(StrEnum):
     # (§3, §6.3), refused after ``not_enabled`` and before ``outranked``.
     NOT_DUE = "not_due"
     NET_FUNCTION_FAILED = "net_function_failed"
-    # A request whose change stood, though a key of a token whose net it changed could not
-    # be worked out again (§13.1): the one error code whose request changed the net.
+    # A request whose change, or the end of a firing its answer waits for, stood, though a
+    # key of a token whose net it changed could not be worked out again (§13.1): the one
+    # error code whose request changed the net.
     KEY_FAILED = "key_failed"
     UNSUPPORTED = "unsupported"
     INTERNAL = "internal"
@@ -1629,6 +1630,19 @@ class ExecutionStopped(Notification):
     next_due: Optional[str] = None
     waiting: Optional[Waiting] = None
     data: Optional[dict] = None
+
+
+class KeyFailed(Notification):
+    """``key_failed`` (§7.2, §13.1): a key that could not be worked out again as a net
+    its token carries changed, where no answer tells it, nor the stop of a running
+    net: ``data`` as the error ``key_failed`` names it, ``error_type`` and ``message``
+    as such a stop gives them."""
+
+    method: ClassVar[str] = "key_failed"
+
+    data: dict
+    error_type: str
+    message: str
 
 
 class Longest(Wire):

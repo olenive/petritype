@@ -7,7 +7,8 @@ fails, the change stands, the call raises the error, and the token rests without
 keys until a later change gives it lawful ones (``rules/nets-and-tokens.md`` 9, 12).
 A run works them out as each change it makes is whole, and a key that fails there
 ends it as a failed firing does; the protocol runner answers a request whose change a
-key failed ``key_failed``, and stops a running net with the reason ``key_failed``."""
+key failed ``key_failed``, stops a running net with the reason ``key_failed``, and tells
+any other by a ``key_failed`` notification."""
 
 import asyncio
 import datetime
@@ -301,7 +302,9 @@ class TestTheProtocolRunner:
     """A request whose change a key fails is answered ``key_failed``, though the
     change stood: its notifications are sent as usual, the error's ``data`` names the
     key, its place and the token, and the state shows the change and the token
-    without keys. A net the runner runs stops with the reason ``key_failed``."""
+    without keys. So is an answer that waits for a firing whose end fails a key. A
+    net the runner runs stops with the reason ``key_failed``, and a key that neither
+    an answer nor a stop tells is told by a ``key_failed`` notification."""
 
     @pytest.mark.parametrize(("amount", "words", "cause", "said"), UNREADABLE)
     def test_an_inject_into_a_carried_net_is_answered_key_failed(self, amount, words, cause, said):
@@ -418,9 +421,13 @@ class TestTheProtocolRunner:
 
         run(go())
 
-    def test_a_key_that_fails_at_a_wake_of_a_net_not_running_is_logged(self, caplog):
-        """No request and no run answers for a landing at a wake: the change stands,
-        the token rests without keys, and the runner logs the error."""
+    @pytest.mark.parametrize("wait", [False, True])
+    def test_an_answer_that_waits_for_a_landing_that_fails_a_key_is_key_failed(self, wait, caplog):
+        """A ``fire`` whose firing is in a net inside waits for its end, with ``wait``
+        or without. Its landing at the wake fails the bay's key: the change stands,
+        the firing landed and is told, and the answer is ``key_failed``, after the
+        landing's lines, the one telling of it: no ``key_failed`` notification. The
+        runner logs it, as it does every key that fails at a wake."""
         asked: list = []
         fails: set[str] = set()
         wire = Wire(recorded_port(asked, fails, on_a_thread=True))
@@ -428,20 +435,156 @@ class TestTheProtocolRunner:
         async def go():
             await wire.send("load", {"net": "port"})
             del asked[:]
-            out = await wire.send("fire")
-            assert not any(line.get("id") == "2" for line in out.lines), "a firing inside is answered as it ends"
+            out = await wire.send("fire", {"wait": True} if wait else {})
+            assert not any(line.get("id") == "2" for line in out.lines), "it waits for its firing"
             assert asked == ["Bays(1)", "Yards(1)"]
             fails.add("Bays")
             with caplog.at_level("WARNING", logger="petritype.runner.owner"):
                 lines = await wire.woken(out)
+            yard = wire.owner._loaded.outer.net.place_named("Yards").tokens[0]
             [answer] = [line for line in lines if line.get("id") == "2"]
-            assert answer["result"]["firings"][0]["status"] == "landed"
+            assert answer == {"id": "2", "error": {
+                "message": "KeyFailedError: key 'crates' of token 1 in 'Bays' cannot be read: its function raised "
+                           "RuntimeError: the Bays key broke",
+                "code": "key_failed", "data": {"key": "crates", "place": "Bays", "token": "1", **where(wire.owner, yard)},
+            }}
+            landed = [index for index, line in enumerate(lines)
+                      if line.get("method") == "nested" and line["params"]["event"]["method"] == "landed"]
+            assert landed and landed[-1] < lines.index(answer), "the landing is told first"
+            assert not [line for line in lines if line.get("method") == "key_failed"], "one telling"
             assert asked == ["Bays(1)", "Yards(1)"] * 2
             [record] = [each for each in caplog.records if "could not be worked out" in each.getMessage()]
             assert "key 'crates' of token 1 in 'Bays' cannot be read" in record.getMessage()
-            yard = wire.owner._loaded.outer.net.place_named("Yards").tokens[0]
+            bay = yard.place_named("Bays").tokens[0]
+            assert bay.place_named("Loaded").tokens == [1], "it landed"
             state = (await wire.answer("get_state", {"nested_id": str(yard.net_id)}))["result"]["marking"]
             assert state["places"]["Bays"]["tokens"][0]["keys"] == {}, "it rests without keys"
+
+        run(go())
+
+    def test_a_running_net_answers_the_waiting_answer_and_stops(self):
+        """The host's ``fire`` with ``wait`` launches the bay's ``Load`` before the net
+        is started; the run's turn finds nothing more to fire. The landing at the
+        wake fails the bay's key: the answer that waits is ``key_failed``, then the
+        run stops, ``key_failed``, with the same ``data``, as the answer of a firing that
+        fails comes before the stop it gives. No ``key_failed`` notification."""
+        asked: list = []
+        fails: set[str] = set()
+        wire = Wire(recorded_port(asked, fails, on_a_thread=True))
+
+        async def go():
+            await wire.send("load", {"net": "port"})
+            del asked[:]
+            fired = await wire.send("fire", {"wait": True})
+            started = await wire.send("start")
+            assert started.lines[-1]["result"]["status"] == "started" and started.launches == []
+            assert asked == ["Bays(1)", "Yards(1)"], "one launch, the host's"
+            fails.add("Bays")
+            lines = await wire.woken(fired)
+            yard = wire.owner._loaded.outer.net.place_named("Yards").tokens[0]
+            data = {"key": "crates", "place": "Bays", "token": "1", **where(wire.owner, yard)}
+            words = "key 'crates' of token 1 in 'Bays' cannot be read: its function raised RuntimeError: the Bays key broke"
+            [answer] = [line for line in lines if line.get("id") == "2"]
+            [stopped] = [line for line in lines if line.get("method") == "execution_stopped"]
+            assert answer == {"id": "2", "error": {"message": f"KeyFailedError: {words}", "code": "key_failed",
+                                                   "data": data}}
+            assert stopped["params"] == {
+                "reason": "key_failed", "error_type": "KeyFailedError", "message": words, "data": data,
+                "marking_version": stopped["params"]["marking_version"], "running": False,
+            }
+            assert lines.index(answer) < lines.index(stopped)
+            assert not [line for line in lines if line.get("method") == "key_failed"]
+            assert asked == ["Bays(1)", "Yards(1)"] * 2
+
+        run(go())
+
+    @pytest.mark.parametrize("failing", [("Bays",), ("Bays", "Yards")])
+    def test_a_landing_no_request_waits_for_tells_its_key_by_a_notification(self, failing, caplog):
+        """The run's own firing, on a thread, is in flight as ``stop`` ends the run, and
+        no request waits for it. Its landing at the wake fails a key: the change
+        stands and is told, then a ``key_failed`` notification tells the key, its
+        ``data`` as a ``key_failed`` answer's, the innermost key that failed, its
+        ``error_type`` and ``message`` as a stop's, each other key named; the runner
+        logs it too."""
+        asked: list = []
+        fails: set[str] = set()
+        wire = Wire(recorded_port(asked, fails, on_a_thread=True))
+
+        async def go():
+            await wire.send("load", {"net": "port"})
+            del asked[:]
+            started = await wire.send("start")
+            assert asked == ["Bays(1)", "Yards(1)"], "the run's turn launched the bay's Load"
+            assert (await wire.answer("stop"))["result"]["status"] == "stopped"
+            fails.update(failing)
+            with caplog.at_level("WARNING", logger="petritype.runner.owner"):
+                lines = await wire.woken(started)
+            yard = wire.owner._loaded.outer.net.place_named("Yards").tokens[0]
+            words = "key 'crates' of token 1 in 'Bays' cannot be read: its function raised RuntimeError: the Bays key broke"
+            if "Yards" in failing:
+                words += (
+                    "; the keys of a token whose net changed could not be worked out again either: KeyFailedError: "
+                    "key 'crates' of token 1 in 'Yards' cannot be read: its function raised RuntimeError: the "
+                    "Yards key broke"
+                )
+            *changed, told = lines
+            assert told == {"method": "key_failed", "params": {
+                "data": {"key": "crates", "place": "Bays", "token": "1", **where(wire.owner, yard)},
+                "error_type": "KeyFailedError", "message": words,
+                "marking_version": wire.owner.marking_version, "running": False,
+            }}
+            assert list(told["params"]) == ["data", "error_type", "message", "marking_version", "running"]
+            assert [line["params"]["event"]["method"] for line in changed if line.get("method") == "nested"][0] == (
+                "landed"
+            ), "after the landing's lines"
+            assert not [line for line in changed if "id" in line or line.get("method") == "execution_stopped"]
+            assert asked == ["Bays(1)", "Yards(1)"] * 2
+            [record] = [each for each in caplog.records if "could not be worked out" in each.getMessage()]
+            assert "key 'crates' of token 1 in 'Bays' cannot be read" in record.getMessage()
+            state = (await wire.answer("get_state", {"nested_id": str(yard.net_id)}))["result"]["marking"]
+            assert state["places"]["Bays"]["tokens"][0]["keys"] == {}, "it rests without keys"
+
+        run(go())
+
+    def test_a_request_answered_with_an_error_of_its_own_tells_its_key_by_a_notification(self, caplog):
+        """A ``fire`` lands what has returned before it looks at the name it is given:
+        the bay's ``Load`` lands, which fails the bay's key, and the fire is then
+        refused ``unknown_transition``. The key is told by a ``key_failed``
+        notification after the landing's lines and before the refusal; the runner
+        logs it too. The earlier ``fire``, whose firing landed there, is answered as
+        it ended."""
+        asked: list = []
+        fails: set[str] = set()
+        wire = Wire(recorded_port(asked, fails, on_a_thread=True))
+
+        async def go():
+            await wire.send("load", {"net": "port"})
+            del asked[:]
+            fired = await wire.send("fire")
+            [wake] = fired.launches
+            await wake.coroutine  # the bay's Load has returned, and nothing has landed it
+            fails.add("Bays")
+            with caplog.at_level("WARNING", logger="petritype.runner.owner"):
+                lines = list((await wire.send("fire", {"transition": "Nope"})).lines)
+            yard = wire.owner._loaded.outer.net.place_named("Yards").tokens[0]
+            [refusal] = [line for line in lines if line.get("id") == "3"]
+            [told] = [line for line in lines if line.get("method") == "key_failed"]
+            landed = [index for index, line in enumerate(lines)
+                      if line.get("method") == "nested" and line["params"]["event"]["method"] == "landed"]
+            assert landed and landed[-1] < lines.index(told) < lines.index(refusal)
+            assert refusal["error"]["code"] == "unknown_transition"
+            assert told == {"method": "key_failed", "params": {
+                "data": {"key": "crates", "place": "Bays", "token": "1", **where(wire.owner, yard)},
+                "error_type": "KeyFailedError",
+                "message": "key 'crates' of token 1 in 'Bays' cannot be read: its function raised RuntimeError: the "
+                           "Bays key broke",
+                "marking_version": wire.owner.marking_version, "running": False,
+            }}
+            [earlier] = [line for line in lines if line.get("id") == "2"]
+            assert earlier["result"]["firings"][0]["status"] == "landed"
+            assert asked == ["Bays(1)", "Yards(1)"] * 2
+            [record] = [each for each in caplog.records if "could not be worked out" in each.getMessage()]
+            assert "key 'crates' of token 1 in 'Bays' cannot be read" in record.getMessage()
 
         run(go())
 

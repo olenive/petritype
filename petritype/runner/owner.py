@@ -507,13 +507,15 @@ class _AtEvent:
 class _Pending:
     """An answer to ``fire``, ``step`` or ``launch`` that waits until each of its
     firings in flight has ended: ``wait``, or a firing in a net inside; with the
-    firings it reserved, which no answer waits for, and the net inside a ``launch``
-    addressed, which the answer names."""
+    firings it reserved, which no answer waits for, the net inside a ``launch``
+    addressed, which the answer names, and the keys that failed as one of its firings
+    ended (``Owner._to_answers``), which make it ``key_failed``."""
 
     request_id: str
     entries: list[tuple[tuple[Optional[int], int], wire.FiringEntry]]
     reserved: list[wire.FiringEntry] = field(default_factory=list)
     record: Optional[_NetRecord] = None
+    keys_failed: list[_KeyFailure] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -735,8 +737,7 @@ class Owner:
         what has returned and fails what is out of time, then launches the tries due,
         the earliest due first, then from the loaded net down, then the lower firing
         id; tell each. A key that fails as what lands changes a net a token carries
-        (``_KeptKeys.collected``) stops a running net (``_settle``), and is logged
-        otherwise, no request answering for it."""
+        (``_KeptKeys.collected``) is told as no request made the change (``_keys_met``)."""
         loaded = self._loaded
         with _KeptKeys.collected() as change:
             if telling or any(
@@ -746,8 +747,8 @@ class Owner:
                     await NetOperations.catch_up(loaded.outer.net)
                 except Exception:  # an observer of the program's; the call is whole
                     _log.exception("catching up a net raised")
-        self._flush(out)
-        self._keys_met(change.failures)
+        events = self._flush(out)
+        self._keys_met(change.failures, events, out)
 
     async def _after(self, out: Outgoing) -> None:
         """What every call ends with: the answers that waited for what ended
@@ -849,8 +850,10 @@ class Owner:
         """Answer one request. True when it was ``shutdown``. A request on the loaded
         net is one change (``_KeptKeys.collected``): where a key of a token whose net it
         changed fails, the change stands, its lines are written as usual, and it is
-        answered ``key_failed`` (``_key_failed``). A ``load`` and a ``reset`` run a
-        factory, whose calls are a program's own, each raising what fails in it."""
+        answered ``key_failed`` (``_key_failed``), or, answered with an error of its
+        own, the key is told by a notification (``_unanswered``). A ``load`` and a
+        ``reset`` run a factory, whose calls are a program's own, each raising what
+        fails in it."""
         request_id, method, params = request.id, request.method, request.params
         if method not in METHODS:
             out.lines.append(Lines.error(request_id, ErrorCode.UNKNOWN_METHOD, f"no such method: {method!r}"))
@@ -883,13 +886,13 @@ class Owner:
                 if change.failures:
                     self._key_failed(request_id, change.failures, out)
         except ProtocolError as error:
+            self._unanswered(change, out)
             out.lines.append(Lines.error(request_id, error.code, error.message))
-            self._unanswered(change)
         except Exception as error:  # the owner must survive anything a handler meets
+            self._unanswered(change, out)
             out.lines.append(Lines.error(
                 request_id, ErrorCode.INTERNAL, f"{type(error).__name__}: {self._said(error)}",
             ))
-            self._unanswered(change)
         return False
 
     def _key_failed(self, request_id: str, failures: list[_KeyFailure], out: Outgoing) -> None:
@@ -899,8 +902,7 @@ class Owner:
         innermost, its place, the net that place is in where that is not the loaded
         net, and the token (``_key_data``), its message that key's error and each
         other after it (``_key_words``)."""
-        first = failures[0]
-        answer = Lines.error(request_id, ErrorCode.KEY_FAILED, self._key_words(failures), self._key_data(first))
+        answer = self._key_answer(request_id, failures)
         loaded = self._loaded
         loaded.pending = [pending for pending in loaded.pending if pending.request_id != request_id]
         for index in range(len(out.lines) - 1, -1, -1):
@@ -908,6 +910,12 @@ class Owner:
                 out.lines[index] = answer
                 return
         out.lines.append(answer)
+
+    def _key_answer(self, request_id: str, failures: list[_KeyFailure]) -> dict:
+        """The answer ``key_failed`` (§13.1), its ``data`` naming the first key that
+        failed (``_key_data``), its message that key's error and each other after it
+        (``_key_words``)."""
+        return Lines.error(request_id, ErrorCode.KEY_FAILED, self._key_words(failures), self._key_data(failures[0]))
 
     def _key_words(self, failures: list[_KeyFailure], typed: bool = True) -> str:
         """The first key's error as an error answer words it, ``"TypeName: message"``,
@@ -933,23 +941,67 @@ class Owner:
             data["nested_id"] = str(net.net_id)
         return data
 
-    def _keys_met(self, failures: list[_KeyFailure]) -> None:
-        """Keys that failed in a change no request answers for, a run's turn or a
-        wake: while the net runs they stop it, ``key_failed`` (``_settle``,
-        ``_stop_keys``); otherwise they are logged (``_log_keys``)."""
+    def _keys_met(self, failures: list[_KeyFailure], events: list, out: Outgoing) -> None:
+        """Keys that failed in a change no request made, a wake's or a run's turn,
+        ``events`` its events as written (``_flush``). Each is told by the answer that
+        waits for a firing whose end it was (``_to_answers``); while the net runs, all
+        stop it, ``key_failed`` (``_settle``, ``_stop_keys``); otherwise they are
+        logged (``_log_keys``), and those no answer tells are told by a ``key_failed``
+        notification after the change's own lines (``_tell_keys``)."""
         if not failures:
             return
         loaded = self._loaded
+        answered = self._to_answers(failures, events)
         if loaded.running:
             loaded.keys_failed.extend(failures)
-        else:
-            self._log_keys(failures)
+            return
+        self._log_keys(failures)
+        self._tell_keys([failure for failure in failures if all(failure is not each for each in answered)], out)
 
-    def _unanswered(self, change: Optional[_Change]) -> None:
+    def _to_answers(self, failures: list[_KeyFailure], events: list) -> list[_KeyFailure]:
+        """Of ``failures``, those an answer that waits tells: each kept on the first
+        answer, in the order asked, that waits for a firing whose end ``events`` tell
+        (``_ended_in``) in a net the failing key's token carries, at any depth
+        (``_carries``), since that end changed the net. Such an answer is
+        ``key_failed`` once each of its firings has ended (``_settle``)."""
+        loaded = self._loaded
+        ended = _ended_in(events) if loaded.pending else set()
+        if not ended:
+            return []
+        told: list[_KeyFailure] = []
+        for failure in failures:
+            for pending in loaded.pending:
+                if any(
+                    key in ended and _carries(failure, loaded.outer.net if key[0] is None else _NETS_BY_ID.get(key[0]))
+                    for key, _entry in pending.entries
+                ):
+                    pending.keys_failed.append(failure)
+                    told.append(failure)
+                    break
+        return told
+
+    def _tell_keys(self, failures: list[_KeyFailure], out: Outgoing) -> None:
+        """Keys that failed where no answer and no stop tells them: a ``key_failed``
+        notification (§7.2), its ``data`` as the answer ``key_failed`` names the first,
+        the innermost (``_key_data``), its ``error_type`` and ``message`` as a stop gives
+        them (``_key_words``)."""
+        if not failures:
+            return
+        out.lines.append(wire.KeyFailed(
+            data=self._key_data(failures[0]), error_type=type(failures[0].error).__name__,
+            message=self._key_words(failures, typed=False),
+            marking_version=self.marking_version, running=self._loaded.running,
+        ).line())
+
+    def _unanswered(self, change: Optional[_Change], out: Outgoing) -> None:
         """Keys that failed in the change of a request answered with an error of its
-        own: logged, as the library notes them on the error a call raises itself."""
-        if change is not None and change.failures:
-            self._log_keys(change.failures)
+        own: logged (``_log_keys``), and told by a ``key_failed`` notification after
+        the change's own lines (``_flush``) and before the answer (``_tell_keys``)."""
+        if change is None or not change.failures:
+            return
+        self._log_keys(change.failures)
+        self._flush(out)
+        self._tell_keys(change.failures, out)
 
     def _log_keys(self, failures: list[_KeyFailure]) -> None:
         """Keys that failed where nothing answers for them, at warning level."""
@@ -2177,7 +2229,8 @@ class Owner:
 
     async def _settle(self, out: Outgoing) -> None:
         """What the firings that ended let go on: the answers whose firings have all
-        ended, in the order asked, while the net still runs; then a running net
+        ended, in the order asked, while the net still runs, each ``key_failed`` where
+        a key failed as one of them ended (``_to_answers``); then a running net
         stopped by the first failure told in its tree while it ran, whoever launched
         and landed the firing, one cancelled as asked for or declared ending nothing
         (``_failed_while_running``), or else by a key that failed as its turn or a wake
@@ -2193,12 +2246,16 @@ class Owner:
         if loaded.pending:
             waiting: list[_Pending] = []
             for pending in loaded.pending:
-                if all(key in loaded.ends and not self._try_waits_for_a_thread(key) for key, _entry in pending.entries):
+                if not all(
+                    key in loaded.ends and not self._try_waits_for_a_thread(key) for key, _entry in pending.entries
+                ):
+                    waiting.append(pending)
+                elif pending.keys_failed:
+                    out.lines.append(self._key_answer(pending.request_id, pending.keys_failed))
+                else:
                     out.lines.append(Lines.result(
                         pending.request_id, self._launch_result(pending.entries, pending.reserved, pending.record),
                     ))
-                else:
-                    waiting.append(pending)
             loaded.pending = waiting
         wanted = {key for pending in loaded.pending for key, _entry in pending.entries}
         loaded.ends = {key: ended for key, ended in loaded.ends.items() if key in wanted}
@@ -2395,7 +2452,7 @@ class Owner:
         landing after. A choice that fails, or a refusal of the whole net, stops it,
         and so, as the call settles, does a key that fails as the turn's catch-up or
         its firing changes a net a token carries (``_keys_met``): the turn launches
-        nothing more."""
+        nothing more. A key that fails in a turn whose choice fails is logged."""
         loaded = self._loaded
         if loaded is None or not loaded.running or loaded.turn_due:
             return
@@ -2414,7 +2471,8 @@ class Owner:
         try:
             with _KeptKeys.collected() as landing:
                 await NetOperations.catch_up(net)
-            self._keys_met(landing.failures)
+            if landing.failures:
+                self._keys_met(landing.failures, self._flush(out), out)
             if loaded.failures or loaded.keys_failed:
                 self._flush(out)
                 return
@@ -2430,11 +2488,11 @@ class Owner:
         except Exception as error:
             self._flush(out)
             self._failed_choice(error, out)
-            self._unanswered(turn)
+            if turn is not None:
+                self._log_keys(turn.failures)
             return
-        self._keys_met(turn.failures)
         went_on, loaded.went_on = loaded.went_on, False
-        self._flush(out)
+        self._keys_met(turn.failures, self._flush(out), out)
         if loaded.keys_failed:
             return  # the run stops as the call settles, launching nothing more
         if handle is None:
@@ -3827,6 +3885,38 @@ def _failed_while_running(loaded: _Loaded, handle: Firing, cancelled: bool) -> N
     run (``Owner._settle``)."""
     if loaded.running and not cancelled:
         loaded.failures.append(handle)
+
+
+def _ended_in(events: list) -> set[tuple[Optional[int], int]]:
+    """The firings whose landing or failure ``events``, a batch as ``Owner._flush``
+    drains it, tell, keyed as an answer that waits keys them: the nested id of a net
+    inside, ``None`` for the loaded net, and the firing's id."""
+    ended: set[tuple[Optional[int], int]] = set()
+    for event in events:
+        if isinstance(event, core_events.Nested):
+            if isinstance(event.event, (core_events.Landed, core_events.Failed)):
+                ended.add((event.nested_id, event.event.firing))
+        elif isinstance(event, (core_events.Landed, core_events.Failed)):
+            ended.add((None, event.firing))
+    return ended
+
+
+def _carries(failure: _KeyFailure, net: Optional[Net]) -> bool:
+    """Whether the token whose key ``failure`` names, resting in its place, carries
+    ``net`` or a net ``net`` is inside, at any depth, so that a change in ``net``
+    changed a net it carries."""
+    place = failure.place
+    if net is None or failure.token_id is None or failure.token_id not in place._token_ids:
+        return False
+    carried = Containment.carried(place._tokens[place._token_ids.index(failure.token_id)])
+    seen: set[int] = set()
+    each: Optional[Net] = net
+    while each is not None and id(each) not in seen:
+        if any(each is inner for inner in carried):
+            return True
+        seen.add(id(each))
+        each = Containment.around(each)
+    return False
 
 
 def _cause(error: BaseException) -> BaseException:
