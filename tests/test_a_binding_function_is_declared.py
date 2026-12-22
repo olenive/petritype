@@ -264,6 +264,38 @@ class TestLevel:
         with pytest.raises(ValidationError):
             Level(**{**LEVEL.model_dump(), **figures})
 
+    @pytest.mark.parametrize(("figures", "words"), [
+        ({"minimum": 0, "capacity": 0, "amount": 0, "coming": 0, "available": 0, "room": 0},
+         "a level of capacity 0 and minimum 0: a capacity is 1 or more, and no minimum is above it"),
+        ({"minimum": 6}, "a level of capacity 5 and minimum 6: a capacity is 1 or more, and no minimum is above it"),
+        ({"amount": 4, "out": 2},
+         "a level of 4 present and 2 out is over its capacity of 5: a place holds both within it"),
+        ({"capacity": None}, "a level without a capacity has 1 coming: room is reserved under a capacity alone"),
+        ({"available": 2},
+         "a level of 3 present and minimum 0 has 3 available, what is present above its minimum, not 2"),
+        ({"minimum": 4, "available": 1},
+         "a level of 3 present and minimum 4 has 0 available, what is present above its minimum, not 1"),
+        ({"room": 2}, "a level has a room of 1, its capacity less what is present, out and coming, not 2"),
+        ({"coming": 4, "room": 1}, "a level has a room of 0, its capacity less what is present, out and coming, not 1"),
+        ({"room": None}, "a level has a room of 1, its capacity less what is present, out and coming, not none"),
+        ({"capacity": None, "coming": 0},
+         "a level without a capacity has a room of 1: room is under a capacity alone"),
+    ])
+    def test_figures_that_contradict_each_other_are_refused_naming_the_contradiction(self, figures, words):
+        with pytest.raises(ValidationError) as refused:
+            Level(**{**LEVEL.model_dump(), **figures})
+        [error] = refused.value.errors()
+        assert error["msg"] == f"Value error, {words}"
+
+    def test_a_level_a_place_could_have_is_taken(self):
+        """More coming than there is room for, as an output arc's most may be, leaves a
+        room of 0; less present than the minimum, nothing available."""
+        for figures in (
+            {"coming": 4, "room": 0}, {"minimum": 4, "available": 0}, {"amount": 5, "coming": 0, "available": 5, "room": 0},
+            {"out": 1, "room": 0}, {"capacity": None, "coming": 0, "room": None}, {"minimum": 5, "available": 0},
+        ):
+            Level(**{**LEVEL.model_dump(), **figures})
+
 
 class TestOneNameOneFunction:
     """Within one net one name stands for one function among its filters, guards,

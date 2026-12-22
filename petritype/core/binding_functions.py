@@ -26,7 +26,7 @@ import typing
 from collections.abc import Iterable, Iterator, Sequence
 from typing import Any, Callable, Mapping, Optional, Union, overload
 
-from pydantic import BaseModel, ConfigDict, NonNegativeInt, PrivateAttr
+from pydantic import BaseModel, ConfigDict, NonNegativeInt, PrivateAttr, model_validator
 
 from petritype.core.filters import BINDING_FUNCTIONS, Parameter, _asked, _named, unfit_name
 
@@ -51,7 +51,12 @@ class Level(BaseModel):
     output arcs of a fixed number reserve there counted as ``coming``. So
     ``available`` is the most the function may take there and ``room`` the most it
     may send there, as far as the engine's own picks go. Neither is below 0. A
-    frozen value."""
+    frozen value.
+
+    A designer may make one to test a binding function without a net. Figures no
+    place could have together are refused, as any figure that is no whole number of 0
+    or more is, with pydantic's ``ValidationError``, a ``ValueError``, naming the
+    first contradiction (``_Levels.contradiction``)."""
 
     model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
 
@@ -62,6 +67,59 @@ class Level(BaseModel):
     capacity: Optional[NonNegativeInt]
     available: NonNegativeInt
     room: Optional[NonNegativeInt]
+
+    @model_validator(mode="after")
+    def _refuses_a_contradiction(self) -> "Level":
+        found = _Levels.contradiction(self)
+        if found is not None:
+            raise ValueError(found)
+        return self
+
+
+class _Levels:
+    """Functions of a place's level (``Level``)."""
+
+    @staticmethod
+    def contradiction(level: Level) -> Optional[str]:
+        """The first of the level's figures that contradicts the others, in words, or
+        ``None`` for a level a place could have: a capacity of 0 or below the minimum;
+        more present and out than the capacity; anything coming without one;
+        ``available`` other than what is present above the minimum, 0 where that is
+        less; and ``room`` other than the capacity less what is present, out and
+        coming, 0 where that is less, ``None`` without a capacity. What is coming may
+        be more than there is room for: it counts the most the transition's own output
+        arcs may send there."""
+        amount, out, coming, minimum = level.amount, level.out, level.coming, level.minimum
+        capacity, available, room = level.capacity, level.available, level.room
+        if capacity is not None and (capacity == 0 or capacity < minimum):
+            return (
+                f"a level of capacity {capacity} and minimum {minimum}: a capacity is 1 or more, and no minimum is "
+                f"above it"
+            )
+        if capacity is not None and amount + out > capacity:
+            return (
+                f"a level of {amount} present and {out} out is over its capacity of {capacity}: a place holds both "
+                f"within it"
+            )
+        if capacity is None and coming:
+            return f"a level without a capacity has {coming} coming: room is reserved under a capacity alone"
+        left = max(amount - minimum, 0)
+        if available != left:
+            return (
+                f"a level of {amount} present and minimum {minimum} has {left} available, what is present above its "
+                f"minimum, not {available}"
+            )
+        if capacity is None:
+            return None if room is None else (
+                f"a level without a capacity has a room of {room}: room is under a capacity alone"
+            )
+        left = max(capacity - amount - out - coming, 0)
+        if room != left:
+            return (
+                f"a level has a room of {left}, its capacity less what is present, out and coming, not "
+                f"{'none' if room is None else room}"
+            )
+        return None
 
 
 class Candidates[T](Sequence[T]):
