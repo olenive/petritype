@@ -301,6 +301,7 @@ def where(owner: Owner, net: Net) -> dict:
     return {"path": [step.wire() for step in Paths.of_steps(found[0])], "nested_id": str(net.net_id)}
 
 
+@pytest.mark.counts_calls
 class TestTheProtocolRunner:
     """A request whose change a key fails is answered ``key_failed``, though the
     change stood: its notifications are sent as usual, the error's ``data`` names the
