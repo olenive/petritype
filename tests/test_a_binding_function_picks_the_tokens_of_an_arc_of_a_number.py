@@ -513,17 +513,16 @@ class TestTheConformanceDepot:
         assert ids(net, "North Bay") == ["n3"] and ids(net, "Bookings") == []
 
     async def test_a_label_never_read_fails_heaviest_pair_and_labelled(self):
-        net = depot_net.depot()
-        NestedNets.put(net, "Shelf", parcels(("p1", 3, 1), ("p10", 6, 0)))
-        NestedNets.put(net, "Pallets", [DepotPallet(id="C", zone=2, carries=20)])
-        NestedNets.put(net, "Returns", parcels(("r1", 7, 0)))
-        told = TransitionStatuses.of_net(net)
-        assert (told["pick"].enabling.enabled, told["pick"].binding_failed, told["pick"].enabling_failed) == (
-            False, True, False,
-        )
-        assert (told["send_back"].enabling.enabled, told["send_back"].enabling_failed) == (False, True)
+        picking, returning = depot_net.depot(), depot_net.depot()
+        NestedNets.put(picking, "Shelf", parcels(("p1", 3, 1), ("p10", 6, 0)))
+        NestedNets.put(picking, "Pallets", [DepotPallet(id="C", zone=2, carries=20)])
+        NestedNets.put(returning, "Returns", parcels(("r1", 7, 0)))
+        pick = TransitionStatuses.of_net(picking)["pick"]
+        send_back = TransitionStatuses.of_net(returning)["send_back"]
+        assert (pick.enabling.enabled, pick.binding_failed, pick.enabling_failed) == (False, True, False)
+        assert (send_back.enabling.enabled, send_back.enabling_failed, send_back.binding_failed) == (False, True, False)
         with pytest.raises(ValueError, match="the label of parcel p10 was never read"):
-            await NetOperations.fire(net, "pick")
+            await NetOperations.fire(picking, "pick")
         with pytest.raises(ValueError, match="the label of parcel r1 was never read"):
-            await NetOperations.fire(net, "send_back")
-        assert ids(net, "Shelf") == ["p1", "p10"] and ids(net, "Returns") == ["r1"], "nothing taken"
+            await NetOperations.fire(returning, "send_back")
+        assert ids(picking, "Shelf") == ["p1", "p10"] and ids(returning, "Returns") == ["r1"], "nothing taken"
