@@ -21,8 +21,9 @@ import pytest
 
 from firing_helpers import HeldStarts
 from petritype import (
-    Arcs, BindingFunctions, Candidates, Failed, Filters, Guards, Key, Landed, Launched, Net, NetOperations, NotReservedError, Place,
-    Priorities, Selectors, SubnetPlace, ThreadLimits, Timings, Transition,
+    Arcs, BindingFunctions, Candidates, Clock, Failed, Filters, Guards, Key, Landed, Launched, ManualTime, Net, NetOperations, NotReservedError,
+    Place,
+    Priorities, Selectors, SubnetPlace, ThreadLimits, Timings, Transition, TryLaunched,
 )
 
 FAILS = ("guard", "filter", "binding function", "priority", "selector")
@@ -264,10 +265,27 @@ class TestAFiringThatFailsAsItLands:
         assert raised.value.__notes__ == [broke("Ship", "parcel", "ValueError: parcel 1 broke")]
 
 
-def charging(declines: int = 1) -> list[Any]:
-    """``Orders -(Charge)-> Paid``, ``Charge`` on a thread, one order; its first try is
-    declined, and its next, the last, is due at once, declined too where ``declines``
-    is 2."""
+    @pytest.mark.parametrize("inline", [True, False], ids=["inline", "on a thread"])
+    def test_in_a_net_inside_that_the_deep_step_entered_is_noted_too(self, inline: bool, on_the_caller_s_thread: None):
+        """The unnamed fire launches ``Ship`` in the subnet ``Bay`` and lands it, failed,
+        and an observer raises as that is told."""
+        bay = shipping(None, [], inline=inline, parcels=(1,), breaks=(1,))
+        net = NetOperations.build([SubnetPlace("Bay", bay)], exposed=True)
+
+        def at_the_failure(event: Any, _path: Any, _net: Any) -> None:
+            if isinstance(event, Failed):
+                raise KeyError("seen Failed")
+
+        NetOperations.observe(net, at_the_failure, inside=True, stop_on_failure=True)
+        with pytest.raises(KeyError, match="seen Failed") as raised:
+            asyncio.run(NetOperations.fire(net))
+        assert raised.value.__notes__ == [broke("Ship", "parcel", "ValueError: parcel 1 broke")]
+
+
+def charging(declines: int = 1, *, inline: bool = False, after: int = 0) -> list[Any]:
+    """``Orders -(Charge)-> Paid``, ``Charge`` on a thread, or ``inline``, one order; its
+    first try is declined, and its next, the last, is due ``after`` seconds, at once
+    unless given, declined too where ``declines`` is 2."""
     calls: list[int] = []
 
     def charge(order: int) -> int:
@@ -279,8 +297,14 @@ def charging(declines: int = 1) -> list[Any]:
     return [
         Place("Orders", int, [7]), Place("Paid", int),
         Transition("Charge", charge, inputs=[Arcs.take("order", "Orders")], outputs=[Arcs.output("paid", "Paid")],
-                   tries=2, wait_between_tries=Timings.after(datetime.timedelta(0))),
+                   tries=2, wait_between_tries=Timings.after(datetime.timedelta(seconds=after)), inline=inline),
     ]
+
+
+def seen_at_a_later_try(event: Any, _path: Any, _net: Any) -> None:
+    """An observer that raises as a later try's launch is told."""
+    if isinstance(event, TryLaunched):
+        raise KeyError("seen TryLaunched")
 
 
 class TestADueTryTheCallLaunched:
@@ -335,6 +359,61 @@ class TestADueTryTheCallLaunched:
 
         assert asyncio.run(go()).__notes__ == [broke("Charge", "order", "Fails: declined at try 2")]
         assert list(net.place("Orders").tokens) == [7], "the last try the call launched failed, and landed"
+
+    @pytest.mark.counts_calls
+    @pytest.mark.parametrize("declines", [1, 2], ids=["lands", "fails"])
+    @pytest.mark.parametrize("call", ["step", "fire", "named fire", "launch"])
+    def test_that_is_inline_and_fails_is_noted_on_the_error_too(self, call: str, declines: int):
+        """An inline later try has ended as it launches: nothing told the caller of its
+        failure. One that lands is not told."""
+        nine = datetime.datetime(2026, 12, 22, 9, tzinfo=datetime.timezone.utc)
+        source = ManualTime(nine)
+        net = shipping("guard", [], parcels=(2,), others=charging(declines, inline=True, after=5),
+                       clock=Clock.simulated(nine, rate=1, source=source))
+        act = {
+            "step": lambda: NetOperations.step(net),
+            "fire": lambda: NetOperations.fire(net),
+            "named fire": lambda: NetOperations.fire(net, "Ship"),
+            "launch": lambda: NetOperations.launch(net, firing=99),
+        }[call]
+
+        async def go() -> BaseException:
+            first = await NetOperations.fire(net, "Charge")
+            assert first is not None and first.between_tries
+            source.move_on(datetime.timedelta(seconds=5))
+            with pytest.raises((Fails, NotReservedError)) as raised:
+                await act()
+            assert first.outcome is not None and first.try_number == 2
+            return raised.value
+
+        assert getattr(asyncio.run(go()), "__notes__", []) == (
+            [broke("Charge", "order", "Fails: declined at try 2")] if declines == 2 else []
+        )
+
+    @pytest.mark.parametrize("call", ["step", "fire", "named fire"])
+    def test_of_a_firing_the_call_launched_itself_is_noted_once(self, call: str):
+        """Its first try and its last both fail within the call, and an observer raises
+        as the last is told launched."""
+        net = NetOperations.build(charging(2, inline=True), exposed=True)
+        NetOperations.observe(net, seen_at_a_later_try, stop_on_failure=True)
+        act = {
+            "step": lambda: NetOperations.step(net),
+            "fire": lambda: NetOperations.fire(net),
+            "named fire": lambda: NetOperations.fire(net, "Charge"),
+        }[call]
+        with pytest.raises(KeyError, match="seen TryLaunched") as raised:
+            asyncio.run(act())
+        assert raised.value.__notes__ == [broke("Charge", "order", "Fails: declined at try 2")]
+
+    def test_of_a_firing_the_deep_step_launched_in_a_net_inside_is_noted(self):
+        """``Charge`` is in ``Till``, whose turn comes first: its firing fails as the
+        unnamed fire of the net around ends, an observer raising as it is told."""
+        till = NetOperations.build(charging(2, inline=True), exposed=True)
+        net = NetOperations.build([SubnetPlace("Till", till)], exposed=True)
+        NetOperations.observe(net, seen_at_a_later_try, inside=True, stop_on_failure=True)
+        with pytest.raises(KeyError, match="seen TryLaunched") as raised:
+            asyncio.run(NetOperations.fire(net))
+        assert raised.value.__notes__ == [broke("Charge", "order", "Fails: declined at try 2")]
 
     @pytest.mark.counts_calls
     def test_lands_a_try_in_a_net_inside_that_the_deep_step_entered(self, on_the_caller_s_thread: None):
