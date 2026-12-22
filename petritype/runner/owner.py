@@ -575,10 +575,11 @@ class _Loaded:
     # wake comes once for each.
     timed_at: Optional[int] = None
     # The instant a run goes until (``start``'s ``until``), in milliseconds on the net's
-    # clock, while one is running; and, on a clock that moves, whether the run has taken
-    # its turn at ``until``, its last (``_drive``).
+    # clock, while one is running; and, on a clock that moves, once the run's turn at
+    # ``until``, its last, launched something, the nets whose choice that turn began,
+    # whose answers the run's end reads (``_drive``, ``_ends_at_until``).
     until: Optional[int] = None
-    until_turn: bool = False
+    until_turn: Optional[list[Net]] = None
     # The run's own last firing, and whether its next turn has been handed out.
     run_firing: Optional[Firing] = None
     turn_due: bool = False
@@ -2349,7 +2350,7 @@ class Owner:
         loaded.running = True
         loaded.idle = False
         loaded.until = int(until) if until is not None else None
-        loaded.until_turn = False
+        loaded.until_turn = None
         loaded.went_on = False
         out.lines.append(Lines.result(request_id, {
             "status": "started", "marking_version": self.marking_version, "running": True,
@@ -2358,7 +2359,7 @@ class Owner:
     def _stop(self, request_id: str, params: dict, out: Outgoing) -> None:
         self._loaded.running = False
         self._loaded.until = None
-        self._loaded.until_turn = False
+        self._loaded.until_turn = None
         out.lines.append(Lines.result(request_id, {
             "status": "stopped", "marking_version": self.marking_version, "running": False,
         }))
@@ -2372,7 +2373,7 @@ class Owner:
         loaded = self._loaded
         loaded.running = False
         loaded.until = None
-        loaded.until_turn = False
+        loaded.until_turn = None
         out.lines.append(wire.ExecutionStopped(
             reason=reason, next_due=next_due, waiting=waiting, marking_version=self.marking_version, running=False,
         ).line())
@@ -2446,13 +2447,12 @@ class Owner:
         (``_until_reached``) is its last (``_Loaded.until_turn``), as the library's
         round at ``until`` is: it goes as any turn, landing, launching the tries due,
         failing what is out of time and firing what can, so that what is due by
-        ``until`` happens on either kind of clock; the run stops,
-        ``execution_stopped``, ``"until_reached"``, once that turn has ended, or at once
-        where it fires nothing or waits for a function abandoned, what is in flight
-        landing after. A choice that fails, or a refusal of the whole net, stops it,
-        and so, as the call settles, does a key that fails as the turn's catch-up or
-        its firing changes a net a token carries (``_keys_met``): the turn launches
-        nothing more. A key that fails in a turn whose choice fails is logged."""
+        ``until`` happens on either kind of clock; the run stops (``_ends_at_until``)
+        once that turn has ended, or at once where it fires nothing or waits for a
+        function abandoned, what is in flight landing after. A choice that fails, or a
+        refusal of the whole net, stops it, and so, as the call settles, does a key that
+        fails as the turn's catch-up or its firing changes a net a token carries
+        (``_keys_met``): the turn launches nothing more. A key that fails in a turn whose choice fails is logged."""
         loaded = self._loaded
         if loaded is None or not loaded.running or loaded.turn_due:
             return
@@ -2462,8 +2462,8 @@ class Owner:
                 return
             loaded.run_firing = None  # ended, or between tries, which holds the run no more than a reservation
         at_until = self._until_reached()
-        if at_until and loaded.until_turn:  # the turn at until, the run's last, has ended
-            self._stopped("until_reached", out)
+        if at_until and loaded.until_turn is not None:  # the turn at until, the run's last, has ended
+            self._ends_at_until(out, loaded.until_turn)
             return
         net = loaded.outer.net
         begun: list[Net] = []  # the nets whose choice the turn begins, whose answers its rest reads
@@ -2481,7 +2481,7 @@ class Owner:
                 # waits for its return (``function_returned``), which keeps it going.
                 self._flush(out)
                 if at_until:
-                    self._stopped("until_reached", out)
+                    self._ends_at_until(out, begun)
                 return
             with _KeptKeys.collected() as turn:
                 handle = await Launching.fire(net, None, run_inside=False, begun=begun)
@@ -2497,7 +2497,7 @@ class Owner:
             return  # the run stops as the call settles, launching nothing more
         if handle is None:
             if at_until:  # nothing more fires: what is in flight lands after the stop
-                self._stopped("until_reached", out)
+                self._ends_at_until(out, begun)
             elif not loaded.flying:  # a landing may let something fire
                 read = not went_on and self._reads_a_turn_more()
                 try:
@@ -2512,7 +2512,7 @@ class Owner:
                 self._at_rest(out, begun, read)
             return
         loaded.idle = False
-        loaded.until_turn = at_until
+        loaded.until_turn = begun if at_until else None
         if handle.reserved or handle.between_tries:
             loaded.turn_due = True
             out.launches.append(Launch(_turn(self.generation)))
@@ -2527,13 +2527,45 @@ class Owner:
         loaded.turn_due = True
         out.launches.append(Launch(_turn(self.generation)))
 
+    def _ends_at_until(self, out: Outgoing, begun: list[Net]) -> None:
+        """A run on a clock that moves stops as its turn at ``until`` has ended (§6.3),
+        as the library's run does there: with nothing in flight and something due by
+        then that a turn more would not bring about (``Waits.left_due``),
+        ``"waiting"``, with what it waits for and ``next_due``, as on a clock that
+        stands still (``_at_rest``); else ``"until_reached"``. With a firing in flight
+        it stops at once, naming nothing: what lands may let what is due launch. Read on
+        the turn's answers, the nets in ``begun`` asked nothing again. What a guard, a
+        filter, a priority or a timing raises here stops it as a failed choice."""
+        loaded = self._loaded
+        net = loaded.outer.net
+        if loaded.flying:
+            self._stopped("until_reached", out)
+            return
+        try:
+            Waits.begin(net, begun)
+            _launches, stuck = Waits.left_due(net)
+            found = None if stuck is None else Waits.first(net, stuck=stuck, name=self._net_named)
+        except Exception as error:
+            self._failed_choice(error, out)
+            return
+        if found is None:
+            self._stopped("until_reached", out)
+        else:
+            self._stops_waiting(found, out)
+
+    def _stops_waiting(self, found: Waiting, out: Outgoing) -> None:
+        """A running net stops, ``"waiting"``, with ``found``, what it waits for, and
+        ``next_due`` where that is the clock."""
+        next_due = self._next_due() if isinstance(found, ClockWaiting) else None
+        self._stopped("waiting", out, next_due, self._waiting(self._loaded.outer, found))
+
     def _failed_choice(self, error: Exception, out: Outgoing) -> None:
         """A running net whose turn's choice failed, or met a refusal of the whole net,
         stops: ``execution_stopped``, ``"transition_failed"``, saying the error."""
         loaded = self._loaded
         loaded.running = False
         loaded.until = None
-        loaded.until_turn = False
+        loaded.until_turn = None
         out.lines.append(wire.ExecutionStopped(
             reason="transition_failed", error_type=type(error).__name__, message=self._said(error),
             marking_version=self.marking_version, running=False,
@@ -2616,19 +2648,18 @@ class Owner:
             found_waiting = Waits.first(net, stuck=stuck, name=self._net_named)
         else:
             found_waiting = Waits.at_rest(net, stuck=stuck, begun=begun, name=self._net_named)
-        waiting = self._waiting(loaded.outer, found_waiting)
         if loaded.entry.mode == CONTINUOUS_MODE:
             if not loaded.idle:
                 loaded.idle = True
+                waiting = self._waiting(loaded.outer, found_waiting)
                 out.lines.append(wire.Idle(
                     idle_since=_iso(ClockStates.now(clock)), next_due=self._next_due(), waiting=waiting,
                     marking_version=self.marking_version, running=True,
                 ).line())
-        elif waiting is None:
+        elif found_waiting is None:
             self._stopped("no_enabled_transitions", out)
         else:
-            next_due = self._next_due() if isinstance(found_waiting, ClockWaiting) else None
-            self._stopped("waiting", out, next_due, waiting)
+            self._stops_waiting(found_waiting, out)
 
     def _run_advances(self, at: int, out: Outgoing, turn: bool = True) -> None:
         """A run moves the clock that stands still to ``at``, in milliseconds on it, as

@@ -292,8 +292,8 @@ else it is the first that holds, in this order:
 A `path` and `nested_id` (§12.1) name the net they are about, from the loaded
 net down whichever net's state carries them, and are absent for the loaded
 net. `at` is an instant written as every time is; it is at or before `now`
-where a run given `until` on a clock that stands still stopped at something
-due it could not bring about (§6.3). A token's `id` is a string (§2), and a
+where a run given `until` stopped with something due that it could not bring
+about (§6.3). A token's `id` is a string (§2), and a
 holder's `firing` is absent where none is listed. `words` says it for people,
 in the runtime's own words, which end where it is, innermost first, and
 name nothing the fields do not.
@@ -1118,14 +1118,18 @@ request when it arrives.
   still, a run at rest advances the clock to the next instant something is due
   by `until`, a deadline excepted, each advance told by `clock` and `enabled`
   before what follows, and with nothing more due by then to `until`; something
-  due by `until` that it cannot bring about, in a net no deep step enters,
-  stops it there, `"waiting"`, its `clock` that thing, at or before `now`. When
-  the clock reads `until` the run stops, on either kind of clock and for a `"24/7"`
-  net too: `execution_stopped {reason: "until_reached"}`. On a clock that moves,
-  the turn that begins once the clock reads `until` is the last, whenever the
-  clock came to it: it goes as any turn, and the run stops as it ends, or at
-  once where it fires nothing, so what is due by `until` happens on either
-  kind of clock.
+  due by `until` that it cannot bring about stops it there. When the clock
+  reads `until` the run stops, on either kind of clock and for a `"24/7"` net
+  too. On a clock that moves, the turn that begins once the clock reads `until`
+  is the last, whenever the clock came to it: it goes as any turn, and the run
+  stops as it ends, or at once where it fires nothing or an abandoned function
+  holds it up, so what is due by `until` happens on either kind of clock. The
+  reason is `"waiting"`, on either kind (since 2026-12-22), where nothing is in
+  flight and something due by then is left that a turn more would not bring
+  about: in a net no deep step enters, outranked, waiting for a free token, or
+  held up by an abandoned function. `waiting` is that thing, its `at` at or
+  before `now`, with `next_due`, or a `launch` with it as its `clock`. Else the
+  reason is `"until_reached"`, with no field beside it.
   `stop` is answered at once and cancels nothing: what is in flight lands, and
   the net launches nothing more on its own.
 - **`reset` and `load` are done at once**, whatever is in flight: what has
@@ -1475,7 +1479,7 @@ holds a token there, are changes of the port place, told so.
 | `enabled` | `{transitions: {name: {enabling_degree, waiting_for_free_token, firable, waiting_for_thread, outranked_by?, held_back?, enabling_failed?, binding_failed?, priority_failed?, enabled_since?, due?, timing_failed?}}, threads?}` | after a batch of changes, a `launched` included, for each net at any depth any of whose transitions' entries (§5.2) differs from the last one sent: those transitions, in declaration order; and, in the loaded net's, `threads` (§5), when the threads in use, or whether the system refuses a thread, differ from those last sent, also after a call that changed nothing else, `transitions` then perhaps `{}`; nothing when nothing differs. One no longer enabled is sent with 0 and `false` throughout. The nets are found by what changed them: a net the batch changed, a net around one, and a net a firing holds or let go; a net's before those of the nets inside it. A change of the threads in use, or of the refusal, alone is told by the loaded net's `threads`, not to the nets inside (§4) |
 | `clock` | `{now, rate, next_due?}` | after an `advance` or a `set_clock_rate` that was done, a run's advance among them: the loaded net's clock, its reading, rate and `next_due` (§5), so that every viewer follows (§6.3) |
 | `idle` | `{idle_since, next_due?, waiting?}` | a `"24/7"` net found nothing to fire; once per idle spell; `next_due` while anything is due in its tree, `waiting` what it waits for (§5), where it waits |
-| `execution_stopped` | `{reason, error_type?, message?, next_due?, waiting?, data?}` | the net stopped running on its own: `reason` `"transition_failed"`, `"key_failed"`, with `data` (§13.1), `"waiting"`, with `waiting` (§5) and, where that is the clock, `next_due`, `"no_enabled_transitions"`, nothing waiting, or `"until_reached"` (§6.3) |
+| `execution_stopped` | `{reason, error_type?, message?, next_due?, waiting?, data?}` | the net stopped running on its own: `reason` `"transition_failed"`, `"key_failed"`, with `data` (§13.1), `"waiting"`, with `waiting` (§5) and, where that is the clock, `next_due`, `"no_enabled_transitions"`, nothing waiting, or `"until_reached"`, a run at its `until` that names nothing it left due (§6.3) |
 | `key_failed` | `{data: {key, place, token, path?, nested_id?}, error_type, message}` | a key of a token could not be worked out again as a net it carries changed, and neither an answer nor a stop tells it: after the change's own lines, at a landing in a net not running that no request waits for, or before the answer of a request answered with an error of its own; `data` as the error `key_failed` carries it (§13.1) |
 | `heartbeat` | `{reserved, in_flight, between_tries, abandoned, longest?: {firing, transition, launched_at, path?, nested_id?}}` | periodic while loaded: `reserved`, the firings reserved in the loaded net and every net inside it, those between tries apart; `in_flight`, the firings in flight in the loaded net and every net inside it, one whose function has returned and that has not landed included; `between_tries`, those between tries; `abandoned`, the abandoned functions that make the tree refuse launches, each until its `function_returned`, so it agrees with the states' `abandoned` lists, and those carried over a `reset` or `load` and not listed until they return (§6.3); `longest`, the firing in flight launched earliest, absent when none is, with `path` and `nested_id` when its net is a net inside, as an F names it (§6.3). An abandoned function and a reservation are never the longest |
 | `load_progress` | `{step, message}` | during `load` |
