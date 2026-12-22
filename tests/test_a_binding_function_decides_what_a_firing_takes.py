@@ -397,6 +397,27 @@ class TestWhatItIsHanded:
         assert handed[-1] == [1, 3]
         assert tokens(net)["Stock"] == [2] and tokens(net)["Out"] == [2]
 
+    async def test_where_only_a_token_in_use_would_meet_its_least_it_is_not_enabled_and_does_not_wait(self):
+        def every(xs: Candidates[int]) -> dict[str, list[int]]:
+            return {"xs": list(xs)}
+
+        def look(x: int) -> int:
+            return x
+
+        net = NetOperations.build([
+            Place("Stock", int, [1, 2]), Place("Out", int), Place("Seen", int),
+            Transition("Look", look, inline=True, waits_for_launch=True,
+                       inputs=[Arcs.read("x", "Stock", filter=Filters.function(lambda x: x == 2, name="second"))],
+                       outputs=[Arcs.output("seen", "Seen")]),
+            Transition("Take", keep, inline=True, binding_function=BindingFunctions.function(every),
+                       inputs=[Arcs.take("xs", "Stock", list_of="all", at_least=2)],
+                       outputs=[Arcs.output("count", "Out")]),
+        ])
+        assert status(net, "Take").enabling.enabled
+        await NetOperations.fire(net, "Look")
+        told = status(net, "Take")
+        assert (told.enabling.enabled, told.enabling.waiting_for_free_token) == (False, False)
+
     async def test_the_level_of_a_place_as_the_engine_s_picks_leave_it(self):
         handed: list[tuple[Level, Level]] = []
 
@@ -547,6 +568,24 @@ class TestWhatFollowsItsAnswer:
         assert tokens(net) == {"A": [2], "B": [6], "Box": [1, 3, 4, 5]}
         [launched] = [event for event in net.drain_events() if isinstance(event, Launched)]
         assert launched.left_behind == (LeftBehind(arc="b", left=1, place="Box", limit="room"),)
+
+    async def test_its_answer_is_fixed_at_the_reservation_and_a_launch_asks_it_nothing(self):
+        asked: list[list[int]] = []
+
+        def two(xs: Candidates[int]) -> dict[str, list[int]]:
+            asked.append(list(xs))
+            return {"xs": list(xs)[:2]}
+
+        net = NetOperations.build([
+            Place("Stock", int, [1, 2, 3]), Place("Out", int),
+            Transition("Take", keep, inline=True, waits_for_launch=True, binding_function=BindingFunctions.function(two),
+                       inputs=[Arcs.take("xs", "Stock", list_of="all")], outputs=[Arcs.output("count", "Out")]),
+        ])
+        reserved = await NetOperations.fire(net, "Take")
+        assert reserved is not None and asked == [[1, 2, 3]]
+        assert list(net.place("Stock").tokens) == [3], "taken at the reservation"
+        await NetOperations.launch(net, firing=reserved.id)
+        assert asked == [[1, 2, 3]] and list(net.place("Out").tokens) == [2]
 
     async def test_a_priority_function_is_handed_the_binding_with_its_answer(self):
         handed: list[list[int]] = []
