@@ -5,10 +5,11 @@ on the way outward, the innermost first, once the program's call that made the
 change is whole: each carrier once a call, and no read asks. Where that working out
 fails, the change stands, the call raises the error, and the token rests without
 keys until a later change gives it lawful ones (``rules/nets-and-tokens.md`` 9, 12).
-Within a run and the protocol runner they are worked out again at their next read,
-who is to be raised a key that fails there not being decided."""
+A run works them out as each change it makes is whole, and a key that fails there
+ends it as a failed firing does; the protocol runner leaves them to their next read."""
 
 import asyncio
+import datetime
 import math
 import sys
 from pathlib import Path
@@ -23,7 +24,7 @@ from petritype import petri_net  # noqa: E402
 from petritype.core.filters import Filters  # noqa: E402
 from petritype.core.keys import Key, Query  # noqa: E402
 from petritype.core.net_components import Arcs, NestedNets, Net, NetOperations, Place, Transition  # noqa: E402
-from petritype import KeyFailedError  # noqa: E402
+from petritype import Clock, ExecutionMode, KeyFailedError, ManualTime, RunContext, Runner  # noqa: E402
 from petritype.core.serialisation import Templates  # noqa: E402
 from petritype.runner.owner import Owner  # noqa: E402
 from petritype.runner.registry import Registry  # noqa: E402
@@ -666,19 +667,172 @@ class TestAChangeInACarriedNet:
         assert [match.keys for match in Query.matches(net)] == [{"level": 1}, {"level": 3}]
         assert asked == [changed.net_id]
 
-    def test_a_run_leaves_the_keys_to_their_next_read(self):
-        """Who is to be raised a key that fails as a run changes a carried net is not
-        decided: a run, as the protocol runner, leaves the keys to their next read."""
-        from petritype import RunContext, Runner
 
+# --- a run works keys out as each change is whole --------------------------------------------------
+
+
+NINE = datetime.datetime(2026, 12, 22, 9, 0, tzinfo=datetime.timezone.utc)
+MODES = [ExecutionMode.SEQUENTIAL, ExecutionMode.CONCURRENT]
+
+
+def on_a_clock(net: Net, clock: str) -> Net:
+    """``net`` on a simulated clock that stands still, or on one that moves, whose
+    source only the test would move."""
+    rate = 0 if clock == "still" else 1
+    NetOperations.set_clock(net, Clock.simulated(NINE, rate=rate, source=ManualTime(NINE)))
+    return net
+
+
+async def run_it(context: RunContext, how: str, bay: Net) -> None:
+    """``Runner.run``, or ``run_indefinitely``, stopped should the bay's second firing
+    land, so that a run that went on past what should have ended it ends."""
+    from petritype import Landed
+
+    if how == "run":
+        await Runner.run(context)
+        return
+    landed: list = []
+    stop = asyncio.Event()
+
+    def count(event, path, net) -> None:
+        if isinstance(event, Landed):
+            landed.append(event)
+            if len(landed) == 2:
+                stop.set()
+
+    NetOperations.observe(bay, count)
+    context.stop = stop
+    await Runner.run_indefinitely(context)
+
+
+@pytest.mark.counts_calls
+class TestARun:
+    """A run works the keys out as each change it makes is whole, a landing, a
+    launch, its input, as a program's call does, and a key that fails there ends it
+    as a failed firing ends it: it launches nothing more, lands what is in flight and
+    raises the key's error, the change standing and the token resting without keys.
+    The port of ``TestAChangeInACarriedNet``, its places stepped inner first."""
+
+    @pytest.mark.parametrize("mode", MODES)
+    def test_each_change_asks_each_carrier_once_and_no_read_asks(self, mode):
+        """A sequential run's deep step launches and lands an inline firing in one
+        change; a concurrent run launches it in its launch phase and lands it in its
+        land phase, two changes."""
         asked: list = []
-        outer, inner, bay = self.port(asked, loads=True, stepping="inner_first")
+        outer, inner, bay = TestAChangeInACarriedNet.port(asked, loads=True, stepping="inner_first")
         NestedNets.put(bay, "Crates", [2])
         del asked[:]
-        run(Runner.run(RunContext(net=outer)))
-        assert bay.place_named("Loaded").tokens == [1, 2] and asked == []
-        assert self.read(outer, inner) == [{"crates": 0}, {"crates": 0}]
-        assert asked == ["Yards(0)", "Bays(0)"], "each at its read"
+        run(Runner.run(RunContext(net=outer, mode=mode)))
+        assert bay.place_named("Loaded").tokens == [1, 2]
+        if mode is ExecutionMode.SEQUENTIAL:
+            assert asked == ["Bays(1)", "Yards(1)", "Bays(0)", "Yards(0)"]
+        else:
+            assert asked == ["Bays(1)", "Yards(1)"] * 2 + ["Bays(0)", "Yards(0)"] * 2
+        del asked[:]
+        assert TestAChangeInACarriedNet.read(outer, inner) == [{"crates": 0}, {"crates": 0}]
+        assert asked == [], "a read asks nothing"
+
+    @pytest.mark.parametrize("how", ["run", "run_indefinitely"])
+    @pytest.mark.parametrize("depth", [1, 2])
+    @pytest.mark.parametrize("clock", ["still", "moving"])
+    @pytest.mark.parametrize("mode", MODES)
+    def test_a_key_that_fails_ends_the_run_as_a_failed_firing_ends_it(self, mode, clock, depth, how):
+        """The first ``Load`` takes a crate, and the key of the bay's carrier, one
+        net out, or of the yard's, two out, fails: the second ``Load`` never
+        launches. A sequential run lands the first within its deep step; a concurrent
+        run's key fails at the launch, and the run lands the firing as it ends, which
+        asks the keys again, noted on the error."""
+        asked: list = []
+        fails: set[str] = set()
+        failing = "Bays" if depth == 1 else "Yards"
+        outer, inner, bay = TestAChangeInACarriedNet.port(asked, loads=True, stepping="inner_first", fails=fails)
+        on_a_clock(outer, clock)
+        NestedNets.put(bay, "Crates", [2])
+        fails.add(failing)
+        del asked[:]
+        with pytest.raises(KeyFailedError) as raised:
+            run(run_it(RunContext(net=outer, mode=mode), how, bay))
+        error = raised.value
+        assert (error.key, error.place, error.token_id) == ("crates", failing, 1)
+        assert str(error.__cause__) == f"the {failing} key broke"
+        assert bay.place_named("Crates").tokens == [2] and bay.place_named("Loaded").tokens == [1], (
+            "the change stands, what was in flight landed, and nothing more launched"
+        )
+        once = ["Bays(1)", "Yards(1)"]
+        if mode is ExecutionMode.SEQUENTIAL:
+            assert asked == once and not getattr(error, "__notes__", [])
+        else:
+            assert asked == once * 2
+            assert error.__notes__ == [
+                "petritype: the keys of a token whose net changed could not be worked out again either: "
+                f"KeyFailedError: key 'crates' of token 1 in '{failing}' cannot be read: its function raised "
+                f"RuntimeError: the {failing} key broke",
+            ]
+        del asked[:]
+        keys = TestAChangeInACarriedNet.read(outer, inner)
+        assert keys == ([{"crates": 1}, {}] if depth == 1 else [{}, {"crates": 1}]), "it rests without keys"
+        assert asked == [], "a read asks nothing"
+
+    def test_where_two_carriers_fail_the_inner_s_error_ends_the_run_and_the_outer_s_is_noted(self):
+        asked: list = []
+        fails: set[str] = set()
+        outer, inner, bay = TestAChangeInACarriedNet.port(asked, loads=True, stepping="inner_first", fails=fails)
+        fails.update({"Bays", "Yards"})
+        del asked[:]
+        with pytest.raises(KeyFailedError) as raised:
+            run(Runner.run(RunContext(net=outer)))
+        assert raised.value.place == "Bays" and asked == ["Bays(0)", "Yards(0)"]
+        assert raised.value.__notes__ == [
+            "petritype: the keys of a token whose net changed could not be worked out again either: KeyFailedError: "
+            "key 'crates' of token 1 in 'Yards' cannot be read: its function raised RuntimeError: the Yards key broke",
+        ]
+
+    @pytest.mark.parametrize("mode", MODES)
+    def test_a_run_of_a_carried_net_whose_input_fails_a_carrier_s_key_launches_nothing(self, mode):
+        """The run's input is a change of its own: worked out before the run chooses,
+        it ends the run before ``Load`` launches."""
+        from petritype import Extend
+
+        asked: list = []
+        fails: set[str] = set()
+        outer, inner, bay = TestAChangeInACarriedNet.port(asked, loads=True, fails=fails)
+        fails.add("Yards")
+        del asked[:]
+        inbox: asyncio.Queue = asyncio.Queue()
+        inbox.put_nowait(Extend("Crates", [5]))
+        with pytest.raises(KeyFailedError) as raised:
+            run(Runner.run(RunContext(net=bay, mode=mode, inbox=inbox)))
+        assert raised.value.place == "Yards"
+        assert bay.place_named("Crates").tokens == [1, 5] and bay.place_named("Loaded").tokens == [], (
+            "the input stands, and nothing launched"
+        )
+        assert asked == ["Bays(2)", "Yards(2)"]
+
+    @pytest.mark.parametrize("mode", MODES)
+    def test_a_key_that_fails_as_a_stopped_run_lands_what_is_in_flight_is_raised(self, mode):
+        """The program's firing on a thread is in flight as a run that is stopped
+        already starts: the run lands it as it ends, the carrier's key fails there,
+        and the run raises it."""
+        asked: list = []
+        fails: set[str] = set()
+        outer, inner, bay = TestAChangeInACarriedNet.port(asked, loads=True, fails=fails, on_a_thread=True)
+        del asked[:]
+
+        async def go():
+            await NetOperations.fire(bay, "Load")
+            assert asked == ["Bays(0)", "Yards(0)"], "the launch took the crate"
+            fails.add("Bays")
+            stop = asyncio.Event()
+            stop.set()
+            with pytest.raises(KeyFailedError) as raised:
+                await Runner.run_indefinitely(RunContext(net=outer, mode=mode, stop=stop))
+            return raised.value
+
+        error = run(go())
+        assert error.place == "Bays" and bay.place_named("Loaded").tokens == [1]
+        assert asked == ["Bays(0)", "Yards(0)"] * 2
+        assert [match.keys for match in Query.matches(inner, places=["Bays"])] == [{}]
+
 
 
 @pytest.fixture(autouse=True)

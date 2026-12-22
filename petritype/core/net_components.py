@@ -334,11 +334,10 @@ _ASKED: contextvars.ContextVar[Optional["_Asked"]] = contextvars.ContextVar("_pe
 # is whole (``TimedTransitions.event``); ``None`` outside one.
 _EVENT: contextvars.ContextVar[Optional[list["Net"]]] = contextvars.ContextVar("_petritype_event", default=None)
 
-# The change a program's call is making, whose carriers have their keys worked out again
-# once it is whole (``_KeptKeys.change``); ``_KEYS_AT_NEXT_READ`` within a run or the
-# protocol runner, set and reset in place, and ``None`` outside both: there a token's keys
-# are worked out again at their next read, since who is to be raised a key that fails
-# there is not decided.
+# The change a program's call or a run is making, whose carriers have their keys worked
+# out again once it is whole (``_KeptKeys.change``, ``_KeptKeys.settled``);
+# ``_KEYS_AT_NEXT_READ`` within the protocol runner, set and reset in place, and ``None``
+# outside all three: there a token's keys are worked out again at their next read.
 _CHANGE: contextvars.ContextVar[Union["_Change", object, None]] = contextvars.ContextVar(
     "_petritype_change", default=None,
 )
@@ -11912,12 +11911,12 @@ class _KeptKeys:
     it (``_Writers``), kept by a firing that takes it (``FiringTokenIds.keys``), and
     worked out again on a replacement, which lands, and as a net the token carries
     changes, at any depth, once the program's call that changes it is whole
-    (``change``). Each kept entry notes the count of
-    changes (``Net._gen``) of each net its token carries itself, as it stood when
+    (``change``), or each part of a run's change is (``settled``). Each kept entry
+    notes the count of changes (``Net._gen``) of each net its token carries itself, as it stood when
     the keys were worked out; every change in a net moves its count and that of
     each net around it (``KeptAnswers.changed``), so a moved count marks the keys
-    stale, and a change no program's call made, within a run or the protocol runner,
-    has them worked out again at their next read. A place that declares no key keeps
+    stale, and a change no call or run made, within the protocol runner, has them
+    worked out again at their next read. A place that declares no key keeps
     none, and a token that carries no net has nothing to compare."""
 
     @staticmethod
@@ -11930,9 +11929,10 @@ class _KeptKeys:
         its key function raising or answering a key not of its kind or not finite,
         rests without keys (``_Keyless``) until a later change gives it lawful ones;
         the change stands, and the call raises the first such error, with a note for
-        each other, or notes each on the error it raises itself. Within another such
-        call on its thread it is that call's; within a run or the protocol runner
-        (``_KEYS_AT_NEXT_READ``) keys are worked out again at their next read."""
+        each other, or notes each on the error it raises itself (``ended``). Within
+        another such call on its thread, or a run's change (``settled``), it is that
+        one's; within the protocol runner (``_KEYS_AT_NEXT_READ``) keys are worked out
+        again at their next read."""
         current = _CHANGE.get()
         if current is _KEYS_AT_NEXT_READ or (
             isinstance(current, _Change) and not current.whole and current.thread == threading.get_ident()
@@ -11945,14 +11945,44 @@ class _KeptKeys:
             yield
         except BaseException as error:
             _CHANGE.reset(token)
-            _KeptKeys._whole(change)
-            for failure in change.failures:
-                error.add_note(_KeptKeys._said(failure))
+            _KeptKeys.ended(change, error)
             raise
         _CHANGE.reset(token)
+        _KeptKeys.ended(change, None)
+
+    @staticmethod
+    def ended(change: _Change, raised: Optional[BaseException]) -> None:
+        """``change`` ends: it is whole (``_whole``), and with ``raised``, the error the
+        call or the run that made it ends with, each failure is noted on that error;
+        otherwise the first failure is raised, with a note for each other."""
         _KeptKeys._whole(change)
-        if change.failures:
-            first, *others = change.failures
+        if raised is not None:
+            for failure in change.failures:
+                raised.add_note(_KeptKeys._said(failure))
+            return
+        _KeptKeys._raise_first(change.failures)
+
+    @staticmethod
+    def settled(change: _Change) -> None:
+        """A run's change is whole for now (``petritype.runtime``), the run going on
+        with it: the keys of each token it noted are worked out again, the innermost
+        first, unless a read worked them out since, and the first failure among those
+        and any a read met is raised, with a note for each other, the run ending with
+        it as with a failed firing."""
+        from petritype.core.keys import Keys  # the module imports this one
+        carriers = change.carriers
+        while carriers:
+            place, inner = carriers.pop(next(iter(carriers)))
+            Keys._worked_out_again(place, inner, change)
+        failures = list(change.failures)
+        change.failures.clear()
+        _KeptKeys._raise_first(failures)
+
+    @staticmethod
+    def _raise_first(failures: list[Exception]) -> None:
+        """Raise the first of ``failures``, with a note for each other; nothing for none."""
+        if failures:
+            first, *others = failures
             for other in others:
                 first.add_note(_KeptKeys._said(other))
             raise first

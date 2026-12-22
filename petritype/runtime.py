@@ -102,6 +102,7 @@ import inspect
 import logging
 import math
 import sys
+import threading
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Callable, Literal, NoReturn, Optional, Sequence, Union
@@ -112,7 +113,6 @@ from petritype.core.clock import LAST_WORDS, ClockStates, _instant
 from petritype.core.firings import Firing, Flights, Launching, _Flight
 from petritype.core.net_components import (
     _CHANGE,
-    _KEYS_AT_NEXT_READ,
     AbandonedFunction,
     AbandonedFunctions,
     BelowMinimumError,
@@ -153,6 +153,7 @@ from petritype.core.net_components import (
     TokensBeingReadError,
     UnknownTransitionError,
     WaitingForThreadError,
+    _Change,
     _KeptKeys,
     _Next,
     _Refusals,
@@ -427,6 +428,10 @@ class RunContext:
     # started, one cancelled as asked for or declared left out, in the order told
     # (``_told``); ``None`` while no run goes (``_in_a_run``).
     _failures: Optional[list[Firing]] = field(default=None, init=False, repr=False)
+    # While a run goes through this context, the change it makes, whose keys are worked
+    # out again as each part of it is whole (``_ends_on_a_failure``, ``_take_input``)
+    # and as the run ends (``_KeptKeys.ended``); ``None`` while no run goes.
+    _change: Optional[_Change] = field(default=None, init=False, repr=False)
 
     def __post_init__(self) -> None:
         if self.threads is not None:
@@ -1344,12 +1349,17 @@ def _unwatching(ctx: RunContext, net: Net, watch: _RunWatch) -> None:
 def _ends_on_a_failure(ctx: RunContext) -> None:
     """End the run at its first chance after a firing other than a cancelled one failed
     in its tree while it went (``_told``): raise the first such failure told, its
-    ``TransitionFailedError``. What is in flight lands as the run ends (``_end_run``)."""
+    ``TransitionFailedError``; and else after a key failed, the run's change being
+    whole for now, its keys worked out again (``_KeptKeys.settled``): raise the key's
+    error. What is in flight lands as the run ends (``_end_run``)."""
     failures = ctx._failures
     if failures:
         outcome = failures[0].outcome
         assert outcome is not None and outcome.error is not None
         raise outcome.error
+    change = ctx._change
+    if change is not None and (change.carriers or change.failures):
+        _KeptKeys.settled(change)
 
 
 def _land(ctx: RunContext, flight: _Flight) -> Firing:
@@ -2038,21 +2048,25 @@ def _stopped(ctx: RunContext) -> bool:
 def _take_input(ctx: RunContext, held: list[Command]) -> int:
     """A round's input: the command a blocked wait took from the inbox
     (``_wait_for_a_change``), then every command queued, applied in the order they
-    came (``_apply_command``); a ``Fire`` launches here. Returns how many were taken,
-    applied or dropped."""
+    came (``_apply_command``); a ``Fire`` launches here. The input is a change of its
+    own: the keys it leaves to work out are worked out then, and one that fails ends
+    the run before it chooses anything (``_KeptKeys.settled``). Returns how many were
+    taken, applied or dropped."""
     taken = 0
     while held:
         _apply_command(ctx, held.pop(0))
         taken += 1
-    if ctx.inbox is None:
-        return taken
-    while True:
+    inbox = ctx.inbox
+    while inbox is not None:
         try:
-            cmd = ctx.inbox.get_nowait()
+            cmd = inbox.get_nowait()
         except asyncio.QueueEmpty:
             break
         _apply_command(ctx, cmd)
         taken += 1
+    change = ctx._change
+    if change is not None and (change.carriers or change.failures):
+        _KeptKeys.settled(change)
     return taken
 
 
@@ -2220,7 +2234,11 @@ class Runner:
         the run goes on. A firing whose transition function itself ended as
         cancelled or raised what no firing catches (``SystemExit``), or whose event
         loop closed under it, was cancelled at no one's asking: it ends the run. A
-        failure before the run started ends nothing.
+        failure before the run started ends nothing. A key worked out again as the run
+        changes a net a token carries, at any depth, as each landing, launch or input
+        of it is whole, ends it the same way where it fails, with the error a call
+        would raise (``KeyFailedError``): the change stands and the token rests without
+        keys (``rules/nets-and-tokens.md`` 12).
 
         Always returns a ``RunSummary``. ``summary.quiesced`` distinguishes "nothing
         left to fire" from "the limit stopped this call — work may remain"; a stopped
@@ -2286,7 +2304,8 @@ class Runner:
         """
         until_ms = _checked_until(ctx.net, until)
         previous, tallied = FiringCounts.by_transition(ctx.net), _tally(ctx)
-        at_next_read = _CHANGE.set(_KEYS_AT_NEXT_READ)
+        change = ctx._change = _Change(threading.get_ident())
+        at = _CHANGE.set(change)
         try:
             if ctx.mode is ExecutionMode.CONCURRENT:
                 quiesced, waiting = await Runner._concurrent_rounds(
@@ -2296,11 +2315,18 @@ class Runner:
                 quiesced, waiting = await Runner._sequential_rounds(
                     ctx, ends=True, stop_after_n_firings=stop_after_n_firings, until=until_ms,
                 )
-        except TooManyFiringsError as error:
-            error.summary = _summarise(ctx, previous, tallied, quiesced=False)
+        except BaseException as error:
+            if isinstance(error, TooManyFiringsError):
+                error.summary = _summarise(ctx, previous, tallied, quiesced=False)
+            _CHANGE.reset(at)
+            ctx._change = None
+            _KeptKeys.ended(change, error)
             raise
-        finally:
-            _CHANGE.reset(at_next_read)
+        _CHANGE.reset(at)
+        ctx._change = None
+        if change.carriers or change.failures:
+            _KeptKeys.ended(change, None)
+        change.whole = True
         return _summarise(ctx, previous, tallied, quiesced, waiting)
 
     @staticmethod
@@ -2346,7 +2372,7 @@ class Runner:
         firing included, let the firings in flight land first, each by its own
         real-time limit at the latest, as on ``run``; a firing that fails in the
         tree as the run goes, or as a stop lands what is in flight, is raised, as on
-        ``run``.
+        ``run``, and so is a key that fails as the run changes a net a token carries.
 
         ``ctx.error_after_n_firings`` applies here too: an idle net past the fuse waits
         (nothing is about to launch), but the moment a firing is about to launch,
@@ -2354,17 +2380,25 @@ class Runner:
         """
         pace = _checked_pace(pace)
         previous, tallied = FiringCounts.by_transition(ctx.net), _tally(ctx)
-        at_next_read = _CHANGE.set(_KEYS_AT_NEXT_READ)
+        change = ctx._change = _Change(threading.get_ident())
+        at = _CHANGE.set(change)
         try:
             if ctx.mode is ExecutionMode.CONCURRENT:
                 await Runner._concurrent_rounds(ctx, ends=False, pace=pace)
             else:
                 await Runner._sequential_rounds(ctx, ends=False, pace=pace)
-        except TooManyFiringsError as error:
-            error.summary = _summarise(ctx, previous, tallied, quiesced=False)
+        except BaseException as error:
+            if isinstance(error, TooManyFiringsError):
+                error.summary = _summarise(ctx, previous, tallied, quiesced=False)
+            _CHANGE.reset(at)
+            ctx._change = None
+            _KeptKeys.ended(change, error)
             raise
-        finally:
-            _CHANGE.reset(at_next_read)
+        _CHANGE.reset(at)
+        ctx._change = None
+        if change.carriers or change.failures:
+            _KeptKeys.ended(change, None)
+        change.whole = True
 
     @staticmethod
     async def _sequential_rounds(

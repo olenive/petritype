@@ -17,8 +17,8 @@ rests there or a firing holds it: every read of them, by an arc, a query, the
 wire or a drawing, asks no key function (``Keys.kept_at``). They are worked out
 again when the token is replaced, and as a net it carries changes, at any depth,
 once the program's call that changes it is whole (``Keys._worked_out_again``),
-or, for a change within a run or the protocol runner, at their next read
-(``Keys.again``). A token changed in place keeps the keys it landed with; it is
+or each part of a run's change is (``_KeptKeys.settled``), or, for a change within
+the protocol runner, at their next read (``Keys.again``). A token changed in place keeps the keys it landed with; it is
 changed with ``NestedNets.replace``.
 
 A filter (``petritype.core.filters``) is what an input arc, a query and a
@@ -261,7 +261,7 @@ class Keys:
     @staticmethod
     def again(place: Place, token: Any) -> Optional[dict[str, KeyValue]]:
         """The keys of ``token`` in ``place`` worked out again, at a read after a
-        net it carries changed within a run or the protocol runner; ``None`` where
+        net it carries changed within the protocol runner; ``None`` where
         that fails, a key function raising or giving a value not of its kind or not
         finite. Who is to be raised such a failure there is not decided: the change
         stands, nothing is kept, and the read works the keys out as it is made (``of``,
