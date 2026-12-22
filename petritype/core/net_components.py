@@ -11479,7 +11479,7 @@ class _KeptKeys:
         """Around a program's call that may change a net a token carries: once the
         call's change is whole, the keys of each token whose net it changed, at any
         depth, are worked out again, the innermost first, each once
-        (``petritype.core.keys.Keys.worked_out_again``). A token whose keys cannot be,
+        (``petritype.core.keys.Keys._worked_out_again``). A token whose keys cannot be,
         its key function raising or answering a key not of its kind or not finite,
         rests without keys (``_Keyless``) until a later change gives it lawful ones;
         the change stands, and the call raises the first such error, with a note for
@@ -11564,13 +11564,13 @@ class _KeptKeys:
     @staticmethod
     def _whole(change: _Change) -> None:
         """``change`` is whole: work out again the keys of each token it noted, where
-        no read has since (``petritype.core.keys.Keys.worked_out_again``)."""
+        no read has since (``petritype.core.keys.Keys._worked_out_again``)."""
         change.whole = True
         if not change.carriers:
             return
         from petritype.core.keys import Keys  # the module imports this one
         for place, inner in list(change.carriers.values()):
-            Keys.worked_out_again(place, inner, change)
+            Keys._worked_out_again(place, inner, change)
 
     @staticmethod
     def carried(place: Place, token: Any) -> _Carried:

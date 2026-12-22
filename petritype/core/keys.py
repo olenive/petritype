@@ -16,7 +16,7 @@ that raises refusing it (``Keys.ensure_landing``), and kept with it while it
 rests there or a firing holds it: every read of them, by an arc, a query, the
 wire or a drawing, asks no key function (``Keys.kept_at``). They are worked out
 again when the token is replaced, and as a net it carries changes, at any depth,
-once the program's call that changes it is whole (``Keys.worked_out_again``),
+once the program's call that changes it is whole (``Keys._worked_out_again``),
 or, for a change within a run or the protocol runner, at their next read
 (``Keys.again``). A token changed in place keeps the keys it landed with; it is
 changed with ``NestedNets.replace``.
@@ -165,7 +165,7 @@ class Keys:
         empty for a token that rests without keys (``_Keyless``). Where a net the token
         carries has changed since (its count of changes, ``Net._gen``, has moved),
         they are worked out again now: for the change a program's call is making, as
-        that change works them out (``worked_out_again``), and otherwise as a read
+        that change works them out (``_worked_out_again``), and otherwise as a read
         does (``again``), and kept with the counts as they stand. ``None`` where there
         are none to use, and the keys are then worked out as they are read (``of``):
         for a place that declares no key or belongs to no net, and where a read's
@@ -216,7 +216,7 @@ class Keys:
         return None
 
     @staticmethod
-    def worked_out_again(place: Place, inner: Net, change: _Change) -> None:
+    def _worked_out_again(place: Place, inner: Net, change: _Change) -> None:
         """The keys of the token resting in ``place`` that carries ``inner`` worked
         out again, ``inner`` having changed in ``change``, which is whole now, unless a
         read worked them out since (``kept_at``) or the token has left the place
