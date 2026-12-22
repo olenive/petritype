@@ -103,7 +103,7 @@ def test_a_firing_that_lands_enables_it_at_the_reading_of_its_landing():
     assert (since(net), due(net)) == (at(7), at(10))
 
 
-def test_a_guard_that_raises_as_its_transition_is_noted_leaves_it_noted_not_enabled_and_raises_only_when_asked():
+def test_a_guard_that_raises_as_its_transition_is_noted_leaves_it_noted_not_enabled_and_raises_only_at_a_fire():
     def fits(x: int, mode: str) -> bool:
         if mode == "broken":
             raise RuntimeError("the guard broke")
@@ -117,10 +117,8 @@ def test_a_guard_that_raises_as_its_transition_is_noted_leaves_it_noted_not_enab
     NetOperations.advance(net, by=3 * SECOND)
     NetParams.set(net, "mode", "broken")  # noted at once: the noting raises nothing
     assert NetOperations.next_due(net) is None, "noted not enabled: its start cleared, nothing due"
-    with pytest.raises(RuntimeError, match="the guard broke"):
-        TransitionStatuses.of(net, "Wait")
-    with pytest.raises(RuntimeError, match="the guard broke"):
-        TransitionStatuses.of_net(net)
+    assert TransitionStatuses.of(net, "Wait").enabling_failed, "told, not raised"
+    assert TransitionStatuses.of_net(net)["Wait"].enabling_failed
     with pytest.raises(RuntimeError, match="the guard broke"):
         asyncio.run(NetOperations.fire(net))
     NetOperations.advance(net, by=2 * SECOND)

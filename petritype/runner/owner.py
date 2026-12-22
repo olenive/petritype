@@ -1692,13 +1692,11 @@ class Owner:
     def _enablings(self, record: _NetRecord) -> dict[str, TransitionStatus]:
         """The status of each transition of ``record`` as a state and ``enabled``
         show it (``TransitionStatuses.of_net``), by name in declaration order: a
-        guard or a filter that raises shows it not enabled, as the Rust runner shows
-        one that panics, and a priority function that raises leaves its priority out
-        and shows it not firable; the ``step`` that meets either is answered
-        ``internal`` (§5.2)."""
-        return TransitionStatuses._of_net(
-            record.net, (record.place_nodes, record.incoming, record.read), tolerant=True,
-        )
+        guard or a filter that raises shows it not enabled and ``enabling_failed``,
+        and a priority function that raises leaves its priority out and shows it not
+        firable and ``priority_failed``; the ``step`` that meets either is answered
+        ``net_function_failed`` (§5.2)."""
+        return TransitionStatuses._of_net(record.net, (record.place_nodes, record.incoming, record.read))
 
     def _transition_states(self, record: _NetRecord) -> dict[str, wire.TransitionState]:
         net = record.net
@@ -1740,6 +1738,7 @@ class Owner:
                 priority=status.priority,
                 outranked_by=_outranked_by(status),
                 held_back=held_back.get(transition.name),
+                enabling_failed=True if status.enabling_failed else None,
                 priority_failed=True if status.priority_failed else None,
                 enabled_since=_maybe_iso(status.enabled_since),
                 due=_maybe_iso(status.due),
@@ -3235,7 +3234,8 @@ class Owner:
     def _report_enabled(self, record: _NetRecord, out: Outgoing) -> None:
         """``enabled`` for ``record`` when a transition's entry, its enabling degree,
         its waiting for a free token, whether it is firable, whether it waits for a
-        thread, what outranks it, why a place's limit holds it back, whether its priority function failed, since when it
+        thread, what outranks it, why a place's limit holds it back, whether its guard
+        or a filter failed, whether its priority function failed, since when it
         has been enabled, when it is due or whether its timing failed, changed since
         the last one told, or the baseline (§7.2): those
         transitions alone, in declaration order; and, for the loaded net, the
@@ -3252,6 +3252,7 @@ class Owner:
                 waiting_for_thread=name in waiting,
                 outranked_by=_outranked_by(status),
                 held_back=held_back.get(name),
+                enabling_failed=True if status.enabling_failed else None,
                 priority_failed=True if status.priority_failed else None,
                 enabled_since=_maybe_iso(status.enabled_since),
                 due=_maybe_iso(status.due),
@@ -3614,12 +3615,13 @@ def _outranked_by(status: TransitionStatus) -> Optional[wire.OutrankedBy]:
 def _told(status: TransitionStatus, waiting_for_thread: bool) -> tuple:
     """What ``enabled`` tells of a transition (§7.2): its enabling degree, whether it
     waits for a free token, whether it is firable, whether it waits for a thread, what
-    outranks it, whether its priority function failed, since when it has been enabled,
-    when it is due and whether its timing failed."""
+    outranks it, whether its guard or a filter failed, whether its priority function
+    failed, since when it has been enabled, when it is due and whether its timing
+    failed."""
     return (
         status.enabling.enabling_degree, status.enabling.waiting_for_free_token, status.firable,
-        waiting_for_thread, status.outranked_by, status.priority_failed, status.enabled_since, status.due,
-        status.timing_failed,
+        waiting_for_thread, status.outranked_by, status.enabling_failed, status.priority_failed,
+        status.enabled_since, status.due, status.timing_failed,
     )
 
 

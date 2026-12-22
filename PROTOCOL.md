@@ -653,8 +653,8 @@ once per generation and lays it out.
   from keeps its minimum, and each place with a capacity it produces into,
   in its own net or, through an arc's `reaches`, in a net its token carries,
   has room for what the firing reserves there (`held_back?`, below). There is no cap on the search. A guard or a filter that
-  raises is an error, never a no: `enabled` shows the transition `false`, a
-  `fire`, `step` or press that meets the error is answered
+  raises is an error, never a no: `enabled` shows the transition `false` and
+  `enabling_failed`, a `fire`, `step` or press that meets the error is answered
   `net_function_failed` and nothing fires, and a run stops with
   `execution_stopped`, reason `transition_failed` (§6.3).
 - `enabling_degree`: how many more firings it could start now. The search
@@ -737,6 +737,8 @@ once per generation and lays it out.
   firing}`, the earliest launched firing in flight at that priority. Absent
   otherwise. Both are the library's own reading, never worked out by a
   reader.
+- `enabling_failed?`: `true` when its guard or a filter raised (`enabled`,
+  above); absent otherwise.
 - `priority_failed?`: `true` when its priority function raised (below), and
   then no `outranked_by`; absent otherwise.
 - `enabled_since?` and `due?`: for a timed transition enabled, since when it has
@@ -1442,7 +1444,7 @@ holds a token there, are changes of the port place, told so.
 | method | params | meaning |
 |---|---|---|
 | `reloaded` | `{generation, reason: "load" \| "reset" \| "resync"}` | the marking was replaced wholesale; refetch state. `resync` is a runtime's way of saying "something changed that I cannot describe as events". |
-| `enabled` | `{transitions: {name: {enabling_degree, waiting_for_free_token, firable, waiting_for_thread, outranked_by?, held_back?, priority_failed?, enabled_since?, due?, timing_failed?}}, threads?}` | after a batch of changes, a `launched` included, for each net at any depth any of whose transitions' entries (§5.2) differs from the last one sent: those transitions, in declaration order; and, in the loaded net's, `threads` (§5), when the threads in use, or whether the system refuses a thread, differ from those last sent, also after a call that changed nothing else, `transitions` then perhaps `{}`; nothing when nothing differs. One no longer enabled is sent with 0 and `false` throughout. The nets are found by what changed them: a net the batch changed, a net around one, and a net a firing holds or let go; a net's before those of the nets inside it. A change of the threads in use, or of the refusal, alone is told by the loaded net's `threads`, not to the nets inside (§4) |
+| `enabled` | `{transitions: {name: {enabling_degree, waiting_for_free_token, firable, waiting_for_thread, outranked_by?, held_back?, enabling_failed?, priority_failed?, enabled_since?, due?, timing_failed?}}, threads?}` | after a batch of changes, a `launched` included, for each net at any depth any of whose transitions' entries (§5.2) differs from the last one sent: those transitions, in declaration order; and, in the loaded net's, `threads` (§5), when the threads in use, or whether the system refuses a thread, differ from those last sent, also after a call that changed nothing else, `transitions` then perhaps `{}`; nothing when nothing differs. One no longer enabled is sent with 0 and `false` throughout. The nets are found by what changed them: a net the batch changed, a net around one, and a net a firing holds or let go; a net's before those of the nets inside it. A change of the threads in use, or of the refusal, alone is told by the loaded net's `threads`, not to the nets inside (§4) |
 | `clock` | `{now, rate, next_due?}` | after an `advance` or a `set_clock_rate` that was done, a run's advance among them: the loaded net's clock, its reading, rate and `next_due` (§5), so that every viewer follows (§6.3) |
 | `idle` | `{idle_since, next_due?, waiting?}` | a `"24/7"` net found nothing to fire; once per idle spell; `next_due` while anything is due in its tree, `waiting` what it waits for (§5), where it waits |
 | `execution_stopped` | `{reason, error_type?, message?, next_due?, waiting?}` | the net stopped running on its own: `reason` `"transition_failed"`, `"waiting"`, with `waiting` (§5) and, where that is the clock, `next_due`, `"no_enabled_transitions"`, nothing waiting, or `"until_reached"` (§6.3) |

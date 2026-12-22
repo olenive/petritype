@@ -73,7 +73,7 @@ The protocol becomes version 4, and a reader of version 4 does not read version 
 | `PlaceLimits.held_back(net, name)` | `TransitionStatuses.of(net, name).held_back` |
 | `NetOperations.outranked_by`, `priority_failed`, `enabled_since`, `due` and `timing_failed`, each `(net, name)` | the field of that name of `TransitionStatuses.of(net, name)` |
 
-A guard or a filter that raises raises from a status, where those five `NetOperations` questions showed the transition not enabled.
+No status raises for a designer's function that fails. A guard or a filter that raises shows its transition not enabled, as those five questions did, and `enabling_failed`, beside `priority_failed` and `timing_failed`; a fire, a step and a run still raise the error, and a choice in the piece of work of the status that met it raises it without asking again. On the wire a state and `enabled` carry `enabling_failed: true` while it holds (PROTOCOL.md §5.2, §7.2).
 
 ### Other changes
 

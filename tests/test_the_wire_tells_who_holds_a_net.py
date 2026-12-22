@@ -34,7 +34,7 @@ THREADS = 4
 # What ``enabled`` tells of a transition (§7.2), the keys a reader keeps from it.
 TOLD = (
     "enabling_degree", "waiting_for_free_token", "firable", "waiting_for_thread", "outranked_by", "held_back",
-    "priority_failed", "enabled_since", "due", "timing_failed",
+    "enabling_failed", "priority_failed", "enabled_since", "due", "timing_failed",
 )
 # Members of a state that are readings of the whole tree, told by the loaded net (§4).
 READINGS = ("clock", "threads", "running")

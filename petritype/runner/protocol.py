@@ -828,8 +828,8 @@ class FiringBetweenTries(Wire):
 
 class TransitionState(Wire):
     """A transition's state (§5.2): ``enabling_degree``, ``waiting_for_free_token``,
-    ``firable``, ``waiting_for_thread``, ``outranked_by``, ``held_back`` and ``priority_failed`` as in
-    ``EnablingEntry``; ``reserved``, its firings reserved, in the order reserved;
+    ``firable``, ``waiting_for_thread``, ``outranked_by``, ``held_back``, ``enabling_failed`` and
+    ``priority_failed`` as in ``EnablingEntry``; ``reserved``, its firings reserved, in the order reserved;
     ``in_flight``, its firings in flight, oldest first; ``between_tries``, its firings
     between tries, in the order first launched; ``priority``
     worked out from its oldest binding, absent when it has none; ``enabled_since``,
@@ -848,6 +848,7 @@ class TransitionState(Wire):
     priority: Optional[float] = None
     outranked_by: Optional[OutrankedBy] = None
     held_back: Optional[HeldBack] = None
+    enabling_failed: Optional[bool] = None
     priority_failed: Optional[bool] = None
     enabled_since: Optional[str] = None
     due: Optional[str] = None
@@ -1482,7 +1483,8 @@ class EnablingEntry(Wire):
     could start now, whether it is enabled with only tokens in use to fire with,
     whether it is firable, whether it waits for a thread, what outranks it when it
     is enabled and outranked, why a place's limit holds it back when that alone keeps
-    it from being enabled (``HeldBack``), and ``priority_failed``, present only as true; for a
+    it from being enabled (``HeldBack``), and ``enabling_failed``, its guard or a filter
+    raised, and ``priority_failed``, each present only as true; for a
     timed transition enabled, ``enabled_since`` and ``due``, and ``timing_failed``,
     present only as true (§5.2)."""
 
@@ -1492,6 +1494,7 @@ class EnablingEntry(Wire):
     waiting_for_thread: bool
     outranked_by: Optional[OutrankedBy] = None
     held_back: Optional[HeldBack] = None
+    enabling_failed: Optional[bool] = None
     priority_failed: Optional[bool] = None
     enabled_since: Optional[str] = None
     due: Optional[str] = None
