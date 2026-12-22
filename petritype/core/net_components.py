@@ -1701,14 +1701,15 @@ class DeadlinePassedError(PetritypeError, TimeoutError):
         abandoned: As for ``TimedOutError``.
         begun: As for ``TimedOutError``; False too where the deadline was the launch.
 
-    Its message says what became of the function, and that it never started where
-    the deadline was the launch.
+    Its message says what became of the function, that it never started where
+    the deadline was the launch, and, of a firing between tries whose net another firing
+    held as the deadline passed, that it failed late and which firing that was.
     """
 
     def __init__(
         self, transition_name: str, firing: Optional[int], deadline_at: datetime.datetime, abandoned: bool,
         cancelled: bool = False, begun: bool = True, *, _started: bool = True, _raised: bool = False,
-        _between: bool = False,
+        _between: bool = False, _held_by: str = "",
     ):
         self.transition_name = transition_name
         self.firing = firing
@@ -1721,6 +1722,7 @@ class DeadlinePassedError(PetritypeError, TimeoutError):
         super().__init__(
             f"firing {firing} of transition {transition_name!r} had not landed by its net-time deadline, "
             f"{ClockStates.words(deadline_at)}: {still}"
+            f"{f'; it failed late, since {_held_by} held its net' if _held_by else ''}"
         )
 
 
@@ -5612,7 +5614,10 @@ class FiringTokenIds:
     net's clock, its last try was found failed, ``next_try_ms`` and ``next_try_at``
     the instant its next try is due, and ``wait_failure`` what its wait raised when
     a changed parameter had it worked out again; ``next_try_ms`` is ``None``
-    otherwise. ``times`` is how many times a batch firing does its transition, fixed
+    otherwise. ``held_by`` is the firing that held its net as it was between tries with its
+    deadline passed, and has let go of it, or whose abandoned function has
+    (``NetTimeDeadlines.let_go``): its id, its transition, its net and, for such a
+    function, why it was abandoned. ``times`` is how many times a batch firing does its transition, fixed
     at its first moment (``Batches``), ``None`` for a firing of any other
     transition.
     """
@@ -5665,6 +5670,7 @@ class FiringTokenIds:
     next_try_ms: Optional[int] = None
     next_try_at: Optional[datetime.datetime] = None
     wait_failure: Optional[BaseException] = field(default=None, repr=False, compare=False)
+    held_by: Optional[tuple[Optional[int], str, "Net", Optional[str]]] = field(default=None, repr=False, compare=False)
     times: Optional[int] = None
 
 
@@ -5804,6 +5810,32 @@ class NetTimeDeadlines:
         """Whether the clock of the firing's net reads its deadline or later."""
         ms, net = firing_ids.deadline_ms, firing_ids.net
         return ms is not None and net is not None and ClockStates.reading(net._clock) >= ms
+
+    @staticmethod
+    def let_go(net: "Net", transition: str, firing_ids: FiringTokenIds) -> None:
+        """The firing ``firing_ids`` of ``transition`` in ``net`` ends, or its abandoned
+        function has returned: it lets go of the nets its tokens carry. A firing between
+        tries there, at any depth, whose deadline has passed fails at the first call that
+        lands once none holds its net, and keeps who held it, the last to let go, for its
+        error to say (``held_words``)."""
+        running = firing_ids.running
+        record = None if running is None else running.abandoned
+        how = None if record is None else NetTimeDeadlines.how(firing_ids)
+        for carried, _arc in firing_ids.lent:
+            for each in KeptAnswers.with_flights(carried):
+                for flight in Retries.between(each):
+                    if NetTimeDeadlines.passed(flight.firing_ids):
+                        flight.firing_ids.held_by = (firing_ids.firing, transition, net, how)
+
+    @staticmethod
+    def held_words(firing_ids: FiringTokenIds, name: Callable[["Net"], str]) -> str:
+        """Who held the net of the firing ``firing_ids`` as its deadline passed
+        (``let_go``), in words, the holder's net named by ``name``; nothing where none did."""
+        if firing_ids.held_by is None:
+            return ""
+        firing, transition, net, how = firing_ids.held_by
+        who = f"firing {firing} of transition {transition!r} of {name(net)}"
+        return f"the function of {who}, abandoned when {how}," if how is not None else who
 
     @staticmethod
     def late(firing_ids: FiringTokenIds, returned_at: Optional[int]) -> bool:
@@ -7323,8 +7355,9 @@ class HeldTokens:
                 firing_ids.ended = False
         freed = [entry for entry in freed if entry[1].next_try_ms is None]
         net._reading[:] = [entry for entry in net._reading if all(entry is not each for each in freed)]
-        for _transition, firing_ids in freed:
+        for transition, firing_ids in freed:
             KeptAnswers.held_by(net, firing_ids)
+            NetTimeDeadlines.let_go(net, transition, firing_ids)
 
     @staticmethod
     def holds(firing_ids: FiringTokenIds) -> list[PlaceTokenId]:
@@ -21769,14 +21802,22 @@ class NetOperations:
         """The firing had not landed when its net's clock read its net-time deadline
         (``NetTimeDeadlines``): it is marked so and ended, its function abandoned if it
         has not returned, and the error it fails with, saying it failed late where its
-        function ``raised``, and that it was ``between`` tries where it was."""
+        function ``raised``, and that it was ``between`` tries where it was, and who held
+        its net then (``NetTimeDeadlines.held_words``)."""
         firing_ids.deadline_passed = True
         record = AbandonedFunctions._let_go(net, transition.name, firing_ids)
-        assert firing_ids.deadline_at is not None
-        return DeadlinePassedError(
-            transition.name, firing_ids.firing, firing_ids.deadline_at, record is not None, cancelled,
-            NetOperations._begun(firing_ids), _raised=raised, _between=between,
-        )
+        deadline_at = firing_ids.deadline_at
+        assert deadline_at is not None
+
+        def error(name: Callable[[Net], str]) -> DeadlinePassedError:
+            return DeadlinePassedError(
+                transition.name, firing_ids.firing, deadline_at, record is not None, cancelled,
+                NetOperations._begun(firing_ids), _raised=raised, _between=between,
+                _held_by=NetTimeDeadlines.held_words(firing_ids, name),
+            )
+
+        found = error(_Refusals.library_name)
+        return found if firing_ids.held_by is None else _Refusals.naming(found, lambda name: str(error(name)))
 
     @staticmethod
     def _failed_late(error: Union[TimedOutError, DeadlinePassedError]) -> Union[TimedOutError, DeadlinePassedError]:

@@ -144,10 +144,10 @@ def test_a_run_that_ends_beside_a_reservation_names_what_waits_in_the_net_it_hol
     asyncio.run(go())
 
 
-def yard_beside(*more: Any, looks: int = 1) -> tuple[Net, Net]:
+def yard_beside(*more: Any, looks: int = 1, what: str = "a timed transition") -> tuple[Net, Net]:
     """A yard on a clock that stands still at nine whose ``Look``, ``looks`` firings of it to
-    reserve, reads the till, whose ``Charge`` is due a minute on, with ``more`` beside it."""
-    inner = till("a timed transition")
+    reserve, reads the till, which has ``what`` due a minute on, with ``more`` beside it."""
+    inner = till(what)
     return NetOperations.build([
         Place("Bay", Net, [inner], nested=True, stepping="passive"), Place("Go", int, [1] * looks),
         Transition("Look", lambda **_handed: None, inputs=[Arcs.read("till", "Bay"), Arcs.take("go", "Go")],

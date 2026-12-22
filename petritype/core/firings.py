@@ -1659,6 +1659,8 @@ class Flights:
             _KeptKeys.told(flight.firing_ids)
         PlaceLimits._release(flight.firing_ids)
         if net._live.get(firing) is flight:
+            if flight.firing_ids.lent:
+                NetTimeDeadlines.let_go(net, flight.transition.name, flight.firing_ids)
             del net._live[firing]
             # A fresh set, so a reader on another thread sees a whole value.
             _Writers.field(
