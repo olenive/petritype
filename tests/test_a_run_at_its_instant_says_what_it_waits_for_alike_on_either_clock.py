@@ -232,14 +232,12 @@ def test_a_hold_the_next_step_of_the_net_around_ends_counts_as_a_launch_to_come(
 
 @pytest.mark.parametrize("moving", CLOCKS, ids=CLOCK_IDS)
 @pytest.mark.parametrize("mode", MODES)
-def test_a_try_due_at_once_after_the_rounds_last_landing_counts_as_a_launch_to_come(
+def test_a_try_due_at_once_after_the_rounds_last_landing_launches_in_that_round(
     mode: ExecutionMode, moving: bool,
 ):
-    """``Charge``, in a subnet, inline, declines its first try, its next due at once. A
-    concurrent round lands it after it launched the tries due: on a clock that stands
-    still the run goes on and the try lands; on one that moves the run ends naming the
-    try, due by its instant and not launched. A sequential round launches the try as it lands the
-    firing, on either clock. The run on a clock that moves said the net quiesced."""
+    """``Charge``, in a subnet, inline, declines its first try, its next due at once, the
+    clock reading the run's instant, which has not passed: the round that ran the first
+    try runs the next straight away (rules/firing.md 27, rules/time.md 21)."""
     inner = NetOperations.build([
         Place("Orders", int, [7]), Place("Paid", int),
         Transition("Charge", declined_once(), inputs=[Arcs.take("order", "Orders")],
@@ -247,12 +245,7 @@ def test_a_try_due_at_once_after_the_rounds_last_landing_counts_as_a_launch_to_c
     ], exposed=True)
     outer = NetOperations.build([SubnetPlace("Till", inner)], clock=clock_of(moving, Listened(NINE)), exposed=True)
     summary = asyncio.run(at_nine(outer, mode))
-    if moving and mode is ExecutionMode.CONCURRENT:
-        assert ended(summary) == (False, "clock")
-        assert (summary.waiting.what, summary.waiting.transition, summary.waiting.at) == ("try", "Charge", NINE)
-        assert tokens(inner, "Paid") == [] and NetOperations.in_flight_summary(inner).between_tries == 1
-    else:
-        assert ended(summary) == (True, None) and tokens(inner, "Paid") == [7]
+    assert ended(summary) == (True, None) and tokens(inner, "Paid") == [7]
 
 
 @pytest.mark.parametrize("moving", CLOCKS, ids=CLOCK_IDS)

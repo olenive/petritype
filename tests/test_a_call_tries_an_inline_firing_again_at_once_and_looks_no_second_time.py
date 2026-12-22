@@ -12,8 +12,8 @@ from typing import Any
 import pytest
 
 from petritype import (
-    Arcs, Clock, ExecutionMode, Failed, Firing, Landed, Launched, ManualTime, Nested, Net, NetOperations, Place,
-    RunContext, Runner, SubnetPlace, Timings, Transition, TryFailed, TryLaunched, petri_net,
+    Arcs, Clock, ExecutionMode, Failed, Fire, Firing, Landed, Launched, ManualTime, Nested, Net, NetOperations, Place,
+    RunContext, Runner, SubnetPlace, Timings, Transition, TransitionFailedError, TryFailed, TryLaunched, petri_net,
 )
 from tests.test_runner_owner import Harness, methods
 
@@ -23,6 +23,8 @@ CLOCKS = pytest.mark.parametrize("moving", [False, True], ids=["stands still", "
 WORDS = {Launched: "launched", TryLaunched: "try", TryFailed: "failed try", Landed: "landed", Failed: "failed"}
 AGAIN = [("Mine", "try"), ("Mine", "failed try"), ("Mine", "try"), ("Mine", "landed")]
 OTHER = [("Other", "try"), ("Other", "landed")]
+# A command given as input acts on the run's own net alone.
+CHOSEN = pytest.mark.parametrize("inside, chosen", [(False, "the run"), (True, "the run"), (False, "input")])
 
 
 class Desk:
@@ -307,6 +309,147 @@ def test_a_run_launches_in_a_later_look_what_came_due_while_it_worked(mode: Exec
         desk.begin()
         assert (await Runner.run(RunContext(desk.net, mode=mode))).quiesced
         assert desk.told == [*AGAIN, *OTHER]
+
+    asyncio.run(go())
+
+
+@CHOSEN
+@pytest.mark.parametrize("mode", list(ExecutionMode))
+def test_a_run_tries_its_own_inline_firing_again_before_another_that_came_due_as_it_ran(
+    mode: ExecutionMode, inside: bool, chosen: str,
+):
+    """``Other``'s try comes due while the round's own ``Mine`` runs, launched by the
+    run's choice or by a ``Fire`` given as input."""
+    async def go() -> None:
+        desk = Desk(True, inside=inside)
+        await desk.between("Other")
+        desk.begin()
+        inbox: asyncio.Queue = asyncio.Queue()
+        if chosen == "input":
+            inbox.put_nowait(Fire("Mine"))
+        assert (await Runner.run(RunContext(desk.net, mode=mode, inbox=inbox))).quiesced
+        assert desk.told == [("Mine", "launched"), ("Mine", "failed try"), *AGAIN, *OTHER]
+
+    asyncio.run(go())
+
+
+@CHOSEN
+@pytest.mark.parametrize("until, tried", [(9, 0), (10, 1), (19, 1), (20, 2)])
+@pytest.mark.parametrize("mode", list(ExecutionMode))
+def test_a_run_given_an_instant_tries_its_inline_firing_again_at_once_until_that_has_passed(
+    mode: ExecutionMode, inside: bool, until: int, tried: int, chosen: str,
+):
+    """``Mine``'s tries end at 10, 20 and 30 seconds past nine, each next one due then: one
+    due exactly at the instant launches, one due after it does not. ``Other``'s try,
+    due at 5, is named."""
+    async def go() -> None:
+        desk = Desk(True, inside=inside)
+        await desk.between("Other")
+        desk.begin()
+        inbox: asyncio.Queue = asyncio.Queue()
+        if chosen == "input":
+            inbox.put_nowait(Fire("Mine"))
+        summary = await Runner.run(RunContext(desk.net, mode=mode, inbox=inbox), until=NINE + until * SECOND)
+        assert desk.told == [("Mine", "launched"), ("Mine", "failed try"), *AGAIN][:2 + 2 * tried]
+        waiting = summary.waiting
+        assert (waiting.kind, waiting.what, waiting.transition) == ("clock", "try", "Other")
+
+    asyncio.run(go())
+
+
+@CHOSEN
+@pytest.mark.parametrize("mode", list(ExecutionMode))
+def test_a_run_leaves_an_inline_firing_whose_next_try_is_not_due_at_once_between_its_tries(
+    mode: ExecutionMode, inside: bool, chosen: str,
+):
+    """On a clock that stands still, its next try due a second after its first failed."""
+    async def go() -> None:
+        desk = Desk(False, first=1, inside=inside)
+        desk.begin()
+        inbox: asyncio.Queue = asyncio.Queue()
+        if chosen == "input":
+            inbox.put_nowait(Fire("Mine"))
+        summary = await Runner.run(RunContext(desk.net, mode=mode, inbox=inbox))
+        assert [word for name, word in desk.told if name == "Mine"] == ["launched", "failed try"]
+        assert (summary.waiting.kind, summary.waiting.transition) == ("clock", "Mine")
+
+    asyncio.run(go())
+
+
+def test_a_concurrent_round_lands_what_it_launched_and_then_tries_each_inline_firing_again():
+    """Two inline firings of one step fail, the clock going on in each: both land, then
+    the first is tried until it lands, then the second."""
+    async def go() -> None:
+        source, told, runs = ManualTime(NINE), [], {"One": 0, "Two": 0}
+
+        def failing(name: str) -> Any:
+            def work(x: int) -> None:
+                runs[name] += 1
+                source.move_on(SECOND)
+                if runs[name] <= 2:
+                    raise ValueError("not yet")
+            return work
+
+        net = NetOperations.build([node for name in runs for node in (
+            Place(f"{name} in", int, [1]),
+            Transition(name, failing(name), inputs=[Arcs.take("x", f"{name} in")], tries=3, inline=True,
+                       real_time_limit=600, wait_between_tries=Timings.after(0 * SECOND)),
+        )], clock=Clock.simulated(NINE, rate=1, source=source), exposed=True)
+        NetOperations.observe(net, lambda event, _path, _net: told.append((event.transition, WORDS[type(event)]))
+                              if type(event) in WORDS else None)
+        assert (await Runner.run(RunContext(net, mode=ExecutionMode.CONCURRENT))).quiesced
+        words = ["try", "failed try", "try", "landed"]
+        assert told == [("One", "launched"), ("Two", "launched"), ("One", "failed try"), ("Two", "failed try"),
+                        *((name, word) for name in runs for word in words)]
+
+    asyncio.run(go())
+
+
+def test_a_run_s_firing_on_a_thread_is_tried_again_in_its_turn():
+    """``Mill``, on a thread, takes 10 seconds and fails, its next try due then: ``Other``'s,
+    due at 5, goes first."""
+    async def go() -> None:
+        desk, runs = Desk(True), []
+
+        def mill(x: int) -> None:
+            runs.append(x)
+            if len(runs) == 1:
+                desk.source.move_on(10 * SECOND)
+                raise ValueError("not yet")
+
+        net = NetOperations.build([
+            SubnetPlace("Desk", desk.net, stepping="passive"), Place("Mill in", int, [1]),
+            Transition("Mill", mill, inputs=[Arcs.take("x", "Mill in")], tries=2, real_time_limit=600,
+                       wait_between_tries=Timings.after(0 * SECOND)),
+        ], clock=Clock.simulated(NINE, rate=1, source=desk.source), exposed=True)
+        await desk.between("Other")
+        tried: list[str] = []
+        NetOperations.observe(net, lambda event, _path, _net: tried.append(event.transition)
+                              if isinstance(event := getattr(event, "event", event), TryLaunched) else None)
+        await Runner.run(RunContext(net))
+        assert tried == ["Other", "Mill"]
+
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize("mode", list(ExecutionMode))
+def test_a_run_whose_input_fails_for_good_launches_nothing_more(mode: ExecutionMode):
+    """``Fire`` of an inline transition of one try that fails: the round lands it before it
+    launches ``Free``."""
+    async def go() -> None:
+        def fails(x: int) -> None:
+            raise ValueError("no")
+
+        net = NetOperations.build([
+            Place("Bad in", int, [1]), Place("Free in", int, [1]),
+            Transition("Bad", fails, inputs=[Arcs.take("x", "Bad in")], inline=True),
+            Transition("Free", lambda x: None, inputs=[Arcs.take("x", "Free in")], inline=True),
+        ], exposed=True)
+        inbox: asyncio.Queue = asyncio.Queue()
+        inbox.put_nowait(Fire("Bad"))
+        with pytest.raises(TransitionFailedError):
+            await Runner.run(RunContext(net, mode=mode, inbox=inbox))
+        assert len(net.place_named("Free in").tokens) == 1
 
     asyncio.run(go())
 
