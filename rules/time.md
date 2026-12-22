@@ -138,7 +138,7 @@ parameter in angle brackets: `lands by after <grace>`.
     abandoned function runs in its tree (`firing.md` 19) a round more
     would launch nothing: the run waits for no return past that instant,
     and says as rule 20 does what was due by then; with nothing due, it
-    ends as a limit ends it.
+    ends as a limit ends it where that function alone holds a launch back.
 22. A save holds no clock. A restored or duplicated net starts every wait
     over at its clock's reading then. A load is one change: a transition
     enabled before it and after it keeps its wait (rule 11).
