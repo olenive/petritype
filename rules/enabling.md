@@ -137,13 +137,14 @@ and nothing for the default.
     handed for that arc, or that nothing can move. The answer is judged,
     never cut: an arc given fewer than its `at least` is no binding, and
     an answer past a place's minimum or room holds the transition back
-    by that limit (`places.md` 13). It is asked even where an arc of all
-    it decides has fewer candidates than its `at least`. An answer that
-    leaves out an arc it decides, names one it does not, gives a token
-    it was not handed for that arc, one token twice or for two arcs, or
-    an arc of a number other than that number, is an error, as a guard's
-    that raises (`firing.md` 22). The transition function is handed each
-    arc's tokens oldest first.
+    by that limit (`places.md` 13). Where an arc of all it decides has
+    fewer candidates than its `at least`, or than the least given to "as
+    much as fits", it is not asked and that choice has no binding. An
+    answer that leaves out an arc it decides, names one it does not,
+    gives a token it was not handed for that arc, one token twice or for
+    two arcs, or an arc of a number other than that number, is an error,
+    as a guard's that raises (`firing.md` 22). The transition function
+    is handed each arc's tokens oldest first.
 20. Once the engine's arcs are chosen the function is asked; then each
     arc of all it does not decide takes what fits, each survey arc reads
     what is left, the firing is judged against its places' limits, and

@@ -18546,11 +18546,13 @@ class Bindings:
         an arc it decides refuses. The binding function is asked of what it is handed
         once in a working out (``_Asks``).
 
-        It is not asked where an arc of a number it decides has fewer candidates than
-        its number: that choice has no binding, unless ``counting``, the search that
-        counts the tokens in use, finds that tokens in use would make up the number.
-        Then the transition waits for a free token, as an arc of a number does, with
-        the binding ``_waiting`` gives in place of an answer."""
+        It is not asked where an arc of all it decides has fewer candidates than its
+        ``at_least``, or than the least of ``as_much_as_fits`` (``_least_of``), which
+        no answer could make up: that choice has no binding. Nor where an arc of a
+        number it decides has fewer than its number, unless ``counting``, the search
+        that counts the tokens in use, finds that tokens in use would make up the
+        number. Then the transition waits for a free token, as an arc of a number
+        does, with the binding ``_waiting`` gives in place of an answer."""
         taken: dict[int, set[int]] = {}
         for node in group:
             taken.setdefault(id(node.place), set()).update(engine[node.arc.name])
@@ -18564,7 +18566,12 @@ class Bindings:
         waits = False
         for node in deciding:
             number = Arcs.weight(node.arc)
-            if number == "all" or len(handed[node.arc.name]) >= number:
+            if number == "all":
+                count = len(handed[node.arc.name])
+                if count < node.arc.at_least or count < Bindings._least_of(transition, node.arc, params):
+                    return None
+                continue
+            if len(handed[node.arc.name]) >= number:
                 continue
             if not counting or len([
                 index for index in node.accepted.every()
@@ -18621,6 +18628,26 @@ class Bindings:
                 if not Bindings._passes(transition, part, by_position, every, params, answers):
                     return None
         return chosen, cut, narrowed
+
+    @staticmethod
+    def _least_of(transition: Transition, arc: InputArc, params: Mapping[str, Any]) -> int:
+        """The fewest candidates of ``arc``, an arc of all the binding function of
+        ``transition`` decides, with which an answer could be enough: its
+        ``at_least``, or the least of ``as_much_as_fits``, never smaller, a parameter
+        read as it stands. A parameter that holds no such least is the function's
+        failure (``_Refusals.of_binding``)."""
+        binding_function = transition.binding_function
+        assert binding_function is not None
+        if binding_function.function != "as_much_as_fits" or binding_function.call is not None:
+            return arc.at_least
+        try:
+            return BindingFunctions._least(
+                binding_function, arc.at_least, params,
+                f"the binding function {binding_function.function!r} of transition {transition.name!r}",
+            )
+        except Exception as error:
+            _Refusals.of_binding(error)
+            raise
 
     @staticmethod
     def _standard(

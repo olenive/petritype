@@ -12,10 +12,10 @@ the same.
 
 The reckoning tries the engine's choices for ``x`` oldest first; for each, it hands
 the function the tokens of ``A`` its filter accepts that ``x`` did not take, with
-the level of ``A`` as ``x`` leaves it, and judges the answer: below ``least`` is no
-binding, a take that would leave ``A`` below its minimum or a firing with no room in
-``C`` is held back, never cut; then ``d`` takes the oldest tokens that fit beside
-the answer. The first choice that passes is the binding. The engine and the
+the level of ``A`` as ``x`` leaves it, where they are ``least`` or more, and judges
+the answer: below ``least`` is no binding, a take that would leave ``A`` below its
+minimum or a firing with no room in ``C`` is held back, never cut; then ``d`` takes
+the oldest tokens that fit beside the answer. The first choice that passes is the binding. The engine and the
 reckoning must agree, firing after firing, on whether ``T`` is enabled, on what
 holds it back, and on every place's tokens."""
 
@@ -127,6 +127,8 @@ def reckoned(shape: dict[str, Any], marking: dict[str, list[int]]) -> tuple[Opti
         amount = len(left)
         level = Level(amount=amount, out=0, coming=0, minimum=shape["a_minimum"], capacity=None,
                       available=max(amount - shape["a_minimum"], 0), room=None)
+        if len(candidates) < shape["least"]:
+            continue  # no answer could be enough: it is not asked
         answer = pick(shape["seed"], candidates, level)
         if answer is None or len(answer) < shape["least"]:
             continue

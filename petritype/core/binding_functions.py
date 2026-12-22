@@ -214,12 +214,13 @@ class BindingFunctions:
         for, and each argument carries a type hint, read when the net is built. An
         input arc that takes whose argument is annotated ``Candidates[T]`` is one it
         decides: it is handed that arc's ``Candidates`` and answers the tokens the arc
-        takes, exactly its number on an arc of a number; with fewer candidates than
-        that number it is not asked. An input arc the engine picks hands what it hands
-        a guard, one token or a list, oldest first; an output arc hands the ``Level``
-        of its place; a parameter its value. It answers a dict, by the name of each arc
-        it decides, of the tokens that arc takes, some of those it was handed, each
-        once, or ``None`` where nothing can move. It goes by its own name, or by
+        takes, exactly its number on an arc of a number. With fewer candidates than
+        that number, or than an arc of all's ``at_least``, it is not asked. An input
+        arc the engine picks hands what it hands a guard, one token or a list, oldest
+        first; an output arc hands the ``Level`` of its place; a parameter its value.
+        It answers a dict, by the name of each arc it decides, of the tokens that arc
+        takes, some of those it was handed, each once, or ``None`` where nothing can
+        move. It goes by its own name, or by
         ``name`` for one without a name of its own, which names one function in its
         net, among its filters, guards, priorities, selector, timings, deadlines,
         placement functions and binding functions; a lambda, a partial or a callable
@@ -235,8 +236,9 @@ class BindingFunctions:
         """The standard binding function that decides one arc of all, the input arc
         ``name``: it takes the most there that fits, oldest first, up to ``most``,
         and says nothing can move where that is below ``least``, the arc's
-        ``at_least`` unless given. Each bound is a whole number, ``least`` 0 or more
-        and ``most`` 1 or more, or a net parameter that holds one
+        ``at_least`` unless given, and is not worked out where the arc has fewer
+        candidates than that. Each bound is a whole number, ``least`` 0 or more and
+        ``most`` 1 or more, or a net parameter that holds one
         (``Parameter("most")``). Every other arc of all of its transition takes the
         default, after it. Free tokens only: it takes what the default takes, but
         never waits for a token in use."""
@@ -320,29 +322,40 @@ class BindingFunctions:
         binding_function: BindingFunction, at_least: int, params: Mapping[str, Any], said: str,
     ) -> tuple[int, Optional[int]]:
         """The least and most of ``as_much_as_fits``, a parameter read as it stands in
-        ``params``, the least never below ``at_least``, its arc's own, nor unless
-        given; ``said`` names it. ``ValueError`` for a parameter the net lacks or that
-        holds no such number, and for a least above the most."""
-
-        def read(bound: Any, what: str, lowest: int) -> Optional[int]:
-            if not isinstance(bound, Parameter):
-                return bound
-            if bound.name not in params:
-                raise ValueError(f"{said} reads its {what} from parameter {bound.name!r}, which is no parameter of the net")
-            value = params[bound.name]
-            if type(value) is not int or value < lowest:
-                raise ValueError(
-                    f"{said} reads its {what} from parameter {bound.name!r}, which holds {value!r}; a {what} is a whole "
-                    f"number, {lowest} or more"
-                )
-            return value
-
-        least = read(binding_function.least, "least", 0)
-        most = read(binding_function.most, "most", 1)
-        least = at_least if least is None else max(least, at_least)
+        ``params``, the least as ``_least`` gives it; ``said`` names it. ``ValueError``
+        for a parameter the net lacks or that holds no such number, and for a least
+        above the most."""
+        least = BindingFunctions._least(binding_function, at_least, params, said)
+        most = BindingFunctions._read(binding_function.most, "most", 1, params, said)
         if most is not None and least > most:
             raise ValueError(f"{said} has a least of {least} above its most of {most}, so nothing could ever move")
         return least, most
+
+    @staticmethod
+    def _least(binding_function: BindingFunction, at_least: int, params: Mapping[str, Any], said: str) -> int:
+        """The least of ``as_much_as_fits``, a parameter read as it stands in
+        ``params``, never below ``at_least``, its arc's own, nor unless given; ``said``
+        names it. ``ValueError`` for a parameter the net lacks or that holds no such
+        number."""
+        least = BindingFunctions._read(binding_function.least, "least", 0, params, said)
+        return at_least if least is None else max(least, at_least)
+
+    @staticmethod
+    def _read(bound: Any, what: str, lowest: int, params: Mapping[str, Any], said: str) -> Optional[int]:
+        """``bound``, the ``what`` of ``as_much_as_fits``, a parameter read as it stands
+        in ``params``; ``ValueError`` for a parameter the net lacks or that holds no
+        whole number of ``lowest`` or more."""
+        if not isinstance(bound, Parameter):
+            return bound
+        if bound.name not in params:
+            raise ValueError(f"{said} reads its {what} from parameter {bound.name!r}, which is no parameter of the net")
+        value = params[bound.name]
+        if type(value) is not int or value < lowest:
+            raise ValueError(
+                f"{said} reads its {what} from parameter {bound.name!r}, which holds {value!r}; a {what} is a whole "
+                f"number, {lowest} or more"
+            )
+        return value
 
     @staticmethod
     def _hints(binding_function: BindingFunction, said: str) -> dict[str, Any]:

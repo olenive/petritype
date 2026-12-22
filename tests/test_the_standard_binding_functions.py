@@ -26,7 +26,7 @@ from petritype import (
     Arcs, BindingFunction, BindingFunctions, Filters, HeldBack, Launched, Net, NetOperations, NotEnabledError,
     Parameter, PassOn, Place, Results, Transition, TransitionStatuses,
 )
-from petritype.core.net_components import KeptAnswers, NetParams
+from petritype.core.net_components import Bindings, KeptAnswers, NetParams
 
 
 def merge(a: list[str], b: list[str]) -> Results:
@@ -34,8 +34,8 @@ def merge(a: list[str], b: list[str]) -> Results:
 
 
 def merging(binding: Optional[BindingFunction], c: tuple[str, ...] = (), b_first: bool = False,
-            params: Optional[dict[str, Any]] = None, least: int = 1) -> Net:
-    a = Arcs.take("a", "A", list_of="all", at_least=least)
+            params: Optional[dict[str, Any]] = None, least: int = 1, a_least: Optional[int] = None) -> Net:
+    a = Arcs.take("a", "A", list_of="all", at_least=least if a_least is None else a_least)
     b = Arcs.take("b", "B", list_of="all", at_least=least)
     return NetOperations.build([
         Place("A", str, ["a1", "a2", "a3"]), Place("B", str, ["b1", "b2", "b3", "b4"]),
@@ -323,6 +323,48 @@ class TestRefusedWhenBuilt:
             Transition("Two", count, binding_function=BindingFunctions.even_shares(),
                        inputs=[Arcs.take("xs", "B", list_of="all")], outputs=[Arcs.output("out", "Out")]),
         ])
+
+
+@pytest.mark.asyncio
+class TestNotWorkedOutWhereNoAnswerCouldBeEnough:
+    """Where an arc of all it decides has fewer candidates than its ``at least``, or
+    than the least given to ``as_much_as_fits``, it is not worked out, as a designer's
+    is not asked: that choice has no binding."""
+
+    @pytest.mark.parametrize("binding, least", [
+        (BindingFunctions.as_much_as_fits("a"), 4),
+        (BindingFunctions.as_much_as_fits("a", least=4), 1),
+        (BindingFunctions.as_much_as_fits("a", least=Parameter("least")), 1),
+        (BindingFunctions.declaration_order(), 4),
+        (BindingFunctions.even_shares(), 4),
+    ], ids=["as much as fits", "as much as fits, at least 4", "as much as fits, at least <least>",
+            "declaration order", "even shares"])
+    async def test_a_has_three_candidates(self, binding, least, monkeypatch):
+        worked: list[str] = []
+        standard = Bindings._standard
+
+        def counted(transition: Transition, *rest: Any) -> Any:
+            worked.append(transition.name)
+            return standard(transition, *rest)
+
+        monkeypatch.setattr(Bindings, "_standard", staticmethod(counted))
+        net = merging(binding, params={"least": 4}, a_least=least)
+        told = status(net)
+        assert (told.enabling.enabled, told.binding_failed, told.held_back) == (False, False, None)
+        assert worked == []
+
+    @pytest.mark.parametrize("least, a_least", [(None, 4), (4, 1)], ids=["short of the arc's at least", "short of its least"])
+    async def test_a_most_that_cannot_be_is_no_failure_while_it_is_not_worked_out(self, least, a_least):
+        net = merging(BindingFunctions.as_much_as_fits("a", least=least, most=Parameter("most")), params={"most": 5},
+                      a_least=a_least)
+        NetParams.set(net, "most", 0)
+        told = status(net)
+        assert (told.enabling.enabled, told.binding_failed) == (False, False)
+        assert await NetOperations.fire(net) is None
+        enough = merging(BindingFunctions.as_much_as_fits("a", least=least and 3, most=Parameter("most")),
+                         params={"most": 5}, a_least=min(a_least, 3))
+        NetParams.set(enough, "most", 0)
+        assert status(enough).binding_failed, "with candidates enough it is worked out, and its most fails"
 
 
 @pytest.mark.asyncio

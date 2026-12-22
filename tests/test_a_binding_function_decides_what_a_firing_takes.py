@@ -487,6 +487,64 @@ class TestWhatItIsHanded:
         assert handed == [[6, 7]] and tokens(net)["Out"] == [2]
 
 
+class TestNotAskedWhereNoAnswerCouldBeEnough:
+    """Where an arc of all it decides has fewer candidates than its ``at least``, no
+    answer could be enough: it is not asked, and that choice of the engine's arcs has
+    no binding; the search goes on to the engine's next choice."""
+
+    @pytest.mark.counts_calls
+    async def test_short_for_every_choice_it_is_never_asked_and_nothing_holds_the_transition_back(self):
+        asked: list[str] = []
+
+        def chosen(order: int, items: Candidates[int]) -> dict[str, list[int]]:
+            asked.append(f"chosen({order}, {list(items)})")
+            return {"items": list(items)}
+
+        def first(order: int) -> bool:
+            asked.append(f"first({order})")
+            return True
+
+        def pack(order: int, items: list[int]) -> int:
+            return order
+
+        net = NetOperations.build([
+            Place("Orders", int, [1, 2]), Place("Items", int, [5]), Place("Packed", int),
+            Transition("Pack", pack, inline=True, binding_function=BindingFunctions.function(chosen),
+                       guard=Guards.function(first),
+                       inputs=[Arcs.take("order", "Orders"), Arcs.take("items", "Items", list_of="all", at_least=2)],
+                       outputs=[Arcs.output("packed", "Packed")]),
+        ])
+        told = status(net, "Pack")
+        assert (told.enabling.enabled, told.binding_failed, told.held_back) == (False, False, None)
+        assert asked == ["first(1)", "first(2)"], "the search goes on to the engine's next choice, asking it nothing"
+        with pytest.raises(NotEnabledError, match="no binding"):
+            await NetOperations.fire(net, "Pack")
+        assert asked == ["first(1)", "first(2)"]
+
+    @pytest.mark.counts_calls
+    async def test_it_is_asked_only_of_the_engine_s_choice_that_leaves_it_enough(self):
+        asked: list[list[int]] = []
+
+        def chosen(rest: Candidates[int]) -> dict[str, list[int]]:
+            asked.append(list(rest))
+            return {"rest": list(rest)}
+
+        def split(first: int, rest: list[int]) -> int:
+            return first
+
+        net = NetOperations.build([
+            Place("Stock", int, [1, 2, 3]), Place("Out", int),
+            Transition("Split", split, inline=True, binding_function=BindingFunctions.function(chosen),
+                       inputs=[Arcs.take("first", "Stock"),
+                               Arcs.take("rest", "Stock", list_of="all", at_least=2,
+                                         filter=Filters.function(lambda x: x <= 2, name="low"))],
+                       outputs=[Arcs.output("first", "Out")]),
+        ])
+        await NetOperations.fire(net)
+        assert asked == [[1, 2]], "first 1 leaves it [2] and first 2 leaves it [1], too few: not asked"
+        assert tokens(net) == {"Stock": [], "Out": [3]}
+
+
 class TestWhatFollowsItsAnswer:
     async def test_the_transition_function_is_handed_the_tokens_oldest_first_whatever_the_order_given(self):
         handed: list[list[int]] = []
