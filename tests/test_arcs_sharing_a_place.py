@@ -14,7 +14,10 @@ into one place are refused when the net is built.
 """
 
 import asyncio
+import json
 import re
+import shutil
+import subprocess
 from dataclasses import dataclass
 
 import pytest
@@ -1057,8 +1060,46 @@ def drawn_arcs(net: Net) -> dict[str, dict[str, str]]:
 def test_the_drawing_of_dance_writes_the_name_of_each_arc_that_shares_its_place():
     labels = {name: attrs.get("label") for name, attrs in drawn_arcs(ballroom()).items()}
     assert labels == {
-        "lady": '"lady"', "gentleman": '"gentleman"', "lady_back": '"lady_back"', "gentleman_back": '"gentleman_back"',
+        "lady": "lady", "gentleman": "gentleman", "lady_back": "lady_back", "gentleman_back": "gentleman_back",
     }
+
+
+def pair(x: int, y: int) -> int:
+    return x + y
+
+
+@pytest.mark.skipif(shutil.which("dot") is None, reason="needs the Graphviz dot program")
+def test_graphviz_draws_the_name_of_an_arc_that_shares_its_place():
+    """``to_dot`` quotes a ``label`` itself, so a name the library quoted too was no
+    Graphviz source at all: ``dot`` reads the drawing and writes each name."""
+    from petritype.plotting.rustworkx_graph import RustworkxGraph
+    from petritype.plotting.rustworkx_to_graphviz import RustworkxToGraphviz
+
+    net = NetOperations.build([
+        Place("P", int, [1, 2]), Place("Q", int),
+        Transition("T", pair, inputs=[Arcs.take("x", "P"), Arcs.take("y", "P")], outputs=[Arcs.output("z", "Q")]),
+    ])
+    nodes, arcs = RustworkxToGraphviz.activation_coloured_attr_functions(net)
+    source = RustworkxToGraphviz.dot_source(RustworkxGraph.from_net(net), nodes, arcs)
+    result = subprocess.run(["dot", "-Tjson"], input=source.encode("utf-8"), capture_output=True)
+    assert result.returncode == 0, result.stderr.decode()
+    assert sorted(edge["label"] for edge in json.loads(result.stdout)["edges"] if edge.get("label")) == ["x", "y"]
+
+
+@pytest.mark.skipif(shutil.which("dot") is None, reason="needs the Graphviz dot program")
+@pytest.mark.parametrize("conformance_net", ["ballroom", "kitchen", "depot"])
+def test_graphviz_draws_each_conformance_net_whose_arcs_share_a_place(conformance_net):
+    import importlib
+
+    from petritype.plotting.rustworkx_graph import RustworkxGraph
+    from petritype.plotting.rustworkx_to_graphviz import RustworkxToGraphviz
+
+    net = getattr(importlib.import_module(f"tests.protocol_nets.{conformance_net}"), conformance_net)()
+    nodes, arcs = RustworkxToGraphviz.activation_coloured_attr_functions(net)
+    source = RustworkxToGraphviz.dot_source(RustworkxGraph.from_net(net), nodes, arcs)
+    result = subprocess.run(["dot", "-Tjson"], input=source.encode("utf-8"), capture_output=True)
+    assert result.returncode == 0, result.stderr.decode()
+    assert any(edge.get("label") for edge in json.loads(result.stdout)["edges"]), "an arc's name is drawn"
 
 
 def test_an_arc_is_named_only_beside_another_of_its_transition_in_the_same_direction():
@@ -1093,7 +1134,7 @@ def test_an_inhibitor_arc_is_neither_named_nor_counted_in_the_drawing():
     ])
     labels = {name: attrs.get("label") for name, attrs in drawn_arcs(net).items()}
     assert labels == {
-        "x": '"x"', "y": '"y"', "stop": None, "z": None, "full": None, "fuller": None, "out": None,
+        "x": "x", "y": "y", "stop": None, "z": None, "full": None, "fuller": None, "out": None,
     }
 
 

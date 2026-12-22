@@ -651,8 +651,9 @@ class ArcMarks:
     def name_of(edge: Union[RustworkxInputArcData, RustworkxOutputArcData]) -> dict[str, str]:
         """The arc's name as its ``label``, written at it, where it shares its place
         with another arc of its transition as ``shares_its_place`` says; nothing
-        otherwise."""
-        return {"label": f'"{NodeLabel.quoted_text(edge.arc.name)}"'} if edge.shares_its_place else {}
+        otherwise. The text is escaped and left without quotes: rustworkx's
+        ``to_dot`` quotes a ``label`` itself, and no other attribute."""
+        return {"label": NodeLabel.quoted_text(edge.arc.name)} if edge.shares_its_place else {}
 
     @staticmethod
     def of_edge(edge: Any) -> dict[str, str]:
