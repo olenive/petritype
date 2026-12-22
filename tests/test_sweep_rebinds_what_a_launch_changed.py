@@ -105,7 +105,7 @@ def _reference_sweep(
             break
         chosen = Selection.pick(net, candidates)
         if before_launch is not None:
-            before_launch(chosen)
+            before_launch(net, chosen)
         flight = Flights._launch(net, chosen, maps, bindings[chosen.name], level, thread_limit)
         launched.append(flight)
         Flights.start(flight)  # an inline transition function runs as it launches

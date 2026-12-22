@@ -42,8 +42,8 @@ Layers built so far:
   argument without taking them, through a read or survey arc (`transition_names_to_read_arcs`).
 - **Limits:** `Runner.run(ctx, stop_after_n_firings=N)` limits its firings — it always returns a
   `RunSummary` whose `quiesced` flag tells a stop from completion. `RunContext.
-  error_after_n_firings` is a run-wide fuse: `TooManyFiringsError` is raised *before* the
-  net launches past it. Both count launches, in every mode, whoever asked for them, the
+  error_after_n_firings` is a run-wide fuse: `TooManyFiringsError` is raised as the net is
+  about to launch past it. Both count launches, in every mode, whoever asked for them, the
   run's own and a `Fire` or a `Launch` given as input; a reservation is not among them.
 - **Reservations:** a firing of a transition that waits for its launch
   (``Transition.waits_for_launch``) is reserved as a run chooses it, and a `Launch` given as
@@ -210,8 +210,9 @@ class RunSummary(BaseModel):
 
 
 class TooManyFiringsError(PetritypeError, RuntimeError):
-    """``RunContext.error_after_n_firings`` was spent and the net attempted another
-    firing. Raised *before* the offending firing consumes anything. ``summary`` is a
+    """``RunContext.error_after_n_firings`` was spent and the run was about to launch
+    another firing, which its words name by its transition and where its net is. Raised *before*
+    the offending firing consumes anything. ``summary`` is a
     ``RunSummary`` of what the interrupted call had executed (attached when the error
     leaves through a public ``Runner`` entry point)."""
 
@@ -383,9 +384,10 @@ class RunContext:
                       (``ThreadLimit``), read from the tree each round and again after
                       the round's landings, for reading; ``None`` otherwise.
     - ``error_after_n_firings`` — run-wide fuse: if set, the Runner raises
-                      ``TooManyFiringsError`` the moment the run *attempts* to launch
-                      firing number n+1 (checked before launching, so a net that
-                      launches exactly n and quiesces succeeds). The tally spans every
+                      ``TooManyFiringsError`` the moment the run is about to launch
+                      firing number n+1, in its net or a net inside it (checked just
+                      before the launch, so a net that launches exactly n and quiesces
+                      succeeds). The tally spans every
                       call driven through this context — this is runaway protection,
                       not a limit on one call; for that pass ``stop_after_n_firings`` to
                       ``Runner.run``.
@@ -750,13 +752,9 @@ def _fire_now(ctx: RunContext, cmd: Fire) -> bool:
     if not _controls_allowed(ctx, cmd, act):
         return False
 
-    def fuse(transition: Transition) -> None:
-        if not transition.waits_for_launch and _fuse_spent(ctx):
-            _blow_fuse(ctx, transition.name)
-
     thread_limit = ctx.thread_limit if ctx.thread_limit is not None else Launching.thread_limit(net, ctx.threads)
     try:
-        flight = Launching.named(net, cmd.transition, thread_limit, act, before_launch=fuse)
+        flight = Launching.named(net, cmd.transition, thread_limit, act, before_launch=_fuse(ctx))
     except _REFUSALS as refusal:
         return _refuse(ctx, refusal)
     _chosen(ctx, flight)
@@ -800,9 +798,9 @@ def _launch_now(ctx: RunContext, cmd: Launch) -> bool:
     if not _controls_allowed(ctx, cmd, act):
         return False
 
-    def fuse(transition: Transition) -> None:
+    def fuse(launched: Net, transition: Transition) -> None:
         if _fuse_spent(ctx):
-            _blow_fuse(ctx, transition.name)
+            _blow_fuse(ctx, launched, transition.name)
 
     thread_limit = ctx.thread_limit if ctx.thread_limit is not None else Launching.thread_limit(net, ctx.threads)
     try:
@@ -1274,40 +1272,28 @@ def _fuse_spent(ctx: RunContext) -> bool:
     return ctx.error_after_n_firings is not None and ctx.n_launched >= ctx.error_after_n_firings
 
 
-def _blow_fuse(ctx: RunContext, transition_name: str) -> None:
+def _blow_fuse(ctx: RunContext, net: Net, transition: str) -> NoReturn:
+    """Raise ``TooManyFiringsError``: the fuse is spent, and ``transition`` of ``net``,
+    the run's net or one inside it, is about to launch. Its net is named by where it
+    is from the run's net, as what a net waits for names it (``Waits.where``)."""
+    where = Waits.where(Waits.path(ctx.net, net)) if net is not ctx.net else ""
     raise TooManyFiringsError(
-        f"error_after_n_firings={ctx.error_after_n_firings} spent after {ctx.n_launched} "
-        f"firings, and {transition_name!r} attempted to fire"
+        f"error_after_n_firings={ctx.error_after_n_firings} spent after {ctx.n_launched} firings, and transition "
+        f"{transition!r}{where} was about to launch"
     )
 
 
-def _check_fuse(ctx: RunContext, begun: list[Net]) -> None:
-    """Sequential-path fuse check: raise iff the fuse is spent *and* a launch would be
-    attempted (some switched-on transition is enabled, and due if it is timed, here or
-    in an inner net a deep step enters, that does not wait for its launch, at any
-    depth). It blames what the
-    deep step would try first: an inner net ahead of the outer net's own turn, then
-    the outer net's first enabled transition, then an inner net behind it. Priority
-    is not consulted. (The concurrent loops check the fuse right before each launch
-    and each inner turn.) Each reading it begins is noted in ``begun``, and the
-    round's choice goes on with it: the check and the choice are one piece of work,
-    which asks nothing twice (``Launching.own_choice``)."""
-    if not _fuse_spent(ctx):
-        return
-    net = ctx.net
-    nested = NestedNets.any_nested(net)
-    if nested and NestedNets._any_enabled(net, "ahead", reserving=False, begun=begun):
-        _blow_fuse(ctx, "an inner net")
-    KeptAnswers.begin(net, begun)
-    for transition in net.transitions:
-        if transition.waits_for_launch:
-            continue  # its firing would be reserved, not launched
-        if transition.timing is not None and not TimedTransitions.due_now(net, transition):
-            continue  # it waits out its delay: no runaway
-        if KeptAnswers.answer(net, transition).binding is not None:  # enabled
-            _blow_fuse(ctx, transition.name)
-    if nested and NestedNets._any_enabled(net, "behind", reserving=False, begun=begun):
-        _blow_fuse(ctx, "an inner net")
+def _fuse(ctx: RunContext) -> Callable[[Net, Transition], None]:
+    """The fuse a choice through ``ctx`` asks just before a firing it chose launches,
+    in the run's net or one inside it, sequential and concurrent alike
+    (``Launching.choice``, ``maximal_step``): spent, it blows there and only there, so
+    never for a transition that waits for a free token or a thread, is outranked, is
+    held, is not due, or whose firing would be reserved."""
+    def before(net: Net, transition: Transition) -> None:
+        if not transition.waits_for_launch and _fuse_spent(ctx):
+            _blow_fuse(ctx, net, transition.name)
+
+    return before
 
 
 def _counted(ctx: RunContext, moment: str) -> None:
@@ -1728,6 +1714,7 @@ async def _cancel_and_cleanup(
 
 async def _fire_inner(
     ctx: RunContext, part: Literal["ahead", "behind"], later: list[_Flight], begun: list[Net],
+    fuse: Callable[[Net, Transition], None],
 ) -> bool:
     """A concurrent run's turn for the nets inside: one inner firing, its transition
     function run here, among the turns of one part of the outer net's round
@@ -1735,42 +1722,38 @@ async def _fire_inner(
     the outer-first places wait until nothing outer is in flight. The nets of tokens
     an outer firing in flight reads are skipped (``HeldTokens``), and so is the
     subnet of a subnet place while a firing reserved or in flight has an arc other
-    than an inhibitor arc on one of its ports. The fuse is checked first, against what that
-    part could launch, a transition that waits for its launch passed over at every
-    depth. The firing is put in ``later`` to land in the land phase
-    (``_land_inner``). Counted by the inner net, and by the run as it is counted
+    than an inhibitor arc on one of its ports. The run's ``fuse`` is asked just before
+    the firing launches (``_fuse``). The firing is put in ``later`` to land in the land
+    phase (``_land_inner``). Counted by the inner net, and by the run as it is counted
     there (``_counted``), a cancel while its transition function runs included. Its
     function counts against the run's thread limit (``ctx.thread_limit``). Each net
-    whose reading the fuse check or whose choice the turn begins is noted in
-    ``begun``, and a choice goes on with the check's reading, one piece of work.
-    Returns True iff something fired."""
+    whose choice the turn begins is noted in ``begun``. Returns True iff something
+    fired."""
     net = ctx.net
     if not NestedNets.any_nested(net):
         return False
-    if _fuse_spent(ctx) and NestedNets._any_enabled(net, part, reserving=False, begun=begun):
-        _blow_fuse(ctx, "an inner net")
     thread_limit = ctx.thread_limit
     assert thread_limit is not None
-    return await Launching.turn(net, part, thread_limit, land=False, later=later, begun=begun) is not None
+    return await Launching.turn(
+        net, part, thread_limit, land=False, later=later, before_launch=fuse, begun=begun,
+    ) is not None
 
 
-def _launch_steps(ctx: RunContext, begun: list[Net], remaining_cap: Optional[int] = None) -> int:
+def _launch_steps(
+    ctx: RunContext, begun: list[Net], fuse: Callable[[Net, Transition], None], remaining_cap: Optional[int] = None,
+) -> int:
     """Launch one step after another (``Launching.maximal_step``), each judged on the marking
     the one before left, until a step launches nothing or ``remaining_cap`` launches are
     reached: a transition that a launch enables launches in the next step, at once,
     not after a landing; a timed transition is chosen once in the round, and again
-    only in a later one. The fuse is checked before each launch; a reservation is no
-    launch. The net is noted in ``begun`` as each step begins. Returns how many firings
+    only in a later one. The run's ``fuse`` is asked just before each launch
+    (``_fuse``); a reservation is no launch. The net is noted in ``begun`` as each step begins. Returns how many firings
     the steps chose, reservations included."""
     net = ctx.net
     thread_limit = ctx.thread_limit
     assert thread_limit is not None
     chosen = launched = 0
     timed_chosen: frozenset[str] = frozenset()
-
-    def before(transition: Transition) -> None:
-        if not transition.waits_for_launch and _fuse_spent(ctx):
-            _blow_fuse(ctx, transition.name)
 
     def after(flight: _Flight) -> None:
         _chosen(ctx, flight)
@@ -1780,7 +1763,7 @@ def _launch_steps(ctx: RunContext, begun: list[Net], remaining_cap: Optional[int
     while remaining_cap is None or launched < remaining_cap:
         step = Launching.maximal_step(
             net, thread_limit, limit=None if remaining_cap is None else remaining_cap - launched,
-            before_launch=before, after_launch=after, timed_chosen=timed_chosen, begun=begun,
+            before_launch=fuse, after_launch=after, timed_chosen=timed_chosen, begun=begun,
         )
         if not step:
             break
@@ -2198,8 +2181,11 @@ class Runner:
         that ends because every token an enabled transition fits is in use has not
         quiesced either, and ``summary.waiting`` says why.
 
-        If ``ctx.error_after_n_firings`` is spent and the net attempts another firing,
-        raises ``TooManyFiringsError`` with the interrupted call's summary attached.
+        If ``ctx.error_after_n_firings`` is spent as the run is about to launch one
+        firing more, in its net or a net inside it, raises ``TooManyFiringsError``,
+        naming the transition and where its net is, with the interrupted call's summary
+        attached; a transition that waits for a free token or a thread, is outranked,
+        is held, is not due or would be reserved does not blow it.
         Cancellation behaves as on ``run_to_completion``.
 
         A run that ends on an error (a failed firing, a guard, priority or selector
@@ -2311,7 +2297,7 @@ class Runner:
         ``run``.
 
         ``ctx.error_after_n_firings`` applies here too: an idle net past the fuse waits
-        (nothing is attempting to fire), but the moment a firing is attempted,
+        (nothing is about to launch), but the moment a firing is about to launch,
         ``TooManyFiringsError`` is raised out of this call with the summary attached.
         """
         pace = _checked_pace(pace)
@@ -2360,6 +2346,7 @@ class Runner:
         held: list[Command] = []
         later: list[_Flight] = []
         at_start = ctx.n_launched
+        fuse = _fuse(ctx)
         watch = _watching(ctx)
         try:
             while True:
@@ -2371,7 +2358,7 @@ class Runner:
                 last = _until_reached(net, until)
                 started = net._clock.source.elapsed()
                 ctx._looked_at = ClockStates.reading(net._clock)
-                begun: list[Net] = []  # the nets whose fuse check or choice the round begins, whose answers its end reads
+                begun: list[Net] = []  # the nets whose choice the round begins, whose answers its end reads
                 landed = await _land_returned(ctx, first=True)
                 ctx.thread_limit = Launching.thread_limit(net, threads)
                 took = _take_input(ctx, held)
@@ -2381,8 +2368,9 @@ class Runner:
                 fired = False
                 if not waiting_on and not Flights.in_flight(net) \
                         and _launches_left(ctx, stop_after_n_firings, at_start) != 0:
-                    _check_fuse(ctx, begun)
-                    found = await Launching.choice(net, ctx.thread_limit, land=True, begun=begun)
+                    found = await Launching.choice(
+                        net, ctx.thread_limit, land=True, before_launch=fuse, begun=begun,
+                    )
                     if found is not None:
                         fired = True
                         if isinstance(found, Firing):
@@ -2466,6 +2454,7 @@ class Runner:
         later: list[_Flight] = []
         held: list[Command] = []
         at_start = ctx.n_launched
+        fuse = _fuse(ctx)
         watch = _watching(ctx)
         try:
             while True:
@@ -2475,7 +2464,7 @@ class Runner:
                 last = _until_reached(net, until)
                 started = net._clock.source.elapsed()
                 ctx._looked_at = ClockStates.reading(net._clock)
-                begun: list[Net] = []  # the nets whose fuse check or choice the round begins, whose answers its end reads
+                begun: list[Net] = []  # the nets whose choice the round begins, whose answers its end reads
                 first = await _land_returned(ctx, first=True)
                 ctx.thread_limit = Launching.thread_limit(net, threads)
                 took = _take_input(ctx, held)
@@ -2487,16 +2476,16 @@ class Runner:
                 if not waiting_on:
                     took += _launch_due(ctx)  # the tries due first, before anything new is chosen
                 if not waiting_on and _launches_left(ctx, stop_after_n_firings, at_start) != 0:
-                    inner_turn = await _fire_inner(ctx, "ahead", later, begun)
+                    inner_turn = await _fire_inner(ctx, "ahead", later, begun, fuse)
                     _ends_on_a_failure(ctx)  # told while the inner firing ran: nothing more launches
                     if not inner_turn:
                         chosen = _launch_steps(
-                            ctx, begun, remaining_cap=_launches_left(ctx, stop_after_n_firings, at_start),
+                            ctx, begun, fuse, remaining_cap=_launches_left(ctx, stop_after_n_firings, at_start),
                         )
                         if not chosen:
                             # The turns behind the outer net's own: the rest of the ring,
                             # firings in flight or not, then the outer-first places once none is.
-                            inner_turn = await _fire_inner(ctx, "behind", later, begun)
+                            inner_turn = await _fire_inner(ctx, "behind", later, begun, fuse)
 
                 # The land phase.
                 landed = first + await _land_returned(ctx, later) + _land_inner(ctx, later)

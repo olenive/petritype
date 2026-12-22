@@ -15,6 +15,7 @@ replaced did, and that outer first steps as the old default did.
 
 import asyncio
 import copy
+import re
 import threading
 from typing import Optional
 
@@ -599,14 +600,15 @@ class TestTheRuntime:
         assert FiringCounts.of_net(desk_worker) == Counts(reserved=inner, launched=inner, landed=inner)
 
     @pytest.mark.parametrize("stepping, blamed", [
-        ("inner_first", "an inner net"), ("take_turns", "an inner net"),
-        ("outer_first", "Forward"), ("passive", "Forward"),
+        ("inner_first", "'Work' (in the net of token 1 of place 'Desk')"),
+        ("take_turns", "'Work' (in the net of token 1 of place 'Desk')"),
+        ("outer_first", "'Forward'"), ("passive", "'Forward'"),
     ])
     @pytest.mark.parametrize("mode", [ExecutionMode.SEQUENTIAL, ExecutionMode.CONCURRENT])
     def test_the_fuse_blames_what_the_rule_would_try_next(self, stepping, blamed, mode):
         net, _ = office(stepping, 3, 3)
         ctx = RunContext(net=net, mode=mode, error_after_n_firings=1)
-        with pytest.raises(TooManyFiringsError, match=f"'{blamed}' attempted to fire"):
+        with pytest.raises(TooManyFiringsError, match=re.escape(f"transition {blamed} was about to launch")):
             run(Runner.run(ctx))
 
 

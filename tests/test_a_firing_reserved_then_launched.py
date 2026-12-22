@@ -18,6 +18,7 @@ import copy
 import datetime
 import math
 import pickle
+import re
 import threading
 from copy import deepcopy
 
@@ -577,7 +578,8 @@ def test_the_fuse_passes_over_a_transition_that_waits_for_its_launch_in_every_ne
         assert (ctx.n_launched, summary.counts.reserved, summary.counts.launched) == (0, 1, 0)
 
         inner = waiting_desk(crates=(1,))
-        with pytest.raises(TooManyFiringsError, match="'an inner net' attempted to fire"):
+        inside = " (in the net of token 1 of place 'Inside')" * depth
+        with pytest.raises(TooManyFiringsError, match=re.escape(f"transition 'Ship'{inside} was about to launch")):
             await Runner.run(RunContext(carried(inner, depth), mode=mode, error_after_n_firings=0, threads=2))
         assert inner.place("Crates").tokens == [1], "a transition that launches still meets the fuse"
 
@@ -599,7 +601,7 @@ def test_a_fire_given_as_input_reserves_past_a_spent_fuse_and_launches_not(mode)
         assert (ctx.n_launched, summary.counts.reserved) == (0, 1)
 
         net = waiting_desk(crates=(1,))
-        with pytest.raises(TooManyFiringsError, match="'Ship' attempted to fire"):
+        with pytest.raises(TooManyFiringsError, match="transition 'Ship' was about to launch"):
             await run(net, Fire("Ship"))
         assert net.place("Crates").tokens == [1]
 

@@ -2128,13 +2128,14 @@ class Launching:
         thread_limit: ThreadLimit,
         act: str,
         *,
-        before_launch: Optional[Callable[[Transition], None]] = None,
+        before_launch: Optional[Callable[[Net, Transition], None]] = None,
     ) -> _Flight:
         """Launch the transition named ``name``, chosen by no selector, and start its
         transition function, or refuse with the first reason that applies (``Flights``
         module docstring); nothing changes on a refusal. A guard, a filter or a
         priority that raises as it is asked raises as it is. ``before_launch`` is
-        asked once it would launch (a run's fuse)."""
+        handed the net and the transition once it would launch or reserve (a run's
+        fuse)."""
         transition = net.transition_named(name) if isinstance(name, str) else None
         if transition is None:
             raise UnknownTransitionError(name, act)
@@ -2164,7 +2165,7 @@ class Launching:
                 transition.name, act, thread_limit.limit, ThreadLimits.in_use(thread_limit), thread_limit.refused,
             )
         if before_launch is not None:
-            before_launch(transition)
+            before_launch(net, transition)
         NestedNets.drain(net)
         try:
             flight = Flights._launch(net, transition, maps, binding, offer.priorities[transition.name], thread_limit)
@@ -2206,7 +2207,7 @@ class Launching:
         act: str,
         value: LaunchValue = None,
         *,
-        before_launch: Optional[Callable[[Transition], None]] = None,
+        before_launch: Optional[Callable[[Net, Transition], None]] = None,
     ) -> _Flight:
         """Launch the oldest firing reserved of the transition named ``transition``, or
         the reserved firing whose id is ``firing``, handing it ``value``, and start its
@@ -2214,7 +2215,7 @@ class Launching:
         reservation stands: ``UnknownTransitionError``, ``FunctionStillRunningError``
         (for a function abandoned in the tree ``net`` is in), ``NetHeldError``, ``NotReservedError``, ``NotEnabledError`` while its
         transition is switched off, ``WaitingForThreadError``. ``before_launch`` is
-        asked once it would launch (a run's fuse)."""
+        handed the net and the transition once it would launch (a run's fuse)."""
         named = Launching._named(net, transition, act)
         Launching.none_abandoned(net, act, thread_limit)
         Launching.held(net, act)
@@ -2227,7 +2228,7 @@ class Launching:
                 chosen.name, act, thread_limit.limit, ThreadLimits.in_use(thread_limit), thread_limit.refused,
             )
         if before_launch is not None:
-            before_launch(chosen)
+            before_launch(net, chosen)
         NestedNets.drain(net)
         try:
             Flights._launch_reserved(flight, thread_limit, value)
@@ -2351,7 +2352,7 @@ class Launching:
         *,
         land: bool,
         later: Optional[list[_Flight]] = None,
-        before_launch: Optional[Callable[[Transition], None]] = None,
+        before_launch: Optional[Callable[[Net, Transition], None]] = None,
         run_inside: bool = True,
         begun: Optional[list[Net]] = None,
     ) -> Optional[_Flight | Firing]:
@@ -2370,7 +2371,10 @@ class Launching:
         thread limit waits for a thread, not offered; a thread the system refuses with a
         transition function of the net on a thread is the same, the choice made again
         with the cursors put back. ``None`` when nothing could launch. Each net whose
-        choice it begins is noted in ``begun`` where given (``KeptAnswers.begin``)."""
+        choice it begins is noted in ``begun`` where given (``KeptAnswers.begin``).
+        ``before_launch`` is handed the net and the transition chosen, in whichever net
+        of the step, once the selector has chosen it and before it launches or is
+        reserved (a run's fuse)."""
         NestedNets.drain(net)
         since = net._gen
         deep = NestedNets.any_nested(net)
@@ -2395,7 +2399,7 @@ class Launching:
         net: Net,
         thread_limit: ThreadLimit,
         *,
-        before_launch: Optional[Callable[[Transition], None]] = None,
+        before_launch: Optional[Callable[[Net, Transition], None]] = None,
         begun: Optional[list[Net]] = None,
     ) -> Optional[_Flight]:
         """The net's own turn: its selector's choice among the transitions it offers,
@@ -2417,7 +2421,7 @@ class Launching:
             cursors = (net._last_pick, net._ring_cursor)
             transition = Selection.pick(net, offer.offered)
             if before_launch is not None:
-                before_launch(transition)
+                before_launch(net, transition)
             NestedNets.took_own_turn(net)
             try:
                 flight = Flights._launch(
@@ -2441,7 +2445,7 @@ class Launching:
         *,
         land: bool,
         later: Optional[list[_Flight]] = None,
-        before_launch: Optional[Callable[[Transition], None]] = None,
+        before_launch: Optional[Callable[[Net, Transition], None]] = None,
         run_inside: bool = True,
         begun: Optional[list[Net]] = None,
     ) -> Optional[Firing]:
@@ -2484,7 +2488,7 @@ class Launching:
         *,
         land: bool,
         later: Optional[list[_Flight]],
-        before_launch: Optional[Callable[[Transition], None]],
+        before_launch: Optional[Callable[[Net, Transition], None]],
         run_inside: bool = True,
         begun: Optional[list[Net]] = None,
     ) -> Optional[Firing]:
@@ -2527,7 +2531,7 @@ class Launching:
         thread_limit: ThreadLimit,
         *,
         limit: Optional[int] = None,
-        before_launch: Optional[Callable[[Transition], None]] = None,
+        before_launch: Optional[Callable[[Net, Transition], None]] = None,
         after_launch: Optional[Callable[[_Flight], None]] = None,
         timed_chosen: frozenset[str] = frozenset(),
         begun: Optional[list[Net]] = None,
@@ -2545,7 +2549,7 @@ class Launching:
         once (``TimedTransitions``); ``timed_chosen`` names those a run's round chose in
         an earlier step, which this one passes over. They are handed to the net's
         selector in declaration order (``Selection.pick``), the one chosen is launched
-        (``before_launch`` asked first, a run's fuse), and the selector is asked again
+        (``before_launch`` handed the net and it first, a run's fuse), and the selector is asked again
         among those of them that can still launch, until none can. A transition may be
         picked again while its auto-concurrency allows; a priority function is asked
         again of its next binding, which launches only at the step's level. A launch
@@ -2588,7 +2592,7 @@ class Launching:
                 last_pick = net._last_pick
                 chosen = Selection.pick(net, list(candidates))
                 if before_launch is not None:
-                    before_launch(chosen)
+                    before_launch(net, chosen)
                 position, binding = launchable[chosen.name]
                 try:
                     flight = Flights._launch(net, chosen, maps, binding, level, thread_limit)
