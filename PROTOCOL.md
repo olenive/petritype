@@ -1236,8 +1236,9 @@ request when it arrives.
   of its own (since 2026-12-22): one that comes due, or free to launch, while the
   call works waits for the next, which the runner makes itself, at once, on a
   clock that moves, as it does for one that came due while its transition was
-  switched off, once a request switches that on. But where a try of an inline firing fails and its next is due
-  at that instant, the call that ran it runs the next straight away.
+  switched off, once a request switches that on. But where a try of an inline
+  firing fails and its next is due at that instant, the call that ran it runs
+  the next straight away.
   A `launch` naming it is `not_reserved`, and one naming its transition passes
   it by; a `cancel` by its id cancels it, and one naming its transition passes
   it by. A firing cancelled, past its `deadline_at`, a deadline found passed

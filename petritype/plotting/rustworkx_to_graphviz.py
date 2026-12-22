@@ -14,7 +14,7 @@ from petritype.core.data_structures import (
 from petritype.core.events import PlaceKey, Port
 from petritype.core.net_components import (
     DEFAULT_WAIT_BETWEEN_TRIES, Arcs, EncapsulatedNets, Firable, InputArc, Net, NetOperations, OutputArc,
-    PlaceLimits, Reach, Transition, Place, NestedNets, SubnetPlace,
+    PlaceLimits, Reach, Retries, Transition, Place, NestedNets, SubnetPlace,
 )
 from petritype.core.filters import Filter, Guard, Parameter
 from petritype.core.timings import Timing
@@ -928,9 +928,10 @@ class RustworkxToGraphviz:
                     attrs['penwidth'] = '2'
                 return attrs
             elif isinstance(node, Transition):
+                failing = Retries._resolved(net, node)
                 attrs = {
-                    "label": NodeLabel.default_transition(node),
-                    "tooltip": NodeLabel.transition_tooltip(node),
+                    "label": NodeLabel.default_transition(node, failing),
+                    "tooltip": NodeLabel.transition_tooltip(node, failing),
                     'fillcolor': 'lightgreen',
                     'style': 'filled',
                     'shape': 'box',

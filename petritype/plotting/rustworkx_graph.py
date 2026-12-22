@@ -201,13 +201,7 @@ class RustworkxGraph:
             "exposed": net.exposed,
             "tie_break": net.tie_break,
             "selector": selector.function if selector is not None else None,
-            "failing": {
-                transition.name: (
-                    Retries.tries_of(net, transition), Retries.wait_of(net, transition),
-                    Retries.switched_off_when_failed(net, transition),
-                )
-                for transition in net.transitions
-            },
+            "failing": {transition.name: Retries._resolved(net, transition) for transition in net.transitions},
             "params": {
                 transition.name: NetOperations._params_named(net, transition) for transition in net.transitions
             },

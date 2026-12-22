@@ -5962,6 +5962,15 @@ class Retries:
         return own if own is not None else net.switched_off_when_failed
 
     @staticmethod
+    def _resolved(net: "Net", transition: "Transition") -> tuple[int, Timing, bool]:
+        """What ``net`` resolves of the three settings of ``transition``, as its box says
+        them: its tries, its wait between them, and whether a failure switches it off."""
+        return (
+            Retries.tries_of(net, transition), Retries.wait_of(net, transition),
+            Retries.switched_off_when_failed(net, transition),
+        )
+
+    @staticmethod
     def ensure_waits_wait(net: "Net") -> None:
         """Refuse with ``ValueError`` a wait between tries declared where no try
         follows it: on a transition whose tries come to 1, and on a net none of whose
