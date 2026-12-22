@@ -1847,10 +1847,12 @@ def _checked_until(net: Net, until: Any) -> Optional[float]:
 
 async def _at_rest(
     ctx: RunContext, held: list[Command], maps: tuple[dict, dict, dict], until: Optional[float], begun: list[Net],
+    read: bool = False,
 ) -> Optional[tuple[bool, Optional[Waiting]]]:
     """A run that ends, whose round changed nothing with nothing in flight in the net
     or a net inside it: what it ends with, whether the net quiesced and why not
-    (``_ends``), or ``None`` to go on.
+    (``_ends``), or ``None`` to go on. ``read``, where the reading its end reads was
+    begun already (``_a_round_more``).
 
     On a clock that stands still a net that waits for the clock is at rest: the run
     ends, unless it goes ``until`` an instant, when it advances the clock to the next
@@ -1885,7 +1887,7 @@ async def _at_rest(
         stuck = found if until is not None and found is not None and found.at <= until else None
         if until is not None and stuck is None and until > ClockStates.exact(clock):
             NetOperations.advance(net, to=ClockStates.instant(math.ceil(until)))
-        return _ends(ctx, maps, begun, stuck)
+        return _ends(ctx, maps, begun, stuck, read)
     if until is not None and reading >= until:
         return None  # the next round, at ``until``, is the run's last (``_until_reached``)
     waits = TimedTransitions.earliest(net, after=reading, passive=True)
@@ -1898,17 +1900,36 @@ async def _at_rest(
         wake = waits.at if recheck is None else min(waits.at, recheck)
         await _wait_for_a_change(ctx, held, stoppable=False, at=wake)
         return None
-    return _ends(ctx, maps, begun)
+    return _ends(ctx, maps, begun, read=read)
 
 
 def _ends(
     ctx: RunContext, maps: tuple[dict, dict, dict], begun: list[Net], stuck: Optional[_Next] = None,
+    read: bool = False,
 ) -> tuple[bool, Optional[Waiting]]:
     """What a run at rest ends with, whether its net quiesced and why not
     (``Waits.at_rest``), on the answers of the round that launched nothing: the nets
-    whose choice it began (``begun``) are asked nothing again."""
-    waiting = Waits.at_rest(ctx.net, maps, stuck, begun)
+    whose choice it began (``begun``) are asked nothing again, and with ``read`` no net
+    of the tree, whose reading was begun already (``_a_round_more``)."""
+    if not read:
+        Waits.begin(ctx.net, begun)
+    waiting = Waits.first(ctx.net, maps, stuck)
     return waiting is None, waiting
+
+
+def _a_round_more(ctx: RunContext, begun: list[Net]) -> bool:
+    """Whether a run whose round launched nothing and changed nothing, with nothing
+    in flight in its tree, goes on to a round more, where a round more would launch
+    something (``Waits.would_launch``): its choice ended a hold (``nets-inside-nets.md``
+    21), which a choice alone does, and let a net it held launch, which that round's
+    choice fires, so the run ends only once nothing it can launch remains
+    (``rules/firing.md`` 4). Read in a reading begun here of every net of the tree but
+    those whose choice the round began (``begun``), which the run's end then reads. Read
+    only where the run's net holds nets and its tree is not kept quiet, and not in the
+    round after one that went on so, which ends the run where it too changed nothing:
+    a reading the next choice did not bear out cannot keep the run going."""
+    Waits.begin(ctx.net, begun)
+    return Waits.would_launch(ctx.net)
 
 
 def _ends_with_its_round(ctx: RunContext, held: list[Command]) -> bool:
@@ -2156,9 +2177,10 @@ class Runner:
         call — and report what happened. A round lands what has returned anywhere in
         the tree the net is in, takes the input in ``ctx.inbox``, launches and lands
         what has returned again (``run_indefinitely``); a round that changes
-        nothing, with nothing in flight, ends the call, and so does one that launches
-        nothing and changes nothing after its choice where a round more would launch
-        nothing (``_ends_with_its_round``); with firings in flight it waits for one to
+        nothing, with nothing in flight, ends the call, unless its choice ended a hold
+        and a round more would launch something (``_a_round_more``), and so does one
+        that launches nothing and changes nothing after its choice where a round more
+        would launch nothing (``_ends_with_its_round``); with firings in flight it waits for one to
         return or for input. ``ctx.stop`` does not end this call; a cancellation
         does.
 
@@ -2362,7 +2384,9 @@ class Runner:
         once (``_between_rounds``), unless the run ``ends``, the round launched nothing
         and nothing changed after its choice, and a round more would launch nothing
         (``_ends_with_its_round``). Otherwise a run that ``ends`` ends with nothing in
-        flight in its net or a net inside it, and else waits, blocked, for a transition
+        flight in its net or a net inside it, unless a round that changed nothing but a
+        hold its choice ended goes on to what that lets launch (``_a_round_more``), once,
+        and else waits, blocked, for a transition
         function there to return, its limit or deadline, input or, for a run that does
         not end, a stop (``_wait_for_a_change``). Returns whether the net quiesced, and
         why not when nothing could fire though a transition is enabled
@@ -2376,6 +2400,7 @@ class Runner:
         at_start = ctx.n_launched
         fuse = _fuse(ctx)
         watch = _watching(ctx)
+        went_on = False  # the round before went on for what a round more would launch (``_a_round_more``)
         try:
             while True:
                 _ends_on_a_failure(ctx)
@@ -2420,17 +2445,25 @@ class Runner:
                     return await _at_until(
                         ctx, maps, later, _launches_left(ctx, stop_after_n_firings, at_start) == 0, begun,
                     )
+                going_on = False
                 if not took and not fired and not landed:
                     if ends and not _started_in_tree(net) and not waiting_on:
-                        ended = await _at_rest(ctx, held, maps, until, begun)
-                        if ended is not None:
-                            return ended
+                        # Only a net that holds nets holds one still, and a tree kept quiet launches nothing.
+                        index = net._index
+                        read = chose and not went_on and (index is None or index.holds_nets) \
+                            and not KeptAnswers.quiet(net)
+                        going_on = read and _a_round_more(ctx, begun)
+                        if not going_on:
+                            ended = await _at_rest(ctx, held, maps, until, begun, read)
+                            if ended is not None:
+                                return ended
                     else:
                         await _wait_for_a_change(ctx, held, stoppable=not ends, returns=waiting_on)
                 elif ends and chose and not fired and not after and _ends_with_its_round(ctx, held):
                     ended = await _at_rest(ctx, held, maps, until, begun)
                     if ended is not None:
                         return ended
+                went_on = going_on
                 await _between_rounds(ctx, started, pace, stoppable=not ends)
         finally:
             try:
@@ -2470,7 +2503,9 @@ class Runner:
         nothing and nothing changed after its launch phase, and a round more would
         launch nothing (``_ends_with_its_round``): one that only landed what had
         returned as it began is the last. Otherwise a run that ``ends`` ends when nothing
-        is in flight in the net or a net inside it, and else waits, blocked, until a
+        is in flight in the net or a net inside it, unless a round that changed nothing
+        but a hold its launch phase ended goes on to what that lets launch
+        (``_a_round_more``), once, and else waits, blocked, until a
         transition function there returns, a real-time limit or deadline passes, input
         arrives, or, for a run that does not end, ``ctx.stop`` is set
         (``_wait_for_a_change``).
@@ -2493,6 +2528,7 @@ class Runner:
         at_start = ctx.n_launched
         fuse = _fuse(ctx)
         watch = _watching(ctx)
+        went_on = False  # the round before went on for what a round more would launch (``_a_round_more``)
         try:
             while True:
                 _ends_on_a_failure(ctx)
@@ -2534,6 +2570,7 @@ class Runner:
                         ctx, maps, later, _launches_left(ctx, stop_after_n_firings, at_start) == 0, begun,
                     )
 
+                going_on = False
                 if not took and not chosen and not inner_turn and not landed:
                     if ends and not _started_in_tree(net) and not waiting_on:
                         # The firing limit stopped the launches (work may remain), or
@@ -2541,9 +2578,15 @@ class Runner:
                         # enabled and every token it fits is in use.
                         if _launches_left(ctx, stop_after_n_firings, at_start) == 0:
                             return False, None
-                        ended = await _at_rest(ctx, held, maps, until, begun)
-                        if ended is not None:
-                            return ended
+                        # Only a net that holds nets holds one still, and a tree kept quiet launches nothing.
+                        index = net._index
+                        read = chose and not went_on and (index is None or index.holds_nets) \
+                            and not KeptAnswers.quiet(net)
+                        going_on = read and _a_round_more(ctx, begun)
+                        if not going_on:
+                            ended = await _at_rest(ctx, held, maps, until, begun, read)
+                            if ended is not None:
+                                return ended
                     else:
                         await _wait_for_a_change(ctx, held, stoppable=not ends, returns=waiting_on)
                 elif ends and chose and not chosen and not inner_turn and not after \
@@ -2551,6 +2594,7 @@ class Runner:
                     ended = await _at_rest(ctx, held, maps, until, begun)
                     if ended is not None:
                         return ended
+                went_on = going_on
                 await _between_rounds(ctx, started, pace, stoppable=not ends)
         finally:
             # Orphan no firing in flight: on an error, a failed firing's included,

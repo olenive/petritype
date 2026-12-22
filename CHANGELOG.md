@@ -108,6 +108,7 @@ No status raises for a designer's function that fails. A guard or a filter that 
 - `NetOperations.advance` by nothing is allowed on a clock that stands still, and `catch_up` hands back every firing of its net that ends during the call.
 - A return annotation is read through a type alias and `Annotated` for each arm of a union.
 - A try due in a net held still waits; a firing between tries whose deadline has passed fails at once; an abandoned function keeps the kind it was abandoned for.
+- A run whose round changed nothing but a hold its choice ended goes on to fire what the hold kept back, where it ended at rest with that left to launch.
 
 ## 0.7.0, 2026-12-15
 

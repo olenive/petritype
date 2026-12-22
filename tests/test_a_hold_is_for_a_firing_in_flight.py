@@ -15,17 +15,21 @@ Every transition function that must be held open waits on a gate the test opens.
 """
 
 import asyncio
+import datetime
 import threading
 from typing import Any, Optional
 
 import pytest
 
 from petritype import (
-    Arcs, Counts, Enabling, ExecutionMode, FreeTokenWaiting, LaunchWaiting, Net, NetOperations, Place, RunContext,
-    Runner, Transition, TransitionStatuses,
+    Arcs, Clock, Counts, Enabling, ExecutionMode, FreeTokenWaiting, LaunchWaiting, ManualTime, Net, NetOperations,
+    Place, RunContext, Runner, Transition, TransitionStatuses,
 )
 from petritype.core.firings import Firing
-from petritype.core.net_components import Firable, NetHeldError
+from petritype.core.net_components import Firable, NestedNets, NetHeldError
+from petritype.core.waiting import Waits
+
+NINE = datetime.datetime(2026, 12, 12, 9, tzinfo=datetime.timezone.utc)
 
 WAITING = Enabling(enabled=True, waiting_for_free_token=True)
 BUSY_WHY = (
@@ -327,3 +331,101 @@ async def test_a_wait_for_a_token_a_reserved_firing_reads_holds_nothing():
     assert await NetOperations.cancel(net, "Look") is reading
     eaten = await NetOperations.fire(net, wait=True)
     assert eaten is not None and eaten.transition == "Eat" and net.place("Gone").tokens == [1]
+
+
+# --- a run fires what a hold it ends lets launch --------------------------------------------------------
+
+
+def lifting(gate: threading.Event, moving: bool) -> tuple[Net, Net]:
+    """The box, on ``Boxes``, inner first, has ``Work`` in flight on a thread, which
+    waits on ``gate``, and ``Note``, enabled. ``Ship`` takes the box and the order
+    ``Check``, reserved, reads; it waits for both, and a choice holds the box still.
+    ``Release``, inline, opens the gate and waits until ``Work``'s thread has ended, so
+    that ``Work`` lands after the choice of the round that launched ``Release``."""
+    started: list[threading.Thread] = []
+    begun = threading.Event()
+
+    def work(job: int) -> int:
+        started.append(threading.current_thread())
+        begun.set()
+        assert gate.wait(5), "the test never opened the gate"
+        return job
+
+    def release(token: int) -> int:
+        assert begun.wait(5), "Work never began"
+        gate.set()
+        started[0].join(5)
+        assert not started[0].is_alive(), "Work's thread never ended"
+        return token
+
+    box = NetOperations.build([
+        Place("Jobs", int, [1]), Place("Worked", int), Place("Notes", int), Place("Noted", int),
+        Transition("Work", work, inputs=[Arcs.take("job", "Jobs")], outputs=[Arcs.output("worked", "Worked")],
+                   real_time_limit=600),
+        Transition("Note", lambda note: note, inputs=[Arcs.take("note", "Notes")],
+                   outputs=[Arcs.output("noted", "Noted")], inline=True),
+    ], exposed=True)
+    outer = NetOperations.build([
+        Place("Orders", int, [7]), Place("Boxes", Net, [box], nested=True), Place("Shipped", int),
+        Place("Releases", int), Place("Released", int),
+        Transition("Check", lambda order: None, inputs=[Arcs.read("order", "Orders")], inline=True,
+                   waits_for_launch=True, priority=2),
+        Transition("Ship", lambda box, order: order, inputs=[Arcs.take("box", "Boxes"), Arcs.take("order", "Orders")],
+                   outputs=[Arcs.output("shipped", "Shipped")], inline=True),
+        Transition("Release", release, inputs=[Arcs.take("token", "Releases")],
+                   outputs=[Arcs.output("released", "Released")], inline=True),
+    ], exposed=True, clock=Clock.simulated(NINE, rate=1 if moving else 0, source=ManualTime(NINE)))
+    return outer, box
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("moving", [False, True], ids=["stands still", "moves"])
+@pytest.mark.parametrize("mode", [ExecutionMode.SEQUENTIAL, ExecutionMode.CONCURRENT], ids=["sequential", "concurrent"])
+async def test_a_run_fires_in_a_net_whose_hold_its_round_ended_though_the_round_changed_nothing_else(mode, moving):
+    """The round that launches ``Release`` lands ``Work`` after its choice, the box
+    still held; the next round changes nothing but the hold, which its choice ends,
+    ``Ship`` waiting only for the reservation then. A round more fires ``Note``, so the
+    run goes on and fires it, and then waits for ``Check``'s launch (rules/firing.md 4:
+    it ends once nothing it can launch or land remains)."""
+    gate = threading.Event()
+    outer, box = lifting(gate, moving)
+    assert (await NetOperations.fire(outer, "Check")).reserved
+    assert not (await NetOperations.fire(box, "Work")).reserved
+    assert await NetOperations.fire(outer) is None, "the choice holds the box"
+    NestedNets.put(box, "Notes", [1])
+    NestedNets.put(outer, "Releases", [1])
+    try:
+        summary = await asyncio.wait_for(Runner.run(RunContext(outer, mode=mode)), 5)
+    finally:
+        gate.set()
+    assert box.place("Worked").tokens == [1] and outer.place("Released").tokens == [1]
+    assert box.place("Noted").tokens == [1], "the run ended before the launch its last round's choice let"
+    assert (summary.quiesced, summary.waiting is not None and summary.waiting.transition) == (False, "Check")
+    assert Firable.holder(box) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", [ExecutionMode.SEQUENTIAL, ExecutionMode.CONCURRENT], ids=["sequential", "concurrent"])
+async def test_a_round_more_that_launches_nothing_ends_the_run_whatever_the_reading_said(mode, monkeypatch):
+    """Were the reading to say a round more would launch something where the next
+    choice launches nothing, the run goes on once and then ends: it never spins.
+    ``Check``, reserved, reads the order ``Charge`` waits for, and the reading is
+    made to say yes every time."""
+    reads: list[Net] = []
+
+    def always(net: Net) -> bool:
+        reads.append(net)
+        return True
+
+    monkeypatch.setattr(Waits, "would_launch", staticmethod(always))
+    net = NetOperations.build([
+        Place("Boxes", Net, [NetOperations.build([Place("Idle", int)])], nested=True),
+        Place("Orders", int, [7]), Place("Paid", int),
+        Transition("Check", lambda order: None, inputs=[Arcs.read("order", "Orders")], inline=True,
+                   waits_for_launch=True, priority=2),
+        Transition("Charge", lambda order: order, inputs=[Arcs.take("order", "Orders")],
+                   outputs=[Arcs.output("paid", "Paid")], inline=True),
+    ])
+    summary = await asyncio.wait_for(Runner.run(RunContext(net, mode=mode)), 5)
+    assert (summary.quiesced, summary.waiting is not None and summary.waiting.transition) == (False, "Check")
+    assert reads == [net], "read once, by the round after the reservation"
