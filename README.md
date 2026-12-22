@@ -203,7 +203,7 @@ firings = await NetOperations.step(net)              # a maximal step of the net
 outcomes = await NetOperations.wait(net, [firing, *firings])   # each landed, or failed with a kind and an error; None if reserved
 ended = await NetOperations.catch_up(net)            # what has returned, without blocking: for a frame loop
 await NetOperations.until_returned(net)              # woken, landing nothing, once there is something to land
-cancelled = await NetOperations.cancel_in_flight(net)   # land what has returned, cancel the rest
+ended = await NetOperations.cancel_in_flight(net)    # land what has returned, cancel the rest: both, in that order
 ```
 
 A firing by name that cannot launch now is refused with the first reason that applies, and nothing changes (`NotEnabledError`, `OutrankedError`, `WaitingForThreadError` and the others the docstring of `fire` lists). Where nothing can launch, `NetOperations.waiting(net)` says what the net waits for, as a typed `Waiting`.

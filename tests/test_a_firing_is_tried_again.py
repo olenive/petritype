@@ -1433,8 +1433,7 @@ def test_cancel_in_flight_fails_a_try_past_both_limits_as_deadline_passed():
         assert firing is not None
         assert gate.entered.acquire(timeout=5)
         NetOperations.advance(net, to=NINE + 3 * SECOND)
-        cancelled = await NetOperations.cancel_in_flight(net)
-        assert cancelled == []
+        assert await NetOperations.cancel_in_flight(net) == [firing], "failed as the cancel looked"
         assert firing.outcome is not None and firing.outcome.kind == "deadline_passed"
         assert kinds(net) == ["Launched", "TryFailed", "Failed"]
         gate.open.set()

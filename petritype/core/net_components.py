@@ -22356,8 +22356,11 @@ class NetOperations:
     @staticmethod
     async def cancel_in_flight(net: Net) -> list["Firing"]:
         """Cancel every firing in flight in ``net`` and in the nets inside it, at any
-        depth, and hand back their ``Firing`` values: ``net``'s own first, then those
-        of each net inside, depth first, each net's in the order launched. The nets
+        depth, and hand back the ``Firing`` of every firing it ended: first those that
+        landed or failed before the cancel, their functions returned or their time out,
+        then those cancelled, whose ``outcome.kind`` is ``"cancelled"``; of each part,
+        ``net``'s own first, then those of each net inside, depth first, each net's in
+        the order launched. The nets
         inside a net are looked for once its own firings are cancelled, so a firing in
         a net a token one of them held carries is cancelled too, and nothing is left
         reserved or in flight anywhere in the tree. As

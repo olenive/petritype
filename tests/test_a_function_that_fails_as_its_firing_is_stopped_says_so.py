@@ -360,7 +360,7 @@ def test_an_async_function_that_ended_before_a_cancel_looks_lands_first_and_is_n
         if said_first:
             await asyncio.wait({flight.task})  # done already: the loop turns once, its done callback first
             assert flight.done is not None
-        assert await NetOperations.cancel_in_flight(net) == [], "it had ended, and landed first"
+        assert await NetOperations.cancel_in_flight(net) == [firing], "it had ended, and landed first"
         assert firing.outcome is not None and isinstance(cause_of(firing), Cracked)
         await NetOperations.catch_up(net)
         assert net.place("Rack").tokens == ["Teapot"]

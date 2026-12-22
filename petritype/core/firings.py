@@ -2937,27 +2937,28 @@ class Launching:
         firings are cancelled before the nets inside it are looked for
         (``KeptAnswers.depth_first_afresh``): a token a cancelled firing took is back
         in its place by then, so a firing reserved in a net it carries, which no walk
-        found while the firing held it, is cancelled too, its cancel asked then. The
-        events of the nets inside are gathered into ``net``'s log after the landing and
-        after the cancel, so that its record keeps them in the order they happened
-        (``NestedNets.drain``)."""
+        found while the firing held it, is cancelled too, its cancel asked then. Hands
+        back every firing it ended: those landed or failed first, net by net, then
+        those cancelled. The events of the nets inside are gathered into ``net``'s log
+        after the landing and after the cancel, so that its record keeps them in the
+        order they happened (``NestedNets.drain``)."""
         nets = Flights.tree(net)
         if not any(each._live for each in nets):
             return []
         EncapsulatedNets.ensure_not_driven(net, "a cancellation")
-        cancelled: list[Firing] = []
+        ended: list[Firing] = []
         with NetEvents.one_change():
             for each in nets:
                 await Flights.notice(each)
-                Flights._land_returned(each)
+                ended.extend(Flights._land_returned(each))
             NestedNets.drain(net)
             for each in Flights.tree(net):
                 for flight in each._live.values():
                     Flights.ask_cancel(flight)
             for each in KeptAnswers.depth_first_afresh(net, Flights._entered):
-                cancelled.extend(await Flights.cancel(list(each._live.values())))
+                ended.extend(await Flights.cancel(list(each._live.values())))
             NestedNets.drain(net)
-        return cancelled
+        return ended
 
 
 class _StepStopped(Exception):

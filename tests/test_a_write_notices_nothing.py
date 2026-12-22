@@ -165,7 +165,7 @@ async def waited(net: Net, cook: Firing) -> None:
 async def cancelled(net: Net, cook: Firing) -> None:
     # The cancel lands and fails first: Cook fails as out of time, and nothing is left
     # to cancel.
-    assert await NetOperations.cancel_in_flight(net) == []
+    assert await NetOperations.cancel_in_flight(net) == [cook], "ended as the cancel looked"
 
 
 NEXT: dict[str, Callable[[Net, Firing], Awaitable[None]]] = {"a step": stepped, "a wait": waited, "a cancel": cancelled}
@@ -314,7 +314,7 @@ def test_a_load_is_refused_while_a_firing_out_of_time_is_in_flight_and_goes_ahea
             assert "a firing of its transition 'Cook' is in flight" in str(refused.value)
             assert in_flight(net, cook) and orders(net) == [2] and net.params["heat"] == 1
             assert net.drain_events() == [], "nothing changed"
-            assert await NetOperations.cancel_in_flight(net) == []
+            assert await NetOperations.cancel_in_flight(net) == [cook], "ended as the cancel looked"
             assert failed_as(cook, limit), "it failed as out of time as the cancel looked, so nothing was cancelled"
             WHOLE[act](net)
         finally:
