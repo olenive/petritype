@@ -18712,7 +18712,9 @@ class NetOperations:
         and reading it works each answer out afresh and compares it with the one kept,
         raising ``KeptAnswerError`` naming the net, the transition and what differed.
         It finds a guard, a filter, a key or a priority function that reads something
-        the net does not hold, its transition not marked ``reads_external_state``. Off
+        the net does not hold, its transition not marked ``reads_external_state``. Each
+        short cut the engine takes past work the net has no use for, a walk of its tree
+        say, is done in full beside it too (``KeptAnswers.agrees``). Off
         unless asked; off, it costs nothing. ``on=False`` stops it. A transition
         function is refused it on a net of its own tree, as any change
         (``ensure_may_change``)."""
