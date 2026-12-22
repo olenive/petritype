@@ -62,7 +62,8 @@ Drawn: a dotted frame round the group's nodes, titled with its name.
     function raising or answering a key that is not finite, fails there:
     the change stands, the token rests without keys until a later change
     gives it lawful ones, and whoever made the change meets the error: a
-    call raises it, and a run ends with it as with a failed firing.
+    call raises it, a run ends with it as with a failed firing, and the
+    protocol runner answers the request `key_failed`.
 
 ## The functions a net is given
 

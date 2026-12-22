@@ -88,6 +88,9 @@ class ErrorCode(StrEnum):
     # (§3, §6.3), refused after ``not_enabled`` and before ``outranked``.
     NOT_DUE = "not_due"
     NET_FUNCTION_FAILED = "net_function_failed"
+    # A request whose change stood, though a key of a token whose net it changed could not
+    # be worked out again (§13.1): the one error code whose request changed the net.
+    KEY_FAILED = "key_failed"
     UNSUPPORTED = "unsupported"
     INTERNAL = "internal"
 
@@ -236,8 +239,11 @@ class Lines:
         return {"id": request_id, "result": body}
 
     @staticmethod
-    def error(request_id: str, code: ErrorCode, message: str) -> dict:
-        return {"id": request_id, "error": {"message": message, "code": str(code)}}
+    def error(request_id: str, code: ErrorCode, message: str, data: Optional[dict] = None) -> dict:
+        body: dict = {"message": message, "code": str(code)}
+        if data is not None:
+            body["data"] = data
+        return {"id": request_id, "error": body}
 
     @staticmethod
     def notification(notification: "Notification") -> dict:

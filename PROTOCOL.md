@@ -87,7 +87,7 @@ told apart by their keys:
 | kind | shape | direction |
 |---|---|---|
 | request | `{"id": string, "method": string, "params"?: object}` | host to net process |
-| response | `{"id": string, "result": object}` or `{"id": string, "error": {"message": string, "code": string}}` | net process to host |
+| response | `{"id": string, "result": object}` or `{"id": string, "error": {"message": string, "code": string, "data"?: object}}` | net process to host |
 | notification | `{"method": string, "params": object}` | net process to host |
 
 - The request `id` is chosen by the host and echoed in the response. Requests
@@ -150,6 +150,7 @@ without parsing `message`:
 | `clock_not_simulated` | `advance` or `set_clock_rate` on a real clock (§6.3) |
 | `due_first` | `advance` on a clock that stands still while something due has not happened, or past the next time something is due; `message` names what, its net and the instant (§6.3) |
 | `net_function_failed` | a guard, filter, binding function, priority, timing or selector, or a copy of a token, failed before any launch (§6.3) |
+| `key_failed` | the one error whose request's change was made: it stands and was told, but a key of a token whose net it changed could not be worked out again, and the token rests without keys; `data` names it (§13.1) |
 | `unsupported` | this runtime cannot do this (for example `set_param` in a runtime without it) |
 | `internal` | anything else; `message` says what |
 
@@ -1088,8 +1089,9 @@ request when it arrives.
   once and launches beside the run's firing if it can; its refusal does not stop
   the run. The run stops, launching nothing more, when a firing anywhere in the
   tree fails while it runs, whoever launched it, the host included, or a choice
-  of its own fails or is refused (`execution_stopped`, reason
-  `transition_failed`, the first failure told); a firing cancelled by a
+  of its own fails or is refused, or a key fails as its turn changes a net a token
+  carries (§13.1) (`execution_stopped`, reason `transition_failed`, the first
+  failure told); a firing cancelled by a
   `cancel`, a press or an arc that cancels what is reserved stops nothing, and
   the host's request is answered as ever. Every answer the failure's landing
   completes, that of the request whose firing failed included, comes before
@@ -2823,6 +2825,21 @@ implement this section.
   token has no value for is left out. Keys are derived from the value:
   `added` and `mutated` carry `keys` under the same condition, as they
   stand after the change, and so does a `produced` entry (§7.1).
+- A token's keys are worked out again as a net it carries changes, at any
+  depth, once the change is whole: a request's, or a landing's or a turn's.
+  Where one cannot be, its function raising or answering a value not of its
+  kind or not finite, the change stands and the token rests without keys, a
+  token entry carrying `keys: {}`, until a later change gives it lawful ones.
+  A request whose change it was, an `inject`, a `press`, a `fire`, `step`,
+  `launch` or `cancel` among them, has its notifications written as usual and
+  is answered `key_failed` (§3), in place of its result or of the answer that
+  would wait for its firings: `data` is `{key, place, token, path?,
+  nested_id?}`, the key, its place, the token's id and, for a place of a net
+  inside, that net (§12.1), of the innermost key that failed; `message` names
+  it and each other that failed. A running net stops as for a failed firing
+  (§6.3), `error_type` the key's error's. A landing in a net not running that
+  no request makes, one an answer waits for included, answers nothing: the
+  state shows it.
 
 ### 13.2 Filters
 

@@ -63,6 +63,9 @@ def test_envelopes():
     assert Lines.error("7", ErrorCode.UNKNOWN_PLACE, "no") == {
         "id": "7", "error": {"message": "no", "code": "unknown_place"},
     }
+    assert Lines.error("7", ErrorCode.KEY_FAILED, "no", {"key": "k"}) == {
+        "id": "7", "error": {"message": "no", "code": "key_failed", "data": {"key": "k"}},
+    }
 
 
 def test_the_error_codes_are_the_closed_set():
@@ -72,7 +75,8 @@ def test_the_error_codes_are_the_closed_set():
         "invalid_token", "encapsulated_net", "held_by_firing", "place_full", "below_minimum", "function_still_running", "net_held", "not_enabled", "outranked",
         "tokens_being_read", "carrier_busy", "waiting_for_thread", "thread_unavailable", "no_spawner",
         "wait_would_block", "not_reserved",
-        "clock_not_simulated", "due_first", "not_due", "net_function_failed", "unsupported", "internal",
+        "clock_not_simulated", "due_first", "not_due", "net_function_failed", "key_failed", "unsupported",
+        "internal",
     }
 
 

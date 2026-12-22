@@ -16,10 +16,10 @@ that raises refusing it (``Keys.ensure_landing``), and kept with it while it
 rests there or a firing holds it: every read of them, by an arc, a query, the
 wire or a drawing, asks no key function (``Keys.kept_at``). They are worked out
 again when the token is replaced, and as a net it carries changes, at any depth,
-once the program's call that changes it is whole (``Keys._worked_out_again``),
-or each part of a run's change is (``_KeptKeys.settled``), or, for a change within
-the protocol runner, at their next read (``Keys.again``). A token changed in place keeps the keys it landed with; it is
-changed with ``NestedNets.replace``.
+once the change is whole (``Keys._worked_out_again``): a program's call, each
+part of a run (``_KeptKeys.settled``), or a request or wake of the protocol
+runner (``_KeptKeys.collected``). A token changed in place keeps the keys it
+landed with; it is changed with ``NestedNets.replace``.
 
 A filter (``petritype.core.filters``) is what an input arc, a query and a
 connection's view share. ``Filtering`` asks one of a token. ``Query.matches``
@@ -45,7 +45,7 @@ from petritype.core.filters import COMPARISONS, EQUALITIES, ORDERS, STANDARD, Fi
 from petritype.core.net_components import (
     _ASKED, _NETS_BY_ID, Containment, EncapsulatedNets, Key, KeptAnswerError, KeyFailedError, Net, Place,
     MapPlaceNames, Questions,
-    _Asked, _Change, _Keyless, _KeptKeys, _KIND_WORDS, _named, _Refusals,
+    _Asked, _Change, _Keyless, _KeptKeys, _KeyFailure, _KIND_WORDS, _named, _Refusals,
 )
 
 __all__ = ["Filtering", "Key", "KeyValue", "Keys", "Match", "Query"]
@@ -165,9 +165,10 @@ class Keys:
         worked out when it landed or last worked out again, asking no key function;
         empty for a token that rests without keys (``_Keyless``). Where a net the token
         carries has changed since (its count of changes, ``Net._gen``, has moved),
-        they are worked out again now: for the change a program's call is making, as
-        that change works them out (``_worked_out_again``), and otherwise as a read
-        does (``again``), and kept with the counts as they stand. ``None`` where there
+        they are worked out again now: for the change being made on this thread, as
+        that change works them out (``_worked_out_again``), and otherwise, a read on
+        another thread in the middle of a change, as a read does (``again``), and
+        kept with the counts as they stand. ``None`` where there
         are none to use, and the keys are then worked out as they are read (``of``):
         for a place that declares no key or belongs to no net, and where a read's
         working them out again fails. Each entry is kept beside its token
@@ -242,6 +243,7 @@ class Keys:
         ids = place._token_ids
         token_id = ids[index] if index < len(ids) else None
         keys: dict[str, KeyValue] = {}
+        name = ""
         try:
             for name, key in (place.keys or {}).items():
                 value = Keys._landing(place, name, key, token, token_id)
@@ -249,7 +251,7 @@ class Keys:
                     keys[name] = value
         except Exception as error:
             keys = _Keyless()
-            change.failures.append(error)
+            change.failures.append(_KeyFailure(error, name, place, token_id))
         entries = place._keys
         try:
             if entries[index][0] is token:
@@ -261,12 +263,11 @@ class Keys:
     @staticmethod
     def again(place: Place, token: Any) -> Optional[dict[str, KeyValue]]:
         """The keys of ``token`` in ``place`` worked out again, at a read after a
-        net it carries changed within the protocol runner; ``None`` where
-        that fails, a key function raising or giving a value not of its kind or not
-        finite. Who is to be raised such a failure there is not decided: the change
-        stands, nothing is kept, and the read works the keys out as it is made (``of``,
-        ``one``), failing, as does every read until a change lets them be worked out
-        again."""
+        net it carries changed, not by the change being made on its thread: a read on
+        another thread in the middle of a change, which that change answers for; ``None``
+        where that fails, a key function raising or giving a value not of its kind or
+        not finite, nothing kept, and the read works the keys out as it is made
+        (``of``, ``one``)."""
         try:
             return Keys._now(place, token)
         except Exception:

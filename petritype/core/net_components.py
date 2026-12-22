@@ -334,14 +334,9 @@ _ASKED: contextvars.ContextVar[Optional["_Asked"]] = contextvars.ContextVar("_pe
 # is whole (``TimedTransitions.event``); ``None`` outside one.
 _EVENT: contextvars.ContextVar[Optional[list["Net"]]] = contextvars.ContextVar("_petritype_event", default=None)
 
-# The change a program's call or a run is making, whose carriers have their keys worked
-# out again once it is whole (``_KeptKeys.change``, ``_KeptKeys.settled``);
-# ``_KEYS_AT_NEXT_READ`` within the protocol runner, set and reset in place, and ``None``
-# outside all three: there a token's keys are worked out again at their next read.
-_CHANGE: contextvars.ContextVar[Union["_Change", object, None]] = contextvars.ContextVar(
-    "_petritype_change", default=None,
-)
-_KEYS_AT_NEXT_READ = object()
+# The change a program's call, a run or the protocol runner is making, whose carriers have
+# their keys worked out again once it is whole (``_KeptKeys``); ``None`` outside one.
+_CHANGE: contextvars.ContextVar[Optional["_Change"]] = contextvars.ContextVar("_petritype_change", default=None)
 
 _TYPE_HINTS_CACHE: "weakref.WeakKeyDictionary[Any, tuple[Any, dict[str, Any]]]" = weakref.WeakKeyDictionary()
 
@@ -2308,9 +2303,9 @@ class Place(PositionalArgsBaseModel):
     _out: int = PrivateAttr(default=0)
     _coming: int = PrivateAttr(default=0)
     # Each token's keys, parallel to ``tokens``, as ``(token, keys, carried)``: worked out
-    # as it landed, or at a read since, with the count of changes of each net it carries
+    # as it landed, or again since, with the count of changes of each net it carries
     # then, which marks them stale once one moves (``_KeptKeys``); ``None`` for none kept,
-    # worked out at the next read (``Keys.kept_at``). Empty for a place that declares no
+    # worked out as they are read (``Keys.kept_at``). Empty for a place that declares no
     # key. A copy and a pickle keep them with their tokens.
     _keys: list[_Entry] = PrivateAttr(default_factory=list)
 
@@ -10072,9 +10067,8 @@ class KeptAnswers:
         them, and the answers of the transitions on the place of the token that
         carries it, since a guard, a filter or a key may read into the net it carries.
         Each net's count of changes (``_gen``) moves, which marks stale the keys kept
-        for a token that carries it (``_KeptKeys``), and a program's call notes that
-        token, to work its keys out again once its change is whole
-        (``_KeptKeys.change``). Follows the nets' notes outward
+        for a token that carries it (``_KeptKeys``), and the change being made notes
+        that token, to work its keys out again once it is whole (``_KeptKeys``). Follows the nets' notes outward
         (``Containment.noted_around``): a stale note marks too much, never too little."""
         net._gen += 1
         net._tree = None
@@ -11892,15 +11886,27 @@ class _Keyless(dict):
 
 
 @dataclass
+class _KeyFailure:
+    """A key that could not be worked out again for a change (``_Change``): the error,
+    as a landing raises it (``petritype.core.keys.Keys._landing``), the key, the place
+    that declares it and the token's id there."""
+
+    error: Exception
+    key: str
+    place: "Place"
+    token_id: Optional[int]
+
+
+@dataclass
 class _Change:
-    """A change a program's call makes (``_KeptKeys.change``): the thread it is made
-    on; each place and net, by their ids, of a token whose net it changed, at any
-    depth, in the order noted, the innermost first; what working their keys out again
-    raised; and whether it is whole."""
+    """A change a program's call, a run or the protocol runner makes (``_KeptKeys``):
+    the thread it is made on; each place and net, by their ids, of a token whose net it
+    changed, at any depth, in the order noted, the innermost first; the keys that could
+    not be worked out again; and whether it is whole."""
 
     thread: int
     carriers: dict[tuple[int, int], tuple["Place", "Net"]] = field(default_factory=dict)
-    failures: list[Exception] = field(default_factory=list)
+    failures: list[_KeyFailure] = field(default_factory=list)
     whole: bool = False
 
 
@@ -11910,14 +11916,14 @@ class _KeptKeys:
     worked out and checked as it lands (``landed``) and handed to the writers with
     it (``_Writers``), kept by a firing that takes it (``FiringTokenIds.keys``), and
     worked out again on a replacement, which lands, and as a net the token carries
-    changes, at any depth, once the program's call that changes it is whole
-    (``change``), or each part of a run's change is (``settled``). Each kept entry
-    notes the count of changes (``Net._gen``) of each net its token carries itself, as it stood when
-    the keys were worked out; every change in a net moves its count and that of
-    each net around it (``KeptAnswers.changed``), so a moved count marks the keys
-    stale, and a change no call or run made, within the protocol runner, has them
-    worked out again at their next read. A place that declares no key keeps
-    none, and a token that carries no net has nothing to compare."""
+    changes, at any depth, once the change is whole: a program's call's
+    (``change``), each part of a run's (``settled``), or a request's or a wake's of
+    the protocol runner (``collected``). Each kept entry notes the count of changes
+    (``Net._gen``) of each net its token carries itself, as it stood when the keys
+    were worked out; every change in a net moves its count and that of each net
+    around it (``KeptAnswers.changed``), so a moved count marks the keys stale until
+    the change works them out. A place that declares no key keeps none, and a token
+    that carries no net has nothing to compare."""
 
     @staticmethod
     @contextmanager
@@ -11930,13 +11936,9 @@ class _KeptKeys:
         rests without keys (``_Keyless``) until a later change gives it lawful ones;
         the change stands, and the call raises the first such error, with a note for
         each other, or notes each on the error it raises itself (``ended``). Within
-        another such call on its thread, or a run's change (``settled``), it is that
-        one's; within the protocol runner (``_KEYS_AT_NEXT_READ``) keys are worked out
-        again at their next read."""
-        current = _CHANGE.get()
-        if current is _KEYS_AT_NEXT_READ or (
-            isinstance(current, _Change) and not current.whole and current.thread == threading.get_ident()
-        ):
+        another such call on its thread, a run's change (``settled``) or the protocol
+        runner's (``collected``), it is that one's."""
+        if _KeptKeys._now() is not None:
             yield
             return
         change = _Change(threading.get_ident())
@@ -11958,9 +11960,9 @@ class _KeptKeys:
         _KeptKeys._whole(change)
         if raised is not None:
             for failure in change.failures:
-                raised.add_note(_KeptKeys._said(failure))
+                raised.add_note(_KeptKeys._said(failure.error))
             return
-        _KeptKeys._raise_first(change.failures)
+        _KeptKeys._raise_first([failure.error for failure in change.failures])
 
     @staticmethod
     def settled(change: _Change) -> None:
@@ -11974,7 +11976,7 @@ class _KeptKeys:
         while carriers:
             place, inner = carriers.pop(next(iter(carriers)))
             Keys._worked_out_again(place, inner, change)
-        failures = list(change.failures)
+        failures = [failure.error for failure in change.failures]
         change.failures.clear()
         _KeptKeys._raise_first(failures)
 
@@ -11989,36 +11991,42 @@ class _KeptKeys:
 
     @staticmethod
     @contextmanager
-    def at_next_read() -> Iterator[None]:
-        """Around the protocol runner's work, as a run is (``_KEYS_AT_NEXT_READ``): a
-        token's keys are worked out again at their next read, a read failing while
-        they cannot be."""
-        token = _CHANGE.set(_KEYS_AT_NEXT_READ)
+    def collected() -> Iterator[_Change]:
+        """Around a piece of the protocol runner's work, a request or a wake: a change
+        of its own, which the calls within it join, made whole as it ends, whatever
+        ends it, raising nothing: the runner answers for the keys that failed
+        (``_Change.failures``)."""
+        change = _Change(threading.get_ident())
+        token = _CHANGE.set(change)
         try:
-            yield
+            yield change
         finally:
             _CHANGE.reset(token)
+            _KeptKeys._whole(change)
+
+    @staticmethod
+    def said(failure: Exception) -> str:
+        """A key's error as a note on another error names it, without the
+        library's mark (``_said``)."""
+        return f"the keys of a token whose net changed could not be worked out again either: {type(failure).__name__}: {failure}"
 
     @staticmethod
     def _said(failure: Exception) -> str:
-        return (
-            f"petritype: the keys of a token whose net changed could not be worked out again either: "
-            f"{type(failure).__name__}: {failure}"
-        )
+        return f"petritype: {_KeptKeys.said(failure)}"
 
     @staticmethod
     def _now() -> Optional[_Change]:
-        """The change a program's call is making on this thread, while it is not whole."""
+        """The change being made on this thread, while it is not whole."""
         current = _CHANGE.get()
-        if isinstance(current, _Change) and not current.whole and current.thread == threading.get_ident():
+        if current is not None and not current.whole and current.thread == threading.get_ident():
             return current
         return None
 
     @staticmethod
     def noted(place: "Place", inner: "Net") -> None:
         """``inner``, a net a token in ``place``, which declares keys, carries itself,
-        changed: within a program's call, note the token to work its keys out again
-        once the change is whole (``change``)."""
+        changed: within a change being made on this thread (``_now``), note the token
+        to work its keys out again once the change is whole."""
         change = _KeptKeys._now()
         if change is not None:
             change.carriers.setdefault((id(place), id(inner)), (place, inner))
