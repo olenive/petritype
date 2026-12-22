@@ -5,9 +5,9 @@ changes nothing; on one that moves, its round at the instant is its last, and it
 asks whether a round more would launch something: counting priority and the order
 things came due, a hold the next step of the net around ends (rules/nets-inside-nets.md
 21), a try due now in the nets it fires in and in those of passive places, and a timed
-transition due. Where one would, it ends as a limit ends it; where none would, it says
-what it waits for, naming what came due by its instant that it could not bring about,
-the instant at or before the clock's reading; and an error a guard, a priority or a
+transition due. It names what came due by its instant and did not launch, the instant at
+or before the clock's reading; with nothing left due it ends as a limit ends it where a
+round more would launch something, and else says what it waits for; and an error a guard, a priority or a
 timing raises there is raised by the run.
 
 Each run starts at nine and goes until nine: on a clock that moves its source stands
@@ -237,8 +237,8 @@ def test_a_try_due_at_once_after_the_rounds_last_landing_counts_as_a_launch_to_c
 ):
     """``Charge``, in a subnet, inline, declines its first try, its next due at once. A
     concurrent round lands it after it launched the tries due: on a clock that stands
-    still the run goes on and the try lands; on one that moves the run ends as a limit
-    ends it, the try still due. A sequential round launches the try as it lands the
+    still the run goes on and the try lands; on one that moves the run ends naming the
+    try, due by its instant and not launched. A sequential round launches the try as it lands the
     firing, on either clock. The run on a clock that moves said the net quiesced."""
     inner = NetOperations.build([
         Place("Orders", int, [7]), Place("Paid", int),
@@ -248,7 +248,8 @@ def test_a_try_due_at_once_after_the_rounds_last_landing_counts_as_a_launch_to_c
     outer = NetOperations.build([SubnetPlace("Till", inner)], clock=clock_of(moving, Listened(NINE)), exposed=True)
     summary = asyncio.run(at_nine(outer, mode))
     if moving and mode is ExecutionMode.CONCURRENT:
-        assert ended(summary) == (False, None)
+        assert ended(summary) == (False, "clock")
+        assert (summary.waiting.what, summary.waiting.transition, summary.waiting.at) == ("try", "Charge", NINE)
         assert tokens(inner, "Paid") == [] and NetOperations.in_flight_summary(inner).between_tries == 1
     else:
         assert ended(summary) == (True, None) and tokens(inner, "Paid") == [7]
@@ -259,8 +260,8 @@ def test_a_try_due_at_once_after_the_rounds_last_landing_counts_as_a_launch_to_c
 def test_a_try_due_at_once_in_a_passive_net_counts_as_a_launch_to_come(mode: ExecutionMode, moving: bool):
     """``Charge``, in a passive place's net and on a thread, declines its first try as
     the run lands it, its next due at once. On a clock that stands still the run
-    launches that try and it lands; on one that moves the run ends as a limit ends it,
-    since a round more would launch it. The run on a clock that moves said the net
+    launches that try and it lands; on one that moves the run ends naming the try, due by
+    its instant, though a round more would launch it. The run on a clock that moves said the net
     quiesced."""
     source = Listened(NINE)
     gate = threading.Event()
@@ -286,7 +287,7 @@ def test_a_try_due_at_once_in_a_passive_net_counts_as_a_launch_to_come(mode: Exe
 
     summary = asyncio.run(go())
     if moving:
-        assert ended(summary) == (False, None)
+        assert ended(summary) == (False, "clock") and summary.waiting.transition == "Charge"
         assert tokens(inner, "Paid") == [] and NetOperations.in_flight_summary(inner).between_tries == 1
     else:
         assert ended(summary) == (True, None) and tokens(inner, "Paid") == [7]

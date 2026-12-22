@@ -266,7 +266,7 @@ class Waits:
         A guard, a filter, a priority or a timing that raises raises here, as the
         round would meet it. A function abandoned in the tree, which refuses a launch
         where it is tried, is not asked, nor is the thread limit but where
-        ``thread_limit`` is given; ``left_due`` counts both."""
+        ``thread_limit`` is given; ``a_round_more`` counts both."""
         from petritype.core.firings import Flights
         holds: dict[int, frozenset[int]] = {}  # by a net the run fires in, the nets its next step holds
 
@@ -314,26 +314,20 @@ class Waits:
         return False
 
     @staticmethod
-    def left_due(net: Net) -> tuple[bool, Optional[_Next]]:
-        """How a run that ends at its instant on a clock that moves leaves ``net``, in a
-        reading begun already (``begin``), with nothing in flight in its tree: whether a
-        round more would launch something once nothing holds it up (``would_launch``),
-        and the first thing due at or before the clock's reading that a round more would
-        not bring about (``KeptAnswers.due``), ``None`` where a round more would launch
-        something or nothing is due by then. While a function abandoned in the tree runs
-        a round more launches nothing, whatever ``would_launch`` says
-        (``rules/firing.md`` 19), and none where all it would launch waits for a thread
-        that a firing outside ``net``, in a net around it, has (``_threads_elsewhere``),
-        so what is due by then is named. A function that has returned holds nothing,
-        since a round more first tells its return, or lands its firing."""
-        launches = Waits.would_launch(net)
-        if launches and all(
+    def a_round_more(net: Net) -> bool:
+        """Whether a round more on ``net`` would launch something as things stand, in a
+        reading begun already (``begin``), with nothing in flight in its tree
+        (``would_launch``): nothing while a function abandoned in the tree runs
+        (``rules/firing.md`` 19), nor what waits for a thread that a firing outside
+        ``net``, in a net around it, has (``_threads_elsewhere``). A function that has
+        returned holds nothing, since a round more first tells its return, or lands its
+        firing."""
+        if not Waits.would_launch(net) or not all(
             AbandonedFunctions._has_returned(record) for record in AbandonedFunctions.in_tree(net, sweep=False)
         ):
-            elsewhere = Waits._threads_elsewhere(net)
-            if elsewhere is None or Waits.would_launch(net, elsewhere):
-                return True, None
-        return launches, Waits.due_by_now(net)
+            return False
+        elsewhere = Waits._threads_elsewhere(net)
+        return elsewhere is None or Waits.would_launch(net, elsewhere)
 
     @staticmethod
     def thread_elsewhere(net: Net) -> bool:
@@ -365,12 +359,13 @@ class Waits:
         return found if held else None
 
     @staticmethod
-    def due_by_now(net: Net) -> Optional[_Next]:
-        """The first thing due at or before the clock's reading that has not launched
+    def due_by(net: Net, at: int, launches: bool) -> Optional[_Next]:
+        """The first thing due at or before ``at``, a run's instant, that has not launched
         (``KeptAnswers.due``), in a reading begun already (``begin``), whether or not a
-        round more would launch it; ``None`` where nothing is."""
-        found = KeptAnswers.due(net, in_flight=False)
-        return found if found is not None and found.at <= ClockStates.reading(net._clock) else None
+        round more would launch it; ``None`` where nothing is. With ``launches``, a round
+        more launching something, no recheck, which that round would make."""
+        found = KeptAnswers.due(net, in_flight=False, rechecks=not launches)
+        return found if found is not None and found.at <= at else None
 
     # --- the kinds ---
 

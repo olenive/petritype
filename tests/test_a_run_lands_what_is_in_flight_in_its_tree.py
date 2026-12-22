@@ -485,9 +485,8 @@ async def test_on_a_clock_that_stands_still_a_run_until_an_instant_waits_for_a_f
 @pytest.mark.parametrize("mode", MODES)
 async def test_on_a_clock_that_moves_a_run_that_comes_to_its_instant_lands_a_firing_inside_before_it_ends(mode):
     """The clock reads the instant while ``Inspect`` is in flight, which the run waits
-    for. The round its return wakes is the run's last: it lands ``Inspect`` first, then
-    fires what that let fire, ``Unload`` of the ship now free, as any round does, and
-    the run ends."""
+    for. The run lands it and launches nothing more, its instant past: ``Unload`` of the
+    ship now free waits for the next run."""
     source = ManualTime(NINE)
     gate = Gate()
     first = ship(gate.function)
@@ -501,10 +500,10 @@ async def test_on_a_clock_that_moves_a_run_that_comes_to_its_instant_lands_a_fir
     gate.open.set()
     summary = await asyncio.wait_for(run, 5)
     assert (summary.quiesced, summary.waiting, summary.counts) == (
-        True, None, Counts(reserved=1, launched=1, landed=2),
+        False, None, Counts(landed=1),
     )
     assert inspect.outcome is not None and inspect.outcome.landed
-    assert tokens(net, "Yard") == [] and tokens(net, "Docked") == [first], "the last round unloaded it"
+    assert tokens(net, "Yard") == [first] and tokens(net, "Docked") == []
 
 
 # --- a reservation inside ----------------------------------------------------------------------------

@@ -568,6 +568,16 @@ class Flights:
         return [flight for flight in net._live.values() if not flight.reserved]
 
     @staticmethod
+    def returned_after(net: Net, instant: float) -> bool:
+        """Whether a firing in flight in ``net`` or a net inside it, not landed yet, has a
+        transition function that returned once the net's clock read later than
+        ``instant``, in milliseconds: it was in flight as the clock came to it."""
+        return any(
+            flight.returned_at is not None and flight.returned_at > instant
+            for each in Flights.tree(net) for flight in each._live.values() if flight.done is not None
+        )
+
+    @staticmethod
     def start(flight: _Flight) -> None:
         """Start the transition function of a firing ``launch`` launched: an inline one
         runs here and now, on the caller's thread, its limits judged as it lands, at once,
@@ -1253,6 +1263,7 @@ class Flights:
         *,
         ended: Optional[list[Firing]] = None,
         into: Optional[list[_Flight]] = None,
+        goes_on: Optional[Callable[[], bool]] = None,
     ) -> list[_Flight]:
         """What a call on ``net`` that lands does once it has landed and failed and
         before it chooses anything new: launch the tries due in every net of the tree
@@ -1262,11 +1273,11 @@ class Flights:
         happened. ``ended``, given, has the firings of ``net`` that ended here appended,
         in order; those of the other nets are told to their nets' observers and logs.
         ``into``, given, has the firing of each try appended as the try launches, once
-        however often it is tried (``launch_due_in``)."""
+        however often it is tried, and ``goes_on`` is as for ``launch_due_in``."""
         outermost = Containment.outermost(net)
         return Flights.launch_due_in(
             lambda: Flights.tree(outermost), thread_limit, ended=ended, own=net,
-            after=lambda: NestedNets.drain(outermost), into=into,
+            after=lambda: NestedNets.drain(outermost), into=into, goes_on=goes_on,
         )
 
     @staticmethod
@@ -1278,6 +1289,7 @@ class Flights:
         own: Optional[Net] = None,
         after: Optional[Callable[[], None]] = None,
         into: Optional[list[_Flight]] = None,
+        goes_on: Optional[Callable[[], bool]] = None,
     ) -> list[_Flight]:
         """Launch each try that is due in the nets ``walk`` gives, in the order the
         tree is walked (``tree``), one clock for them all (``Retries``): the earliest
@@ -1299,7 +1311,9 @@ class Flights:
         A firing whose cancel was asked is passed over (``_waiting_for_a_try``).
         ``after`` is called once each firing has ended here or each try has launched,
         an inline one landed: what it raises ends the call, nothing more launched.
-        Hands back the tries launched whose transition functions run on; ``into``, given,
+        ``goes_on``, given, is asked before each try that would launch: once it says no,
+        none does, as past a run's instant (``rules/time.md`` 21); what is out of time
+        fails all the same. Hands back the tries launched whose transition functions run on; ``into``, given,
         has the firing of each try that launches appended as it does, an inline one
         too and none twice, so that a caller that fails meanwhile has them; when
         ``ended`` is given, appends every firing that ended here, in
@@ -1356,6 +1370,8 @@ class Flights:
                 recounted = True
                 if not ThreadLimits.fits_function(thread_limit, flight.transition):
                     continue
+                if goes_on is not None and not goes_on():
+                    return launched
                 try:
                     observer_error = Flights._launch_try(flight, thread_limit)
                 except ThreadUnavailableError:
@@ -2396,6 +2412,7 @@ class Launching:
         run_inside: bool = True,
         begun: Optional[list[Net]] = None,
         into: Optional[list[_Flight]] = None,
+        goes_on: Optional[Callable[[], bool]] = None,
     ) -> Optional[_Flight | Firing]:
         """One deep step of ``net``, the old one-at-a-time step: the turns ahead of its
         own (its inner-first places, then the ring after its cursor), its own selector's
@@ -2416,13 +2433,16 @@ class Launching:
         ``before_launch`` is handed the net and the transition chosen, in whichever net
         of the step, once the selector has chosen it and before it launches or is
         reserved (a run's fuse). ``into``, given, has a firing launched in a net inside
-        appended as it launches, so that a call that then fails has it (``_member``)."""
+        appended as it launches, so that a call that then fails has it (``_member``).
+        ``goes_on``, given, is asked before a try due at once after an inline firing
+        inside failed launches (``Flights.launch_due_in``)."""
         NestedNets.drain(net)
         since = net._gen
         deep = NestedNets.any_nested(net)
         if deep:
             found = await Launching.turn(net, "ahead", thread_limit, land=land, later=later,
-                                         before_launch=before_launch, run_inside=run_inside, begun=begun, into=into)
+                                         before_launch=before_launch, run_inside=run_inside, begun=begun, into=into,
+                                         goes_on=goes_on)
             if found is not None:
                 return found
         own = Launching.own_choice(net, thread_limit, before_launch=before_launch, begun=begun)
@@ -2430,7 +2450,8 @@ class Launching:
             return own
         if deep:
             found = await Launching.turn(net, "behind", thread_limit, land=land, later=later,
-                                         before_launch=before_launch, run_inside=run_inside, begun=begun, into=into)
+                                         before_launch=before_launch, run_inside=run_inside, begun=begun, into=into,
+                                         goes_on=goes_on)
             if found is not None:
                 return found
         KeptAnswers.settle(net, since)
@@ -2491,6 +2512,7 @@ class Launching:
         run_inside: bool = True,
         begun: Optional[list[Net]] = None,
         into: Optional[list[_Flight]] = None,
+        goes_on: Optional[Callable[[], bool]] = None,
     ) -> Optional[Firing]:
         """One firing among the turns of one part of ``net``'s round
         (``NestedNets.turns``): the first member whose deep step launches. Its
@@ -2502,15 +2524,15 @@ class Launching:
         goes on. So does what no firing catches, which an inline function raises once its
         firing has failed (``Flights._end_and_raise``): the cursor moves and the events
         are gathered as for a function on a thread that raised the same. Each net whose
-        choice it begins is noted in ``begun`` where given, and ``into`` is as for
-        ``choice``."""
+        choice it begins is noted in ``begun`` where given, and ``into`` and ``goes_on``
+        are as for ``choice``."""
         for member in NestedNets.turns(net, part):
             if KeptAnswers.quiet(member.net):
                 continue
             try:
                 found = await Launching._member(member, thread_limit, land=land, later=later,
                                                 before_launch=before_launch, run_inside=run_inside, begun=begun,
-                                                into=into)
+                                                into=into, goes_on=goes_on)
             except BaseException as error:
                 if isinstance(error, Exception):
                     raise
@@ -2537,11 +2559,12 @@ class Launching:
         run_inside: bool = True,
         begun: Optional[list[Net]] = None,
         into: Optional[list[_Flight]] = None,
+        goes_on: Optional[Callable[[], bool]] = None,
     ) -> Optional[Firing]:
         inner = member.net
         found = await Launching.choice(
             inner, thread_limit, land=land, later=later, before_launch=before_launch, run_inside=run_inside,
-            begun=begun, into=into,
+            begun=begun, into=into, goes_on=goes_on,
         )
         if found is None or isinstance(found, Firing):
             return found
@@ -2553,7 +2576,8 @@ class Launching:
         if not run_inside:
             if Flights._at_once(flight):
                 Flights.land(flight)
-                Flights.launch_due_in(lambda: [inner], thread_limit, into=into)  # its own try due at once, if it failed
+                # Its own try due at once, if it failed.
+                Flights.launch_due_in(lambda: [inner], thread_limit, into=into, goes_on=goes_on)
             return flight.handle
         try:
             await Flights.function_ended(flight)
@@ -2565,7 +2589,8 @@ class Launching:
             if Flights._still_to_land(flight):
                 Flights.land(flight)
             if at_once:
-                Flights.launch_due_in(lambda: [inner], thread_limit, into=into)  # its own try due at once, if it failed
+                # Its own try due at once, if it failed.
+                Flights.launch_due_in(lambda: [inner], thread_limit, into=into, goes_on=goes_on)
             return flight.handle
         assert later is not None
         later.append(flight)
@@ -2583,6 +2608,7 @@ class Launching:
         after_launch: Optional[Callable[[_Flight], None]] = None,
         timed_chosen: frozenset[str] = frozenset(),
         begun: Optional[list[Net]] = None,
+        goes_on: Optional[Callable[[], bool]] = None,
     ) -> list[_Flight]:
         """Launch one step of the net, the literature's maximal step, honouring
         priority, the net's selector or tie-break, its switches, auto-concurrency, its
@@ -2614,7 +2640,8 @@ class Launching:
         function needs one, the tie-break's cursor put back; with none on a thread it is
         ``ThreadUnavailableError``, raised unless the step launched something already,
         which it keeps and hands back. A net held still makes no step. ``net`` is noted
-        in ``begun`` as its step begins (``KeptAnswers.begin``)."""
+        in ``begun`` as its step begins (``KeptAnswers.begin``). ``goes_on``, given, is
+        asked before each launch, and the step ends once it says no."""
         if Firable.holding_it(net) is not None:
             return []
         maps = NetOperations.maps(net)
@@ -2636,7 +2663,7 @@ class Launching:
         once = set(timed_chosen)
         launched: list[_Flight] = []
         try:
-            while candidates and (limit is None or len(launched) < limit):
+            while candidates and (limit is None or len(launched) < limit) and (goes_on is None or goes_on()):
                 last_pick = net._last_pick
                 chosen = Selection.pick(net, list(candidates))
                 if before_launch is not None:
@@ -2806,12 +2833,13 @@ class Launching:
     @staticmethod
     async def fire(
         net: Net, transition: Optional[str] = None, *, wait: bool = False, threads: Optional[int] = None,
-        run_inside: bool = True, begun: Optional[list[Net]] = None,
+        run_inside: bool = True, begun: Optional[list[Net]] = None, goes_on: Optional[Callable[[], bool]] = None,
     ) -> Optional[Firing]:
         """``NetOperations.fire``. Without ``run_inside`` (the protocol runner), a turn
         that falls to a net inside is handed back in flight unless its transition
         function is inline (``choice``). An unnamed fire notes in ``begun`` each net
-        whose choice it begins, where given."""
+        whose choice it begins, where given. ``goes_on``, given, is asked before a try
+        due at once after its firing failed launches (``Flights.launch_due_in``)."""
         act = "a firing" if transition is None else f"firing {transition!r} by name"
         EncapsulatedNets.ensure_not_driven(net, act)
         await Flights.land_tree(net)
@@ -2825,7 +2853,7 @@ class Launching:
                 Launching.none_abandoned(net, act, thread_limit)
                 Launching.held(net, act)
                 found = await Launching.choice(
-                    net, thread_limit, land=True, run_inside=run_inside, begun=begun, into=launched,
+                    net, thread_limit, land=True, run_inside=run_inside, begun=begun, into=launched, goes_on=goes_on,
                 )
                 if found is None:
                     return None
@@ -2837,7 +2865,8 @@ class Launching:
             if Flights._at_once(flight) and not flight.reserved:
                 with NetEvents.after_launch(observer_error):
                     Flights.land(flight)
-                    Flights.launch_due(net, thread_limit, into=launched)  # a try due at once after its failure
+                    # A try due at once after its failure.
+                    Flights.launch_due(net, thread_limit, into=launched, goes_on=goes_on)
             if observer_error is not None:
                 raise observer_error
         except Exception as error:
@@ -2943,15 +2972,16 @@ class Launching:
         return [handle.outcome for handle in firings]
 
     @staticmethod
-    async def catch_up(net: Net) -> list[Firing]:
+    async def catch_up(net: Net, goes_on: Optional[Callable[[], bool]] = None) -> list[Firing]:
         """``NetOperations.catch_up``: with nothing reserved or in flight anywhere in the
-        tree, only the returns of abandoned functions are told."""
+        tree, only the returns of abandoned functions are told. ``goes_on``, given, is
+        asked before each try due launches (``Flights.launch_due_in``)."""
         if not Flights._entered(Containment.outermost(net)):
             AbandonedFunctions.notice(net)
             return []
         EncapsulatedNets.ensure_not_driven(net, "a catch-up", landing=True)
         ended = await Flights.land_tree(net)
-        Flights.launch_due(net, ended=ended)
+        Flights.launch_due(net, ended=ended, goes_on=goes_on)
         return ended
 
     @staticmethod

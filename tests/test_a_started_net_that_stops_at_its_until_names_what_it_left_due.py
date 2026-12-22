@@ -149,9 +149,9 @@ async def stopped_in_flight(held: Held, build: Any, *, threads: int = 1, reserve
     return stop["params"]
 
 
-async def test_a_started_net_whose_own_firing_is_in_flight_at_until_takes_its_last_turn_once_it_lands():
-    """``Mix``, the run's own firing, is in flight as the clock reads the instant: the
-    run's last turn comes once it has landed, and launches ``Bake``, due since 5."""
+async def test_a_started_net_whose_own_firing_returns_as_the_clock_reads_until_takes_its_last_turn():
+    """``Mix``, the run's own firing, returns while the clock reads the instant, which has
+    not passed: the run's last turn follows, and launches ``Bake``, due since 5."""
     held = Held()
     h = Harness(factory("shop", busy(held, *bake())), real_time=ManualTime(NINE))
     assert "result" in (await h.send("load", {"net": "shop", "params": {}, "threads": 1, "clock": MOVING}))[-1]

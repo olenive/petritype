@@ -581,6 +581,12 @@ class _Loaded:
     # whose answers the run's end reads (``_drive``, ``_ends_at_until``).
     until: Optional[int] = None
     until_turn: Optional[list[Net]] = None
+    # Whether the clock came to ``until`` while a firing held the run, which then launches
+    # nothing more and stops once its own firing has ended (``_look_at_until``); and
+    # whether a try due was held back so, for the runner to launch once the run has
+    # stopped (``_after``).
+    over: bool = False
+    tries_held: bool = False
     # The run's own last firing, and whether its next turn has been handed out.
     run_firing: Optional[Firing] = None
     turn_due: bool = False
@@ -702,6 +708,7 @@ class Owner:
         if isinstance(parsed, Malformed):
             out.lines.append(Lines.error(parsed.id, ErrorCode.INVALID_PARAMS, parsed.message))
             return out
+        self._look_at_until()
         if await self._serve(parsed, out):
             return out
         await self._after(out)
@@ -724,6 +731,7 @@ class Owner:
             if loaded.wake_at is not None and ClockStates.reading(loaded.outer.net._clock) >= loaded.wake_at:
                 loaded.timed_at = loaded.wake_at
             loaded.wake = loaded.wake_at = None
+            self._look_at_until()
             await self._catch_up(out)
         await self._after(out)
         return out
@@ -737,6 +745,7 @@ class Owner:
         out = Outgoing()
         if self._loaded is None:
             return out
+        self._look_at_until()
         await self._catch_up(out, telling=True)
         await self._after(out)
         return out
@@ -749,30 +758,77 @@ class Owner:
         the earliest due first, then from the loaded net down, then the lower firing
         id; tell each. A key that fails as what lands changes a net a token carries
         (``_KeptKeys.collected``) is told as no request made the change (``_keys_met``),
-        and a try the machine gives no thread for as the call settles (``_settle``)."""
+        and a try the machine gives no thread for as the call settles (``_settle``). For a
+        run past its ``until`` no try launches (``_goes_on``)."""
         loaded = self._loaded
+        goes_on = self._goes_on(self._until_reached() and not loaded.over)
         with _KeptKeys.collected() as change:
             if telling or any(
                 flying.net is not None for flying in (*loaded.flying.values(), *loaded.between.values())
             ):
                 try:
-                    await NetOperations.catch_up(loaded.outer.net)
+                    await Launching.catch_up(loaded.outer.net, goes_on)
                 except ThreadUnavailableError as error:
                     loaded.no_thread = error
                 except Exception:  # an observer of the program's; the call is whole
                     _log.exception("catching up a net raised")
         events = self._flush(out)
+        if goes_on is not None and _launches_in(events) and not goes_on():
+            loaded.over = True  # an inline try ran as ``until`` passed
         self._keys_met(change.failures, events, out)
+
+    def _look_at_until(self) -> None:
+        """As a call begins, before it lands anything: a run whose clock has passed its
+        ``until`` with its own firing in flight, or with a firing whose function returned
+        only then not landed yet, launches nothing more (``_Loaded.over``), as the
+        library's run a firing held past its instant (``rules/time.md`` 21)."""
+        loaded = self._loaded
+        if loaded is None or loaded.over or not self._until_passed():
+            return
+        own = loaded.run_firing
+        assert loaded.until is not None
+        loaded.over = (own is not None and own.outcome is None and not own.between_tries) \
+            or Flights.returned_after(loaded.outer.net, loaded.until)
+
+    def _until_passed(self) -> bool:
+        """Whether the clock of a running net given ``until``, one that moves, reads later
+        than it."""
+        loaded = self._loaded
+        return self._until_reached() and ClockStates.reading(loaded.outer.net._clock) > loaded.until
+
+    def _goes_on(self, at_until: bool) -> Optional[Callable[[], bool]]:
+        """What a running net asks before a try launches on its own: whether its ``until``
+        has not passed, a try it holds back noted (``_Loaded.tries_held``). ``None``, every
+        try launching, for a net not running or given no ``until``, and ``at_until``, for a
+        wake or a turn that begins once the clock reads it, the run's last."""
+        loaded = self._loaded
+        if not loaded.running or loaded.until is None or at_until:
+            return None
+
+        def goes_on() -> bool:
+            if not self._until_passed():
+                return True
+            loaded.tries_held = True
+            return False
+
+        return goes_on
 
     async def _after(self, out: Outgoing) -> None:
         """What every call ends with: the answers that waited for what ended
         (``_settle``), a running net kept going (``_drive``), whose turn lands
         what has returned first, so the answers are looked at again, before its stop
-        where it stops (``_answer_pending``), and the waits
+        where it stops (``_answer_pending``); a try the run held back past its ``until``
+        launched, once it has stopped, as a wake launches one of a net not running; and
+        the waits
         handed out: the wake, and one for each function abandoned (``_hand_out``)."""
         await self._settle(out)
         await self._drive(out)
         await self._settle(out)
+        loaded = self._loaded
+        if loaded is not None and loaded.tries_held and not loaded.running:
+            loaded.tries_held = False
+            await self._catch_up(out)
+            await self._settle(out)
         self._hand_out(out)
 
     def _hand_out(self, out: Outgoing) -> None:
@@ -2428,6 +2484,7 @@ class Owner:
         loaded.idle = False
         loaded.until = int(until) if until is not None else None
         loaded.until_turn = None
+        loaded.over = False
         loaded.went_on = False
         out.lines.append(Lines.result(request_id, {
             "status": "started", "marking_version": self.marking_version, "running": True,
@@ -2528,7 +2585,9 @@ class Owner:
         failing what is out of time and firing what can, so that what is due by
         ``until`` happens on either kind of clock; the run stops (``_ends_at_until``)
         once that turn has ended, or at once where it fires nothing or waits for a
-        function abandoned, what is in flight landing after. A choice that fails, or a
+        function abandoned, what is in flight landing after. A run a firing held past
+        ``until`` takes no such turn (``_Loaded.over``): it stops once its own firing has
+        ended, launching nothing more. A choice that fails, or a
         refusal of the whole net, stops it, and so, as the call settles, does a key that
         fails as the turn's catch-up or its firing changes a net a token carries
         (``_keys_met``): the turn launches nothing more. A key that fails in a turn
@@ -2542,8 +2601,8 @@ class Owner:
                 return
             loaded.run_firing = None  # ended, or between tries, which holds the run no more than a reservation
         at_until = self._until_reached()
-        if at_until and loaded.until_turn is not None:  # the turn at until, the run's last, has ended
-            self._ends_at_until(out, loaded.until_turn)
+        if loaded.over or at_until and loaded.until_turn is not None:  # held past until, or its turn there has ended
+            self._ends_at_until(out, loaded.until_turn or [])
             return
         net = loaded.outer.net
         begun: list[Net] = []  # the nets whose choice the turn begins, whose answers its rest reads
@@ -2551,11 +2610,16 @@ class Owner:
         try:
             with _KeptKeys.collected() as landing:
                 changes.append(landing)
-                await NetOperations.catch_up(net)
+                await Launching.catch_up(net, self._goes_on(at_until))
             if landing.failures:
                 self._keys_met(landing.failures, self._flush(out), out)
             if loaded.failures or loaded.keys_failed:
                 self._flush(out)
+                return
+            if not at_until and self._until_passed():  # as an inline try ran, or as the turn looked
+                loaded.over = _launches_in(self._flush(out)) > 0
+                loaded.turn_due = True
+                out.launches.append(Launch(_turn(self.generation)))
                 return
             if Retries.ensure_run_may_launch(net, "a firing"):
                 # Each function abandoned is of a transition switched off when it fails: the run
@@ -2566,7 +2630,9 @@ class Owner:
                 return
             with _KeptKeys.collected() as turn:
                 changes.append(turn)
-                handle = await Launching.fire(net, None, run_inside=False, begun=begun)
+                handle = await Launching.fire(
+                    net, None, run_inside=False, begun=begun, goes_on=self._goes_on(at_until=False),
+                )
         except Exception as error:
             events = self._flush(out)
             keys = [failure for change in changes for failure in change.failures]
@@ -2601,6 +2667,7 @@ class Owner:
         loaded.idle = False
         loaded.until_turn = begun if at_until else None
         if handle.reserved or handle.between_tries:
+            loaded.over = handle.between_tries and not at_until and self._until_passed()
             loaded.turn_due = True
             out.launches.append(Launch(_turn(self.generation)))
             return
@@ -2608,6 +2675,7 @@ class Owner:
         outcome = handle.outcome
         if outcome is None:
             return
+        loaded.over = not at_until and self._until_passed()  # its inline function ran as until passed
         if not outcome.landed:
             loaded.run_firing = None  # told as it failed: the run stops as the call settles
             return
@@ -2615,25 +2683,24 @@ class Owner:
         out.launches.append(Launch(_turn(self.generation)))
 
     def _ends_at_until(self, out: Outgoing, begun: list[Net]) -> None:
-        """A run on a clock that moves stops as its turn at ``until`` has ended (§6.3),
-        as the library's run does there: with nothing in flight and something due by
-        then that a turn more would not bring about (``Waits.left_due``),
-        ``"waiting"``, with what it waits for and ``next_due``, as on a clock that
-        stands still (``_at_rest``); else ``"until_reached"``. With a firing in flight
-        it stops at once, ``"until_reached"``, since what lands may let what is due
-        launch, and names in the same fields what was due by then and did not launch
-        (``Waits.due_by_now``). Read on the turn's answers, the nets in ``begun`` asked
+        """A run on a clock that moves stops as its turn at ``until`` has ended (§6.3), or
+        once its own firing, in flight as ``until`` passed, has, as the library's run does
+        there, naming the first thing due by then that did not launch, with what it waits
+        for and ``next_due``, as on a clock that stands still (``_at_rest``):
+        ``"waiting"`` where a turn more would not bring anything about
+        (``Waits.a_round_more``), and ``"until_reached"`` where one would, or a firing in
+        flight, for which it does not wait, may let it as it lands. With nothing left due,
+        ``"until_reached"`` alone. Read on the turn's answers, the nets in ``begun`` asked
         nothing again. What a guard, a filter, a priority or a timing raises here stops
         it as a failed choice."""
         loaded = self._loaded
         net = loaded.outer.net
+        assert loaded.until is not None
         try:
             Waits.begin(net, begun)
-            if loaded.flying:
-                Waits.would_launch(net)  # read for the error it may meet
-                stuck = Waits.due_by_now(net)
-            else:
-                _launches, stuck = Waits.left_due(net)
+            launches = Waits.would_launch(net)
+            stuck = Waits.due_by(net, loaded.until, launches=launches or bool(loaded.flying))
+            more = bool(loaded.flying) or Waits.a_round_more(net)
             found = None if stuck is None else Waits.first(net, stuck=stuck, name=self._net_named)
         except Exception as error:
             self._failed_choice(error, out)
@@ -2641,12 +2708,12 @@ class Owner:
         if found is None:
             self._stopped("until_reached", out)
         else:
-            self._stops_waiting(found, out, "until_reached" if loaded.flying else "waiting")
+            self._stops_waiting(found, out, "until_reached" if more else "waiting")
 
     def _stops_waiting(self, found: Waiting, out: Outgoing, reason: str = "waiting") -> None:
         """A running net stops with ``found``, what it waits for, and ``next_due``
-        where that is the clock: ``"waiting"``, or ``"until_reached"`` where a firing
-        in flight at its ``until`` may let what is due launch (``_ends_at_until``)."""
+        where that is the clock: ``"waiting"``, or ``"until_reached"`` where a turn past
+        its ``until`` could launch what is due (``_ends_at_until``)."""
         next_due = self._next_due() if isinstance(found, ClockWaiting) else None
         self._stopped(reason, out, next_due, self._waiting(self._loaded.outer, found))
 

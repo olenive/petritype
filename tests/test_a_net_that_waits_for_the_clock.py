@@ -607,11 +607,10 @@ def test_until_on_a_clock_that_moves_wakes_the_run_for_a_recheck_before_it(mode)
 
 
 @pytest.mark.parametrize("mode", MODES)
-def test_until_on_a_clock_that_moves_ends_a_busy_run_after_one_round_at_it_as_a_limit_does(mode):
+def test_until_on_a_clock_that_moves_ends_a_busy_run_as_the_firing_that_passes_it_lands(mode):
     """Each firing moves the clock on ten seconds, so there is always something to fire:
-    the round that begins once the clock reads ``until``, at 30 seconds, is the run's
-    last, and it ends as a limit ends it (until 2026-12-20 the run launched nothing once
-    the clock read ``until``, three launches)."""
+    the third passes ``until``, and the run launches nothing more and ends as a limit
+    ends it, nothing having come due by then."""
     source = ManualTime(NINE)
 
     def tick(x: int) -> int:
@@ -623,8 +622,8 @@ def test_until_on_a_clock_that_moves_ends_a_busy_run_after_one_round_at_it_as_a_
         Transition("Tick", tick, inputs=[Arcs.take("x", "P")], outputs=[Arcs.output("y", "P")], inline=True),
     ], clock=Clock.simulated(NINE, rate=1, source=source))
     summary = asyncio.run(Runner.run(RunContext(net, mode=mode), stop_after_n_firings=10, until=at(25)))
-    assert (summary.counts.launched, summary.quiesced, summary.waiting) == (4, False, None)
-    assert NetOperations.now(net) == at(40)
+    assert (summary.counts.launched, summary.quiesced, summary.waiting) == (3, False, None)
+    assert NetOperations.now(net) == at(30)
 
 
 @pytest.mark.parametrize("mode", MODES)

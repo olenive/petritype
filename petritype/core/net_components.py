@@ -10836,7 +10836,7 @@ class KeptAnswers:
         return found
 
     @staticmethod
-    def due(net: Net, in_flight: bool = True) -> Optional["_Next"]:
+    def due(net: Net, in_flight: bool = True, rechecks: bool = True) -> Optional["_Next"]:
         """The next time anything is due in ``net``'s tree, for ``NetOperations.advance``
         and its refusal and ``NetOperations.next_due`` (``_Next``): the earliest due
         instant of a timed transition noted enabled (``TimedTransitions``), which has
@@ -10852,7 +10852,8 @@ class KeptAnswers:
         ``_inside``); within a net, the due instants of timed transitions in the order
         declared, then the rechecks in the order declared, then the deadlines by
         firing id. With ``in_flight`` off, no deadline of a firing in flight: what is
-        due that no firing has launched for."""
+        due that no firing has launched for; with ``rechecks`` off, no recheck, which
+        launches nothing itself."""
         found: Optional[_Next] = None
 
         def enters(inner: Net) -> bool:
@@ -10869,7 +10870,7 @@ class KeptAnswers:
                 if state is not None and state.due is not None and (found is None or state.due < found.at):
                     found = _Next(state.due, current, transition.name, "due")
             for transition in current.transitions:
-                kept = current._kept.get(transition.name) if transition.name in timed else None
+                kept = current._kept.get(transition.name) if rechecks and transition.name in timed else None
                 if kept is not None and kept.until is not None and (found is None or kept.until < found.at):
                     found = _Next(kept.until, current, transition.name, "recheck")
             for firing, flight in sorted(current._live.items(), key=lambda item: item[0]):

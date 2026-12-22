@@ -14,6 +14,7 @@ from petritype import (
     Arcs, Clock, ClockWaiting, ExecutionMode, LaunchWaiting, Net, NetOperations, Place, RunContext, Runner, Timings,
     Transition,
 )
+from petritype.core.clock import ClockStates
 from petritype.core.net_components import AbandonedFunctions
 from petritype.core.waiting import Waits
 from tests.test_a_run_until_an_instant_ends_alike_on_either_clock import (
@@ -199,25 +200,24 @@ def test_a_run_held_up_by_an_abandoned_function_ends_at_until_though_nothing_com
 
 
 def test_an_abandoned_function_that_has_returned_holds_nothing_up():
-    """Its return is told by a round's first look, which then launches the try: nothing
-    is left due."""
+    """Its return is told by a round's first look, which then launches the try."""
     source, held = Listened(NINE), Held()
     net = desk(held, "a try")
     NetOperations.set_clock(net, Clock.simulated(NINE, rate=1, source=source))
 
     def left() -> tuple[bool, Any]:
         Waits.begin(net)
-        launches, due = Waits.left_due(net)
-        return launches, None if due is None else (due.kind, due.transition)
+        due = Waits.due_by(net, ClockStates.reading(net._clock), launches=True)
+        return Waits.a_round_more(net), None if due is None else (due.kind, due.transition)
 
     async def go() -> None:
         record = await abandoned(net, net, held, "a try", source, 1)
         source.move_on(4 * SECOND)
         try:
-            assert left() == (True, ("try", "Charge"))
+            assert left() == (False, ("try", "Charge"))
         finally:
             held.gate.set()
         await AbandonedFunctions.returned(record)
-        assert left() == (True, None)
+        assert left() == (True, ("try", "Charge"))
 
     asyncio.run(go())

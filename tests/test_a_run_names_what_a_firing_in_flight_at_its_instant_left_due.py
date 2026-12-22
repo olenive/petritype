@@ -2,9 +2,7 @@
 begins with a firing in flight, whoever launched it, lands that firing and names what
 was due by then and did not launch, though a round more would launch it (rules/time.md
 21), as a started net does at its ``until`` (PROTOCOL.md §6.3). ``Mix`` has the one
-thread; ``Bake`` has waited for it since 5 seconds past nine. Where nothing makes a round
-begin between the instant and ``Mix``'s landing, the round after the landing is the
-last, and launches ``Bake`` late. No test sleeps or polls: the clock reads a source moved
+thread; ``Bake`` has waited for it since 5 seconds past nine. No test sleeps or polls: the clock reads a source moved
 by hand once the run listens on it, and functions on threads wait at gates."""
 
 import asyncio
@@ -13,7 +11,7 @@ from typing import Any, Optional, Sequence
 import pytest
 
 from petritype import (
-    Arcs, Clock, ClockWaiting, ExecutionMode, ExternalState, Guards, Launched, LaunchWaiting, Net, NetOperations,
+    Arcs, Clock, ClockWaiting, ExecutionMode, ExternalState, Guards, LaunchWaiting, Net, NetOperations,
     Place, RunContext, Runner, RunSummary, Timings, Transition,
 )
 from tests.test_a_run_that_ends_at_its_instant_names_what_it_left_due import Held
@@ -214,29 +212,6 @@ def test_a_run_does_not_name_what_came_due_past_its_instant_where_the_landing_en
 
     summary = asyncio.run(go())
     assert (summary.quiesced, summary.waiting) == (False, None)
-
-
-@pytest.mark.parametrize("mode", MODES)
-def test_a_run_whose_last_round_begins_once_its_firing_landed_past_the_instant_launches_what_was_due(
-    mode: ExecutionMode,
-):
-    """Nothing makes a round begin between the instant and ``Mix``'s landing, 2 seconds
-    past it: the round after the landing is the last, and launches ``Bake``, late. A
-    sequential run makes no round while its own firing is in flight."""
-    source, held, launched = Listened(NINE), Held(), []
-
-    async def go() -> RunSummary:
-        sky = Sky()
-        net = built(source, *mix(held), *timed("Bake", 5), *sky.nodes(lambda: NetOperations.now(net)))
-        NetOperations.observe(net, lambda event, path, at: launched.append((event.transition, NetOperations.now(net)))
-                              if isinstance(event, Launched) else None)
-        concurrent = mode is CONCURRENT
-        return await ended(net, held, source, mode, [5] if concurrent else [], until=8 if concurrent else 3,
-                           sky=sky if concurrent else None)
-
-    summary = asyncio.run(go())
-    assert launched == [("Mix", NINE), ("Bake", NINE + (10 if mode is CONCURRENT else 5) * SECOND)]
-    assert (summary.quiesced, summary.waiting) == (True, None)
 
 
 @pytest.mark.counts_calls

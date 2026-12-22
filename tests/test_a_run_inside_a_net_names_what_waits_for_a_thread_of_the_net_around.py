@@ -14,6 +14,7 @@ from petritype import (
     Arcs, ClockWaiting, ExecutionMode, LaunchWaiting, Net, NetOperations, Place, RunContext, Runner, SubnetPlace,
     Timings, Transition,
 )
+from petritype.core.clock import ClockStates
 from petritype.core.net_components import NestedNets, ThreadLimits
 from petritype.core.waiting import Waits
 from tests.test_a_run_that_ends_at_its_instant_names_what_it_left_due import Held
@@ -148,14 +149,16 @@ def test_a_run_inside_whose_limit_leaves_a_thread_launches_what_is_due(mode: Exe
 @pytest.mark.parametrize("what", ["a try", "a timed transition"])
 def test_a_thread_whose_function_has_returned_holds_nothing_due_up(what: str):
     """A round more lands ``Mix`` first, as every call on the tree does, and then
-    launches what is due: nothing is left due. While ``Mix`` runs it is."""
+    launches what is due. While ``Mix`` runs it would launch nothing."""
     source, held = Listened(NINE), Held()
     outer, inner = house(what, held, source, True)
+    due = "Charge" if what == "a try" else "Ring"
 
     def left() -> tuple[bool, Optional[str]]:
+        """Whether a round more would launch something, and what is due."""
         Waits.begin(inner)
-        launches, due = Waits.left_due(inner)
-        return launches, None if due is None else due.transition
+        due = Waits.due_by(inner, ClockStates.reading(outer._clock), launches=True)
+        return Waits.a_round_more(inner), None if due is None else due.transition
 
     async def go() -> None:
         await tried_once(outer, inner)
@@ -163,14 +166,14 @@ def test_a_thread_whose_function_has_returned_holds_nothing_due_up(what: str):
         assert mix is not None
         source.move_on(10 * SECOND)
         try:
-            assert left() == (True, "Charge" if what == "a try" else "Ring")
+            assert left() == (False, due)
             ThreadLimits.set(outer, 2)
-            assert left() == (True, None), "a second thread is free"
+            assert left() == (True, due), "a second thread is free"
             ThreadLimits.set(outer, 1)
         finally:
             held.gate.set()
         await NetOperations.until_returned(outer)
-        assert mix.outcome is None and left() == (True, None)
+        assert mix.outcome is None and left() == (True, due)
         await NetOperations.wait(outer, [mix])
 
     asyncio.run(go())

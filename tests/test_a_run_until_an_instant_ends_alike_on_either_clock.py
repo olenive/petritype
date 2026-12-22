@@ -332,11 +332,10 @@ async def test_a_started_net_fails_a_firing_between_tries_whose_deadline_until_r
 
 
 @pytest.mark.asyncio
-async def test_a_started_net_whose_turn_crosses_until_takes_one_more_turn_then_stops():
+async def test_a_started_net_whose_turn_crosses_until_launches_nothing_more_and_stops():
     """The run's own ``Work``, on a thread, is still running when the clock passes
-    ``until``: it lands, and the turn that begins then, with the clock past ``until``, is
-    the run's last, as the library's round at ``until`` is: it launches one more
-    ``Work``, which lands, and the run stops, ``until_reached``, a third token left."""
+    ``until``: it lands, and the run launches nothing more and stops,
+    ``until_reached``, naming nothing, since no ``Work`` is timed."""
     source = ManualTime(NINE)
     gate, begun = threading.Event(), threading.Event()
 
@@ -361,11 +360,11 @@ async def test_a_started_net_whose_turn_crosses_until_takes_one_more_turn_then_s
     source.move_on(10 * SECOND)
     gate.set()
     lines = await h.land()
-    assert told(lines) == ["landed", "launched", "landed", "execution_stopped"], "one turn at until"
-    assert [line["params"]["reason"] for line in lines if line.get("method") == "execution_stopped"] == ["until_reached"]
+    assert told(lines) == ["landed", "execution_stopped"]
+    assert lines[-1]["params"] == {"reason": "until_reached", "marking_version": 2, "running": False}
     assert not h.pending
     places = result(await h.send("get_state"))["marking"]["places"]
-    assert (places["In"]["count"], places["Out"]["count"]) == (1, 2)
+    assert (places["In"]["count"], places["Out"]["count"]) == (2, 1)
 
 
 # --- the round that begins at until is the last, whenever the clock came to it ----------------------------
@@ -479,7 +478,8 @@ def test_the_run_makes_one_round_at_until_not_rounds_until_it_comes_to_rest(
     at rest and fires both. On one that moves it makes the one round at ``until``, as
     the Rust library does, since rounds until rest would never end a net that can
     always fire: a sequential round fires one of two due, and what its landing enables
-    waits for the next call; the run then ends as a limit ends it."""
+    waits for the next call; the run then names ``Ding``, due by its instant, and ends as
+    a limit ends it where only ``Bell`` is left."""
     source = Listened(NINE)
     second = Transition(
         "Ding", lambda x: x, inline=True, inputs=[Arcs.take("x", "Dings")], outputs=[Arcs.output("y", "Rung")],
@@ -496,7 +496,11 @@ def test_the_run_makes_one_round_at_until_not_rounds_until_it_comes_to_rest(
     summary = asyncio.run(run_until(net, mode, source, moving, 10))
     both = not moving or (case == "two due at until" and mode is ExecutionMode.CONCURRENT)
     assert summary.counts.launched == (2 if both else 1)
-    assert (summary.quiesced, summary.waiting) == ((True, None) if both else (False, None))
+    waiting = summary.waiting
+    named = None if waiting is None else (waiting.kind, waiting.transition, waiting.at)
+    assert (summary.quiesced, named) == (
+        (True, None) if both else (False, ("clock", "Ding", NINE + 10 * SECOND) if case == "two due at until" else None)
+    )
 
 
 @pytest.mark.asyncio
