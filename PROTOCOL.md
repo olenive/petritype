@@ -294,10 +294,10 @@ net down whichever net's state carries them, and are absent for the loaded
 net. `at` is an instant written as every time is; it is at or before `now`
 where a run given `until` stopped with something due that it had not brought
 about (§6.3). There the `clock` kind may stand beside a firing in flight, and
-the `path` of a net whose token that firing took says where it was taken from. A token's `id` is a string (§2), and a
-holder's `firing` is absent where none is listed. `words` says it for people,
-in the runtime's own words, which end where it is, innermost first, and
-name nothing the fields do not.
+the `path` of a net whose token that firing took says where it was taken
+from. A token's `id` is a string (§2), and a holder's `firing` is absent
+where none is listed. `words` says it for people, in the runtime's own words,
+which end where it is, innermost first, and name nothing the fields do not.
 
 `abandoned` lists the net's own firings whose functions the engine abandoned
 and which have not yet been told returned, each as `{firing, transition, kind,
@@ -1134,10 +1134,12 @@ request when it arrives.
   about: in a net no deep step enters, outranked, waiting for a free token, or
   held up by an abandoned function. `waiting` is that thing, its `at` at or
   before `now`, with `next_due`, or a `launch` with it as its `clock`. With a
-  firing in flight the run stops at once too, `"until_reached"`, since a turn
-  more once it lands could launch what was due; what was due by then and had
-  not launched is named in the same fields (since 2026-12-22). Else the reason
-  is `"until_reached"`, with no field beside it.
+  firing in flight that the run did not launch, it stops at once too,
+  `"until_reached"`, since a turn more once that lands could launch what was
+  due; what was due by then and had not launched is named in the same fields
+  (since 2026-12-22). For a firing of its own the run waits, its last turn
+  coming after it. Else the reason is `"until_reached"`, with no field beside
+  it.
   `stop` is answered at once and cancels nothing: what is in flight lands, and
   the net launches nothing more on its own.
 - **`reset` and `load` are done at once**, whatever is in flight: what has
