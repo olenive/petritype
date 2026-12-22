@@ -65,9 +65,11 @@ Drawn: a dotted frame round the group's nodes, titled with its name.
     cannot be worked out again as a net its token carries changes, its
     function raising or answering a key that is not finite, fails there:
     the change stands, the token rests without keys until a later change
-    gives it lawful ones, and whoever made the change meets the error: a
-    call raises it, a run ends with it as with a failed firing, and the
-    protocol runner answers the request `key_failed`.
+    gives it lawful ones, and whoever made the change meets the error,
+    or, where a firing holds the token and that call has ended, the call
+    that ends the firing: a call raises it, a run ends with it as with a
+    failed firing, and the protocol runner answers the request
+    `key_failed`.
 
 ## The functions a net is given
 
