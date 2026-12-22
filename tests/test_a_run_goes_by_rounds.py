@@ -202,6 +202,42 @@ async def test_a_run_that_ends_makes_one_move_a_round_until_none_is_left(mode):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mode", MODES, ids=MODE_IDS)
+async def test_a_round_that_changed_the_net_only_before_its_choice_and_launched_nothing_is_the_last(mode):
+    """The run's round takes an ``Extend`` into ``Out``, from which nothing takes, and
+    launches nothing: nothing has changed since its choice, so the run ends with that
+    round, the net at rest, where it went round once more to find the same."""
+    net = idle_net()
+    rounds: list[int] = []
+    inbox = RoundMarks(lambda: rounds.append(1))
+    inbox.put_nowait(Extend("Out", [5]))
+    summary = await Runner.run(RunContext(net=net, mode=mode, inbox=inbox))
+    assert len(rounds) == 1 and (summary.quiesced, summary.waiting) == (True, None)
+    assert tokens(net, "In", "Out") == [[], [5]]
+
+
+async def echo(x: int) -> int:
+    return x
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", MODES, ids=MODE_IDS)
+async def test_a_round_that_lands_the_last_firing_before_its_choice_is_the_last(mode):
+    """``Work`` is async. A concurrent round launches it, and the next lands it before
+    its choice, which finds nothing more to launch: that round is the run's last, where
+    it went round once more. One firing at a time, the round that launches it lands it,
+    and the round after finds nothing."""
+    net = NetOperations.build([
+        Place("In", int, [1]), Place("Out", int),
+        Transition("Work", echo, inputs=[Arcs.take("x", "In")], outputs=[Arcs.output("y", "Out")]),
+    ])
+    rounds: list[int] = []
+    summary = await Runner.run(RunContext(net=net, mode=mode, inbox=RoundMarks(lambda: rounds.append(1))))
+    assert len(rounds) == 2 and (summary.quiesced, summary.waiting) == (True, None)
+    assert tokens(net, "In", "Out") == [[], [1]]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", MODES, ids=MODE_IDS)
 async def test_a_net_that_never_rests_runs_flat_out_and_lets_the_programs_tasks_run(mode):
     """With no pace the next round starts after one turn of the event loop, so a task
     of the program's own gets its turn and can stop the run."""
