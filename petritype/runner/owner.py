@@ -2074,13 +2074,15 @@ class Owner:
         """Await ``call``, a launch or a cancel through the library, and answer what
         refused it with its code (``REFUSALS``) and the library's words, ``act`` named as
         what was refused (a press, which the library refuses as a ``fire``), or with
-        ``net_function_failed`` for any other error before launch: a guard, a filter, a
-        priority, a timing or a selector that failed, or a copy of a token. Nothing launched then;
-        what the call landed first is told before the error."""
+        ``net_function_failed`` for any other error: a guard, a filter, a binding
+        function, a priority, a timing or a selector that failed, or a copy of a token.
+        Its words say how many launches the call had made by then, a later try's
+        counted (``_launches_in``); those, and what the call landed, are told before
+        the error."""
         try:
             return await call()
         except Exception as error:
-            self._flush(out)
+            launches = _launches_in(self._flush(out))
             for kind, code in REFUSALS:
                 if isinstance(error, kind):
                     said = self._said(error)
@@ -2088,9 +2090,10 @@ class Owner:
                     if isinstance(own, str) and own != act and said.startswith(f"{own} is refused"):
                         said = act + said[len(own):]
                     raise ProtocolError(code, said) from error
+            when = "before any launch" if not launches else f"after {launches} launch{'es' if launches > 1 else ''}"
             raise ProtocolError(
                 ErrorCode.NET_FUNCTION_FAILED,
-                f"{act} met an error before any launch: {type(error).__name__}: {self._said(error)}",
+                f"{act} met an error {when}: {type(error).__name__}: {self._said(error)}",
             ) from error
 
     async def _fire(self, request_id: str, params: dict, out: Outgoing) -> None:
@@ -3940,6 +3943,16 @@ def _ended_in(events: list) -> set[tuple[Optional[int], int]]:
         elif isinstance(event, (core_events.Landed, core_events.Failed)):
             ended.add((None, event.firing))
     return ended
+
+
+def _launches_in(events: list) -> int:
+    """How many launches ``events``, a batch as ``Owner._flush`` drains it, tell, in the
+    loaded net and the nets inside it: each firing's, and each later try's."""
+    return sum(
+        isinstance(event.event if isinstance(event, core_events.Nested) else event,
+                   (core_events.Launched, core_events.TryLaunched))
+        for event in events
+    )
 
 
 def _carries(failure: _KeyFailure, net: Optional[Net]) -> bool:
