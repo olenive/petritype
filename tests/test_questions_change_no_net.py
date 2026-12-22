@@ -1,7 +1,7 @@
 """A question changes no net.
 
-The library calls a transition's guard and priority, a place's key functions and a
-transition selector to decide what fires. While one of them runs, the library's own
+The library calls a transition's guard, priority and binding function, a place's key
+functions and a transition selector to decide what fires. While one of them runs, the library's own
 functions refuse every change to every net with ``ReadOnlyError``: a put, a take,
 setting a parameter, loading a marking. Whatever asked fails, also when the function
 caught the error: a sequential step, a concurrent run, a put, or, for a key function
@@ -25,6 +25,9 @@ import pytest
 
 from petritype import (
     Arcs,
+    BindingFunction,
+    BindingFunctions,
+    Candidates,
     ControlSpec,
     Net,
     NetOperations,
@@ -76,6 +79,7 @@ def field(
     placement: Optional[Callable] = None,
     function: Callable = same,
     exposed: bool = False,
+    binding: Optional[BindingFunction] = None,
 ) -> Net:
     """A net with one unit in ``Field`` and a transition ``Move`` that carries it
     to ``Done``, with the questions given."""
@@ -83,7 +87,7 @@ def field(
         Place("Field", Net, [unit(exposed)], nested=True, port=True),
         Place("Done", Net, nested=True),
         Transition(
-            "Move", function, guard=guard, priority=priority, placement_function=placement,
+            "Move", function, guard=guard, priority=priority, placement_function=placement, binding_function=binding,
             inputs=[Arcs.take("x", "Field", reaches=("Orders In",))],
             outputs=[Arcs.output("done", "Done")],
         ),
@@ -278,6 +282,19 @@ class TestTheOtherQuestionsChangeNoNet:
         with pytest.raises(ReadOnlyError) as raised:
             await run(net)
         assert raised.value.asked == "the priority of transition 'Move'"
+        assert unchanged(net)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("run", [step, run_concurrently])
+    async def test_a_binding_function(self, run):
+        def binding(x: Candidates[Net]) -> Optional[dict[str, list[Net]]]:
+            NestedNets.put(x[0], "Orders In", ["new"])
+            return {"x": list(x)}
+
+        net = field(binding=BindingFunctions.function(binding))
+        with pytest.raises(ReadOnlyError) as raised:
+            await run(net)
+        assert raised.value.asked == "the binding function of transition 'Move'"
         assert unchanged(net)
 
     @pytest.mark.asyncio

@@ -114,13 +114,13 @@ parameter in angle brackets: `lands by after <grace>`.
     or in a net the run does not fire in, `nets-inside-nets.md` 22, or a
     try that waits, `firing.md` 27) waits for the clock: for the first
     such thing, its instant at or before the clock's reading. An error a
-    guard, filter, priority or timing raises as a run reaches its
-    instant is raised by the run, on either clock. Beside a firing
-    reserved, a run does with what is due as with a waiting net's, on
-    either clock, and leaves the firing reserved. Where a round more of
-    a run would launch nothing, counted as rule 21 counts it, what a net
-    waits for is one answer, saying where from the net asked down, the
-    first that holds of: a firing reserved (`firing.md` 9), with the
+    guard, filter, priority, timing or binding function raises as a run
+    reaches its instant is raised by the run, on either clock. Beside a
+    firing reserved, a run does with what is due as with a waiting net's,
+    on either clock, and leaves the firing reserved. Where a round more
+    of a run would launch nothing, counted as rule 21 counts it, what a
+    net waits for is one answer, saying where from the net asked down,
+    the first that holds of: a firing reserved (`firing.md` 9), with the
     clock beside it; the clock; a firing between tries whose transition
     is switched off; a transition for a token in use, and what holds it;
     a net a firing holds still with something enabled.

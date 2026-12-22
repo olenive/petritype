@@ -23,8 +23,8 @@ from typing import Any, Optional
 import pytest
 
 from petritype import (
-    Arcs, ClockWaiting, ExecutionMode, Guards, LaunchWaiting, Net, NetOperations, Place, Priorities, RunContext,
-    Runner, SubnetPlace, Timings, Transition,
+    Arcs, BindingFunctions, Candidates, ClockWaiting, ExecutionMode, Guards, LaunchWaiting, Net, NetOperations, Place,
+    Priorities, RunContext, Runner, SubnetPlace, Timings, Transition,
 )
 from petritype.core.net_components import NestedNets
 from tests.test_a_run_until_an_instant_ends_alike_on_either_clock import (
@@ -395,10 +395,16 @@ def refusing(name: str) -> None:
     raise Unreadable(f"{name} cannot read it")
 
 
+def chosen(moved: Candidates[int]) -> Optional[dict[str, list[int]]]:
+    refusing("the binding function")
+    return None
+
+
 JUDGED = {
     "a guard": {"guard": Guards.function(lambda moved: refusing("the guard"), name="judged")},
     "a priority": {"priority": Priorities.function(lambda moved: refusing("the priority"), name="ranked")},
     "a timing": {"timing": Timings.function(lambda start: refusing("the timing"), name="timed")},
+    "a binding function": {"binding_function": BindingFunctions.function(chosen)},
 }
 
 
@@ -409,9 +415,10 @@ def test_an_error_met_at_the_instant_is_raised_by_the_run_on_either_clock(
     mode: ExecutionMode, moving: bool, what: str,
 ):
     """``Move``, in a subnet, puts a token in ``Moved`` in the run's round at nine, and
-    ``Judge``'s guard, priority or timing raises once ``Judge`` is enabled by it: the
-    run raises it, on either clock. On a clock that moves the run raised a guard's,
-    ended as a limit ends it on a priority's and said the net quiesced on a timing's."""
+    ``Judge``'s guard, priority, timing or binding function raises once ``Judge`` is
+    enabled by it: the run raises it, on either clock. On a clock that moves the run
+    raised a guard's, ended as a limit ends it on a priority's and said the net
+    quiesced on a timing's."""
     inner = NetOperations.build([
         Place("In", int, [1]), Place("Moved", int), Place("Judged", int),
         Transition("Move", lambda token: token, inputs=[Arcs.take("token", "In")], outputs=[Arcs.output("moved", "Moved")],
@@ -420,6 +427,6 @@ def test_an_error_met_at_the_instant_is_raised_by_the_run_on_either_clock(
                    outputs=[Arcs.output("judged", "Judged")], inline=True, **JUDGED[what]),
     ], exposed=True)
     outer = NetOperations.build([SubnetPlace("Desk", inner)], clock=clock_of(moving, Listened(NINE)), exposed=True)
-    with pytest.raises(Unreadable):
+    with pytest.raises(Unreadable, match=f"^the {what.removeprefix('a ')} cannot read it$"):
         asyncio.run(at_nine(outer, mode))
     assert tokens(inner, "Moved") == [1] and tokens(inner, "Judged") == []
