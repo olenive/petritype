@@ -239,6 +239,7 @@ def test_a_run_whose_last_round_begins_once_its_firing_landed_past_the_instant_l
     assert (summary.quiesced, summary.waiting) == (True, None)
 
 
+@pytest.mark.counts_calls
 def test_the_end_asks_nothing_the_last_round_asked():
     """``Look`` and ``Bake``, whose guards read what the net does not hold, are each
     asked once in the last round, and not again before or after ``Mix`` lands."""
