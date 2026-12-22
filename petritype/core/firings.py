@@ -591,13 +591,14 @@ class Flights:
             flight.done = (False, firing_ids.deadline_failure, flight.started_at, 0.0)
             return
         if transition.inline:
+            # One reading of real time as it returns or raises: its end, and how long it took.
             try:
-                came: _Done = (
-                    True, NetOperations._call_inline(transition, flight.arguments, net.params, firing_ids),
-                    RealTimeLimits.elapsed(firing_ids), Flights._since(flight),
-                )
+                result = NetOperations._call_inline(transition, flight.arguments, net.params, firing_ids)
+                ended = RealTimeLimits.elapsed(firing_ids)
+                came: _Done = (True, result, ended, (ended - flight.started_at) * 1000.0)
             except BaseException as error:
-                came = (False, error, RealTimeLimits.elapsed(firing_ids), Flights._since(flight))
+                ended = RealTimeLimits.elapsed(firing_ids)
+                came = (False, error, ended, (ended - flight.started_at) * 1000.0)
             flight.done, flight.returned_at = came, ClockStates.reading(net._clock)
             if not came[0] and not isinstance(came[1], Exception):
                 Flights._end_and_raise(flight, came[1])
@@ -629,8 +630,9 @@ class Flights:
                 return  # its firing ended, or ran out of time, first: it is never called, and the thread lets go
             started = RealTimeLimits.elapsed(firing_ids)
             try:
-                outcome: _Done = (True, context.run(call), RealTimeLimits.elapsed(firing_ids),
-                                  (RealTimeLimits.elapsed(firing_ids) - started) * 1000.0)
+                result = context.run(call)
+                ended = RealTimeLimits.elapsed(firing_ids)
+                outcome: _Done = (True, result, ended, (ended - started) * 1000.0)
             except BaseException as error:
                 ended = RealTimeLimits.elapsed(firing_ids)
                 outcome = (False, error, ended, (ended - started) * 1000.0)
@@ -682,10 +684,6 @@ class Flights:
             running.ended = (
                 RealTimeLimits.elapsed(firing_ids), None if net is None else ClockStates.reading(net._clock),
             )
-
-    @staticmethod
-    def _since(flight: _Flight) -> float:
-        return (RealTimeLimits.elapsed(flight.firing_ids) - flight.started_at) * 1000.0
 
     @staticmethod
     def _look_again(net: Net) -> None:
@@ -812,9 +810,10 @@ class Flights:
         task, loop = flight.task, flight.loop
         if flight.done is not None or task is None or loop is None or task.done() or not loop.is_closed():
             return
+        ended = RealTimeLimits.elapsed(flight.firing_ids)
         Flights._returned(flight, (
             False, asyncio.CancelledError("the event loop its transition function ran on closed before it returned"),
-            RealTimeLimits.elapsed(flight.firing_ids), Flights._since(flight),
+            ended, (ended - flight.started_at) * 1000.0,
         ))
 
     @staticmethod
@@ -886,7 +885,8 @@ class Flights:
             else NetOperations._deadline_passed(transition, firing_ids, net, cancelled=cancelled)
         )
         running = firing_ids.running
-        ended, duration_ms = RealTimeLimits.elapsed(firing_ids), Flights._since(flight)
+        ended = RealTimeLimits.elapsed(firing_ids)
+        duration_ms = (ended - flight.started_at) * 1000.0
         if running is None:
             flight.done = (False, error, ended, duration_ms)
             return
