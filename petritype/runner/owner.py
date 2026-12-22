@@ -1337,18 +1337,16 @@ class Owner:
     def _held_nets(self) -> dict[int, Net]:
         """The nets that rest in no place because a firing reserved or in flight took
         a token carrying them, at any depth, by ``net_id``: reached by ``nested_id``
-        alone (§12.1), from the library's firings (``NetOperations.firings_reserved``,
-        ``firings_in_flight``)."""
+        alone (§12.1), from the library's firings (``NetOperations._tokens_held``)."""
         found: dict[int, Net] = {}
         stack: list[Net] = []
         for net in Flights.tree(self._loaded.outer.net):
-            for firing in (*NetOperations.firings_reserved(net), *NetOperations.firings_in_flight(net)):
-                for token, value in zip(firing.tokens, firing.values):
-                    if token.does == "take" and NestedNets.holds_nets(value):
-                        try:
-                            stack.extend(NestedNets.of(value).values())
-                        except TypeError:
-                            continue
+            for _firing, token, value in NetOperations._tokens_held(net):
+                if token.does == "take" and NestedNets.holds_nets(value):
+                    try:
+                        stack.extend(NestedNets.of(value).values())
+                    except TypeError:
+                        continue
         while stack:
             net = stack.pop()
             if net.net_id in found:
@@ -1986,10 +1984,10 @@ class Owner:
     def _values_of(self, record: _NetRecord, firing: int) -> dict:
         """The tokens firing ``firing`` of ``record`` holds, by place and id, while it is
         reserved or in flight; none once it has ended."""
-        for found in (*NetOperations.firings_reserved(record.net), *NetOperations.firings_in_flight(record.net)):
-            if found.firing == firing:
-                return {(token.place, token.id): value for token, value in zip(found.tokens, found.values)}
-        return {}
+        return {
+            (token.place, token.id): value
+            for held_by, token, value in NetOperations._tokens_held(record.net) if held_by == firing
+        }
 
     def _held_back(self, record: _NetRecord, statuses: dict[str, TransitionStatus]) -> dict[str, wire.HeldBack]:
         """Why a place's limit alone holds each transition of ``record`` that is not
@@ -3874,7 +3872,7 @@ def _firing_values(net: Net, firing: int) -> dict[tuple[PlaceKey, int], Any]:
     flight = net._live.get(firing)
     if flight is None:
         return {}
-    values, _keys = NetOperations._values(net, flight.firing_ids)
+    values, _keys = NetOperations._values(net, flight.firing_ids, with_keys=False)
     return {(token.place, token.id): value for token, value in zip(flight.firing_ids.tokens, values)}
 
 

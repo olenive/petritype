@@ -109,6 +109,7 @@ from petritype.core.net_components import (
     _FailedTry,
     _FunctionFailed,
     _FunctionThread,
+    _KeptKeys,
     _Refusals,
     _RunWatch,
     _Running,
@@ -1525,9 +1526,13 @@ class Flights:
         """The firing leaves the net's firings in flight, and ``in_flight`` no longer
         names it unless another firing of its transition is in flight; what it held
         in places with a capacity is free again (``PlaceLimits``), before its outputs
-        land or its tokens go back."""
+        land or its tokens go back. A key that failed as a read worked it out while the
+        firing held its token is told to the call that ends the firing
+        (``_KeptKeys.told``)."""
         net = flight.net
         firing = flight.handle.id
+        if flight.firing_ids.keys_failed:
+            _KeptKeys.told(flight.firing_ids)
         PlaceLimits._release(flight.firing_ids)
         if net._live.get(firing) is flight:
             del net._live[firing]

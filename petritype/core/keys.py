@@ -16,9 +16,10 @@ be read refusing it (``Keys.ensure_landing``), and kept with it while it
 rests there or a firing holds it: every read of them, by an arc, a query, the
 wire or a drawing, asks no key function (``Keys.kept_at``). They are worked out
 again when the token is replaced, and as a net it carries changes, at any depth,
-once the change is whole (``Keys._worked_out_again``): a program's call, each
-part of a run (``_KeptKeys.settled``), or a request or wake of the protocol
-runner (``_KeptKeys.collected``). A token changed in place keeps the keys it
+once, as the change is whole (``Keys._worked_out_again``), or by the first read
+before that: a program's call, each part of a run (``_KeptKeys.settled``), or a
+request or wake of the protocol runner (``_KeptKeys.collected``). A token passed back
+to its place, its nets unchanged, keeps them. A token changed in place keeps the keys it
 landed with; it is changed with ``NestedNets.replace``.
 
 A filter (``petritype.core.filters``) is what an input arc, a query and a
@@ -195,7 +196,7 @@ class Keys:
             return None
         if keys is not None and (not carried or all(inner._gen == count for inner, count in carried)):
             return keys
-        change = _KeptKeys.pending(place, token)
+        change = _KeptKeys.pending(token)
         if change is not None:
             return Keys._as_changed(place, index, token, change)
         carried = _KeptKeys.carried(place, token)
@@ -229,8 +230,7 @@ class Keys:
     def _worked_out_again(place: Place, inner: Net, change: _Change) -> None:
         """The keys of the token resting in ``place`` that carries ``inner`` worked
         out again, ``inner`` having changed in ``change``, which is whole now, unless a
-        read worked them out since (``kept_at``) or the token has left the place
-        (``_as_changed``)."""
+        read worked them out since (``kept_at``), or the token has left the place."""
         entries, tokens = place._keys, place._tokens
         for index, (resting, keys, carried) in enumerate(list(entries)):
             if index < len(tokens) and tokens[index] is resting and any(
@@ -243,13 +243,29 @@ class Keys:
     @staticmethod
     def _as_changed(place: Place, index: int, token: Any, change: _Change) -> dict[str, KeyValue]:
         """The keys of ``token``, resting at ``index`` of ``place``, worked out again
-        for ``change`` and kept beside it with its nets' counts of changes as they
-        stand, each key asked as a landing asks it (``_landing``): where one fails,
-        the token rests without keys (``_Keyless``) and the error goes to ``change``,
-        for its call to raise once the change is whole."""
+        for ``change`` (``_asked_again``) and kept beside it with its nets' counts of
+        changes as they stand, a failure left to ``change``, for its call to raise once
+        the change is whole."""
         carried = _KeptKeys.carried(place, token)
         ids = place._token_ids
-        token_id = ids[index] if index < len(ids) else None
+        keys, failure = Keys._asked_again(place, token, ids[index] if index < len(ids) else None)
+        if failure is not None:
+            change.failures.append(failure)
+        entries = place._keys
+        try:
+            if entries[index][0] is token:
+                entries[index] = (token, keys, carried)
+        except IndexError:
+            pass
+        return keys
+
+    @staticmethod
+    def _asked_again(
+        place: Place, token: Any, token_id: Optional[int],
+    ) -> tuple[dict[str, KeyValue], Optional[_KeyFailure]]:
+        """The keys of ``token``, the token ``token_id`` of ``place``, worked out again, a
+        net it carries having changed, each asked as a landing asks it (``_landing``);
+        where one fails, none (``_Keyless``), and the failure."""
         keys: dict[str, KeyValue] = {}
         name = ""
         try:
@@ -258,15 +274,8 @@ class Keys:
                 if value is not None:
                     keys[name] = value
         except Exception as error:
-            keys = _Keyless()
-            change.failures.append(_KeyFailure(error, name, place, token_id))
-        entries = place._keys
-        try:
-            if entries[index][0] is token:
-                entries[index] = (token, keys, carried)
-        except IndexError:
-            pass
-        return keys
+            return _Keyless(), _KeyFailure(error, name, place, token_id)
+        return keys, None
 
     @staticmethod
     def again(place: Place, token: Any) -> Optional[dict[str, KeyValue]]:

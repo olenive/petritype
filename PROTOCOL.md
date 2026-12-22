@@ -2842,29 +2842,32 @@ implement this section.
   `added` and `mutated` carry `keys` under the same condition, as they
   stand after the change, and so does a `produced` entry (§7.1).
 - A token's keys are worked out again as a net it carries changes, at any
-  depth, once the change is whole: a request's, or a landing's or a turn's.
-  Where one cannot be, its function raising or answering a value not of its
-  kind or not finite, the change stands and the token rests without keys, a
-  token entry carrying `keys: {}`, until a later change gives it lawful ones.
-  A request whose change it was, an `inject`, a `press`, a `fire`, `step`,
-  `launch` or `cancel` among them, has its notifications written as usual and
-  is answered `key_failed` (§3), in place of its result or of the answer that
-  would wait for its firings: `data` is `{key, place, token, path?,
-  nested_id?}`, the key, its place, the token's id and, for a place of a net
-  inside, that net (§12.1), of the innermost key that failed; `message` names
-  it and each other that failed. So is an answer that waits for its firings,
-  once each has ended, where a key failed as one of them ended in a net the
-  key's token carries. A running net stops on a key that fails as its turn or
-  a landing changes such a net, launching nothing more, after the answers that
-  landing completes: `execution_stopped {reason: "key_failed", error_type,
-  message, data}`, `data` the same object, `error_type` and `message` the
-  key's error's, each other that failed named in `message` (§6.3). Where
-  neither an answer nor a stop tells a key that failed, the notification
-  `key_failed {data, error_type, message}` does, these three as the stop's,
-  after the change's own lines: a landing in a net not running that no
-  request waits for; a request answered with an error of its own; and a run
-  stopped, reason `transition_failed`, by a firing that failed in the same
-  call or by its turn's choice, before the `execution_stopped`.
+  depth, once, as the change is whole: a request's, or a landing's or a
+  turn's; or by the first read before that. Those of a token a firing holds
+  are worked out as a state first shows them, and one that fails there is
+  told as that firing ends. Where one cannot be, its function raising or
+  answering a value not of its kind or not finite, the change stands and the
+  token rests without keys, a token entry carrying `keys: {}`, until a later
+  change gives it lawful ones. A request whose change it was, an `inject`, a
+  `press`, a `fire`, `step`, `launch` or `cancel` among them, has its
+  notifications written as usual and is answered `key_failed` (§3), in place
+  of its result or of the answer that would wait for its firings: `data` is
+  `{key, place, token, path?, nested_id?}`, the key, its place, the token's
+  id and, for a place of a net inside, that net (§12.1), of the innermost
+  key that failed; `message` names it and each other that failed. So is an
+  answer that waits for its firings, once each has ended, where a key failed
+  as one of them ended in a net the key's token carries. A running net stops
+  on a key that fails as its turn or a landing changes such a net, launching
+  nothing more, after the answers that landing completes: `execution_stopped
+  {reason: "key_failed", error_type, message, data}`, `data` the same
+  object, `error_type` and `message` the key's error's, each other that
+  failed named in `message` (§6.3). Where neither an answer nor a stop tells
+  a key that failed, the notification `key_failed {data, error_type,
+  message}` does, these three as the stop's, after the change's own lines: a
+  landing in a net not running that no request waits for; a request answered
+  with an error of its own; and a run stopped, reason `transition_failed`,
+  by a firing that failed in the same call or by its turn's choice, before
+  the `execution_stopped`.
 
 ### 13.2 Filters
 

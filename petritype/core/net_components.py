@@ -5546,9 +5546,10 @@ class FiringTokenIds:
     (``PassingOn``), ``arrivals`` the stamp each had in its place
     (``Place._arrivals``), which says where it goes back, and ``keys`` the keys it
     rested with (``_KeptKeys``), which it goes back with, an arc on a place that
-    declares no key having none. ``read`` is told by no event: the concurrent
-    runtime reads it for the tokens whose inner nets no inner firing may touch while
-    the transition function runs. Places are named by their ``PlaceKey``, a port by
+    declares no key having none; ``keys_failed`` the keys that failed as a read worked
+    them out while the firing held their tokens (``_KeptKeys.held``). ``read`` is told
+    by no event: the concurrent runtime reads it for the tokens whose inner nets no
+    inner firing may touch while the transition function runs. Places are named by their ``PlaceKey``, a port by
     its ``Port`` pair. ``held`` is the holds its launch set on the nets the function
     was handed (``EncapsulatedNets.lend``), which the firing releases as it lands or
     ends. ``writes`` is what the function wrote into the nets it took with their
@@ -5621,6 +5622,7 @@ class FiringTokenIds:
     given: dict[ArgumentName, list[Any]] = field(default_factory=dict)
     arrivals: dict[ArgumentName, list[int]] = field(default_factory=dict)
     keys: dict[ArgumentName, list[_Kept]] = field(default_factory=dict)
+    keys_failed: list["_KeyFailure"] = field(default_factory=list, repr=False, compare=False)
     produced: list[ArcToken] = field(default_factory=list)
     read: list[PlaceTokenId] = field(default_factory=list)
     held: list = field(default_factory=list)
@@ -7091,8 +7093,11 @@ class FiringInFlight:
     for index with ``tokens``, each token itself: the one the engine keeps for a token
     taken, to read and not to change, and the one in its place for a token read; and
     ``keys`` each token's keys, those it was taken with or rests with, for a reader
-    to hand ``Keys.of``: ``None`` where none are kept current, which the read then
-    works out (``Keys.kept_at``).
+    to hand ``Keys.of``, ``None`` for a place that declares none. Where a net a token
+    taken carries has changed since they were worked out, the first reading works them
+    out, once; a key that fails there gives the reader none of the token's keys, ``{}``,
+    and the call that ends the firing raises it, or the call under way where that made
+    the change.
     ``due_at`` is the due instant a firing of a timed transition was chosen for,
     ``None`` for an untimed one, and ``deadline_at`` its net-time deadline, ``None``
     for a transition that declares none. ``room_reserved`` is the room it holds for
@@ -12094,12 +12099,13 @@ class _KeyFailure:
 @dataclass
 class _Change:
     """A change a program's call, a run or the protocol runner makes (``_KeptKeys``):
-    the thread it is made on; each place and net, by their ids, of a token whose net it
-    changed, at any depth, in the order noted, the innermost first; the keys that could
-    not be worked out again; and whether it is whole."""
+    the thread it is made on; each net a token carries that it changed, at any depth, by
+    its ``id``, with the place its token was in then, in the order the changes reached
+    them, the innermost first; the keys that could not be worked out again; and whether
+    it is whole."""
 
     thread: int
-    carriers: dict[tuple[int, int], tuple["Place", "Net"]] = field(default_factory=dict)
+    carriers: dict[int, tuple["Place", "Net"]] = field(default_factory=dict)
     failures: list[_KeyFailure] = field(default_factory=list)
     whole: bool = False
 
@@ -12116,7 +12122,9 @@ class _KeptKeys:
     (``Net._gen``) of each net its token carries itself, as it stood when the keys
     were worked out; every change in a net moves its count and that of each net
     around it (``KeptAnswers.changed``), so a moved count marks the keys stale until
-    the change works them out. A place that declares no key keeps none, and a token
+    the change works them out. A token that comes to rest with stale keys, its nets
+    changed as its firing landed, or while a firing held it, is noted for the change
+    under way too (``rests``). A place that declares no key keeps none, and a token
     that carries no net has nothing to compare."""
 
     @staticmethod
@@ -12223,23 +12231,86 @@ class _KeptKeys:
     def noted(place: "Place", inner: "Net") -> None:
         """``inner``, a net a token in ``place``, which declares keys, carries itself,
         changed: within a change being made on this thread (``_now``), note the token
-        to work its keys out again once the change is whole."""
+        to work its keys out again once the change is whole. One noted already keeps
+        its turn."""
         change = _KeptKeys._now()
         if change is not None:
-            change.carriers.setdefault((id(place), id(inner)), (place, inner))
+            change.carriers[id(inner)] = (place, inner)
 
     @staticmethod
-    def pending(place: "Place", token: Any) -> Optional[_Change]:
-        """The change being made whose keys of ``token``, resting in ``place``, are
-        still to be worked out again, a net it carries having changed, and that note
-        taken, so that a read in the middle of the change works them out for it, once;
-        ``None`` where there is none."""
+    def rests(place: "Place", kept: Sequence[_Kept]) -> None:
+        """Tokens come to rest in ``place`` with the keys ``kept``: one whose nets have
+        changed since its keys were worked out, as its firing landed or while a firing
+        held it, is noted, to have them worked out again (``noted``)."""
+        for own in kept:
+            for inner, count in () if own is None else own[1]:
+                if inner._gen != count:
+                    _KeptKeys.noted(place, inner)
+
+    @staticmethod
+    def landing(tokens: Iterable[Any]) -> None:
+        """``tokens`` land now, every change of their firing made: what was noted of them
+        is forgotten, since the landing worked their keys out, or kept those they were
+        taken with, before those changes. One whose nets it changed since is noted
+        afresh as it comes to rest (``rests``), after the tokens inside it."""
+        change = _KeptKeys._now()
+        if change is not None and change.carriers:
+            for token in tokens:
+                for inner in Containment.carried(token):
+                    change.carriers.pop(id(inner), None)
+
+    @staticmethod
+    def held(place: "Place", firing_ids: "FiringTokenIds", arc: str, position: int) -> Optional[dict[str, KeyValue]]:
+        """The keys of the token the arc named ``arc`` took from ``place``, ``position``
+        among those it took, for a read while the firing holds it: those it was taken
+        with; where a net it carries has changed since those were worked out, worked
+        out again now and kept with the firing, so that no later read asks. A key that
+        fails gives none (``_Keyless``), and its error goes to the change being made
+        where that changed the net, and otherwise waits on the firing for the call that
+        ends it (``FiringTokenIds.keys_failed``). ``None`` for a place that declares no
+        key."""
+        kept = firing_ids.keys.get(arc)
+        own = kept[position] if kept is not None and position < len(kept) else None
+        if kept is None or own is None:
+            return None
+        current = _KeptKeys.current(own)
+        if current is not None:
+            return current
+        from petritype.core.keys import Keys  # the module imports this one
+        token = firing_ids.taken[arc][position]
+        change = _KeptKeys.pending(token)
+        carried = _KeptKeys.carried(place, token)
+        keys, failure = Keys._asked_again(place, token, firing_ids.consumed[arc][1][position])
+        if kept[position] is own:  # no reader on another thread did so first
+            kept[position] = (keys, carried)
+            if failure is not None:
+                (firing_ids.keys_failed if change is None else change.failures).append(failure)
+        return keys
+
+    @staticmethod
+    def told(firing_ids: "FiringTokenIds") -> None:
+        """The firing ends: the keys that failed as a read worked them out while it held
+        their tokens (``held``) are the change's that ends it, to raise."""
+        change = _KeptKeys._now()
+        if change is None:
+            for failure in firing_ids.keys_failed:
+                _log.warning("%s", _KeptKeys._said(failure.error))
+        else:
+            change.failures.extend(firing_ids.keys_failed)
+        firing_ids.keys_failed = []
+
+    @staticmethod
+    def pending(token: Any) -> Optional[_Change]:
+        """The change being made whose keys of ``token`` are still to be worked out
+        again, a net it carries having changed, and that note taken, so that a read in
+        the middle of the change works them out for it, once; ``None`` where there is
+        none."""
         change = _KeptKeys._now()
         if change is None or not change.carriers:
             return None
         found = False
         for inner in Containment.carried(token):
-            if change.carriers.pop((id(place), id(inner)), None) is not None:
+            if change.carriers.pop(id(inner), None) is not None:
                 found = True
         return change if found else None
 
@@ -12263,15 +12334,29 @@ class _KeptKeys:
         return tuple((inner, inner._gen) for inner in Containment.carried(token))
 
     @staticmethod
-    def landed(place: Place, tokens: Sequence[Any]) -> list[_Kept]:
+    def landed(place: Place, tokens: Sequence[Any], rested: Sequence[_Kept] = ()) -> list[_Kept]:
         """The keys of ``tokens`` as they land in ``place``, worked out and checked
         (``NetCheck.ensure_keys_land``), each with its nets' counts of changes as they
         stood before, so that a change after the check leaves them stale; ``[]`` for
-        a place that declares no key."""
+        a place that declares no key. ``rested`` gives, where any of ``tokens`` is passed
+        back to ``place``, index for index the keys it was taken with, which it keeps,
+        asking nothing, and ``None`` for each other."""
         if not place.keys:
             return []
-        carried = [_KeptKeys.carried(place, token) for token in tokens]
-        return list(zip(NetCheck.ensure_keys_land(place, tokens), carried))
+        if not any([own is not None for own in rested]):
+            carried = [_KeptKeys.carried(place, token) for token in tokens]
+            return list(zip(NetCheck.ensure_keys_land(place, tokens), carried))
+        asked = iter(_KeptKeys.landed(place, [token for token, own in zip(tokens, rested) if own is None]))
+        return [next(asked) if own is None else own for own in rested]
+
+    @staticmethod
+    def rested(kept: _Kept) -> _Kept:
+        """``kept``, what a token was taken with, for it to rest with again in the same
+        place: ``None``, its keys then worked out as it lands, where a net it carries
+        has changed since they were worked out, or it rested without keys."""
+        if kept is None or isinstance(kept[0], _Keyless) or _KeptKeys.current(kept) is None:
+            return None
+        return kept
 
     @staticmethod
     def entries(place: Place, tokens: Sequence[Any], kept: Optional[Sequence[_Kept]]) -> list[_Entry]:
@@ -12557,6 +12642,8 @@ class TokenIds:
         the ids. Each lands as the newest of the place, unless ``stamps`` gives it
         the arrival stamp it had there, a token passed on to the place it was taken
         from, which goes back where it was (``insert``)."""
+        if keys and place.nested:
+            _KeptKeys.rests(place, keys)
         ids: list[int] = []
         for index in range(len(tokens)):
             token_id = kept[index] if index < len(kept) else None
@@ -20427,7 +20514,8 @@ class NetOperations:
         draws. A firing whose function was abandoned is not in flight; it is among the
         net's abandoned functions (``AbandonedFunctions.of``), and a firing reserved is
         not in flight until its launch (``firings_reserved``). Reads what the net
-        holds, asking no guard, filter, key or priority function."""
+        holds, asking no guard, filter or priority function, and a key only
+        where the net of a token taken has changed (``FiringInFlight.keys``)."""
         EncapsulatedNets.ensure_may_read(net, "reading the firings in flight")
         found: list[FiringInFlight] = []
         for flight in list(net._live.values()):
@@ -20447,7 +20535,8 @@ class NetOperations:
         """The firings of ``net`` between tries (``Retries``), in the order they were
         first launched, each as ``firings_in_flight`` gives a firing, with the tries
         made so far and when its next try is due (``FiringBetweenTries``). Reads what
-        the net holds, asking no guard, filter, key or priority function."""
+        the net holds, asking no guard, filter or priority function, and a key only
+        where the net of a token taken has changed (``FiringInFlight.keys``)."""
         EncapsulatedNets.ensure_may_read(net, "reading the firings between tries")
         found: list[FiringBetweenTries] = []
         for flight in Retries.between(net):
@@ -20468,7 +20557,8 @@ class NetOperations:
         each with its id, its transition, when it was reserved and every token it took
         or reads, the value of each among them (``FiringReserved``): the firings a
         launch launches, the oldest of a transition first (``launch``). Reads what the
-        net holds, asking no guard, filter, key or priority function."""
+        net holds, asking no guard, filter or priority function, and a key only
+        where the net of a token taken has changed (``FiringInFlight.keys``)."""
         EncapsulatedNets.ensure_may_read(net, "reading the firings reserved")
         found: list[FiringReserved] = []
         for flight in list(net._live.values()):
@@ -20540,33 +20630,47 @@ class NetOperations:
         )
 
     @staticmethod
+    def _tokens_held(net: Net) -> Iterator[tuple[int, LaunchedToken, Any]]:
+        """Each token a firing of ``net`` reserved or in flight took or reads, with the
+        firing's id and the token itself, for a reader that wants no keys: asks
+        nothing."""
+        for flight in list(net._live.values()):
+            firing_ids = flight.firing_ids
+            if firing_ids.firing is None or (flight.reserved and firing_ids.next_try_ms is not None):
+                continue
+            values, _keys = NetOperations._values(net, firing_ids, with_keys=False)
+            for token, value in zip(firing_ids.tokens, values):
+                yield firing_ids.firing, token, value
+
+    @staticmethod
     def _values(
-        net: Net, firing_ids: FiringTokenIds,
+        net: Net, firing_ids: FiringTokenIds, with_keys: bool = True,
     ) -> tuple[tuple[Any, ...], tuple[Optional[dict[str, KeyValue]], ...]]:
         """Each token a firing took or reads, index for index with its ``tokens``: the
         one the engine keeps for a token taken, the one in its place for a token read;
-        and its keys, those it was taken with, or rests with."""
+        and its keys, those it was taken with (``_KeptKeys.held``), or rests with;
+        ``None`` for each without ``with_keys``, for a reader that wants none."""
         from petritype.core.keys import Keys  # the module imports this one
 
-        taken = {arc: list(tokens) for arc, tokens in firing_ids.taken.items()}
-        kept = {arc: list(keys) for arc, keys in firing_ids.keys.items()}
+        seen: dict[str, int] = {}  # how many tokens of each arc that takes were met
         values: list[Any] = []
         keys: list[Optional[dict[str, KeyValue]]] = []
         for token in firing_ids.tokens:
             value: Any = None
             own: Optional[dict[str, KeyValue]] = None
             if token.does == "take":
-                left = taken.get(token.arc, [])
-                value = left.pop(0) if left else None
-                left_keys = kept.get(token.arc, [])
-                own = _KeptKeys.current(left_keys.pop(0)) if left_keys else None
+                position = seen[token.arc] = seen.get(token.arc, -1) + 1
+                taken = firing_ids.taken.get(token.arc, ())
+                value = taken[position] if position < len(taken) else None
+                if with_keys and token.arc in firing_ids.keys:
+                    own = _KeptKeys.held(net.place(token.place), firing_ids, token.arc, position)
             else:
                 node = net.place(token.place)
                 ids = node._token_ids
                 if token.id in ids and ids.index(token.id) < len(node.tokens):
                     index = ids.index(token.id)
                     value = node.tokens[index]
-                    own = Keys.kept_at(node, index, value)
+                    own = Keys.kept_at(node, index, value) if with_keys else None
             values.append(value)
             keys.append(own)
         return tuple(values), tuple(keys)
@@ -21314,6 +21418,8 @@ class NetOperations:
             stamps = firing_ids.arrivals.get(name, [])
             keys = firing_ids.keys.get(name)
             place = place_names_to_nodes[key]
+            if keys and place.nested:
+                _KeptKeys.rests(place, keys)
             for position, token in enumerate(tokens):
                 own = None if keys is None else keys[position:position + 1]
                 if position < len(ids):
@@ -21688,10 +21794,10 @@ class NetOperations:
                     f"a PassOn inside the {type(token).__name__} that lands as one token in "
                     f"{_place_words(place_name)}: a token is passed on alone, or as an element of a list of tokens"
                 ))
-            deposited, kept, stamps = NetOperations._worked_out(arc, place, elements, landing_state)
+            deposited, kept, stamps, rested = NetOperations._worked_out(arc, place, elements, landing_state)
             NetCheck.ensure_output_count(arc, len(deposited), taken, transition, times=times or 1)
             deposits.append((arc.name, place_name, place, deposited, kept, stamps,
-                             NetOperations._landing_keys(arc, place, deposited, landing_state)))
+                             NetOperations._landing_keys(arc, place, deposited, rested, landing_state)))
 
         if firing_ids is not None:
             writes = CarriedWrites.planned(firing_ids, handed, claimed)
@@ -21704,6 +21810,8 @@ class NetOperations:
                 # Everything fits: what is reserved in the tokens taken to be cancelled ends first.
                 CancelsReserved.cancel(net, inputs, firing_ids)
             CarriedWrites._apply(writes, firing_ids)
+            if any([place.nested for _arc, _name, place, *_rest in deposits]):
+                _KeptKeys.landing([token for _arc, _name, _place, deposited, *_rest in deposits for token in deposited])
         elif judge_only:
             return {}
 
@@ -21722,14 +21830,15 @@ class NetOperations:
     @staticmethod
     def _worked_out(
         arc: OutputArc, place: Place, elements: list[Any], landing: "_Landing",
-    ) -> tuple[list[Any], list[Optional[int]], list[Optional[int]]]:
+    ) -> tuple[list[Any], list[Optional[int]], list[Optional[int]], list[_Kept]]:
         """What ``elements``, the tokens a landing firing gives along ``arc`` into
         ``place``, come to (``_add_tokens_to_places``): each token to deposit, the id a
-        token passed on keeps or ``None`` for a fresh one, and the arrival stamp it
-        keeps or ``None`` to land as the newest. An object given earlier in the
-        landing (``landing.landed``) lands as a copy, unless frozen (``Copies``), and a
-        token passed on, or one that carries a net, is refused a second time. A token
-        passed on is claimed (``PassingOn.claim``) and goes only along the arc that
+        token passed on keeps or ``None`` for a fresh one, the arrival stamp it keeps
+        or ``None`` to land as the newest, and the keys one passed back to its place
+        keeps (``_KeptKeys.rested``) or ``None`` for those to be worked out. An object
+        given earlier in the landing (``landing.landed``) lands as a copy, unless frozen
+        (``Copies``), and a token passed on, or one that carries a net, is refused a
+        second time. A token passed on is claimed (``PassingOn.claim``) and goes only along the arc that
         passes on its input arc, a new token only along one that does not
         (``NetCheck.ensure_passed_on_along``); a token that carries a net is noted in
         ``landing.carriers`` and enters only a net on its clock."""
@@ -21750,12 +21859,14 @@ class NetOperations:
         deposited: list[Any] = []
         kept: list[Optional[int]] = []
         stamps: list[Optional[int]] = []
+        rested: list[_Kept] = []
         for element in elements:
             if not isinstance(element, PassOn):
                 NetCheck.ensure_passed_on_along(arc, None, landing.transition)
                 deposited.append(element)
                 kept.append(None)
                 stamps.append(None)
+                rested.append(None)
                 continue
             name, index = PassingOn.claim(
                 element, landing.handed, landing.claimed, landing.taken, along=arc.passes_on,
@@ -21763,9 +21874,10 @@ class NetOperations:
             NetCheck.ensure_passed_on_along(arc, name, landing.transition)
             deposited.append(landing.taken[name][index])
             kept.append(NetOperations._id_kept(landing.net, landing.firing_ids, name, index, place_name))
-            stamps.append(
-                NetOperations._stamp_kept(landing.firing_ids, name, index, place, landing.place_names_to_nodes),
-            )
+            stamp = NetOperations._stamp_kept(landing.firing_ids, name, index, place, landing.place_names_to_nodes)
+            stamps.append(stamp)
+            own = landing.firing_ids.keys.get(name) if stamp is not None and landing.firing_ids is not None else None
+            rested.append(_KeptKeys.rested(own[index]) if own else None)
         for each in deposited:
             if NestedNets.holds_nets(each):
                 if id(each) in landing.carriers:
@@ -21773,14 +21885,17 @@ class NetOperations:
                 landing.carriers.add(id(each))
                 if landing.net is not None:
                     NetClocks.ensure_may_enter(landing.net, [each], f"a landing in {_place_words(place_name)}")
-        return deposited, kept, stamps
+        return deposited, kept, stamps, rested
 
     @staticmethod
-    def _landing_keys(arc: OutputArc, place: Place, deposited: list[Any], landing: "_Landing") -> list["_Kept"]:
+    def _landing_keys(
+        arc: OutputArc, place: Place, deposited: list[Any], rested: list["_Kept"], landing: "_Landing",
+    ) -> list["_Kept"]:
         """The keys of the tokens ``deposited`` along ``arc`` into ``place``, worked out
-        as they land (``_KeptKeys.landed``), the place's net asked for its minter so that
-        a port pair names a subnet place of it."""
-        keys = _KeptKeys.landed(place, deposited)
+        as they land (``_KeptKeys.landed``), but for those ``rested`` says they keep, the
+        place's net asked for its minter so that a port pair names a subnet place of
+        it."""
+        keys = _KeptKeys.landed(place, deposited, rested)
         if landing.net is not None:
             TokenIds.minter(landing.net, arc.place)
         return keys
@@ -21825,11 +21940,11 @@ class NetOperations:
                 )
             if place.nested:
                 NestedNets.ensure_nested_token(bare, place)
-            deposited, kept, stamps = NetOperations._worked_out(arc, place, [token], landing)
+            deposited, kept, stamps, rested = NetOperations._worked_out(arc, place, [token], landing)
             counts[name] += 1
             deposits.append((
                 name, arc.place, place, deposited, kept, stamps,
-                NetOperations._landing_keys(arc, place, deposited, landing),
+                NetOperations._landing_keys(arc, place, deposited, rested, landing),
             ))
         for arc in outputs:
             NetCheck.ensure_output_count(arc, counts[arc.name], landing.taken, landing.transition, times=times or 1)
