@@ -46,8 +46,8 @@ def harbour(
     it also takes crates from ``Crates``, holding 10 and 20, which its binding function
     ``load`` decides, the oldest candidate. ``inspect``, or ``load``, raises for parcel
     ``fails_for`` while the parameter ``strict`` holds and ``still`` says so, and
-    passes every other.
-    ``Idle``, of priority 0, takes from ``Bench`` and asks no designer's function."""
+    passes every other. ``Idle``, of priority 0, takes from ``Bench`` and asks no
+    designer's function."""
 
     def inspect(parcel: int, strict: bool) -> bool:
         calls.append(f"inspect({parcel})")
