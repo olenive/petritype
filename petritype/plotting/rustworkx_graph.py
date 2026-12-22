@@ -15,7 +15,7 @@ from petritype.core.data_structures import (
 from petritype.core.binding_functions import BindingFunctions
 from petritype.core.events import PlaceKey, Port
 from petritype.core.net_components import (
-    Arcs, EncapsulatedNets, InputArc, Net, OutputArc, Reach, Retries, SubnetPlace, Transition,
+    Arcs, EncapsulatedNets, InputArc, Net, NetOperations, OutputArc, Reach, Retries, SubnetPlace, Transition,
 )
 from petritype.core.timings import Timing
 from petritype.core.relationship_graph_components import TypeToTypeEdges, TypeToFunctionEdges, FunctionToTypeEdges
@@ -188,11 +188,13 @@ class RustworkxGraph:
         port's ``Port`` pair, so a drawing can end it at the port's cell. The graph's
         ``attrs`` are ``{"exposed": net.exposed, "tie_break": net.tie_break,
         "selector": its selector's name or None, "failing": {transition: (tries,
-        wait, switched off when failed)}}``, so a drawing made from it
+        wait, switched off when failed)}, "params": {transition: the net parameters its
+        function names}}``, so a drawing made from it
         alone can draw an exposed net's places, its ports apart, dashed
         (``is_exposed``), the caption line of a net that settles a
-        conflict other than by its first declared transition, and what each
-        transition does when a firing fails as its net resolves it (``failing``)."""
+        conflict other than by its first declared transition, what each
+        transition does when a firing fails as its net resolves it (``failing``), and
+        the parameters its transition function is handed."""
         EncapsulatedNets.ensure_may_read(net, "drawing it")
         selector = net.transition_selector
         graph = PyDiGraph(attrs={
@@ -205,6 +207,9 @@ class RustworkxGraph:
                     Retries.switched_off_when_failed(net, transition),
                 )
                 for transition in net.transitions
+            },
+            "params": {
+                transition.name: NetOperations._params_named(net, transition) for transition in net.transitions
             },
         })
         place_node_indices = graph.add_nodes_from(net.places)

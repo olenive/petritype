@@ -21794,6 +21794,12 @@ class NetOperations:
         return firing_ids is not None and firing_ids.deadline is not None and ended >= firing_ids.deadline
 
     @staticmethod
+    def _params_named(net: Net, transition: Transition) -> tuple[str, ...]:
+        """The net's parameters the function of ``transition`` names, in the order of its
+        arguments: those a firing hands it (``_handed``)."""
+        return tuple(name for name in NetOperations._parameters_of(transition.function) if name in net.params)
+
+    @staticmethod
     def _parameters_of(function: Callable) -> "Mapping[str, inspect.Parameter]":
         """The parameters of ``function`` by name, none when it has no signature to read."""
         try:

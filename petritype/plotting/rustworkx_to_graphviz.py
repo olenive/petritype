@@ -177,7 +177,8 @@ class NodeLabel:
         gives them, else as it declares them;
         and its transition function's name in round brackets: ``Load\n×2\n10 per thread\npriority
         5\n[parcel.zone = van.zone and fits]\n(load)``. A row writes a net parameter in
-        angle brackets: ``after <grace>``, ``tries 3, waits <pause>``."""
+        angle brackets: ``after <grace>``, ``tries 3, waits <pause>``. A drawing of a net
+        adds one row more, the parameters the function is handed (``_name_params``)."""
         rows = [(node.name, "the transition's name")]
         if node.auto_concurrency > 1:
             rows.append((
@@ -273,6 +274,18 @@ class NodeLabel:
         return NodeLabel.quoted_text(
             "\n".join(f"{row}: {what}" for row, what in NodeLabel.transition_rows(node, failing)),
         )
+
+    @staticmethod
+    def _name_params(attrs: dict, names: Sequence[str]) -> dict:
+        """The last row of a transition's box and its line in the tooltip, added to
+        ``attrs``: the net parameters its transition function is handed, ``names``, as
+        ``<lower, upper>``, in the function's order; nothing where it is handed none.
+        Which they are the net says, not the transition alone."""
+        if names:
+            row = f"<{', '.join(names)}>"
+            attrs["label"] += NodeLabel.escape_quoted(f"\n{row}")
+            attrs["tooltip"] += NodeLabel.quoted_text(f"\n{row}: parameters the transition function reads")
+        return attrs
 
     @staticmethod
     def guard_label(guard: Guard) -> str:
@@ -924,6 +937,7 @@ class RustworkxToGraphviz:
                     'color': 'black',  # default outline color
                     'penwidth': '1'
                 }
+                NodeLabel._name_params(attrs, NetOperations._params_named(net, node))
                 if node.name in net.in_flight:
                     # A firing of it is in flight (concurrent mode): drawn as working.
                     attrs['fillcolor'] = 'gold'
