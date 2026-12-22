@@ -13523,11 +13523,19 @@ class NetParams:
         EncapsulatedNets.ensure_controls(net, f"setting parameter {name!r}")
         value = NetParams._kept_kind(net, name, value)
         with _KeptKeys.change():
-            _Writers.set_param(net, name, value)
-            Retries.reasked(net, name)
-            NetEvents.changed(net)
-            if NetEvents.observed(net):
-                NetEvents.tell(net, ParamChanged(name))
+            NetParams._set(net, name, value)
+
+    @staticmethod
+    def _set(net: Net, name: str, value: Any) -> None:
+        """Set ``name`` to ``value``, of its kind (``_kept_kind``), as ``set`` and the
+        runtime's ``SetParam`` both do: the due instants that name it, of timed
+        transitions and of tries, are worked out again, a firing's deadline is not, and
+        ``ParamChanged`` is told."""
+        _Writers.set_param(net, name, value)
+        Retries.reasked(net, name)
+        NetEvents.changed(net)
+        if NetEvents.observed(net):
+            NetEvents.tell(net, ParamChanged(name))
 
     @staticmethod
     def _kept_kind(net: Net, name: str, value: Any) -> Any:

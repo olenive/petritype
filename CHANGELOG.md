@@ -124,6 +124,7 @@ No status raises for a designer's function that fails. A guard or a filter that 
 - `NetOperations.advance` by nothing is allowed on a clock that stands still, and `catch_up` hands back every firing of its net that ends during the call.
 - A firing whose cancel one call had asked, and whose real-time limit or deadline a second `cancel_in_flight` or a `catch_up` then found passed, is handed back by that second call, which ends it; neither handed it back (`rules/firing.md` 23).
 - A firing whose cancel a `cancel_in_flight` asked, and which a `fire`, a `step`, a `wait`, a run, a cancel of another firing or a `catch_up` of another net then ended, is handed back by that cancel; no call handed it back (`rules/firing.md` 23).
+- The `SetParam` command, and so a control's press and the wire's `set_param`, works out again the wait of each firing between tries that names the parameter, as `NetParams.set` does; the try stayed due as it was (`rules/time.md` 12, 24).
 - A return annotation is read through a type alias and `Annotated` for each arm of a union.
 - A try due in a net held still waits; a firing between tries whose deadline has passed fails at once; an abandoned function keeps the kind it was abandoned for.
 - A run whose round changed nothing but a hold its choice ended goes on to fire what the hold kept back, where it ended at rest with that left to launch.

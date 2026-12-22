@@ -905,8 +905,8 @@ class Owner:
         moves. One due already as this call began, held up, wakes nothing. One that came due
         since, which the call did not look for again, wakes at once, and so does one, a
         try or a deadline in a net a firing held, that was held up and is not once a
-        request has launched or cancelled a firing, or switched its transition on
-        (``_apply``)."""
+        request has launched or cancelled a firing, or switched its transition on, or
+        shortened its wait (``_apply``)."""
         loaded = self._loaded
         net = loaded.outer.net
         if not loaded.between or ClockStates.stands_still(net._clock):
@@ -3258,7 +3258,8 @@ class Owner:
 
     def _apply(self, record: _NetRecord, command) -> None:
         """Through the engine's command path: the net's inbox, drained at once. A switch may
-        let go of a try that came due while it was off (``_Loaded.let_go``)."""
+        let go of a try that came due while it was off, and a parameter its wait names make
+        one due in the past (``_Loaded.let_go``)."""
         self._loaded.let_go = True
         record.ctx.inbox.put_nowait(command)
         Runner.drain_inbox(record.ctx)

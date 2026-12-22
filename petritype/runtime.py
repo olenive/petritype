@@ -161,7 +161,7 @@ from petritype.core.net_components import (
     _Writers,
     _place_words,
 )
-from petritype.core.events import ParamChanged, PlaceKey, Port
+from petritype.core.events import PlaceKey, Port
 from petritype.core.pass_on import PassOn
 from petritype.core.type_comparisons import CompareTypes
 from petritype.core.waiting import Waiting, Waits
@@ -1095,10 +1095,7 @@ def _apply(ctx: RunContext, cmd: Command) -> bool:
             value = NetParams._kept_kind(net, cmd.param, cmd.value)
         except TypeError as error:
             return _reject(ctx, error)
-        _Writers.set_param(net, cmd.param, value)
-        NetEvents.changed(net)
-        if NetEvents.observed(net):
-            NetEvents.tell(net, ParamChanged(cmd.param))
+        NetParams._set(net, cmd.param, value)
         return True
 
     if isinstance(cmd, (SwitchOn, SwitchOff)):

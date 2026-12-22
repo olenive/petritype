@@ -14,7 +14,7 @@ import threading
 
 import pytest
 
-from petritype import Arcs, ControlSpec, ManualTime, Net, NetOperations, Place, Timings, Transition, petri_net
+from petritype import Arcs, ControlSpec, ManualTime, Net, NetOperations, Place, SetParam, Timings, Transition, petri_net
 from petritype.runner.owner import Owner
 from petritype.runner.registry import Registry
 from tests.test_runner_owner import Harness as OwnerHarness
@@ -301,4 +301,47 @@ async def test_the_runner_wakes_for_a_try_that_came_due_while_its_transition_was
     assert "try_launched" not in methods(await h.send(method, params, land=False)), "a setting launches nothing"
     assert len(h.pending) == 1, "a wake is out"
     told = methods(await asyncio.wait_for(h.land(again=False), 5))
+    assert [each for each in told if each != "enabled"] == ["try_launched", "landed"] and not h.pending
+
+
+@petri_net(name="paused-till", controls={
+    "pause": ControlSpec("Charge", "slider", "Pause", lambda value: SetParam("pause", value), {"min": 0, "max": 100}),
+})
+def paused_till() -> Net:
+    """``till`` with the parameter ``pause`` for its wait between tries."""
+    return NetOperations.build([
+        Place("Orders", int, [7]), Place("Paid", int),
+        Transition("Charge", charge_once_declined(), inputs=[Arcs.take("order", "Orders")],
+                   outputs=[Arcs.output("paid", "Paid")], inline=True, tries=3,
+                   wait_between_tries=Timings.wait_function(paused)),
+    ], params={"pause": 60.0}, exposed=True)
+
+
+def paused(start: datetime.datetime, _number: int, pause: float) -> datetime.datetime:
+    return start + datetime.timedelta(seconds=pause)
+
+
+@pytest.mark.parametrize("by", ["set_param", "a press"])
+@pytest.mark.parametrize("seconds, wakes_at", [(1.0, 6), (8.0, 8)], ids=["already past", "sooner than it was"])
+async def test_the_runner_wakes_for_a_try_whose_wait_a_request_shortened(by: str, seconds: float, wakes_at: int):
+    """On a clock that moves, 6 s after the try failed. Before, the runner's wake was the
+    one for the wait of a minute."""
+    source = ManualTime(datetime.datetime(2026, 12, 14, 9, tzinfo=datetime.timezone.utc))
+    h = OwnerHarness(paused_till, real_time=source)
+    loading = {"net": "paused-till", "params": {}, "threads": 4,
+               "clock": {"kind": "simulated", "start": NINE, "rate": 1}}
+    assert "result" in (await h.send("load", loading))[-1]
+    await h.send("fire", {"transition": "Charge"}, land=False)
+    [first] = h.pending
+    source.move_on(datetime.timedelta(seconds=6))
+    method, params = ("set_param", {"param": "pause", "value": seconds}) if by == "set_param" \
+        else ("press", {"control": "pause", "value": seconds})
+    assert "try_launched" not in methods(await h.send(method, params, land=False)), "a setting launches nothing"
+    assert len(h.pending) == 2, "a wake is out in place of the first"
+    first.coroutine.close()
+    h.pending = h.pending[1:]
+    landing = asyncio.ensure_future(h.land(again=False))
+    await asyncio.sleep(0)
+    source.move_on(datetime.timedelta(seconds=wakes_at - 6))
+    told = methods(await asyncio.wait_for(landing, 5))
     assert [each for each in told if each != "enabled"] == ["try_launched", "landed"] and not h.pending
