@@ -43,8 +43,11 @@ class WaitingHolder(BaseModel):
     function, abandoned, was handed it, until it returns; ``"in_flight"`` and
     ``"reserved"``, the firing is in flight, or reserved, in a net the token carries,
     at any depth. Of a thread (``ThreadWaiting``), the firing that has it, ``"in_flight"``
-    in a net around the net asked, or in one beside it, its ``path`` ``None``. A frozen
-    value."""
+    in a net around the net asked, or in one beside it, its ``path`` ``None``. Of a net in
+    which something is due (``ClockWaiting``), the firing that holds it: ``"reads"`` and
+    ``"keeps"`` its token, or ``"in_flight"`` or ``"reserved"``, between tries included,
+    having taken the token or having an arc on a port of its subnet; its ``path`` ``None``
+    where its net is around the net asked. A frozen value."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -65,8 +68,10 @@ class ClockWaiting(BaseModel):
     asked down to its net; ``switched_off``, true for the deadline of a firing between
     tries whose transition is switched off. ``at`` at or before the clock's reading
     marks a run given an instant, on either clock, that ended at something due it
-    could not bring about. ``words`` says it for people: what is due at a later
-    instant, and what has been due since one at or before the reading."""
+    could not bring about, or something that waits in a net a firing holds, whatever is
+    in flight: ``holder`` is then that firing (``WaitingHolder``), the first listed.
+    ``words`` says it for people: what is due at a later instant, and what has been due
+    since one at or before the reading, and who holds its net."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -78,6 +83,7 @@ class ClockWaiting(BaseModel):
     firing: Optional[int] = None
     path: tuple[PathStep, ...] = ()
     switched_off: bool = False
+    holder: Optional[WaitingHolder] = None
 
 
 class LaunchWaiting(BaseModel):
@@ -188,9 +194,10 @@ class Waits:
        the tree is walked, waits for its launch;
     2. ``thread``: nothing is in flight in the tree and all that would launch waits for
        a thread that a firing outside it, in a net around, has; but what was due by a
-       run's instant, ``clock``, goes before it;
-    3. ``clock``: nothing is in flight in the tree and something a run wakes for is
-       due later (``TimedTransitions.earliest``), or a recheck in a net a deep step
+       run's instant or waits in a net held, ``clock``, goes before it;
+    3. ``clock``: something is due in a net a firing holds, which waits until it lets go
+       (``due_and_held``); or nothing is in flight in the tree and something a run wakes
+       for is due later (``TimedTransitions.earliest``), or a recheck in a net a deep step
        enters comes sooner; of things due at one instant, the one a run does first;
     4. ``switch``: a firing between tries whose transition is switched off;
     5. ``free_token``: a transition kept enabled, here or in a net a deep step enters,
@@ -218,11 +225,13 @@ class Waits:
         something (``would_launch``), as a run's end reads it, unless all of it waits for
         a thread a net around has (``thread``), or where that reading
         meets an error, which a step meets rather than waits; else the first kind that
-        holds (``first``). One reading of the tree (``begin``), but for the nets in
-        ``begun``, whose reading a caller began already. ``around`` is as for ``thread``."""
+        holds (``first``). A net itself held launches nothing, so where something is due in
+        it, that is its answer (``due_and_held``). One reading of the tree (``begin``), but
+        for the nets in ``begun``, whose reading a caller began already. ``around`` is as for ``thread``."""
         Waits.begin(net, begun)
         try:
-            if Waits.would_launch(net) and Waits.thread(net) is None:
+            if (not Waits.held_kinds(net) or Waits.due_and_held(net) is None) \
+                    and Waits.would_launch(net) and Waits.thread(net) is None:
                 return None
         except KeptAnswerError:
             raise
@@ -260,13 +269,18 @@ class Waits:
         net: Net, maps: Optional[tuple[dict, dict, dict]] = None, stuck: Optional[_Next] = None,
         name: Callable[[Net], str] = _Refusals.library_name, around: Optional[list[Net]] = None,
     ) -> Optional[Waiting]:
-        """The first kind that holds (``Waits``), in a reading begun already; ``around`` is
-        as for ``thread``."""
-        clock = Waits.clock(net, stuck)
+        """The first kind that holds (``Waits``), in a reading begun already; ``stuck`` is as
+        for ``at_rest``, and else what waits, due, in a net a firing holds
+        (``due_and_held``); ``around`` is as for ``thread``, and has the net of the firing
+        that holds ``net``, where one does, appended (``clock``)."""
+        inside, tree = net._inside is not None, KeptAnswers.tree(net)
+        if stuck is None and (inside or tree.timed or tree.between or tree.in_flight or tree.reserved):
+            stuck = Waits.due_and_held(net)
+        clock = Waits.clock(net, tree.in_flight, stuck, name, around)
         launch = Waits.launch(net, clock)
         if launch is not None:
             return launch
-        thread = Waits.thread(net, name, around) if stuck is None and net._inside is not None else None
+        thread = Waits.thread(net, name, around) if stuck is None and inside else None
         if thread is not None:
             return thread
         if clock is not None:
@@ -473,20 +487,25 @@ class Waits:
         return None
 
     @staticmethod
-    def clock(net: Net, stuck: Optional[_Next] = None) -> Optional[ClockWaiting]:
+    def clock(
+        net: Net, in_flight: bool, stuck: Optional[_Next] = None,
+        name: Callable[[Net], str] = _Refusals.library_name, around: Optional[list[Net]] = None,
+    ) -> Optional[ClockWaiting]:
         """What ``net`` waits for on the clock, whatever is reserved: ``stuck`` where
-        given; else, with nothing in flight in its tree, what a run on a clock that moves
+        given; else, with nothing ``in_flight`` in its tree, what a run on a clock that moves
         wakes for first, the first thing due later than the clock's reading in the net
         or a net its deep step enters, a try or a deadline between tries in a passive
         place's net too (``TimedTransitions.earliest``), or a recheck in a net its step
         enters that comes sooner (``KeptAnswers.recheck_first``), which makes no net
         waiting on its own. ``None`` where nothing is. The words say what is due at an
         instant later than the clock's reading, and what has been due since one at or
-        before it, a thing ``stuck`` names."""
+        before it, and, where its net is held, the firing that holds it (``holder``), its
+        net named by ``name`` and appended to ``around`` where that is a net around ``net``,
+        which no path from ``net`` leads to."""
         due = stuck
         reading = ClockStates.reading(net._clock)
         if due is None:
-            if KeptAnswers.tree(net).in_flight:
+            if in_flight:
                 return None
             found = TimedTransitions.earliest(net, after=reading, passive=True)
             if found is None:
@@ -494,7 +513,7 @@ class Waits:
             recheck = KeptAnswers.recheck_first(net, after=reading)
             due = recheck if recheck is not None and recheck.at < found.at else found
         path = Waits.path(net, due.net)
-        name = due.transition
+        transition = due.transition
         when = ClockStates.words(ClockStates.instant(due.at))
         past = due.at <= reading
 
@@ -503,23 +522,87 @@ class Waits:
 
         switched_off = False
         if due.kind == "due":
-            words = f"transition {name!r} {said('due to fire')}"
+            words = f"transition {transition!r} {said('due to fire')}"
         elif due.kind == "recheck":
-            words = f"transition {name!r} {said('due to be asked again')}"
+            words = f"transition {transition!r} {said('due to be asked again')}"
         elif due.kind == "try":
-            words = f"the next try of firing {due.firing} of transition {name!r} {said('due')}"
+            words = f"the next try of firing {due.firing} of transition {transition!r} {said('due')}"
         else:
             flight = due.net._live.get(due.firing) if due.firing is not None else None
             switched_off = flight is not None and flight.firing_ids.next_try_ms is not None \
-                and name in due.net.switched_off
+                and transition in due.net.switched_off
             reaches = f"{'reached' if past else 'reaches'} its net_time_deadline at {when}"
             if switched_off:
-                words = f"{Waits.switch_words(due.firing, name)}, and {reaches}"
+                words = f"{Waits.switch_words(due.firing, transition)}, and {reaches}"
             else:
-                words = f"firing {due.firing} of transition {name!r} {reaches}"
+                words = f"firing {due.firing} of transition {transition!r} {reaches}"
+        holder = None
+        if past and due.kind in Waits.held_kinds(due.net):
+            holder, who = Waits.holder(net, due.net, name, around)
+            words = f"{words}, its net held by {who}"
         return ClockWaiting(
             words=f"waits for the clock: {words}{Containment.where(path)}", at=ClockStates.instant(due.at),
-            what=_WHAT[due.kind], transition=name, firing=due.firing, path=path, switched_off=switched_off,
+            what=_WHAT[due.kind], transition=transition, firing=due.firing, path=path, switched_off=switched_off,
+            holder=holder,
+        )
+
+    @staticmethod
+    def due_and_held(net: Net) -> Optional[_Next]:
+        """The first thing due at or before the clock's reading that waits until a firing
+        lets go of its net (``held_kinds``), ``net`` or a net inside it, whatever is in
+        flight; ``None`` where nothing does."""
+        found = KeptAnswers.due(net, in_flight=False, rechecks=False, kinds=Waits.held_kinds)
+        return found if found is not None and found.at <= ClockStates.reading(net._clock) else None
+
+    @staticmethod
+    def held_kinds(net: Net) -> frozenset[str]:
+        """What, once due in ``net``, waits until the firing that holds the net lets go, as
+        ``_Next.kind`` names it: a timed transition, a try, and the deadline of a firing
+        between tries, where a firing or its abandoned function has the token that
+        carries the net, or a net it is inside; the first two alone where one has an arc
+        on a port of a subnet it is or is inside, where a deadline fails its firing at
+        the next call; nothing in a net none holds."""
+        if net._inside is None:
+            return frozenset()
+        if HeldTokens.net_holds(net):
+            return frozenset(("due", "try", "deadline"))
+        return frozenset() if EncapsulatedNets.held_at_a_port(net) is None else frozenset(("due", "try"))
+
+    @staticmethod
+    def holder(
+        net: Net, held: Net, name: Callable[[Net], str], around: Optional[list[Net]],
+    ) -> tuple[WaitingHolder, str]:
+        """The firing that holds ``held``, ``net`` or a net inside it (``held_kinds``), as
+        a value and in words, its net named by ``name`` and appended to ``around`` where no
+        path from ``net`` leads down to it: the first in the order holders are listed, by
+        the token, else the first at a port."""
+        how = ""
+        found = HeldTokens.net_holds(held)
+        if found:
+            firing_ids, transition, side, took, _own = found[0]
+            firing, how = firing_ids.firing, NetTimeDeadlines.how(firing_ids)
+            state = None if took else "keeps" if HeldTokens.keeps(firing_ids) else "reads"
+            flight = None if firing is None else side._live.get(firing)
+        else:
+            at_port = EncapsulatedNets.held_at_a_port(held)
+            assert at_port is not None
+            side, _place, transition, reserved, _inside = at_port
+            flight = next(
+                each for each in side._live.values()
+                if each.transition.name == transition and each.reserved == reserved
+            )
+            firing, state = flight.handle.id, None
+        waits = flight is not None and flight.reserved
+        path = Waits.way_down(net, side)
+        if path is None and around is not None:
+            around.append(side)
+        who = f"firing {firing} of transition {transition!r} of {name(side)}"
+        return (
+            WaitingHolder(
+                firing=firing, transition=transition, path=path, state=state or ("reserved" if waits else "in_flight"),
+            ),
+            f"the function of {who}, abandoned when {how}, until it returns" if state == "keeps"
+            else f"{who}, until it lands{' or is cancelled' if waits else ''}",
         )
 
     @staticmethod
@@ -652,6 +735,17 @@ class Waits:
         whose token a firing has by where that token was taken from
         (``Containment.taken_step``), as far as it goes where a net on the way rests in
         no place."""
+        return Waits._up(net, where)[0]
+
+    @staticmethod
+    def way_down(net: Net, where: Net) -> Optional[tuple[PathStep, ...]]:
+        """``path``, or ``None`` where ``where`` is not ``net`` or a net inside it."""
+        path, found = Waits._up(net, where)
+        return path if found else None
+
+    @staticmethod
+    def _up(net: Net, where: Net) -> tuple[tuple[PathStep, ...], bool]:
+        """``path``, and whether the way up from ``where`` came to ``net``."""
         steps: list[PathStep] = []
         while where is not net:
             found = Containment.around_with_step(where) or Containment.taken_step(where)
@@ -659,5 +753,5 @@ class Waits:
                 break
             where, step = found
             steps.append(step)
-        return tuple(reversed(steps))
+        return tuple(reversed(steps)), where is net
 

@@ -181,7 +181,7 @@ from petritype.core.net_components import (
 )
 from petritype.core.keys import Filtering, Keys, Query
 from petritype.core.serialisation import JsonForm
-from petritype.core.waiting import ClockWaiting, Waiting, Waits
+from petritype.core.waiting import ClockWaiting, Waiting, WaitingHolder, Waits
 from petritype.runner import protocol as wire
 from petritype.runner.protocol import ErrorCode, Lines, Malformed, ProtocolError, Request, Requests
 from petritype.runner.registry import NetEntries, NetEntry, Registry
@@ -1663,7 +1663,7 @@ class Owner:
         asked's own path before the library's, with the ``nested_id`` of the net it
         leads to, both absent for the loaded net; a holder the library finds no way
         down to, in the net around a subnet across one of its ports, by the subnet's
-        path less its last step, and one that has the thread a net inside waits for, whose
+        path less its last step, and one that has the thread a net inside waits for, or holds the net asked, whose
         net ``around`` holds, by the way to that net; an instant as the wire writes one,
         and a token's id as a string."""
         if found is None:
@@ -1691,31 +1691,40 @@ class Owner:
         said = wire.Waiting(kind=found.kind, words=found.words, path=path, nested_id=nested_id)
         if found.kind == "launch":
             said.firing, said.transition = found.firing, found.transition
-            said.clock = self._waiting(record, found.clock)
+            said.clock = self._waiting(record, found.clock, around)
         elif found.kind == "clock":
             said.at, said.what, said.transition = _iso(found.at), found.what, found.transition
             said.firing, said.switched_off = found.firing, found.switched_off
+            if found.holder is not None:
+                said.holder = self._waiting_holder(found.holder, where, around)
         elif found.kind == "switch":
             said.firing, said.transition = found.firing, found.transition
         elif found.kind == "thread":
             said.firing, said.transition = found.firing, found.transition
-            [whose] = around
-            inner = whose is not self._loaded.outer.net
-            said.holder = wire.WaitingHolder(
-                firing=found.holder.firing, transition=found.holder.transition, state=found.holder.state,
-                path=list(Paths.of_steps(Waits.path(self._loaded.outer.net, whose))) if inner else None,
-                nested_id=str(whose.net_id) if inner else None,
-            )
+            said.holder = self._waiting_holder(found.holder, where, around)
         else:
             if found.kind == "free_token":
                 said.transition, said.use = found.transition, found.use
-            holder_path, holder_id = where(found.holder.path)
             said.token = token(found.token.place, found.token.id)
-            said.holder = wire.WaitingHolder(
-                firing=found.holder.firing, transition=found.holder.transition, path=holder_path, nested_id=holder_id,
-                state=found.holder.state,
-            )
+            said.holder = self._waiting_holder(found.holder, where)
         return said
+
+    def _waiting_holder(
+        self, holder: WaitingHolder, where: Callable[[Optional[tuple]], tuple[Optional[list[wire.PathStep]], Optional[str]]],
+        around: Sequence[Net] = (),
+    ) -> wire.WaitingHolder:
+        """The firing a waiting answer names, its net by ``where`` its path leads
+        (``_waiting``), or, for one the library finds no way down to, the way from the
+        loaded net to the net ``around`` holds, where it holds one."""
+        path, nested_id = where(holder.path)
+        if holder.path is None and around:
+            [whose] = around
+            inner = whose is not self._loaded.outer.net
+            path = list(Paths.of_steps(Waits.path(self._loaded.outer.net, whose))) if inner else None
+            nested_id = str(whose.net_id) if inner else None
+        return wire.WaitingHolder(
+            firing=holder.firing, transition=holder.transition, path=path, nested_id=nested_id, state=holder.state,
+        )
 
     def _held_by(self, record: _NetRecord) -> Optional[list[wire.HeldBy]]:
         """The firings that hold an inner net through a token that carries it directly
@@ -2858,7 +2867,7 @@ class Owner:
                 self._stopped("until_reached", out)
                 return
             stuck = found  # due by ``until`` and not brought about by the run: it ends where the clock got to
-        if not still and Waits.clock(net) is not None:
+        if not still and TimedTransitions.earliest(net, after=ClockStates.reading(clock), passive=True) is not None:
             return  # as the library's run sleeps, asking nothing again
         if read:
             found_waiting = Waits.first(net, stuck=stuck, name=self._net_named)

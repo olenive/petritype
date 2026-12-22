@@ -279,14 +279,15 @@ run that went on would launch something (since 2026-12-22): in the net, or in a
 net its deep step enters (§12.3), a net held still counted free where the next
 step of the net around would let it go, or a try due in any net of the tree no
 firing holds still, a passive place's included, unless all of it waits for a
-thread as below; and where none of these holds;
+thread as below; a net a firing holds launches nothing, so its own state says
+what is due there; and where none of these holds;
 else it is the first that holds, in this order:
 
 | `kind` | the net waits for | fields beside `kind` and `words` |
 |---|---|---|
 | `launch` | a firing reserved, here or in a net inside, the first in walk order, to be launched (§6.3) | `firing`, `transition`, `path?`, `nested_id?`; `clock?`, a `clock` object of what it waits for on the clock beside the reservation |
-| `thread` | in a net inside only, nothing in flight in it or a net inside it: all it would launch, a try due among it, waits for a thread that a firing outside it has (since 2026-12-22). A `clock` object that names what was due by a run's `until` goes before it | `transition`; `firing?`, for a try; `path?`, `nested_id?`; `holder`, `{firing, transition, path?, nested_id?, state}`, the first firing in walk order that has a thread, `state` `"in_flight"` |
-| `clock` | nothing in flight in the tree, and something a run wakes for due later: a timed transition here or in a net a deep step enters, enabled and not yet due; the next try, or the deadline, of a firing between tries in any net of the tree no firing holds still, a passive place's included; or, where it comes sooner, a transition that reads external state asked again in a net a deep step enters. The first due; of things due at one instant, the one a run does first | `at`; `what`, what is due: `"fire"`, `"recheck"`, `"try"` or `"deadline"`; `transition`; `firing?`, for a try or a deadline; `path?`, `nested_id?`; `switched_off`, true for the deadline of a firing between tries whose transition is switched off |
+| `thread` | in a net inside only, nothing in flight in it or a net inside it: all it would launch, a try due among it, waits for a thread that a firing outside it has (since 2026-12-22). A `clock` object that names what was due by a run's `until`, or what is due in a net held, goes before it | `transition`; `firing?`, for a try; `path?`, `nested_id?`; `holder`, `{firing, transition, path?, nested_id?, state}`, the first firing in walk order that has a thread, `state` `"in_flight"` |
+| `clock` | nothing in flight in the tree, and something a run wakes for due later: a timed transition here or in a net a deep step enters, enabled and not yet due; the next try, or the deadline, of a firing between tries in any net of the tree no firing holds still, a passive place's included; or, where it comes sooner, a transition that reads external state asked again in a net a deep step enters. The first due; of things due at one instant, the one a run does first. Before any of these, whatever is in flight, something due by `now` in a net a firing holds (§12.3), or a subnet one holds at a port, which waits until that firing lets go: the first timed transition, try or deadline of a firing between tries, but no deadline in a net held at a port alone, which fails its firing at the next call (since 2026-12-22) | `at`; `what`, what is due: `"fire"`, `"recheck"`, `"try"` or `"deadline"`; `transition`; `firing?`, for a try or a deadline; `path?`, `nested_id?`; `switched_off`, true for the deadline of a firing between tries whose transition is switched off; `holder?`, present exactly where the net at `path` is held so, the first firing that holds it, `{firing, transition, path?, nested_id?, state}`, `state` `"reads"` or `"keeps"` its token, or `"in_flight"` or `"reserved"`, having taken the token or having an arc on the port |
 | `switch` | a firing between tries whose transition is switched off, with no deadline (§6.3) | `firing`, `transition`, `path?`, `nested_id?` |
 | `free_token` | a transition kept enabled, here or in a net a deep step enters, every binding of which fits a token in use (§5.2) | `transition`, `path?`, `nested_id?`; `token`, `{place, port?, id}`, the first token in use, at a place of that net; `use`, what the transition would do with it: `"take"`, `"read"`, `"handed"`, its reset arc's filter over all would be handed it, or `"at_place"`, another token at one of its places; `holder`, `{firing?, transition, path?, nested_id?, state}`, the firing that holds it, `state` `"reads"`, `"keeps"` (its function abandoned, §6.3), `"in_flight"` or `"reserved"` (in a net the token carries, at any depth) |
 | `held` | a net a token carries has something enabled, at any depth, and is held still by a firing that reads the token or whose abandoned function keeps it (§12.3) | `path?`, `nested_id?` of the net the token is in; `token`, `{place, id}`; `holder` as above, `state` `"reads"` or `"keeps"` |
@@ -295,9 +296,9 @@ A `path` and `nested_id` (§12.1) name the net they are about, from the loaded
 net down whichever net's state carries them, and are absent for the loaded
 net. `at` is an instant written as every time is; it is at or before `now`
 where a run given `until` stopped with something due that it had not brought
-about (§6.3). There the `clock` kind may stand beside a firing in flight, and
-the `path` of a net whose token that firing took says where it was taken
-from. A token's `id` is a string (§2), and a holder's `firing` is absent
+about (§6.3), and where `holder` says who holds its net. There the `clock`
+kind may stand beside a firing in flight, and the `path` of a net whose token
+that firing took says where it was taken from. A token's `id` is a string (§2), and a holder's `firing` is absent
 where none is listed. `words` says it for people, in the runtime's own words,
 which end where it is, innermost first, and name nothing the fields do not.
 

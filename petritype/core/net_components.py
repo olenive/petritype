@@ -10848,7 +10848,10 @@ class KeptAnswers:
         return found
 
     @staticmethod
-    def due(net: Net, in_flight: bool = True, rechecks: bool = True) -> Optional["_Next"]:
+    def due(
+        net: Net, in_flight: bool = True, rechecks: bool = True,
+        kinds: Optional[Callable[[Net], AbstractSet[str]]] = None,
+    ) -> Optional["_Next"]:
         """The next time anything is due in ``net``'s tree, for ``NetOperations.advance``
         and its refusal and ``NetOperations.next_due`` (``_Next``): the earliest due
         instant of a timed transition noted enabled (``TimedTransitions``), which has
@@ -10865,7 +10868,8 @@ class KeptAnswers:
         declared, then the rechecks in the order declared, then the deadlines by
         firing id. With ``in_flight`` off, no deadline of a firing in flight: what is
         due that no firing has launched for; with ``rechecks`` off, no recheck, which
-        launches nothing itself."""
+        launches nothing itself; with ``kinds``, handed each net, only what is of a kind
+        it answers (``_Next.kind``)."""
         found: Optional[_Next] = None
 
         def enters(inner: Net) -> bool:
@@ -10873,8 +10877,13 @@ class KeptAnswers:
             return tree.external or tree.timed or KeptAnswers.has_firings(inner)
 
         for current in KeptAnswers.depth_first(net, KeptAnswers._inside, enters):
+            wanted = None if kinds is None else kinds(current)
+            if wanted is not None and not wanted:
+                continue
             index = KeptAnswers.index(current)
             timed, timings = index.timed, index.timings
+            if wanted is not None and "due" not in wanted:
+                timings = frozenset()
             if timings:
                 TimedTransitions.settled(current)
             for transition in current.transitions:
@@ -10888,10 +10897,10 @@ class KeptAnswers:
             for firing, flight in sorted(current._live.items(), key=lambda item: item[0]):
                 firing_ids = flight.firing_ids
                 between = firing_ids.next_try_ms is not None
-                at = firing_ids.deadline_ms
+                at = firing_ids.deadline_ms if wanted is None or "deadline" in wanted else None
                 if at is not None and (between or in_flight and not flight.reserved) and (found is None or at < found.at):
                     found = _Next(at, current, flight.transition.name, "deadline", firing)
-                at = Retries.due_at(current, flight)
+                at = Retries.due_at(current, flight) if wanted is None or "try" in wanted else None
                 if at is not None and (found is None or at < found.at):
                     found = _Next(at, current, flight.transition.name, "try", firing)
         return found
@@ -14051,13 +14060,14 @@ class EncapsulatedNets:
             EncapsulatedNets.ensure_not_held_at_a_port(net, act)
 
     @staticmethod
-    def held_at_a_port(net: Net) -> Optional[tuple[str, str, bool, bool]]:
+    def held_at_a_port(net: Net) -> Optional[tuple[Net, str, str, bool, bool]]:
         """What holds ``net`` still from outside at a port, or ``None``: a firing,
         reserved or in flight, of the net around a subnet with an arc other than an
         inhibitor arc on one of its ports (``NestedNets.held_subnets``), where that
-        subnet is ``net`` or a net it is inside, at any depth, the nearest first. The
-        subnet place, the first such transition, whether its firing is only reserved,
-        and whether ``net`` is inside the subnet rather than the subnet itself."""
+        subnet is ``net`` or a net it is inside, at any depth, the nearest first. The net
+        around the subnet, the subnet place, the first such transition, whether its
+        firing is only reserved, and whether ``net`` is inside the subnet rather than the
+        subnet itself."""
         inner, seen = net, {id(net)}
         while True:
             inside = inner._inside
@@ -14070,7 +14080,7 @@ class EncapsulatedNets:
                     return None
                 holder = NestedNets.held_subnets(outer).get(place.name)
                 if holder is not None:
-                    return place.name, holder, holder not in outer.in_flight, inner is not net
+                    return outer, place.name, holder, holder not in outer.in_flight, inner is not net
             elif not (isinstance(place, Place) and place.nested):
                 return None
             seen.add(id(outer))
@@ -14090,12 +14100,12 @@ class EncapsulatedNets:
             holder = NestedNets.held_subnets(net).get(place.place)
             if holder is None:
                 return
-            found: Optional[tuple[str, str, bool, bool]] = (place.place, holder, holder not in net.in_flight, False)
+            found: Optional[tuple[Net, str, str, bool, bool]] = (net, place.place, holder, holder not in net.in_flight, False)
         else:
             found = EncapsulatedNets.held_at_a_port(net)
         if found is None:
             return
-        subnet_place, transition, reserved, inside = found
+        _around, subnet_place, transition, reserved, inside = found
         refusal = _Refusals.subnet_held(net, act, subnet_place, transition, reserved, inside)
         EncapsulatedNets.note(net, refusal)
         raise refusal
@@ -20894,7 +20904,10 @@ class NetOperations:
         the kinds holds: nothing enabled, reserved or due, or only firings in flight.
         The first of the kinds that holds, in this order: a firing reserved waits for
         its launch; in a net inside another, all that would launch waits for a thread
-        that a firing of a net around it has; the clock, nothing being in flight; a firing between tries waits
+        that a firing of a net around it has; the clock, nothing being in flight, or
+        something due in a net a firing holds, ``net`` itself included, which goes before
+        the thread and waits until that firing, which it names (``ClockWaiting.holder``),
+        lets go; a firing between tries waits
         for its transition to be switched on; an enabled transition waits for a free
         token; a net a firing holds still has something enabled. Each says where, from
         ``net`` down, and in words. A reading: a transition that reads external state

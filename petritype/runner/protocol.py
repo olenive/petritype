@@ -1071,12 +1071,12 @@ class WaitingToken(Wire):
 
 
 class WaitingHolder(Wire):
-    """The firing that holds a token a ``waiting`` names, or has the thread one of kind
-    ``thread`` waits for (§5): its id where one is
-    listed, its transition, ``path`` and ``nested_id`` of its net when that is not
-    the loaded net, and ``state``: ``"reads"``, ``"keeps"`` (its function abandoned),
-    ``"in_flight"`` or ``"reserved"`` (in a net the token carries), ``"in_flight"`` for a
-    thread."""
+    """The firing that holds a token a ``waiting`` names, has the thread one of kind
+    ``thread`` waits for, or holds the net what one of kind ``clock`` names is due in
+    (§5): its id where one is listed, its transition, ``path`` and ``nested_id`` of its
+    net when that is not the loaded net, and ``state``: ``"reads"``, ``"keeps"`` (its function abandoned),
+    ``"in_flight"`` or ``"reserved"`` (in a net the token carries, or holding the net),
+    ``"in_flight"`` for a thread."""
 
     firing: Optional[int] = None
     transition: str

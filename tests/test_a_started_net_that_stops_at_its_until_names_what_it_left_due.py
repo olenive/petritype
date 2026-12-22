@@ -266,7 +266,7 @@ async def test_a_started_net_with_a_firing_in_flight_names_what_a_net_no_run_fir
 @pytest.mark.parametrize("port", [False, True], ids=["from its own place", "from a port of a subnet"])
 async def test_a_started_net_names_what_is_due_in_a_net_its_firing_in_flight_took(port: bool, beside: bool):
     """``Mix``, in flight at the instant, took the token whose net has ``Ping`` due: the
-    stop says where that token was taken from, and the net's nested id, whether or not
+    stop says where that token was taken from, the net's nested id and who holds it, whether or not
     the net it was taken from has something timed of its own."""
     held, nested = Held(), []
 
@@ -297,8 +297,9 @@ async def test_a_started_net_names_what_is_due_in_a_net_its_firing_in_flight_too
         "kind": "clock", "at": at(4), "what": "fire", "transition": "Ping", "switched_off": False,
         "path": [*([{"place": "Hall"}] if port else []), {"place": "Jobs", "token": "1", "net": ""}],
         "nested_id": nested[-1],
-        "words": f"waits for the clock: transition 'Ping' has been due to fire since {at(4)} (in the net of token 1 of "
-                 f"place 'Jobs'){hall}",
+        "holder": {"firing": 1, "transition": "Mix", "state": "in_flight"},
+        "words": f"waits for the clock: transition 'Ping' has been due to fire since {at(4)}, its net held by firing 1 of "
+                 f"transition 'Mix' of net 'shop', until it lands (in the net of token 1 of place 'Jobs'){hall}",
     }
 
 
