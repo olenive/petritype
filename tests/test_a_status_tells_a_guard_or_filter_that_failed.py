@@ -4,8 +4,8 @@ whole listing: the transition is not enabled, not firable, holds nothing back an
 is held back by nothing (``TransitionStatus``). A fire, a step and a run still raise
 the function's error. The status read keeps what the function raised for its piece
 of work, so a choice in that piece of work raises the same error without asking
-again, and the next piece of work asks afresh the stage that failed alone: what the
-stages before it asked stands (``rules/nets-and-tokens.md`` 13, 14).
+again, and the next piece of work asks again the call that failed alone: what the
+other calls answered stands (``rules/nets-and-tokens.md`` 13, 14).
 On the wire a state and ``enabled`` carry ``enabling_failed: true`` while it holds
 (PROTOCOL.md §5.2, §7.2)."""
 
@@ -210,13 +210,13 @@ async def test_a_fire_a_step_and_a_run_still_raise_the_function_s_error(where: s
 
 
 @pytest.mark.counts_calls
-@pytest.mark.parametrize(("raises_from", "again"), [(1, "the search"), (2, ["guard(2)"])])
+@pytest.mark.parametrize(("raises_from", "again"), [(1, ["guard(1)"]), (2, ["guard(2)"])])
 async def test_a_choice_in_the_piece_of_work_of_the_status_raises_what_it_kept_without_asking(
-    raises_from: int, again: object,
+    raises_from: int, again: list[str],
 ):
-    """The next piece of work asks afresh the stage that failed: the whole search where
-    it failed there, and only the guard that failed on token 2 where the enabling
-    degree failed."""
+    """The next piece of work asks again the call that failed alone: the guard of
+    token 1 where the search failed, and of token 2 where the enabling degree
+    failed."""
     broken = Broken("guard", raises_from=raises_from)
     net = net_of(broken, auto_concurrency=raises_from)
     assert TransitionStatuses.of_net(net)["High"].enabling_failed
@@ -225,7 +225,7 @@ async def test_a_choice_in_the_piece_of_work_of_the_status_raises_what_it_kept_w
         Firable._offer(net)  # within the piece of work the listing began
     assert raised.value is broken.error and broken.asked == asked, "kept, not asked again"
     assert TransitionStatuses.of_net(net)["High"].enabling_failed
-    assert broken.asked[len(asked):] == (asked if again == "the search" else again), "the next piece of work"
+    assert broken.asked[len(asked):] == again, "the next piece of work"
 
 
 # After a later stage failed, by stage and function: what the first piece of work asks;

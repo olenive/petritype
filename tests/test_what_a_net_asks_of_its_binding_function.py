@@ -152,15 +152,14 @@ ASKED: dict[str, dict[str, str]] = {
         "runner_run": "function(2, [10]) filter(1) guard(1) bind_on_b([20], room=1) after(1, [20])",
     },
     "fails": {
-        "listing": "filter(1) guard(1) bind(1, [10, 20], room=2) | filter(1) guard(1) bind(1, [10, 20], room=2) | "
-                   "filter(1) guard(1) bind(1, [10, 20], room=2)",
+        "listing": "filter(1) guard(1) bind(1, [10, 20], room=2) | bind(1, [10, 20], room=2) | bind(1, [10, 20], room=2)",
         "fire": "filter(1) guard(1) bind(1, [10, 20], room=2)",
         "step": "filter(1) guard(1) bind(1, [10, 20], room=2)",
         "run": "filter(1) guard(1) bind(1, [10, 20], room=2)",
         "runner_load": "filter(1) guard(1) bind(1, [10, 20], room=2)",
-        "runner_state": "filter(1) guard(1) bind(1, [10, 20], room=2)",
-        "runner_step": "filter(1) guard(1) bind(1, [10, 20], room=2)",
-        "runner_run": "filter(1) guard(1) bind(1, [10, 20], room=2)",
+        "runner_state": "bind(1, [10, 20], room=2)",
+        "runner_step": "bind(1, [10, 20], room=2)",
+        "runner_run": "bind(1, [10, 20], room=2)",
     },
     "declared": {
         "listing": "filter(1) guard(1) bind(1, [10, 20], room=2) priority(1, [10]) | "
@@ -185,7 +184,7 @@ DIFFERENT_INPUTS = {
     "can_launch": "a run asks of the next token once the firing before has landed",
     "goes_back": "bind says nothing can move with x 1, so the search asks of x 2; after the landing, of x 1 and the "
                  "token left in B",
-    "fails": "what a function raised is kept for its piece of work alone, so each new one asks afresh",
+    "fails": "a function that raised gave no answer, so each new piece of work asks it again alone",
     "same_inputs": "the guard part after bind refuses x 1, so the search asks of x 2; bind is handed the same and is "
                    "not asked again",
     "declared": "the transition reads external state, so each piece of work asks afresh",
@@ -237,8 +236,8 @@ async def asked_by(act: str, situation: str) -> list[str]:
     return asked.calls
 
 
-# Where ``|`` begins a new piece of work that asks afresh: a transition that reads
-# external state, and a function that failed, kept for its piece of work alone.
+# Where ``|`` begins a new piece of work that asks again: a transition that reads
+# external state, everything, and a function that failed, the call that failed alone.
 AFRESH = ("declared", "fails")
 
 

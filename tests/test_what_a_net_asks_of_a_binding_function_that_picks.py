@@ -148,7 +148,7 @@ ASKED: dict[str, dict[str, str]] = {
 # Why a situation's functions are asked of several inputs, and why that is right.
 DIFFERENT_INPUTS = {
     "goes_back": "a run asks of the shelf the first firing left",
-    "fails": "what a function raised is kept for its piece of work alone, so each new one asks afresh",
+    "fails": "a function that raised gave no answer, so each new piece of work asks it again alone",
 }
 
 

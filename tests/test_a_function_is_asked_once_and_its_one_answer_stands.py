@@ -176,9 +176,11 @@ def failing(asked: list[str], fails: str, declared: bool) -> Net:
 @pytest.mark.parametrize("declared", [False, True])
 async def test_a_function_that_raises_is_asked_once_in_one_piece_of_work_and_again_in_the_next(declared: bool, fails: str):
     """A state the runner tells is one piece of work, the listing and what the net waits
-    for: what a function raised there is kept for it and asked afresh for the next."""
+    for: what a function raised there is kept for it, and the next asks again the call
+    that failed alone, or everything where the transition reads external state."""
     asked: list[str] = []
     once = ["filter", "guard"] if fails == "guard" else ["filter", "guard", "priority"]
+    again = once if declared else [fails]
 
     @petri_net(name="failing")
     def factory() -> Net:
@@ -189,9 +191,9 @@ async def test_a_function_that_raises_is_asked_once_in_one_piece_of_work_and_aga
     for _ in range(2):
         asked.clear()
         state = result(await runner.send("get_state"))
-        assert asked == once and not state["transitions"]["T"]["firable"]
+        assert asked == again and not state["transitions"]["T"]["firable"]
     asked.clear()
-    assert "error" in (await runner.send("step"))[-1] and asked == once, "the step meets the error, asked afresh"
+    assert "error" in (await runner.send("step"))[-1] and asked == again, "the step meets the error, asked again"
 
 
 async def test_a_net_inside_whose_guard_raises_is_not_passed_over_as_at_rest():
@@ -200,4 +202,4 @@ async def test_a_net_inside_whose_guard_raises_is_not_passed_over_as_at_rest():
     for times in (1, 2):
         with pytest.raises(RuntimeError, match="the guard fails"):
             await NetOperations.fire(outer)
-        assert asked == ["filter", "guard"] * times
+        assert asked == ["filter", "guard"] + ["guard"] * (times - 1), "the guard that failed alone asked again"

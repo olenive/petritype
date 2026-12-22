@@ -9685,19 +9685,23 @@ class _Answer:
     degree once asked; the instant it holds until, if any, on the net's clock in whole
     milliseconds since the Unix epoch (``ClockStates.reading``); and, for a
     transition that reads external state, the choice or reading it was worked out in.
-    ``failure`` is what its priority function raised, and ``raised`` what a guard or
-    a filter did in its search for a binding: such an answer holds for the choice or
-    reading it was worked out in alone, whatever its transition declares.
+    ``failure`` is what its priority function raised, and ``raised`` what a guard, a
+    filter or its binding function did in its search for a binding, each with
+    ``failed_in``, the choice or reading it was raised in: a failure is no answer, so
+    there it is raised again without asking, and the next asks again the call that
+    failed alone, from the notes and the binding kept, what the other calls answered
+    standing (``KeptAnswers.answer``).
 
-    ``notes`` are its working notes, what each of its filters and guards answered as
-    it was worked out (``_Asks``): every later stage of the working out, for the
-    tokens in use, the enabling degree and what holds it back, reads them and asks
-    only what no stage asked before. ``why`` is why a place's limit holds it back,
-    once asked (``KeptAnswers.why``). ``later`` is what a guard or a filter raised in
-    a later stage, the enabling degree or what holds it back, with the choice or
-    reading it was raised in: raised again there, and dropped in the next, which asks
-    that stage afresh, the stages before it and the notes standing
-    (``KeptAnswers._keep_raised``). Notes and stages are dropped with the answer."""
+    ``notes`` are its working notes, what each of its filters, guards and binding
+    function answered as it was worked out (``_Asks``): every later stage of the
+    working out, for the tokens in use, the enabling degree and what holds it back,
+    reads them and asks only what no stage asked before. ``why`` is why a place's
+    limit holds it back, once asked (``KeptAnswers.why``). ``later`` is what a guard
+    or a filter raised in a later stage, the enabling degree or what holds it back,
+    with the choice or reading it was raised in: raised again there, and dropped in
+    the next, which asks that stage again, the stages before it and the notes
+    standing (``KeptAnswers._keep_raised``). Notes and stages are dropped with the
+    answer."""
 
     binding: Optional["Stage1Binding"]
     launchable: bool
@@ -9710,6 +9714,7 @@ class _Answer:
     why: Any = _NOT_ASKED
     raised: Optional[BaseException] = None
     later: Optional[tuple[int, BaseException]] = None
+    failed_in: Optional[int] = None
 
 
 @dataclass(frozen=True)
@@ -9811,11 +9816,11 @@ class KeptAnswers:
     only on its token. A binding function is asked once for what it is handed in a
     working out (``Bindings._answer``), and its answer is kept with its transition's. A
     transition so marked is asked again at every choice and every reading, its answer
-    kept within one alone. What a function raises is kept within one alone too,
-    whatever its transition declares: at the next choice or reading it is asked
-    again, with the whole search for a binding where that search or the priority
-    raised, and alone where a later stage raised, the stages before that one standing
-    (``_Answer.later``). The hold, the thread limit and the threads in use, the
+    kept within one alone. What a function raises is no answer: it is raised again
+    without asking within the choice or reading it was raised in, and at the next one
+    the call that failed alone is asked again, whatever stage it failed in, the
+    answers the other calls gave standing (``_Answer.failed_in``, ``_Answer.later``).
+    The hold, the thread limit and the threads in use, the
     refusal while an abandoned function runs and the selector are read at each
     choice, never kept. ``NetOperations.check_kept_answers`` makes a net check what it
     keeps against a fresh working out at every use, for tests."""
@@ -10133,30 +10138,69 @@ class KeptAnswers:
     ) -> _Answer:
         """What ``transition`` of ``net`` stands at now: the kept answer, or one worked
         out afresh where it is marked, and kept unless the net changed meanwhile. A
-        guard or a filter that raises raises here. What a function raised is kept for
-        the choice or reading under way alone, and raised again there without asking:
-        the next one asks afresh the stage that raised (``_Answer.later``)."""
+        guard, a filter or a binding function that raises raises here. A failure is
+        kept with the answers the other calls gave: raised again without asking in the
+        choice or reading under way, and in the next the call that failed alone is asked
+        again, the search made again from the notes kept or the priority alone
+        (``_priority_again``), what that finds compared with a fresh working out where
+        the net checks what it keeps (``_Answer.failed_in``, ``_Answer.later``)."""
         kept = net._kept.get(transition.name)
+        again = False
         if kept is not None and KeptAnswers._holds(net, kept):
-            if kept.raised is not None:
-                raise kept.raised
-            if kept.later is not None:
-                epoch, error = kept.later
-                if epoch == net._epoch:
-                    raise error
-                kept = net._kept[transition.name] = dataclasses.replace(kept, later=None)
-            if net._check and kept.epoch is None:
-                KeptAnswers._compare(net, transition, kept, maps)
-            return kept
+            if kept.failed_in is not None and kept.failed_in != net._epoch:
+                if kept.raised is None:
+                    return KeptAnswers._priority_again(net, transition, kept, maps)
+                again = True  # the search made again from its notes, asking only what no call answered
+            else:
+                if kept.raised is not None:
+                    raise kept.raised
+                if kept.later is not None:
+                    epoch, error = kept.later
+                    if epoch == net._epoch:
+                        raise error
+                    kept = net._kept[transition.name] = dataclasses.replace(kept, later=None)
+                if net._check and kept.epoch is None and kept.failure is None:
+                    KeptAnswers._compare(net, transition, kept, maps)
+                return kept
+        notes: dict = kept.notes if again and kept is not None else {}
         before = net._gen
         try:
-            found = KeptAnswers._work_out(net, transition, maps, held)
+            found = KeptAnswers._work_out(net, transition, maps, held, notes)
         except Exception as error:
             if net._gen == before:
-                net._kept[transition.name] = _Answer(None, False, None, epoch=net._epoch, raised=error)
+                net._kept[transition.name] = _Answer(
+                    None, False, None, epoch=None if transition.reads_external_state is None else net._epoch,
+                    notes=notes, raised=error, failed_in=net._epoch,
+                )
             raise
         if net._gen == before:
             net._kept[transition.name] = found
+        if again and net._check and found.failure is None:
+            KeptAnswers._compare(net, transition, found, maps)
+        return found
+
+    @staticmethod
+    def _priority_again(
+        net: Net, transition: Transition, kept: _Answer, maps: Optional[tuple[dict, dict, dict]],
+    ) -> _Answer:
+        """The kept answer of ``transition``, whose priority function failed in an
+        earlier choice or reading, worked out in this one by asking that function again
+        alone, of the binding kept: kept unless the net changed meanwhile, a failure
+        again for this choice or reading. With the check on
+        (``NetOperations.check_kept_answers``), an answer found so is compared with one
+        worked out afresh."""
+        assert kept.binding is not None
+        before = net._gen
+        try:
+            priority = Firable.priority(net, transition, kept.binding)
+        except Exception as error:
+            found = dataclasses.replace(kept, failure=error, failed_in=net._epoch)
+        else:
+            found = dataclasses.replace(kept, priority=priority, failure=None, failed_in=None)
+        if net._gen == before and net._kept.get(transition.name) is kept:
+            net._kept[transition.name] = found
+        if net._check and found.failure is None:
+            KeptAnswers._compare(net, transition, found, maps)
         return found
 
     @staticmethod
@@ -10174,9 +10218,11 @@ class KeptAnswers:
         transition: Transition,
         maps: Optional[tuple[dict, dict, dict]],
         held: Optional[Mapping[int, AbstractSet[int]]],
+        notes: Optional[dict] = None,
     ) -> _Answer:
-        """The answer of ``transition`` worked out afresh from the net as it stands. One
-        of a transition that reads external state with ``recheck_every`` holds until
+        """The answer of ``transition`` worked out from the net as it stands, afresh, or
+        reading in ``notes`` what the calls of an earlier working out answered. One of
+        a transition that reads external state with ``recheck_every`` holds until
         the clock's reading as it is asked for, taken before its guard, filter or
         priority runs, plus the interval; never due where that falls after the last
         instant a net's clock keeps."""
@@ -10186,7 +10232,7 @@ class KeptAnswers:
         external = transition.reads_external_state
         seconds = None if external is None else external.seconds
         asked_at = None if seconds is None else ClockStates.reading(net._clock)
-        notes: dict = {}
+        notes = {} if notes is None else notes
         binding, launchable = EnablingDegrees._oldest(net, transition, maps, held, notes)
         priority: Optional[float] = None
         failure: Optional[BaseException] = None
@@ -10195,16 +10241,18 @@ class KeptAnswers:
                 priority = Firable.priority(net, transition, binding)
             except Exception as error:
                 failure = error
+        failed_in = None if failure is None else net._epoch
         if external is None:
-            # One whose priority function failed holds for this choice or reading alone.
-            epoch = None if failure is None else net._epoch
-            return _Answer(binding, launchable, priority, epoch=epoch, failure=failure, notes=notes)
+            return _Answer(binding, launchable, priority, failure=failure, notes=notes, failed_in=failed_in)
         until = None
         if seconds is not None and asked_at is not None:
             until = asked_at + ClockStates.ceil_ms(seconds)
             if until > _LAST_MS:
                 until = None
-        return _Answer(binding, launchable, priority, until=until, epoch=net._epoch, failure=failure, notes=notes)
+        return _Answer(
+            binding, launchable, priority, until=until, epoch=net._epoch, failure=failure, notes=notes,
+            failed_in=failed_in,
+        )
 
     @staticmethod
     def all(net: Net, maps: Optional[tuple[dict, dict, dict]] = None) -> dict[str, _Answer]:
