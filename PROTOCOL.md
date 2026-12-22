@@ -1108,9 +1108,10 @@ request when it arrives.
   is an unnamed `fire`, the next launched once the run's own last firing has
   ended. A `fire`, `step`, `launch` or press that arrives meanwhile is judged at
   once and launches beside the run's firing if it can; its refusal does not stop
-  the run. The run stops, launching nothing more, when a firing anywhere in the
-  tree fails while it runs, whoever launched it, the host included, or a choice
-  of its own fails or is refused (`execution_stopped`, reason `transition_failed`,
+  the run. The run stops, launching nothing more, a due try included (since
+  2026-12-22; Tries, below), when a firing anywhere in the tree fails while it
+  runs, whoever launched it, the host included, or a choice of its own fails or
+  is refused (`execution_stopped`, reason `transition_failed`,
   the first failure told), or a key fails as its turn or a landing changes a net a
   token carries (reason `key_failed`, §13.1); a firing cancelled by a
   `cancel`, a press or an arc that cancels what is reserved stops nothing, and
@@ -1229,16 +1230,16 @@ request when it arrives.
   first, then from the loaded net down, then the lower id, before anything
   new, told `try_launched`; it waits, due, while its transition is switched
   off, while it does not fit the thread limit, while its net is held still,
-  and while an abandoned function
-  runs in the tree, launching as the runner tells that function's
-  `function_returned`, and, held back by a run past its `until`, until that
-  run has stopped. A call looks for tries due once, before it launches anything
-  of its own (since 2026-12-22): one that comes due, or free to launch, while the
-  call works waits for the next, which the runner makes itself, at once, on a
-  clock that moves, as it does for one that came due while its transition was
-  switched off, once a request switches that on. But where a try of an inline
-  firing fails and its next is due at that instant, the call that ran it runs
-  the next straight away.
+  and while an abandoned function runs in the tree, launching as the runner
+  tells that function's `function_returned`, and, held back by a run past its
+  `until`, or by a failure that stops the run, until that run has stopped. A
+  call looks for tries due once, before it launches anything of its own (since
+  2026-12-22): one that comes due, or free to launch, while the call works
+  waits for the next, which the runner makes itself, at once, on a clock that
+  moves, as it does for one such a failure held back, and for one that came due
+  while its transition was switched off, once a request switches that on. But
+  where a try of an inline firing fails and its next is due at that instant,
+  the call that ran it runs the next straight away.
   A `launch` naming it is `not_reserved`, and one naming its transition passes
   it by; a `cancel` by its id cancels it, and one naming its transition passes
   it by. A firing cancelled, past its `deadline_at`, a deadline found passed
@@ -1515,7 +1516,7 @@ holds a token there, are changes of the port place, told so.
 | `idle` | `{idle_since, next_due?, waiting?}` | a `"24/7"` net found nothing to fire; once per idle spell; `next_due` while anything is due in its tree, `waiting` what it waits for (§5), where it waits |
 | `execution_stopped` | `{reason, error_type?, message?, next_due?, waiting?, data?}` | the net stopped running on its own: `reason` `"transition_failed"`, `"key_failed"`, with `data` (§13.1), `"waiting"`, with `waiting` (§5) and, where that is the clock, `next_due`, `"no_enabled_transitions"`, nothing waiting, or `"until_reached"`, a run at its `until`, with `waiting` and `next_due` as `"waiting"` has them where something due by then had not launched that a turn more, or a landing, could let launch (§6.3) |
 | `key_failed` | `{data: {key, place, token, path?, nested_id?}, error_type, message}` | a key of a token could not be worked out again as a net it carries changed, and neither an answer nor a stop tells it: after the change's own lines, at a landing in a net not running that no request waits for, before the answer of a request answered with an error of its own, or, with `running: true`, before the `execution_stopped` of a run another failure stops; `data` as the error `key_failed` carries it (§13.1) |
-| `thread_unavailable` | `{error_type, message, firing, transition, path?, nested_id?}` | the system refused a thread, no call counting, to a due try of the firing named, which stays between tries, as the runner caught up on its own, and neither an answer nor a stop tells it (§6.3, since 2026-12-22): after the lines of what that landed, before the answers that completes, or, with `running: true`, before the `execution_stopped` of a run another failure stops; `error_type` and `message` as a stop on it gives them, `path` and `nested_id` where the firing's net is a net inside, as an F names it |
+| `thread_unavailable` | `{error_type, message, firing, transition, path?, nested_id?}` | the system refused a thread, no call counting, to a due try of the firing named, which stays between tries, as the runner caught up on its own, and neither an answer nor a stop tells it (§6.3, since 2026-12-22): after the lines of what that landed, before the answers that completes; `error_type` and `message` as a stop on it gives them, `path` and `nested_id` where the firing's net is a net inside, as an F names it |
 | `heartbeat` | `{reserved, in_flight, between_tries, abandoned, longest?: {firing, transition, launched_at, path?, nested_id?}}` | periodic while loaded: `reserved`, the firings reserved in the loaded net and every net inside it, those between tries apart; `in_flight`, the firings in flight in the loaded net and every net inside it, one whose function has returned and that has not landed included; `between_tries`, those between tries; `abandoned`, the abandoned functions that make the tree refuse launches, each until its `function_returned`, so it agrees with the states' `abandoned` lists, and those carried over a `reset` or `load` and not listed until they return (§6.3); `longest`, the firing in flight launched earliest, absent when none is, with `path` and `nested_id` when its net is a net inside, as an F names it (§6.3). An abandoned function and a reservation are never the longest |
 | `load_progress` | `{step, message}` | during `load` |
 | `nested` | `{path, nested_id, event: {method, params}}` | a notification of an inner net, an event in it or a `held`, wrapped (§12.4); moves the inner net's version, carried inside `event`, and moves the loaded net's, carried by the wrapper, only when the event changed one of the loaded net's port places (§12.7) |

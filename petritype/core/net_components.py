@@ -12327,14 +12327,21 @@ class _KeptKeys:
         first, unless a read worked them out since, and the first failure among those
         and any a read met is raised, with a note for each other, the run ending with
         it as with a failed firing."""
+        _KeptKeys.failed_so_far(change)
+        failures = [failure.error for failure in change.failures]
+        change.failures.clear()
+        _KeptKeys._raise_first(failures)
+
+    @staticmethod
+    def failed_so_far(change: _Change) -> bool:
+        """Work out again the keys of each token ``change`` noted so far, the innermost
+        first, unless a read worked them out since: whether one has failed in it."""
         from petritype.core.keys import Keys  # the module imports this one
         carriers = change.carriers
         while carriers:
             place, inner = carriers.pop(next(iter(carriers)))
             Keys._worked_out_again(place, inner, change)
-        failures = [failure.error for failure in change.failures]
-        change.failures.clear()
-        _KeptKeys._raise_first(failures)
+        return bool(change.failures)
 
     @staticmethod
     def _raise_first(failures: list[Exception]) -> None:

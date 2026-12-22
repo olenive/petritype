@@ -237,9 +237,16 @@ async def test_it_comes_after_what_the_catch_up_landed_and_before_the_answers_th
     await tries_again(h)
 
 
-async def test_where_another_failure_stops_the_run_it_is_told_before_the_stop(monkeypatch):
-    """``Pour`` fails as the wake lands it, which stops the net: the stop names that
-    failure, and the notification the thread."""
+async def refused_once_stopped(h: Harness, monkeypatch: pytest.MonkeyPatch, version: int) -> None:
+    """The run stopped, the runner wakes at once for ``Charge``'s try, which gets no thread."""
+    with monkeypatch.context() as refusing:
+        refusing.setattr(threading.Thread, "start", cannot_start)
+        assert await asyncio.wait_for(h.land(again=False), 5) == [unavailable(version=version, running=False)]
+
+
+async def test_where_another_failure_stops_the_run_it_is_told_after_the_stop(monkeypatch):
+    """``Pour`` fails as the wake lands it, which stops the net, launching nothing more:
+    the stop names that failure, and the next wake's notification the thread."""
     go_on = asyncio.Event()
 
     async def pour(cup: int) -> int:
@@ -259,14 +266,15 @@ async def test_where_another_failure_stops_the_run_it_is_told_before_the_stop(mo
     assert pouring.task is not None
     await asyncio.wait([pouring.task])
     lines = await due_with_no_thread(h, monkeypatch)
-    assert methods(lines) == ["failed", "enabled", "thread_unavailable", "execution_stopped"], lines
-    assert lines[2] == unavailable(version=4, running=True)
+    assert methods(lines) == ["failed", "enabled", "execution_stopped"], lines
     assert (stopped(lines)["reason"], stopped(lines)["message"]) == ("transition_failed", "spilt")
+    await refused_once_stopped(h, monkeypatch, 4)
 
 
-async def test_where_a_key_that_fails_stops_the_run_it_is_told_before_the_stop(monkeypatch):
+async def test_where_a_key_that_fails_stops_the_run_it_is_told_after_the_stop(monkeypatch):
     """``Load`` lands in the bay ``Yards`` holds as the wake comes, and the bay's key
-    fails, which stops the net: the stop names the key, and the notification the thread."""
+    fails, which stops the net, launching nothing more: the stop names the key, and the
+    next wake's notification the thread."""
     go_on = asyncio.Event()
 
     async def load(crate: int) -> int:
@@ -291,9 +299,9 @@ async def test_where_a_key_that_fails_stops_the_run_it_is_told_before_the_stop(m
     assert loading.task is not None
     await asyncio.wait([loading.task])
     lines = await due_with_no_thread(h, monkeypatch)
-    assert methods(lines)[-2:] == ["thread_unavailable", "execution_stopped"], lines
-    assert lines[-2] == unavailable(version=2, running=True)
+    assert "thread_unavailable" not in methods(lines), lines
     assert (stopped(lines)["reason"], "the Yards key broke" in stopped(lines)["message"]) == ("key_failed", True)
+    await refused_once_stopped(h, monkeypatch, 2)
 
 
 @pytest.mark.parametrize("method, params", [("step", {}), ("fire", {}), ("cancel", {"firing": 9})])

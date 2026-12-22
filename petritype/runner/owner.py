@@ -578,7 +578,8 @@ class _Loaded:
     # What the net's clock read as the call going on, or the last, began: a try due by then
     # was looked for in it, and one that came due since may not have been (``_tries_timer``);
     # and whether that call, a request, launched or cancelled a firing, or changed the net,
-    # which may have let go since of what held back a try due before.
+    # or met a failure that stops the run, which may have let go since of what held back a
+    # try due before.
     looked_at: Optional[int] = None
     let_go: bool = False
     # The instant a run goes until (``start``'s ``until``), in milliseconds on the net's
@@ -815,22 +816,36 @@ class Owner:
 
     def _goes_on(self, at_until: bool) -> Optional[Callable[[int], bool]]:
         """What a running net asks before a try launches on its own, handed the instant it
-        was due: whether its ``until`` has not passed, or, ``at_until``, for a wake or a
+        was due: whether nothing failed that ends the run (``_met_a_failure``), and its
+        ``until``, if any, has not passed, or, ``at_until``, for a wake or a
         turn that begins once the clock reads it, the run's last, whether the try was due
-        by then; a try it holds back is noted (``_Loaded.tries_held``). ``None``, every
-        try launching, for a net not running or given no ``until``."""
+        by then. A try held back by ``until`` is noted (``_Loaded.tries_held``); one a
+        failure holds back is free to launch once the run has stopped, as in any net not
+        running: by the next call that lands, which on a clock that moves the runner makes
+        at once (``_Loaded.let_go``). ``None``, every try launching, for a net not running."""
         loaded = self._loaded
         until = loaded.until
-        if not loaded.running or until is None:
+        if not loaded.running:
             return None
 
         def goes_on(due: int) -> bool:
-            if due <= until if at_until else not self._until_passed():
+            if self._met_a_failure():
+                loaded.let_go = True
+                return False
+            if until is None or (due <= until if at_until else not self._until_passed()):
                 return True
             loaded.tries_held = True
             return False
 
         return goes_on
+
+    def _met_a_failure(self) -> bool:
+        """Whether a running net has met, in the call going on, a failure that ends its
+        run (``_settle``), after which the run launches nothing (``rules/firing.md`` 4):
+        a firing that failed, or a key that failed as the call changed a net a token
+        carries, worked out now."""
+        change = _KeptKeys._now()
+        return bool(self._loaded.failures) or (change is not None and _KeptKeys.failed_so_far(change))
 
     async def _after(self, out: Outgoing) -> None:
         """What every call ends with: the answers that waited for what ended
@@ -906,7 +921,8 @@ class Owner:
         since, which the call did not look for again, wakes at once, and so does one, a
         try or a deadline in a net a firing held, that was held up and is not once a
         request has launched or cancelled a firing, or switched its transition on, or
-        shortened its wait (``_apply``)."""
+        shortened its wait (``_apply``), or once a failure that held it back has stopped
+        the run (``_goes_on``)."""
         loaded = self._loaded
         net = loaded.outer.net
         if not loaded.between or ClockStates.stands_still(net._clock):
@@ -2693,7 +2709,7 @@ class Owner:
                 changes.append(turn)
                 handle = await Launching.fire(
                     net, None, run_inside=False, begun=begun, goes_on=self._goes_on(at_until),
-                    chooses=lambda: not loaded.failures,  # one it lands ends the run
+                    chooses=lambda: not self._met_a_failure(),  # one it lands ends the run
                     due_by=loaded.until if at_until else None,  # what came due since is not the run's
                 )
         except Exception as error:
