@@ -2152,10 +2152,12 @@ class Runner:
         ``stop_after_n_firings`` is set, until that many firings have launched this
         call — and report what happened. A round lands what has returned anywhere in
         the tree the net is in, takes the input in ``ctx.inbox``, launches and lands
-        what has returned again (``run_indefinitely``); a round that
-        changes nothing, with nothing in flight, ends the call, and with firings in
-        flight waits for one to return or for input. ``ctx.stop`` does not end this
-        call; a cancellation does.
+        what has returned again (``run_indefinitely``); a round that changes
+        nothing, with nothing in flight, ends the call, and so does one that launches
+        nothing and changes nothing after its choice where a round more would launch
+        nothing (``_ends_with_its_round``); with firings in flight it waits for one to
+        return or for input. ``ctx.stop`` does not end this call; a cancellation
+        does.
 
         A run lands every firing in flight in its net and in every net inside it, at
         any depth, whoever launched it, the nets of passive places included, where
