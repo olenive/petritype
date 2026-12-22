@@ -150,11 +150,15 @@ INSIDE = {
     "a concurrent run": lambda net: asyncio.run(Runner.run(RunContext(net=net, mode=ExecutionMode.CONCURRENT))),
 }
 
-NO_THREAD = (
-    " did not launch: no thread could be had for its transition function (RuntimeError: can't start new thread), so "
-    "nothing was taken and no firing was recorded; a transition function runs on a thread of its own unless its "
-    "transition is declared inline"
-)
+def no_thread(so: str = "nothing was taken and no firing was recorded") -> str:
+    """The refusal after the name of the transition, ``so`` what became of its firing."""
+    return (
+        f" did not launch: no thread could be had for its transition function (RuntimeError: can't start new thread), "
+        f"so {so}; a transition function runs on a thread of its own unless its transition is declared inline"
+    )
+
+
+TRY_STAYS = no_thread("its firing 1 stays between tries, its next try due")
 
 
 @pytest.mark.parametrize("way", INSIDE)
@@ -169,7 +173,7 @@ def test_a_launch_refused_in_a_net_inside_says_where_its_transition_is(way, monk
         INSIDE[way](outer)
     monkeypatch.undo()
     assert (raised.value.transition, raised.value.path) == ("Work", (PathStep("Room"),))
-    assert str(raised.value) == f"transition 'Work' (in the net of the subnet place 'Room'){NO_THREAD}"
+    assert str(raised.value) == f"transition 'Work' (in the net of the subnet place 'Room'){no_thread()}"
     assert_untouched(inner, called)
 
 
@@ -213,7 +217,52 @@ def test_a_try_refused_a_thread_says_where_its_transition_is_from_the_net_asked(
         asyncio.run(NetOperations.step(outer if asked == "outer" else inner))
     monkeypatch.undo()
     assert (raised.value.transition, raised.value.path) == ("Work", path)
-    assert str(raised.value) == f"transition 'Work'{words}{NO_THREAD}"
+    assert str(raised.value) == f"transition 'Work'{words}{TRY_STAYS}"
+    [firing] = [each for net in (outer, inner) for each in net._live.values()]
+    assert (firing.handle.id, firing.handle.between_tries, firing.handle.try_number) == (1, True, 1)
+
+
+# Each call that lands and each run, asked of a net whose ``Work`` has a try due.
+CALLS_THAT_LAND = {
+    "a fire": lambda net: NetOperations.fire(net),
+    "a step": lambda net: NetOperations.step(net),
+    "a catch-up": lambda net: NetOperations.catch_up(net),
+    "a sequential run": lambda net: Runner.run(RunContext(net=net)),
+    "a concurrent run": lambda net: Runner.run(RunContext(net=net, mode=ExecutionMode.CONCURRENT)),
+}
+
+
+@pytest.mark.parametrize("call", CALLS_THAT_LAND)
+def test_a_try_due_refused_a_thread_stays_due_and_launches_once_one_can_be_had(call, monkeypatch):
+    """Each raises the error, which says its firing stays between tries, as it does;
+    the next call that lands, with a thread to be had, launches the try."""
+    outer, _inner = a_try_due("outer")
+    monkeypatch.setattr(threading.Thread, "start", cannot_start)
+    with pytest.raises(ThreadUnavailableError) as raised:
+        asyncio.run(CALLS_THAT_LAND[call](outer))
+    monkeypatch.undo()
+    assert str(raised.value) == f"transition 'Work'{TRY_STAYS}"
+    assert NetOperations.in_flight_summary(outer).between_tries == 1 and outer.place("In").tokens == []
+    assert NetOperations.next_due(outer) == NetOperations.now(outer), "its try is due still"
+
+    [flight] = outer._live.values()
+    asyncio.run(NetOperations.catch_up(outer))
+    assert flight.handle.try_number == 2 and FiringCounts.of_net(outer).launched == 1
+
+
+def test_a_launch_of_a_firing_reserved_refused_a_thread_says_it_stays_reserved(monkeypatch):
+    net = NetOperations.build([
+        Place("In", int, [1]), Place("Out", int),
+        Transition("Work", work, inputs=[Arcs.take("x", "In")], outputs=[Arcs.output("y", "Out")],
+                   waits_for_launch=True),
+    ], exposed=True)
+    asyncio.run(NetOperations.fire(net))
+    monkeypatch.setattr(threading.Thread, "start", cannot_start)
+    with pytest.raises(ThreadUnavailableError) as raised:
+        asyncio.run(NetOperations.launch(net, "Work"))
+    monkeypatch.undo()
+    assert str(raised.value) == f"transition 'Work'{no_thread('its firing 1 stays reserved')}"
+    assert [each.firing for each in NetOperations.firings_reserved(net)] == [1]
 
 
 # The ways of launching a firing, each given a pool of the program's own, an executor,
@@ -288,11 +337,24 @@ def threaded():
     ])
 
 
+@petri_net(name="retried")
+def retried():
+    """``Work``, on a thread, fails its first try, its next due at once."""
+    def fails(x: int) -> int:
+        raise ValueError("not yet")
+
+    return NetOperations.build([
+        Place("In", int, [1]), Place("Out", int),
+        Transition("Work", fails, inputs=[Arcs.take("x", "In")], outputs=[Arcs.output("y", "Out")], tries=2,
+                   wait_between_tries=Timings.after(datetime.timedelta(seconds=1))),
+    ])
+
+
 class Harness:
     """Assigns ids "1", "2", ... and lands every launch inline."""
 
     def __init__(self):
-        self.owner = Owner(Registry.from_factories([threaded]))
+        self.owner = Owner(Registry.from_factories([threaded, retried]))
         self.next_id = 0
 
     async def send(self, method, params=None):
@@ -351,3 +413,28 @@ async def test_a_started_net_stops_when_no_thread_can_be_had(monkeypatch):
     assert await harness.marking() == {"In": ["2"], "Out": ["11"]}
     [line] = await harness.send("get_state")
     assert line["result"]["running"] is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("act", ["fire", "step", "start"])
+async def test_the_runner_says_a_try_due_refused_a_thread_leaves_its_firing_between_tries(act, monkeypatch):
+    """Answered ``thread_unavailable``, or the net stopped ``transition_failed``, in the
+    library's words; the state lists the firing between tries still."""
+    harness = Harness()
+    clock = {"kind": "simulated", "start": "2026-12-12T09:00:00.000Z"}
+    await harness.send("load", {"net": "retried", "threads": 4, "clock": clock})
+    await harness.send("fire")
+    await harness.send("advance")
+    monkeypatch.setattr(threading.Thread, "start", cannot_start)
+    lines = await harness.send(act)
+    monkeypatch.undo()
+    if act == "start":
+        stopped = lines[-1]["params"]
+        assert (stopped["reason"], stopped["error_type"]) == ("transition_failed", "ThreadUnavailableError")
+        said = stopped["message"]
+    else:
+        assert lines[-1]["error"]["code"] == "thread_unavailable"
+        said = lines[-1]["error"]["message"]
+    assert said == f"transition 'Work'{TRY_STAYS}"
+    [state] = await harness.send("get_state")
+    assert len(state["result"]["transitions"]["Work"]["between_tries"]) == 1

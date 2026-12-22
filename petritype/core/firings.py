@@ -523,7 +523,7 @@ class Flights:
         """``_launch_reserved`` within one event (``TimedTransitions.event``)."""
         net, transition, firing_ids = flight.net, flight.transition, flight.firing_ids
         Flights._ensure_loop(transition)
-        flight.thread = ThreadLimits.make_sure(transition, thread_limit, net)
+        flight.thread = ThreadLimits.make_sure(transition, thread_limit, net, firing_ids)
         flight.reserved = False
         firing_ids.launch_value = value
         firing_ids.launched_at = ClockStates.now(net._clock)
@@ -1172,7 +1172,7 @@ class Flights:
         on what no firing catches that its inline function raises (``_end_and_raise``)."""
         net, transition, firing_ids = flight.net, flight.transition, flight.firing_ids
         Flights._ensure_loop(transition)
-        flight.thread = ThreadLimits.make_sure(transition, thread_limit, net)
+        flight.thread = ThreadLimits.make_sure(transition, thread_limit, net, firing_ids)
         try:
             arguments = NetOperations._handed_again(net, transition, firing_ids)
         except Exception as error:

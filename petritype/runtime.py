@@ -2296,9 +2296,10 @@ class Runner:
         once the clock reads ``until`` is the call's last, whenever the clock came to
         it: it does what a round does at any wake, landing, launching the tries due,
         failing what is out of time and firing what can; then what is in flight lands,
-        an abandoned function's return waited for no longer, and the call ends as a limit ends it where a round more would launch something
-        (``Waits.would_launch``), and else says what it waits for as on a clock that
-        stands still, naming what was due by then that it could not bring about; an
+        and the call, waiting for no abandoned function's return, ends as a limit ends
+        it where a round more would launch something (``Waits.left_due``), and else says
+        what it waits for as on a clock that stands still, naming what was due by then
+        that it could not bring about; an
         error a guard, filter, priority or timing meets there is raised. Before that,
         at rest, it sleeps until the next due instant or recheck, or ``until``. It is
         one round, not rounds until the net comes to rest, which a net that can always

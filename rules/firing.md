@@ -246,7 +246,10 @@ Drawn: `10 per thread` in the transition's box, where not 1.
     as a reservation does (rule 8), the parameters its function names
     read then, and waits, due, while its transition is switched off,
     while its function does not fit (rule 15), and while nothing may
-    launch in its net (rule 19, `nets-inside-nets.md` 5 and 21). A wait
+    launch in its net (rule 19, `nets-inside-nets.md` 5 and 21). Where the
+    machine gives no thread for it while no call counts (rule 15), the
+    call or run that would launch it ends with that error, and the firing
+    stays between tries, its try due. A wait
     for the firing's end, and a fire that waits for it, wait through its
     tries on a clock that moves; on one that stands still they answer
     with it between tries, unless its try is due and waits for a thread

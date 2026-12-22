@@ -127,6 +127,7 @@ No status raises for a designer's function that fails. A guard or a filter that 
 - `NetOperations.waiting`, and a state's `waiting` on the wire, give no answer where a run that went on would launch something, as a run reads it before it ends: a net held still that the next step of the net around would let go, or a try due in the net of a passive place. They named what came after it, a reservation's launch for one (PROTOCOL.md §5).
 - A run given an instant on a clock that moves ends there though a function abandoned in its tree runs on, and names what is due by then that the function holds up, where it named nothing, and waited for the function's return where nothing came due then (`rules/time.md` 21).
 - On a clock that moves, a started net that stops at its `until` with something due by then left undone stops `waiting`, with `waiting` and `next_due`, as on one that stands still, where it stopped `until_reached`, naming nothing; and an error a guard, filter, priority, timing or binding function raises there stops it `transition_failed`, as it ends the library's run (PROTOCOL.md §6.3).
+- `ThreadUnavailableError` says what became of the firing: `its firing 1 stays between tries, its next try due`, or `its firing 1 stays reserved`, where it said of every launch that nothing was taken and no firing was recorded, which is true only of a firing not yet chosen (`rules/firing.md` 27).
 
 ## 0.7.0, 2026-12-15
 

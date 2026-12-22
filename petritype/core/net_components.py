@@ -1793,12 +1793,14 @@ class ThreadUnavailableError(PetritypeError, RuntimeError):
     A synchronous transition function runs on a thread unless its transition is
     declared inline, and the thread is had before the firing takes any token
     (``ThreadLimits``): a thread the library cannot start refuses the launch. It is an
-    error before launch: no token is taken, no firing is recorded, no firing id is
-    spent, and a run stops on it. The function is never run inline in its place. Every
-    way of launching: a firing, a step, a run, the runtime's ``Fire``, and the
-    protocol runner's ``step`` and a press that fires, answered
-    ``thread_unavailable``, and a started net, which stops. The error met is the
-    cause.
+    error before launch, and a run stops on it: for a firing not yet chosen no token is
+    taken, no firing is recorded and no firing id is spent; a firing reserved stays
+    reserved; and one between tries, whose next try is due, stays between tries, its
+    try due still. The message says which. The function is never run inline in its
+    place. Every way of launching: a firing, a step, a run, the runtime's ``Fire``, and
+    the protocol runner's ``step`` and a press that fires, answered
+    ``thread_unavailable``, and a started net, which stops; and, for a try due, every
+    call that lands. The error met is the cause.
 
     Attributes:
         transition: The transition whose launch was refused.
@@ -1809,12 +1811,15 @@ class ThreadUnavailableError(PetritypeError, RuntimeError):
             of the tree launches.
     """
 
-    def __init__(self, transition: str, error: BaseException, path: Optional[tuple[PathStep, ...]] = ()):
+    def __init__(
+        self, transition: str, error: BaseException, path: Optional[tuple[PathStep, ...]] = (), *,
+        _so: str = "nothing was taken and no firing was recorded",
+    ):
         self.transition = transition
         self.path = path
         super().__init__(
             f"transition {transition!r}{Containment.where(path)} did not launch: no thread could be had for its "
-            f"transition function ({type(error).__name__}: {error}), so nothing was taken and no firing was recorded; "
+            f"transition function ({type(error).__name__}: {error}), so {_so}; "
             f"a transition function runs on a thread of its own unless its transition is declared inline"
         )
 
@@ -6483,13 +6488,16 @@ class ThreadLimits:
     @staticmethod
     def make_sure(
         transition: "Transition", thread_limit: Optional[ThreadLimit] = None, net: Optional["Net"] = None,
+        firing_ids: Optional["FiringTokenIds"] = None,
     ) -> Optional[_FunctionThread]:
         """A thread waiting for ``transition``'s transition function, or ``None``
         for one that runs on none: a daemon thread the library starts for it, never
         one of a pool of the program's own, since a pool does not say how many
         of its threads are free. A start that raises is ``ThreadUnavailableError``,
         with that error its cause, saying where ``transition``, of ``net``, is from the
-        net the call that judges by ``thread_limit`` was made on. Where a call counts
+        net the call that judges by ``thread_limit`` was made on, and what becomes of
+        ``firing_ids``, a firing reserved or between tries, where it is to launch one:
+        it stays so. Where a call counts
         against ``thread_limit`` (``busy``), it is marked ``refused`` first, so that the
         caller takes the error as a wait for a thread."""
         if not ThreadLimits.needs_one(transition):
@@ -6501,7 +6509,12 @@ class ThreadLimits:
                 thread_limit.refused = True
             asked = net if thread_limit is None or thread_limit._asked is None else thread_limit._asked
             path = () if net is None or asked is None else Containment.way(asked, net)
-            raise ThreadUnavailableError(transition.name, error, path) from error
+            if firing_ids is None:
+                raise ThreadUnavailableError(transition.name, error, path) from error
+            stays = "reserved" if firing_ids.next_try_ms is None else "between tries, its next try due"
+            raise ThreadUnavailableError(
+                transition.name, error, path, _so=f"its firing {firing_ids.firing} stays {stays}",
+            ) from error
 
     @staticmethod
     def available() -> int:
