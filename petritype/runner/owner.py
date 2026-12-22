@@ -124,6 +124,7 @@ from petritype.core.events import CarriedPlace, LaunchedToken, LeftBehind, Place
 from petritype.core.firings import Firing, Flights, Launching
 from petritype.core.net_components import (
     Containment,
+    _KeptKeys,
     KeptAnswers,
     AbandonedFunction,
     AbandonedFunctions,
@@ -681,9 +682,10 @@ class Owner:
         if isinstance(parsed, Malformed):
             out.lines.append(Lines.error(parsed.id, ErrorCode.INVALID_PARAMS, parsed.message))
             return out
-        if await self._serve(parsed, out):
-            return out
-        await self._after(out)
+        with _KeptKeys.at_next_read():
+            if await self._serve(parsed, out):
+                return out
+            await self._after(out)
         return out
 
     async def completed(self, landing: Landing) -> Outgoing:
@@ -695,14 +697,15 @@ class Owner:
         loaded = self._loaded
         if loaded is None or landing.generation != self.generation:
             return out  # of a generation a load or a reset has replaced
-        if landing.wake is None:
-            loaded.turn_due = False
-        else:
-            if landing.wake is not loaded.wake:
-                return out  # handed back already
-            loaded.wake = None
-            await self._catch_up(out)
-        await self._after(out)
+        with _KeptKeys.at_next_read():
+            if landing.wake is None:
+                loaded.turn_due = False
+            else:
+                if landing.wake is not loaded.wake:
+                    return out  # handed back already
+                loaded.wake = None
+                await self._catch_up(out)
+            await self._after(out)
         return out
 
     async def function_returned(self, returned: Returned) -> Outgoing:
@@ -714,8 +717,9 @@ class Owner:
         out = Outgoing()
         if self._loaded is None:
             return out
-        await self._catch_up(out, telling=True)
-        await self._after(out)
+        with _KeptKeys.at_next_read():
+            await self._catch_up(out, telling=True)
+            await self._after(out)
         return out
 
     async def _catch_up(self, out: Outgoing, *, telling: bool = False) -> None:

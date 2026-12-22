@@ -333,6 +333,16 @@ _ASKED: contextvars.ContextVar[Optional["_Asked"]] = contextvars.ContextVar("_pe
 # is whole (``TimedTransitions.event``); ``None`` outside one.
 _EVENT: contextvars.ContextVar[Optional[list["Net"]]] = contextvars.ContextVar("_petritype_event", default=None)
 
+# The change a program's call is making, whose carriers have their keys worked out again
+# once it is whole (``_KeptKeys.change``); ``_KEYS_AT_NEXT_READ`` within a run or the
+# protocol runner, set and reset in place, and ``None`` outside both: there a token's keys
+# are worked out again at their next read, since who is to be raised a key that fails
+# there is not decided.
+_CHANGE: contextvars.ContextVar[Union["_Change", object, None]] = contextvars.ContextVar(
+    "_petritype_change", default=None,
+)
+_KEYS_AT_NEXT_READ = object()
+
 _TYPE_HINTS_CACHE: "weakref.WeakKeyDictionary[Any, tuple[Any, dict[str, Any]]]" = weakref.WeakKeyDictionary()
 
 _log = logging.getLogger(__name__)
@@ -9649,7 +9659,9 @@ class KeptAnswers:
         them, and the answers of the transitions on the place of the token that
         carries it, since a guard, a filter or a key may read into the net it carries.
         Each net's count of changes (``_gen``) moves, which marks stale the keys kept
-        for a token that carries it (``_KeptKeys``). Follows the nets' notes outward
+        for a token that carries it (``_KeptKeys``), and a program's call notes that
+        token, to work its keys out again once its change is whole
+        (``_KeptKeys.change``). Follows the nets' notes outward
         (``Containment.noted_around``): a stale note marks too much, never too little."""
         net._gen += 1
         net._tree = None
@@ -9665,6 +9677,8 @@ class KeptAnswers:
             place = outer.place_named(inside[1])
             if isinstance(place, Place):
                 KeptAnswers._mark_on(outer, place)
+                if place.keys:
+                    _KeptKeys.noted(place, inner)
             outer._gen += 1
             outer._tree = None
             outer._quiet = None
@@ -11425,18 +11439,138 @@ class Containment:
         return None
 
 
+class _Keyless(dict):
+    """The keys of a token that rests without keys: those that could not be worked out
+    again as a net it carries changed (``_KeptKeys.change``). Empty: a key it lacks
+    equals nothing and has no order (``rules/nets-and-tokens.md`` 10, 12)."""
+
+
+@dataclass
+class _Change:
+    """A change a program's call makes (``_KeptKeys.change``): the thread it is made
+    on; each place and net, by their ids, of a token whose net it changed, at any
+    depth, in the order noted, the innermost first; what working their keys out again
+    raised; and whether it is whole."""
+
+    thread: int
+    carriers: dict[tuple[int, int], tuple["Place", "Net"]] = field(default_factory=dict)
+    failures: list[Exception] = field(default_factory=list)
+    whole: bool = False
+
+
 class _KeptKeys:
     """Functions that keep each token's keys beside it while it rests in a place
     (``Place._keys``), for every read to use (``petritype.core.keys.Keys.kept_at``):
     worked out and checked as it lands (``landed``) and handed to the writers with
     it (``_Writers``), kept by a firing that takes it (``FiringTokenIds.keys``), and
-    worked out again on a replacement, which lands, and at the first read after a
-    net the token carries changed, at any depth. Each kept entry notes the count of
+    worked out again on a replacement, which lands, and as a net the token carries
+    changes, at any depth, once the program's call that changes it is whole
+    (``change``). Each kept entry notes the count of
     changes (``Net._gen``) of each net its token carries itself, as it stood when
     the keys were worked out; every change in a net moves its count and that of
     each net around it (``KeptAnswers.changed``), so a moved count marks the keys
-    stale. A place that declares no key keeps none, and a token that carries no
-    net has nothing to compare."""
+    stale, and a change no program's call made, within a run or the protocol runner,
+    has them worked out again at their next read. A place that declares no key keeps
+    none, and a token that carries no net has nothing to compare."""
+
+    @staticmethod
+    @contextmanager
+    def change() -> Iterator[None]:
+        """Around a program's call that may change a net a token carries: once the
+        call's change is whole, the keys of each token whose net it changed, at any
+        depth, are worked out again, the innermost first, each once
+        (``petritype.core.keys.Keys.worked_out_again``). A token whose keys cannot be,
+        its key function raising or answering a key not of its kind or not finite,
+        rests without keys (``_Keyless``) until a later change gives it lawful ones;
+        the change stands, and the call raises the first such error, with a note for
+        each other, or notes each on the error it raises itself. Within another such
+        call on its thread it is that call's; within a run or the protocol runner
+        (``_KEYS_AT_NEXT_READ``) keys are worked out again at their next read."""
+        current = _CHANGE.get()
+        if current is _KEYS_AT_NEXT_READ or (
+            isinstance(current, _Change) and not current.whole and current.thread == threading.get_ident()
+        ):
+            yield
+            return
+        change = _Change(threading.get_ident())
+        token = _CHANGE.set(change)
+        try:
+            yield
+        except BaseException as error:
+            _CHANGE.reset(token)
+            _KeptKeys._whole(change)
+            for failure in change.failures:
+                error.add_note(_KeptKeys._said(failure))
+            raise
+        _CHANGE.reset(token)
+        _KeptKeys._whole(change)
+        if change.failures:
+            first, *others = change.failures
+            for other in others:
+                first.add_note(_KeptKeys._said(other))
+            raise first
+
+    @staticmethod
+    @contextmanager
+    def at_next_read() -> Iterator[None]:
+        """Around the protocol runner's work, as a run is (``_KEYS_AT_NEXT_READ``): a
+        token's keys are worked out again at their next read, a read failing while
+        they cannot be."""
+        token = _CHANGE.set(_KEYS_AT_NEXT_READ)
+        try:
+            yield
+        finally:
+            _CHANGE.reset(token)
+
+    @staticmethod
+    def _said(failure: Exception) -> str:
+        return (
+            f"petritype: the keys of a token whose net changed could not be worked out again either: "
+            f"{type(failure).__name__}: {failure}"
+        )
+
+    @staticmethod
+    def _now() -> Optional[_Change]:
+        """The change a program's call is making on this thread, while it is not whole."""
+        current = _CHANGE.get()
+        if isinstance(current, _Change) and not current.whole and current.thread == threading.get_ident():
+            return current
+        return None
+
+    @staticmethod
+    def noted(place: "Place", inner: "Net") -> None:
+        """``inner``, a net a token in ``place``, which declares keys, carries itself,
+        changed: within a program's call, note the token to work its keys out again
+        once the change is whole (``change``)."""
+        change = _KeptKeys._now()
+        if change is not None:
+            change.carriers.setdefault((id(place), id(inner)), (place, inner))
+
+    @staticmethod
+    def pending(place: "Place", token: Any) -> Optional[_Change]:
+        """The change being made whose keys of ``token``, resting in ``place``, are
+        still to be worked out again, a net it carries having changed, and that note
+        taken, so that a read in the middle of the change works them out for it, once;
+        ``None`` where there is none."""
+        change = _KeptKeys._now()
+        if change is None or not change.carriers:
+            return None
+        found = False
+        for inner in Containment.carried(token):
+            if change.carriers.pop((id(place), id(inner)), None) is not None:
+                found = True
+        return change if found else None
+
+    @staticmethod
+    def _whole(change: _Change) -> None:
+        """``change`` is whole: work out again the keys of each token it noted, where
+        no read has since (``petritype.core.keys.Keys.worked_out_again``)."""
+        change.whole = True
+        if not change.carriers:
+            return
+        from petritype.core.keys import Keys  # the module imports this one
+        for place, inner in list(change.carriers.values()):
+            Keys.worked_out_again(place, inner, change)
 
     @staticmethod
     def carried(place: Place, token: Any) -> _Carried:
@@ -12436,11 +12570,12 @@ class NetParams:
             raise KeyError(f"the net declares no parameter {name!r}")
         EncapsulatedNets.ensure_controls(net, f"setting parameter {name!r}")
         value = NetParams._kept_kind(net, name, value)
-        _Writers.set_param(net, name, value)
-        Retries.reasked(net, name)
-        NetEvents.changed(net)
-        if NetEvents.observed(net):
-            NetEvents.tell(net, ParamChanged(name))
+        with _KeptKeys.change():
+            _Writers.set_param(net, name, value)
+            Retries.reasked(net, name)
+            NetEvents.changed(net)
+            if NetEvents.observed(net):
+                NetEvents.tell(net, ParamChanged(name))
 
     @staticmethod
     def _kept_kind(net: Net, name: str, value: Any) -> Any:
@@ -14242,7 +14377,8 @@ class NestedNets:
             CarriedWrites.put(firing, inner, place_name, tokens, keys, f"a put at {_place_words(place_name)}")
             return []
         PlaceLimits.ensure_write(place, place_name, len(tokens), 0, act)
-        return TokenIds._put_told(inner, place_name, place, list(tokens), keys)
+        with _KeptKeys.change():
+            return TokenIds._put_told(inner, place_name, place, list(tokens), keys)
 
     @staticmethod
     def take(inner: Net, place_name: PlaceKey, count: int = 1) -> list:
@@ -14289,7 +14425,8 @@ class NestedNets:
             return CarriedWrites.take(firing, inner, place_name, place, count, f"a take at {_place_words(place_name)}")
         PlaceLimits.ensure_write(place, place_name, 0, count, act)
         NetClocks.ensure_may_leave(place, place._token_ids[:count], act)
-        return TokenIds._remove_oldest_told(inner, place_name, place, count)
+        with _KeptKeys.change():
+            return TokenIds._remove_oldest_told(inner, place_name, place, count)
 
     @staticmethod
     def remove(inner: Net, place_name: PlaceKey, token_id: int) -> Any:
@@ -14327,7 +14464,8 @@ class NestedNets:
             return Copies.handed(place.tokens[place._token_ids.index(token_id)], inner._frozen, firing.memo)
         PlaceLimits.ensure_write(place, place_name, 0, 1, act)
         NetClocks.ensure_may_leave(place, [token_id], act)
-        return TokenIds._remove_told(inner, place_name, place, token_id)
+        with _KeptKeys.change():
+            return TokenIds._remove_told(inner, place_name, place, token_id)
 
     @staticmethod
     def replace(inner: Net, place_name: PlaceKey, token_id: int, token: Any) -> None:
@@ -14361,7 +14499,8 @@ class NestedNets:
         HeldTokens.ensure_free(inner, place_name, [token_id], "a replacement")
         NetClocks.ensure_may_enter(inner, [token], act)
         NetClocks.ensure_may_leave(place, [token_id], act)
-        TokenIds._replace_told(inner, place_name, place, token_id, token, keys)
+        with _KeptKeys.change():
+            TokenIds._replace_told(inner, place_name, place, token_id, token, keys)
 
     @staticmethod
     def set_param(inner: Net, name: str, value: Any) -> None:
@@ -19090,7 +19229,8 @@ class NetOperations:
         if net.transition_named(transition) is None:
             raise UnknownTransitionError(transition, act)
         EncapsulatedNets.ensure_controls(net, act)
-        NetOperations._switch(net, transition, on)
+        with _KeptKeys.change():
+            NetOperations._switch(net, transition, on)
 
     @staticmethod
     def _switch(net: Net, transition: str, on: bool) -> None:
@@ -20354,7 +20494,8 @@ class NetOperations:
         (``Transition.waits_for_launch``): the handle says so (``Firing.reserved``), no
         thread is needed for it, and ``wait`` does not wait on it. ``launch`` launches it."""
         from petritype.core.firings import Launching
-        return await Launching.fire(net, transition, wait=wait, threads=threads)
+        with _KeptKeys.change():
+            return await Launching.fire(net, transition, wait=wait, threads=threads)
 
     @staticmethod
     async def launch(
@@ -20392,7 +20533,8 @@ class NetOperations:
         (``Net.subnet``, the token's net), handing back the handle the deep step that
         reserved it handed back, its ``path`` as that step gave it."""
         from petritype.core.firings import Launching
-        return await Launching.launch(net, transition, firing=firing, value=value, wait=wait, threads=threads)
+        with _KeptKeys.change():
+            return await Launching.launch(net, transition, firing=firing, value=value, wait=wait, threads=threads)
 
     @staticmethod
     async def cancel(net: Net, transition: Optional[str] = None, *, firing: Optional[int] = None) -> "Firing":
@@ -20417,7 +20559,8 @@ class NetOperations:
         launches one there. A firing in flight is not cancelled this way
         (``cancel_in_flight``)."""
         from petritype.core.firings import Launching
-        return await Launching.cancel(net, transition, firing=firing)
+        with _KeptKeys.change():
+            return await Launching.cancel(net, transition, firing=firing)
 
     @staticmethod
     async def step(net: Net, *, wait: bool = False, threads: Optional[int] = None) -> list["Firing"]:
@@ -20436,7 +20579,8 @@ class NetOperations:
         launched something already, which it keeps and hands back. A firing of a
         transition that waits for its launch is reserved, as for ``fire``."""
         from petritype.core.firings import Launching
-        return await Launching.step(net, wait=wait, threads=threads)
+        with _KeptKeys.change():
+            return await Launching.step(net, wait=wait, threads=threads)
 
     @staticmethod
     async def wait(net: Net, firings: Sequence["Firing"]) -> list[Optional["FiringOutcome"]]:
@@ -20459,7 +20603,8 @@ class NetOperations:
         ``FunctionStillRunningError``, or, where every such function's transition is
         switched off when it fails, is waited for until each returns."""
         from petritype.core.firings import Launching
-        return await Launching.wait(net, firings)
+        with _KeptKeys.change():
+            return await Launching.wait(net, firings)
 
     @staticmethod
     async def catch_up(net: Net) -> list["Firing"]:
@@ -20470,7 +20615,8 @@ class NetOperations:
         ended, in that order; the others are told to their nets' observers and logs. For
         a program that draws frames and must not stop to wait."""
         from petritype.core.firings import Launching
-        return await Launching.catch_up(net)
+        with _KeptKeys.change():
+            return await Launching.catch_up(net)
 
     @staticmethod
     async def until_returned(net: Net) -> None:
@@ -20514,4 +20660,5 @@ class NetOperations:
         does at a ``reset`` or a ``load``. An observer that raises as it is told is
         raised once every firing has ended."""
         from petritype.core.firings import Launching
-        return await Launching.cancel_in_flight(net)
+        with _KeptKeys.change():
+            return await Launching.cancel_in_flight(net)

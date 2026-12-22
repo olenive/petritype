@@ -111,6 +111,8 @@ from pydantic import BaseModel, ConfigDict
 from petritype.core.clock import LAST_WORDS, ClockStates, _instant
 from petritype.core.firings import Firing, Flights, Launching, _Flight
 from petritype.core.net_components import (
+    _CHANGE,
+    _KEYS_AT_NEXT_READ,
     AbandonedFunction,
     AbandonedFunctions,
     BelowMinimumError,
@@ -2135,13 +2137,14 @@ class Runner:
         if ctx.inbox is None:
             return 0
         applied = 0
-        while True:
-            try:
-                cmd = ctx.inbox.get_nowait()
-            except asyncio.QueueEmpty:
-                break
-            if _apply_command(ctx, cmd):
-                applied += 1
+        with _KeptKeys.change():
+            while True:
+                try:
+                    cmd = ctx.inbox.get_nowait()
+                except asyncio.QueueEmpty:
+                    break
+                if _apply_command(ctx, cmd):
+                    applied += 1
         return applied
 
     @staticmethod
@@ -2254,6 +2257,7 @@ class Runner:
         """
         until_ms = _checked_until(ctx.net, until)
         previous, tallied = FiringCounts.by_transition(ctx.net), _tally(ctx)
+        at_next_read = _CHANGE.set(_KEYS_AT_NEXT_READ)
         try:
             if ctx.mode is ExecutionMode.CONCURRENT:
                 quiesced, waiting = await Runner._concurrent_rounds(
@@ -2266,6 +2270,8 @@ class Runner:
         except TooManyFiringsError as error:
             error.summary = _summarise(ctx, previous, tallied, quiesced=False)
             raise
+        finally:
+            _CHANGE.reset(at_next_read)
         return _summarise(ctx, previous, tallied, quiesced, waiting)
 
     @staticmethod
@@ -2319,6 +2325,7 @@ class Runner:
         """
         pace = _checked_pace(pace)
         previous, tallied = FiringCounts.by_transition(ctx.net), _tally(ctx)
+        at_next_read = _CHANGE.set(_KEYS_AT_NEXT_READ)
         try:
             if ctx.mode is ExecutionMode.CONCURRENT:
                 await Runner._concurrent_rounds(ctx, ends=False, pace=pace)
@@ -2327,6 +2334,8 @@ class Runner:
         except TooManyFiringsError as error:
             error.summary = _summarise(ctx, previous, tallied, quiesced=False)
             raise
+        finally:
+            _CHANGE.reset(at_next_read)
 
     @staticmethod
     async def _sequential_rounds(

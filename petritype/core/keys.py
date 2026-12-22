@@ -15,9 +15,11 @@ A token's keys are worked out once, as it lands in its place, a key function
 that raises refusing it (``Keys.ensure_landing``), and kept with it while it
 rests there or a firing holds it: every read of them, by an arc, a query, the
 wire or a drawing, asks no key function (``Keys.kept_at``). They are worked out
-again when the token is replaced, and at the first read after a net it carries
-changed, at any depth (``Keys.again``). A token changed in place keeps the keys
-it landed with; it is changed with ``NestedNets.replace``.
+again when the token is replaced, and as a net it carries changes, at any depth,
+once the program's call that changes it is whole (``Keys.worked_out_again``),
+or, for a change within a run or the protocol runner, at their next read
+(``Keys.again``). A token changed in place keeps the keys it landed with; it is
+changed with ``NestedNets.replace``.
 
 A filter (``petritype.core.filters``) is what an input arc, a query and a
 connection's view share. ``Filtering`` asks one of a token. ``Query.matches``
@@ -41,8 +43,8 @@ from typing import Any, Callable, Iterator, Mapping, Optional, Sequence
 from petritype.core.events import PlaceKey, Port
 from petritype.core.filters import COMPARISONS, EQUALITIES, ORDERS, STANDARD, Filter, KeyValue
 from petritype.core.net_components import (
-    _ASKED, _NETS_BY_ID, EncapsulatedNets, Key, KeptAnswerError, Net, Place, MapPlaceNames, Questions, _Asked,
-    _KeptKeys, _KIND_WORDS, _named, _Refusals,
+    _ASKED, _NETS_BY_ID, Containment, EncapsulatedNets, Key, KeptAnswerError, Net, Place, MapPlaceNames, Questions,
+    _Asked, _Change, _Keyless, _KeptKeys, _KIND_WORDS, _named, _Refusals,
 )
 
 __all__ = ["Filtering", "Key", "KeyValue", "Keys", "Match", "Query"]
@@ -103,8 +105,9 @@ class Keys:
     def _as_kept(place: Place, token: Any, kept: Mapping[str, KeyValue]) -> Mapping[str, KeyValue]:
         """``kept``, the keys kept for ``token`` in ``place``. Where the place's net
         checks what it keeps (``NetOperations.check_kept_answers``), they are worked
-        out afresh too, and ``KeptAnswerError`` is raised where that does not give them."""
-        if not _checks(place):
+        out afresh too, and ``KeptAnswerError`` is raised where that does not give them,
+        but for a token that rests without keys (``_Keyless``)."""
+        if not _checks(place) or isinstance(kept, _Keyless):
             return kept
         net = _NETS_BY_ID[typing.cast(int, place._net)]
         said = f"net {EncapsulatedNets.label(net)!r} kept keys {dict(kept)!r} for a token in place {place.name!r}"
@@ -158,15 +161,18 @@ class Keys:
     @staticmethod
     def kept_at(place: Place, index: int, token: Any) -> Optional[dict[str, KeyValue]]:
         """The keys ``place`` keeps for ``token``, resting at ``index`` of it, as
-        worked out when it landed, asking no key function. Where a net the token
+        worked out when it landed or last worked out again, asking no key function;
+        empty for a token that rests without keys (``_Keyless``). Where a net the token
         carries has changed since (its count of changes, ``Net._gen``, has moved),
-        they are worked out again now (``again``) and kept with the counts as they
-        stand. ``None`` where there are none to use, and the keys are then worked
-        out as they are read (``of``): for a place that declares no key or belongs
-        to no net, and where working them out again fails. Each entry is kept
-        beside its token (``Place._keys``), so that a reader on another thread
-        never pairs a token with another's keys, and stores what it works out only
-        in place of the very entry it read, never changing the list's length."""
+        they are worked out again now: for the change a program's call is making, as
+        that change works them out (``worked_out_again``), and otherwise as a read
+        does (``again``), and kept with the counts as they stand. ``None`` where there
+        are none to use, and the keys are then worked out as they are read (``of``):
+        for a place that declares no key or belongs to no net, and where a read's
+        working them out again fails. Each entry is kept beside its token
+        (``Place._keys``), so that a reader on another thread never pairs a token with
+        another's keys, and stores what it works out only in place of the very entry
+        it read, never changing the list's length."""
         if not place.keys or place._net is None:
             return None
         entries = place._keys
@@ -179,6 +185,9 @@ class Keys:
             return None
         if keys is not None and (not carried or all(inner._gen == count for inner, count in carried)):
             return keys
+        change = _KeptKeys.pending(place, token)
+        if change is not None:
+            return Keys._as_changed(place, index, token, change)
         carried = _KeptKeys.carried(place, token)
         keys = Keys.again(place, token)
         if keys is None:
@@ -207,14 +216,50 @@ class Keys:
         return None
 
     @staticmethod
+    def worked_out_again(place: Place, inner: Net, change: _Change) -> None:
+        """The keys of the token resting in ``place`` that carries ``inner`` worked
+        out again, ``inner`` having changed in ``change``, which is whole now, unless a
+        read worked them out since (``kept_at``) or the token has left the place
+        (``_as_changed``)."""
+        entries, tokens = place._keys, place._tokens
+        for index, (resting, keys, carried) in enumerate(list(entries)):
+            if index < len(tokens) and tokens[index] is resting and any(
+                each is inner for each in Containment.carried(resting)
+            ):
+                if keys is None or not carried or any(net._gen != count for net, count in carried):
+                    Keys._as_changed(place, index, resting, change)
+                return
+
+    @staticmethod
+    def _as_changed(place: Place, index: int, token: Any, change: _Change) -> dict[str, KeyValue]:
+        """The keys of ``token``, resting at ``index`` of ``place``, worked out again
+        for ``change`` and kept beside it with its nets' counts of changes as they
+        stand: where a key function raises, or gives a value not of its kind or not
+        finite (``checked``), the token rests without keys (``_Keyless``) and the
+        error goes to ``change``, for its call to raise once the change is whole."""
+        carried = _KeptKeys.carried(place, token)
+        try:
+            keys: dict[str, KeyValue] = Keys._now(place, token)
+        except Exception as error:
+            keys = _Keyless()
+            change.failures.append(error)
+        entries = place._keys
+        try:
+            if entries[index][0] is token:
+                entries[index] = (token, keys, carried)
+        except IndexError:
+            pass
+        return keys
+
+    @staticmethod
     def again(place: Place, token: Any) -> Optional[dict[str, KeyValue]]:
         """The keys of ``token`` in ``place`` worked out again, at a read after a
-        net it carries changed; ``None`` where that fails, a key function raising or
-        giving a value not of its kind or not finite. Which change such a failure
-        should refuse is not decided: the change stands, nothing is kept, and the
-        read works the keys out as it is made (``of``, ``one``), failing as such a
-        read did before keys were kept, as does every read until a change lets them
-        be worked out again."""
+        net it carries changed within a run or the protocol runner; ``None`` where
+        that fails, a key function raising or giving a value not of its kind or not
+        finite. Who is to be raised such a failure there is not decided: the change
+        stands, nothing is kept, and the read works the keys out as it is made (``of``,
+        ``one``), failing, as does every read until a change lets them be worked out
+        again."""
         try:
             return Keys._now(place, token)
         except Exception:

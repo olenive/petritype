@@ -384,7 +384,9 @@ class NetJson:
         holds, and everyone on a net inside an encapsulated net, which is loaded with the
         net around it (``EncapsulatedNets.ensure_whole_state``)."""
         EncapsulatedNets.ensure_whole_state(net, "loading a marking")
-        NetJson._apply_marking(net, NetJson._marking_plan(net, marking))
+        plan = NetJson._marking_plan(net, marking)
+        with _KeptKeys.change():
+            NetJson._apply_marking(net, plan)
 
     @staticmethod
     def _ensure_stamped(place: SubnetPlace, consequence: str) -> None:
@@ -512,7 +514,9 @@ class NetJson:
         the program's, refused to a running transition function on a net it holds, and to
         everyone on a net inside an encapsulated net (``EncapsulatedNets.ensure_whole_state``)."""
         EncapsulatedNets.ensure_whole_state(net, "loading a saved form")
-        NetJson._apply_load(net, NetJson._load_plan(net, saved))
+        plan = NetJson._load_plan(net, saved)
+        with _KeptKeys.change():
+            NetJson._apply_load(net, plan)
         return net
 
     @staticmethod

@@ -49,15 +49,20 @@ Drawn: a dotted frame round the group's nodes, titled with its name.
 
 9. A place may declare keys: named values worked out from each token as
    it lands, kept while it rests there or a firing holds it, and worked
-   out again when the token is replaced or a net it carries changes, at
-   any depth. A key is a string, a whole number, true or false, or a
-   number with a fraction.
+   out again as the token is replaced or a net it carries changes, at
+   any depth, once the change is whole. A key is a string, a whole
+   number, true or false, or a number with a fraction.
 10. A key declared as one that may be absent may be missing from a token.
     A missing key equals nothing and has no order.
 11. A key with a fraction is compared by order only, never for equality.
     A key that is true or false has no order.
 12. A token with a key that is not finite is refused wherever it would
-    enter a place, and a firing that would land it fails.
+    enter a place, and a firing that would land it fails. A key that
+    cannot be worked out again as a net its token carries changes, its
+    function raising or answering a key that is not finite, fails there:
+    the change stands, its error is raised to whoever made the change,
+    and the token rests without keys until a later change gives it
+    lawful ones.
 
 ## The functions a net is given
 

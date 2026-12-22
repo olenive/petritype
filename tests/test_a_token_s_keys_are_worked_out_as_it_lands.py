@@ -1,13 +1,18 @@
 """A token's keys are worked out once, as it lands in its place, and kept while it
 rests there: every read uses the kept keys. They are worked out again on a
-replacement, and on a change in a net the token carries, at any depth, for each
-carrier on the way outward. Where that working out fails, the change stands and
-every later read of the token's keys fails as it did before keys were kept."""
+replacement, and as a net the token carries changes, at any depth, for each carrier
+on the way outward, the innermost first, once the program's call that made the
+change is whole: each carrier once a call, and no read asks. Where that working out
+fails, the change stands, the call raises the error, and the token rests without
+keys until a later change gives it lawful ones (``rules/nets-and-tokens.md`` 9, 12).
+Within a run and the protocol runner they are worked out again at their next read,
+who is to be raised a key that fails there not being decided."""
 
 import asyncio
 import math
 import sys
 from pathlib import Path
+from typing import AbstractSet
 
 import pytest
 from pydantic import ValidationError
@@ -18,6 +23,7 @@ from petritype import petri_net  # noqa: E402
 from petritype.core.filters import Filters  # noqa: E402
 from petritype.core.keys import Key, Query  # noqa: E402
 from petritype.core.net_components import Arcs, NestedNets, Net, NetOperations, Place, Transition  # noqa: E402
+from petritype.core.serialisation import Templates  # noqa: E402
 from petritype.runner.owner import Owner  # noqa: E402
 from petritype.runner.registry import Registry  # noqa: E402
 
@@ -65,34 +71,119 @@ UNREADABLE = [
 
 
 class TestAKeyThatCannotBeWorkedOutAgain:
-    """Which change should be refused is not decided: the change stands, and every
-    later read of the token's keys fails with the error, and the words, it failed
-    with before keys were kept, until they can be worked out again."""
+    """A key function that raises, or answers a key not of its kind or not finite, as
+    a net its token carries changes: the change stands, the call that made it raises
+    the error as the function or the check of its answer raised it, and the token
+    rests without keys, which equal nothing and have no order, until a later change
+    gives it lawful ones."""
 
     @pytest.mark.parametrize(("amount", "kind", "words"), UNREADABLE)
-    def test_the_change_stands_and_every_read_of_the_token_s_keys_fails_as_before(self, amount, kind, words):
+    def test_the_change_stands_the_call_raises_and_the_token_rests_without_keys(self, amount, kind, words):
         pytest.importorskip("rustworkx")
+        from petritype import TransitionStatuses
         from petritype.plotting.rustworkx_to_graphviz import NodeLabel
 
         net = tanks()
         place = net.place_named("Tanks")
         tank = place.tokens[0]
-        assert NestedNets.put(tank, "Level", [amount]) == [2], "the change is accepted"
+        with pytest.raises(kind) as raised:
+            NestedNets.put(tank, "Level", [amount])
+        assert str(raised.value) == words and raised.value.__cause__ is None
+        assert tank.place_named("Level").tokens == [1, amount], "the change stands"
         assert len(place.tokens) == 1
-        reads = [
-            lambda: Query.matches(net),
-            lambda: Query.matches(net, Filters.equal("kind", "tank")),
-            lambda: Query.distinct(net, "level"),
-            lambda: NodeLabel.default_place(place, str, Filters.equal("kind", "tank"), net.params),
-            lambda: run(NetOperations.fire(net, "Drain", wait=True)),
+        assert [match.keys for match in Query.matches(net)] == [{}]
+        assert Query.matches(net, Filters.equal("kind", "tank")) == [], "no key: it equals nothing"
+        assert Query.distinct(net, "level") == [] and Query.distinct(net, "kind") == []
+        assert NodeLabel.default_place(place, str, Filters.equal("kind", "tank"), net.params).splitlines()[1:] == [
+            "(Net) 0 / 1", "(1 hidden by filter)",
         ]
-        for read in reads:
-            with pytest.raises(kind) as raised:
-                read()
-            assert str(raised.value) == words
-            assert raised.value.__cause__ is None
-        assert Query.distinct(net, "kind") == ["tank"], "a key read alone, that can be worked out, still is"
-        assert len(place.tokens) == 1, "the firing took nothing"
+        status = TransitionStatuses.of_net(net)["Drain"]
+        assert not status.enabling.enabled and not status.enabling_failed, "no order: no filter keeps it"
+        assert len(place.tokens) == 1
+
+    @pytest.mark.counts_calls
+    def test_a_later_lawful_change_gives_the_token_its_keys_again(self):
+        asked: list[int] = []
+
+        def level(tank: Net) -> float:
+            asked.append(sum(tank.place_named("Level").tokens))
+            return level_of(tank)
+
+        net = NetOperations.build([
+            Place("Tanks", Net, [NetOperations.build([Place("Level", int, [1])], exposed=True)], nested=True,
+                  stepping="passive", keys={"level": Key(level, kind=float)}),
+        ], exposed=True)
+        tank = net.place_named("Tanks").tokens[0]
+        del asked[:]
+        with pytest.raises(RuntimeError, match="a tank below empty"):
+            NestedNets.put(tank, "Level", [-10])
+        assert asked == [-9]
+        assert [match.keys for match in Query.matches(net)] == [{}] and asked == [-9], "a read asks nothing"
+        [below] = tank.place_named("Level").token_ids[1:]
+        NestedNets.remove(tank, "Level", below)
+        assert asked == [-9, 1], "the removal works them out again, once"
+        assert [match.keys for match in Query.matches(net)] == [{"level": 1.0}] and asked == [-9, 1]
+
+    @pytest.mark.counts_calls
+    def test_where_two_carriers_fail_the_inner_s_error_is_raised_and_the_outer_s_noted(self):
+        asked: list = []
+        fails: set[str] = set()
+        outer, inner, bay = TestAChangeInACarriedNet.port(asked, fails=fails)
+        fails.update({"Bays", "Yards"})
+        del asked[:]
+        with pytest.raises(RuntimeError, match="the Bays key broke") as raised:
+            NestedNets.put(bay, "Crates", [2])
+        assert asked == ["Bays(2)", "Yards(2)"], "each asked once, the innermost first"
+        assert raised.value.__notes__ == [
+            "petritype: the keys of a token whose net changed could not be worked out again either: RuntimeError: "
+            "the Yards key broke",
+        ]
+        assert [match.keys for match in Query.matches(outer)] == [{}]
+        assert [match.keys for match in Query.matches(inner, places=["Bays"])] == [{}]
+
+    @pytest.mark.counts_calls
+    def test_a_firing_whose_carrier_s_key_fails_lands_and_its_call_raises(self):
+        asked: list = []
+        fails: set[str] = set()
+        outer, inner, bay = TestAChangeInACarriedNet.port(asked, loads=True, fails=fails)
+        fails.add("Yards")
+        del asked[:]
+        with pytest.raises(RuntimeError, match="the Yards key broke"):
+            run(NetOperations.fire(bay, "Load", wait=True))
+        assert bay.place_named("Loaded").tokens == [1] and bay.place_named("Crates").tokens == [], "it landed"
+        assert asked == ["Bays(0)", "Yards(0)"]
+        assert [match.keys for match in Query.matches(inner, places=["Bays"])] == [{"crates": 0}]
+        assert [match.keys for match in Query.matches(outer)] == [{}]
+
+    @pytest.mark.counts_calls
+    def test_an_error_the_call_raises_itself_carries_a_note_of_the_key_that_failed(self):
+        """A fire lands what has returned before it launches: the landing changes the
+        carried net, whose carrier's key fails, and the fire is then refused. The
+        refusal goes out of the call, noting the key's error."""
+        from petritype import NotEnabledError
+
+        asked: list = []
+        fails: set[str] = set()
+        outer, inner, bay = TestAChangeInACarriedNet.port(asked, loads=True, fails=fails, on_a_thread=True)
+        del asked[:]
+
+        async def go():
+            await NetOperations.fire(bay, "Load")
+            assert asked == ["Bays(0)", "Yards(0)"], "the launch took the crate"
+            fails.add("Bays")
+            await NetOperations.until_returned(bay)
+            with pytest.raises(NotEnabledError) as refused:
+                await NetOperations.fire(bay, "Load")
+            return refused.value
+
+        refused = run(go())
+        assert bay.place_named("Loaded").tokens == [1], "it landed first"
+        assert asked == ["Bays(0)", "Yards(0)"] * 2, "and the landing asked each once"
+        assert refused.__notes__[-1] == (
+            "petritype: the keys of a token whose net changed could not be worked out again either: RuntimeError: "
+            "the Bays key broke"
+        )
+        assert [match.keys for match in Query.matches(inner, places=["Bays"])] == [{}]
 
     @pytest.mark.parametrize(("amount", "refusal", "words"), [
         (-10, ValidationError, "key 'level' of a token in 'Tanks' cannot be read: its function raised RuntimeError: "
@@ -113,20 +204,11 @@ class TestAKeyThatCannotBeWorkedOutAgain:
             NetOperations.build([place], exposed=True)
         assert words in str(refused.value)
 
-    def test_once_the_keys_can_be_worked_out_again_they_are_read(self):
-        net = tanks()
-        place = net.place_named("Tanks")
-        tank = place.tokens[0]
-        [token_id] = NestedNets.put(tank, "Level", [-10])
-        with pytest.raises(RuntimeError, match="a tank below empty"):
-            Query.matches(net)
-        NestedNets.remove(tank, "Level", token_id)
-        [match] = Query.matches(net)
-        assert match.keys == {"level": 1.0, "kind": "tank"}
-        assert Query.distinct(net, "level") == [1.0]
-
     @pytest.mark.parametrize(("amount", "kind", "words"), UNREADABLE)
-    def test_the_wire_sends_no_keys_for_the_token_and_a_read_by_its_keys_fails(self, amount, kind, words):
+    def test_the_runner_leaves_them_to_the_next_read_which_fails(self, amount, kind, words):
+        """The protocol runner works keys out again at their next read, as a run does:
+        its inject stands and is answered, the state sends no keys for the token, and a
+        read by its keys fails with the error."""
         owner = Owner(Registry.from_factories([tanks]))
         sent = 0
 
@@ -375,55 +457,168 @@ def crates_in(net: Net) -> int:
 
 @pytest.mark.counts_calls
 class TestAChangeInACarriedNet:
+    """Each key function records its call as its place and the crates it counted,
+    ``Bays(2)``, in order: the moment and the argument of each ask."""
 
     @staticmethod
-    def port(asked: list, loads: bool = False) -> tuple[Net, Net, Net]:
+    def port(
+        asked: list, loads: bool = False, fails: AbstractSet[str] = frozenset(), on_a_thread: bool = False,
+        stepping: str = "passive",
+    ) -> tuple[Net, Net, Net]:
         """A port whose ``Yards`` holds a yard whose ``Bays`` holds a bay, each place
-        that holds nets keyed by the crates inside, at any depth; with ``loads``, the
-        bay's ``Load`` moves a crate out of its ``Crates``."""
+        that holds nets keyed by the crates inside, at any depth, a place in ``fails``
+        raising; with ``loads``, the bay's ``Load`` moves a crate out of its
+        ``Crates``, inline unless ``on_a_thread``. The bay has a parameter ``p`` and
+        is built from the template ``keys-port-bay``."""
         def counted(where: str):
             def crates(net: Net) -> int:
-                asked.append(where)
-                return crates_in(net)
+                found = crates_in(net)
+                asked.append(f"{where}({found})")
+                if where in fails:
+                    raise RuntimeError(f"the {where} key broke")
+                return found
             return crates
 
-        bay = NetOperations.build([
-            Place("Crates", int, [1]),
-            *([Place("Loaded", int),
-               Transition("Load", ship, inputs=[Arcs.take("crate", "Crates")], outputs=[Arcs.output("out", "Loaded")])]
-              if loads else []),
-        ], exposed=True)
+        bay = Templates.build("keys-port-bay-thread" if on_a_thread else "keys-port-bay-loads" if loads else "keys-port-bay")
         inner = NetOperations.build([
-            Place("Bays", Net, [bay], nested=True, stepping="passive", keys={"crates": counted("Bays")}),
+            Place("Bays", Net, [bay], nested=True, stepping=stepping, keys={"crates": counted("Bays")}),
             Place("Crates", int),
         ], exposed=True)
         outer = NetOperations.build([
-            Place("Yards", Net, [inner], nested=True, stepping="passive", keys={"crates": counted("Yards")}),
+            Place("Yards", Net, [inner], nested=True, stepping=stepping, keys={"crates": counted("Yards")}),
         ], exposed=True)
         return outer, inner, bay
 
-    def test_after_any_number_of_changes_a_carrier_is_asked_once_at_its_next_read(self):
+    @staticmethod
+    def read(outer: Net, inner: Net) -> list:
+        return [Query.matches(outer)[0].keys, Query.matches(inner, places=["Bays"])[0].keys]
+
+    def test_each_write_asks_each_carrier_once_as_it_is_made_the_innermost_first_and_no_read_asks(self):
         asked: list = []
         outer, inner, bay = self.port(asked)
-        assert asked == ["Bays", "Yards"], "each seed, once"
+        assert asked == ["Bays(1)", "Yards(1)"], "each seed, once"
         del asked[:]
-        NestedNets.put(bay, "Crates", [2])
-        NestedNets.put(bay, "Crates", [3])
+        NestedNets.put(bay, "Crates", [2, 3])
+        assert asked == ["Bays(3)", "Yards(3)"], "one put of two tokens is one change"
+        NestedNets.take(bay, "Crates")
         NestedNets.remove(bay, "Crates", bay.place_named("Crates").token_ids[0])
-        assert asked == [], "a change marks the keys of the tokens that carry the net stale, asking nothing"
-        assert Query.matches(outer)[0].keys == {"crates": 2}
-        assert asked == ["Yards"], "the read asks the token it reads, once"
-        assert Query.matches(outer)[0].keys == {"crates": 2}
-        assert Query.distinct(outer, "crates") == [2]
-        assert asked == ["Yards"], "and not again until the next change"
-        assert Query.matches(inner, places=["Bays"])[0].keys == {"crates": 2}
-        assert asked == ["Yards", "Bays"]
+        NestedNets.replace(bay, "Crates", bay.place_named("Crates").token_ids[0], 9)
+        assert asked[2:] == ["Bays(2)", "Yards(2)", "Bays(1)", "Yards(1)", "Bays(1)", "Yards(1)"]
         del asked[:]
+        assert self.read(outer, inner) == [{"crates": 1}, {"crates": 1}]
+        assert Query.distinct(outer, "crates") == [1]
+        assert asked == [], "a read asks nothing"
         NestedNets.put(inner, "Crates", [4])
-        Query.matches(inner, places=["Bays"])
-        assert asked == [], "a change in the yard leaves the bay's carrier current"
-        assert Query.matches(outer)[0].keys == {"crates": 3}
-        assert asked == ["Yards"]
+        assert asked == ["Yards(2)"], "a change in the yard leaves the bay's carrier current"
+
+    def test_a_parameter_a_switch_and_a_load_into_the_carried_net_each_ask_once(self):
+        from petritype import NetJson
+        from petritype.core.net_components import NetParams
+
+        asked: list = []
+        outer, inner, bay = self.port(asked, loads=True)
+        saved = NetJson.save(bay)
+        del asked[:]
+        NetParams.set(bay, "p", 2)
+        NetOperations.switch_off(bay, "Load")
+        NestedNets.put(bay, "Crates", [5])
+        NetJson.load_into(bay, saved)
+        assert asked == ["Bays(1)", "Yards(1)"] * 2 + ["Bays(2)", "Yards(2)", "Bays(1)", "Yards(1)"]
+        del asked[:]
+        assert self.read(outer, inner) == [{"crates": 1}, {"crates": 1}] and asked == []
+
+    @pytest.mark.parametrize("depth", [1, 2])
+    def test_a_firing_landing_in_a_carried_net_asks_each_carrier_once_as_its_call_ends(self, depth):
+        asked: list = []
+        outer, inner, bay = self.port(asked, loads=True)
+        NestedNets.put(bay, "Crates", [2])
+        del asked[:]
+        if depth == 2:
+            run(NetOperations.step(bay, wait=True))
+            assert asked == ["Bays(1)", "Yards(1)"], "a launch and a landing in one call, one change"
+        else:
+            yard = NetOperations.build([
+                Place("Bays", Net, [Templates.build("keys-port-bay-loads")], nested=True, stepping="passive",
+                      keys={"crates": Key(lambda net: asked.append(f"Bays({crates_in(net)})") or crates_in(net),
+                                          kind=int)}),
+            ], exposed=True)
+            [lone] = yard.place_named("Bays").tokens
+            del asked[:]
+            run(NetOperations.fire(lone, "Load", wait=True))
+            assert asked == ["Bays(0)"]
+        del asked[:]
+        Query.matches(outer)
+        Query.matches(inner)
+        assert asked == []
+
+    def test_a_deep_step_of_the_net_around_asks_once_as_it_ends(self):
+        asked: list = []
+        outer, inner, bay = self.port(asked, loads=True, stepping="inner_first")
+        NestedNets.put(bay, "Crates", [2])
+        del asked[:]
+        run(NetOperations.fire(outer))
+        assert asked == ["Bays(1)", "Yards(1)"]
+
+    def test_a_firing_on_a_thread_asks_at_its_launch_and_again_at_its_landing(self):
+        asked: list = []
+        outer, inner, bay = self.port(asked, loads=True, on_a_thread=True)
+        del asked[:]
+
+        async def go():
+            firing = await NetOperations.fire(bay, "Load")
+            assert asked == ["Bays(0)", "Yards(0)"], "the launch took the crate"
+            del asked[:]
+            await NetOperations.wait(bay, [firing])
+            assert asked == ["Bays(0)", "Yards(0)"], "the landing put it in Loaded"
+
+        run(go())
+
+    @pytest.mark.parametrize("fails", [False, True])
+    def test_a_read_in_the_middle_of_the_call_works_the_keys_out_for_it_once(self, fails):
+        """A fire lands what has returned before it chooses: the landing fills the
+        bay, and the choice reads the bay's keys, worked out for the fire there, once,
+        so ``Ship`` takes it; the fire asks nothing more as it ends. Where the key
+        fails there, the bay rests without keys, ``Ship`` is refused, and the refusal
+        notes the key's error."""
+        from petritype import NotEnabledError
+
+        asked: list = []
+
+        def crates(bay: Net) -> int:
+            found = len(bay.place_named("Crates").tokens)
+            asked.append(f"Bays({found})")
+            if fails and found:
+                raise RuntimeError("the Bays key broke")
+            return found
+
+        bay = NetOperations.build([
+            Place("Pallets", int, [1]), Place("Crates", int),
+            Transition("Fill", ship, inputs=[Arcs.take("crate", "Pallets")], outputs=[Arcs.output("out", "Crates")]),
+        ], exposed=True)
+        yard = NetOperations.build([
+            Place("Bays", Net, [bay], nested=True, stepping="passive", keys={"crates": crates}),
+            Place("Shipped", Net, nested=True, stepping="passive"),
+            Transition("Ship", ship_bay, inputs=[Arcs.take("bay", "Bays", filter=Filters.at_least("crates", 1))],
+                       outputs=[Arcs.output("out", "Shipped", passes_on="bay")]),
+        ], exposed=True)
+        del asked[:]
+
+        async def go():
+            await NetOperations.fire(bay, "Fill")
+            assert asked == ["Bays(0)"], "the launch took the pallet"
+            await NetOperations.until_returned(bay)
+            if not fails:
+                shipped = await NetOperations.fire(yard, "Ship", wait=True)
+                assert shipped is not None and shipped.outcome is not None and shipped.outcome.landed
+                return
+            with pytest.raises(NotEnabledError) as refused:
+                await NetOperations.fire(yard, "Ship", wait=True)
+            assert refused.value.__notes__[-1].endswith("RuntimeError: the Bays key broke")
+
+        run(go())
+        assert asked == ["Bays(0)", "Bays(1)"]
+        assert bay.place_named("Crates").tokens == [1]
+        assert yard.place_named("Shipped").tokens == ([] if fails else [bay])
 
     def test_a_net_built_with_a_seed_asks_it_again_only_where_its_net_changed_meanwhile(self):
         asked: list = []
@@ -437,23 +632,53 @@ class TestAChangeInACarriedNet:
         assert asked == [still.net_id, changed.net_id]
         del asked[:]
         NestedNets.put(changed, "Level", [2])
+        assert asked == [], "a place that belongs to no net is not worked out as it changes"
         net = NetOperations.build([place], exposed=True)
         assert asked == [changed.net_id], "the build reads the kept keys, asking only the seed whose net changed"
         assert [match.keys for match in Query.matches(net)] == [{"level": 1}, {"level": 3}]
         assert asked == [changed.net_id]
 
-    def test_a_firing_inside_a_carried_net_asks_nothing_and_its_carriers_are_asked_at_the_next_read(self):
+    def test_a_run_leaves_the_keys_to_their_next_read(self):
+        """Who is to be raised a key that fails as a run changes a carried net is not
+        decided: a run, as the protocol runner, leaves the keys to their next read."""
+        from petritype import RunContext, Runner
+
         asked: list = []
-        outer, inner, bay = self.port(asked, loads=True)
+        outer, inner, bay = self.port(asked, loads=True, stepping="inner_first")
+        NestedNets.put(bay, "Crates", [2])
         del asked[:]
-        run(NetOperations.fire(bay, "Load", wait=True))
-        assert asked == []
-        assert Query.matches(outer)[0].keys == {"crates": 0}
-        assert Query.matches(inner, places=["Bays"])[0].keys == {"crates": 0}
-        assert asked == ["Yards", "Bays"]
-        Query.matches(outer)
-        Query.matches(inner)
-        assert asked == ["Yards", "Bays"]
+        run(Runner.run(RunContext(net=outer)))
+        assert bay.place_named("Loaded").tokens == [1, 2] and asked == []
+        assert self.read(outer, inner) == [{"crates": 0}, {"crates": 0}]
+        assert asked == ["Yards(0)", "Bays(0)"], "each at its read"
+
+
+@pytest.fixture(autouse=True)
+def _port_bays():
+    Templates.register("keys-port-bay", port_bay)
+    Templates.register("keys-port-bay-loads", lambda: port_bay(loads=True))
+    Templates.register("keys-port-bay-thread", lambda: port_bay(loads=True, on_a_thread=True))
+    yield
+    for name in ("keys-port-bay", "keys-port-bay-loads", "keys-port-bay-thread"):
+        Templates.forget(name)
+
+
+def ship_bay(bay: Net):
+    from petritype import PassOn, Results
+
+    return Results(out=PassOn(bay))
+
+
+def port_bay(loads: bool = False, on_a_thread: bool = False) -> Net:
+    """A bay with crates and a parameter ``p``; with ``loads``, ``Load`` moves a crate
+    out of its ``Crates``, inline unless ``on_a_thread``."""
+    return NetOperations.build([
+        Place("Crates", int, [1]),
+        *([Place("Loaded", int),
+           Transition("Load", ship, inputs=[Arcs.take("crate", "Crates")], outputs=[Arcs.output("out", "Loaded")],
+                      inline=not on_a_thread)]
+          if loads else []),
+    ], exposed=True, params={"p": 1})
 
 
 # --- a key that reads outside its token -----------------------------------------------------------
