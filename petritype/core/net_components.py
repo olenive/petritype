@@ -3418,8 +3418,10 @@ class Transition(PositionalArgsBaseModel):
         name: Unique identifier for the transition
         function: Its transition function, called when the transition fires
         binding_function: Given by keyword alone. Optional ``BindingFunction`` made by
-            ``BindingFunctions.function``, never a bare function: what a firing takes,
-            before it starts. It decides each input arc that takes it asks for as
+            ``BindingFunctions``, never a bare function: what a firing takes, before it
+            starts. A standard one, ``as_much_as_fits``, ``declaration_order`` or
+            ``even_shares``, shares the room the arcs of all it decides take into;
+            a designer's is made by ``BindingFunctions.function``. It decides each input arc that takes it asks for as
             ``Candidates``, handed the free tokens the arc's filter accepts that no arc
             the engine picks chose, oldest first, with the level of its place, and
             answers the tokens the arc takes, exactly its number on an arc of a number;
@@ -8560,9 +8562,19 @@ class PlaceLimits:
             bounds = PlaceLimits._bounds(limits)
         else:
             # An arc the binding function decides is never cut; one left to the default
-            # takes what fits beside the function's answer.
-            decides = BindingFunctions._decides(binding_function, "")
+            # takes what fits beside the function's answer. A standard function takes what
+            # fits, so only its leasts can fail to: they are judged in place of its answer.
+            decides = frozenset(BindingFunctions._chosen(transition))
             inputs = {arc.name: arc for arc in transition.inputs}
+            if binding_function.call is None:
+                for name in decides:
+                    counts[name] = inputs[name].at_least
+                if binding_function.function == "as_much_as_fits":
+                    (name,) = decides
+                    counts[name] = BindingFunctions._bounds(
+                        binding_function, inputs[name].at_least, net.params,
+                        f"the binding function {binding_function.function!r} of transition {transition.name!r}",
+                    )[0]
             fixed = {name: count for name, count in counts.items() if name in decides or inputs[name].list_of != "all"}
             bounds = {}
             for take_all in limits.takes_all:
@@ -9858,7 +9870,9 @@ class KeptAnswers:
         the place of each arc it decides, and of each output arc it names that names
         no input arc (``Bindings._answer``)."""
         binding_function = transition.binding_function
-        if binding_function is None:
+        if binding_function is None or binding_function.call is None:
+            # A standard one reads what the default reads: the input places, and the
+            # output places with a capacity.
             return []
         decides = BindingFunctions._decides(binding_function, "")
         inputs = {arc.name: arc for arc in transition.inputs}
@@ -15362,6 +15376,9 @@ class NetCheck:
             if binding_function is None:
                 continue
             said = f"the binding function {binding_function.function!r} of transition {transition.name!r}"
+            if binding_function.call is None:
+                NetCheck._ensure_standard_binding(transition, binding_function, net.params, said)
+                continue
             decides = BindingFunctions._decides(binding_function, said)
             inputs = {arc.name: arc for arc in transition.inputs}
             outputs = {arc.name: arc for arc in transition.outputs}
@@ -15466,6 +15483,15 @@ class NetCheck:
                 f"each arc of all it names, handed its candidates, since what the arc would take otherwise depends on "
                 f"the function's own answer: annotate it Candidates[T]"
             )
+        NetCheck._ensure_decided(transition, arc, said)
+
+    @staticmethod
+    def _ensure_decided(transition: Transition, arc: InputArc, said: str) -> None:
+        """Raise ``ValueError`` for ``arc``, an arc of all of ``transition`` whose tokens
+        its binding function, named by ``said``, decides, where it has a filter over
+        all, which would choose them too, or a reach entry's number follows it, which
+        no level the function is handed judges."""
+        name = arc.name
         if arc.filter is not None and arc.filter.over is not None:
             raise ValueError(
                 f"input arc {name!r} of transition {transition.name!r} has the filter over all {arc.filter.function!r}, "
@@ -15480,6 +15506,37 @@ class NetCheck:
                         f"{each.name!r} follows; a binding function decides no arc of all whose number a reach entry "
                         f"follows, since it is handed no level in a carried net"
                     )
+
+    @staticmethod
+    def _ensure_standard_binding(
+        transition: Transition, binding_function: BindingFunction, params: Mapping[str, Any], said: str,
+    ) -> None:
+        """Raise ``ValueError`` for a standard binding function of ``transition``,
+        named by ``said``, that names what is no input arc of it that takes all, that
+        names none where it has none, that decides an arc ``_ensure_decided`` refuses,
+        or, for ``as_much_as_fits``, whose bound reads a parameter the net lacks or
+        that holds no such bound, or whose least is above its most
+        (``BindingFunctions._bounds``)."""
+        named = BindingFunctions._standard_of(binding_function)[0]
+        inputs = {arc.name: arc for arc in transition.inputs}
+        for name in named:
+            arc = inputs.get(name)
+            if arc is None:
+                raise ValueError(f"{said} names {name!r}, which is no input arc of the transition")
+            if arc.does != "take" or arc.list_of != "all":
+                raise ValueError(
+                    f"{said} names {NetCheck.arc_words(arc)}, which does not take all; a standard binding function "
+                    f"decides only input arcs that take all"
+                )
+        chosen = BindingFunctions._chosen(transition)
+        if not chosen:
+            raise ValueError(
+                f"{said} names no arc, so it decides every input arc of the transition that takes all, and it has none"
+            )
+        for name in chosen:
+            NetCheck._ensure_decided(transition, inputs[name], said)
+        if binding_function.function == "as_much_as_fits":
+            BindingFunctions._bounds(binding_function, inputs[chosen[0]].at_least, params, said)
 
     @staticmethod
     def hands_a_list(arc: InputArc) -> bool:
@@ -18234,6 +18291,10 @@ class Bindings:
             waits = True
         if waits:
             answer = Bindings._waiting(deciding, handed, taken)
+        elif transition.binding_function is not None and transition.binding_function.call is None:
+            answer = Bindings._standard(
+                transition, engine, handed, deciding, following, params, aside, limits, reserved,
+            )
         else:
             answer = Bindings._answer(
                 transition, engine, group, handed, deciding, following, place_names_to_nodes, params, aside, reserved,
@@ -18277,6 +18338,123 @@ class Bindings:
                 if not Bindings._passes(transition, part, by_position, every, params, answers):
                     return None
         return chosen, cut, narrowed
+
+    @staticmethod
+    def _standard(
+        transition: Transition,
+        engine: Mapping[str, Sequence[int]],
+        handed: Mapping[str, list[int]],
+        deciding: list[_Node],
+        following: list[_Node],
+        params: Mapping[str, Any],
+        aside: Optional[Mapping[int, AbstractSet[int]]],
+        limits: Optional[_Limits],
+        reserved: Optional[Mapping[int, int]],
+    ) -> Optional[dict[str, tuple[int, ...]]]:
+        """What the standard binding function of ``transition`` answers once the
+        engine chose ``engine``: the indices each arc of ``deciding`` takes, the oldest
+        of those ``handed`` it, or ``None`` where nothing can move
+        (``BindingFunctions``). What fits an arc is the most ``PlaceLimits._bound_after``
+        allows it beside what the engine's arcs take, the takes it gave the arcs before
+        it, the leasts of the arcs it has not, and the least of each arc of all left to
+        the default; without ``limits``, every candidate. A token goes to one arc. A
+        parameter its bounds name that holds no such bound is its failure
+        (``_Refusals.of_binding``)."""
+        binding_function = transition.binding_function
+        assert binding_function is not None
+        said = f"the binding function {binding_function.function!r} of transition {transition.name!r}"
+        inputs = {arc.name: arc for arc in transition.inputs}
+        leasts = {node.arc.name: node.arc.at_least for node in deciding}
+        most: Optional[int] = None
+        if binding_function.function == "as_much_as_fits":
+            try:
+                leasts[deciding[0].arc.name], most = BindingFunctions._bounds(
+                    binding_function, deciding[0].arc.at_least, params, said,
+                )
+            except Exception as error:
+                _Refusals.of_binding(error)
+                raise
+        counts: dict[str, int] = {name: len(indices) for name, indices in engine.items()}
+        counts.update({node.arc.name: node.arc.at_least for node in following if node.arc.does == "take"})
+        taking = dict(leasts)
+
+        def fits(node: _Node) -> Optional[int]:
+            if limits is None:
+                return None
+            bound = PlaceLimits._bound_after(limits, node.arc, {**counts, **taking}, inputs, aside, reserved)
+            return None if bound is None else bound.most
+
+        given: dict[int, list[int]] = {}
+
+        def pool(node: _Node) -> list[int]:
+            used = given.get(id(node.place), ())
+            return [index for index in handed[node.arc.name] if index not in used]
+
+        chosen: dict[str, list[int]] = {}
+        if binding_function.function == "even_shares":
+            for node in deciding:
+                free = pool(node)
+                if len(free) < leasts[node.arc.name]:
+                    return None
+                chosen[node.arc.name] = free[:leasts[node.arc.name]]
+                given.setdefault(id(node.place), []).extend(chosen[node.arc.name])
+            for node in deciding:
+                bound = fits(node)
+                if bound is not None and bound < taking[node.arc.name]:
+                    return None
+            moved = True
+            while moved:
+                moved = False
+                for node in deciding:
+                    name = node.arc.name
+                    bound = fits(node)
+                    if bound is not None and taking[name] >= bound:
+                        continue
+                    free = pool(node)
+                    if not free:
+                        continue
+                    chosen[name].append(free[0])
+                    given.setdefault(id(node.place), []).append(free[0])
+                    taking[name] += 1
+                    moved = True
+        else:
+            for at, node in enumerate(deciding):
+                name = node.arc.name
+                free = pool(node)
+                bound = fits(node)
+                count = len(free) if bound is None else min(len(free), bound)
+                if most is not None:
+                    count = min(count, most)
+                while count >= leasts[name] and not Bindings._leaves_leasts(
+                    deciding[at + 1:], handed, given, node, free[:count], leasts,
+                ):
+                    count -= 1
+                if count < leasts[name]:
+                    return None
+                chosen[name] = free[:count]
+                given.setdefault(id(node.place), []).extend(chosen[name])
+                taking[name] = count
+        return {name: tuple(sorted(indices)) for name, indices in chosen.items()}
+
+    @staticmethod
+    def _leaves_leasts(
+        later: list[_Node], handed: Mapping[str, list[int]], given: Mapping[int, list[int]], node: _Node,
+        taking: list[int], leasts: Mapping[str, int],
+    ) -> bool:
+        """Whether, once ``node``'s arc takes ``taking`` beside what ``given`` gave
+        before, each arc of ``later`` on a place it shares can still take its least
+        of the tokens it was ``handed``, the oldest first."""
+        if not any([each.place is node.place for each in later]):
+            return True
+        used = {key: set(indices) for key, indices in given.items()}
+        used.setdefault(id(node.place), set()).update(taking)
+        for each in later:
+            taken = used.setdefault(id(each.place), set())
+            free = [index for index in handed[each.arc.name] if index not in taken]
+            if len(free) < leasts[each.arc.name]:
+                return False
+            taken.update(free[:leasts[each.arc.name]])
+        return True
 
     @staticmethod
     def _waiting(

@@ -18,7 +18,7 @@ have, so this code narrows the place before it reads its tokens.
 import asyncio
 from collections.abc import Mapping, Sequence
 from datetime import datetime, timedelta
-from typing import Literal, Optional, Any, Union, assert_type
+from typing import Any, Callable, Literal, Optional, Union, assert_type
 
 from pydantic import BaseModel
 
@@ -493,6 +493,14 @@ def every_binding_function() -> list[object]:
     assert_type(handed[0], str)
     assert_type(handed.level, Level)
     assert_type(made.asks, tuple[str, ...])
+    standard: list[BindingFunction] = [
+        BindingFunctions.as_much_as_fits("waste"),
+        BindingFunctions.as_much_as_fits("waste", least=1, most=Parameter("most_parcels")),
+        BindingFunctions.declaration_order(),
+        BindingFunctions.declaration_order("waste", "spill"),
+        BindingFunctions.even_shares("waste"),
+    ]
+    assert_type(standard[0].call, Optional[Callable[..., Any]])
     return [
         BindingFunctions.function(fill_from_waste, name="fill"),
         handed,
@@ -500,6 +508,13 @@ def every_binding_function() -> list[object]:
             "Sweep", sweep, binding_function=made,
             inputs=[Arcs.take("waste", "Waste", list_of="all")], outputs=[Arcs.output("receipts", "Receipts")],
         ),
+        *[
+            Transition(
+                "Sweep", sweep, binding_function=each,
+                inputs=[Arcs.take("waste", "Waste", list_of="all")], outputs=[Arcs.output("receipts", "Receipts")],
+            )
+            for each in standard
+        ],
     ]
 
 
