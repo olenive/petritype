@@ -58,13 +58,13 @@ async def test_a_started_net_stops_at_until_saying_what_it_left_due_on_either_cl
 ):
     """``Ping``, due 4 seconds past nine in a passive place's net, where no run fires:
     on a clock that moves the net stopped ``until_reached``, naming nothing; it stops
-    ``waiting``, as on one that stands still, with the same fields. A ``"24/7"`` net on
-    a clock that moves stops at its instant too."""
+    ``waiting``, as on one that stands still, with the same fields. A ``"24/7"`` net
+    stops there too, on either clock; on one that stands still it idled, running on."""
     def build() -> Net:
         return NetOperations.build(lot_nodes(reserved)(), exposed=True)
 
     said = []
-    for moving in [True] if mode else [False, True]:
+    for moving in [False, True]:
         h = Harness(factory("lot", build, mode), real_time=ManualTime(NINE))
         found = await started(h, "lot", moving, 10, reserve=reserved)
         lot = result(await h.send("get_state"))["marking"]["places"]["Lot"]["tokens"][0]["nets"][0]
@@ -147,6 +147,23 @@ async def stopped_in_flight(held: Held, build: Any, *, threads: int = 1, reserve
     assert landed[0] == "landed" and "launched" not in landed, "stopped, it launches nothing more"
     [stop] = found
     return stop["params"]
+
+
+async def test_a_started_net_whose_own_firing_is_in_flight_at_until_takes_its_last_turn_once_it_lands():
+    """``Mix``, the run's own firing, is in flight as the clock reads the instant: the
+    run's last turn comes once it has landed, and launches ``Bake``, due since 5."""
+    held = Held()
+    h = Harness(factory("shop", busy(held, *bake())), real_time=ManualTime(NINE))
+    assert "result" in (await h.send("load", {"net": "shop", "params": {}, "threads": 1, "clock": MOVING}))[-1]
+    lines = await h.send("start", {"until": at(10)}, land=False)
+    assert "launched" in [line.get("method") for line in lines]
+    for _due in range(2):  # the wakes at 5 and at 10, which launch nothing and stop nothing
+        h.real_time.move_on(5 * SECOND)
+        assert await asyncio.wait_for(h.land(again=False), 5) == []
+    held.gate.set()
+    lines = await h.land()
+    assert [line["params"]["transition"] for line in lines if line.get("method") == "launched"] == ["Bake"]
+    assert stopped(lines) == {"reason": "until_reached", "marking_version": 4, "running": False}
 
 
 def bake(**more: Any) -> list[Any]:

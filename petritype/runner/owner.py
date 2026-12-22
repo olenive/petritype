@@ -2630,7 +2630,8 @@ class Owner:
         nothing more due by then advances it to ``until`` and stops,
         ``"until_reached"``; on a clock that moves it waits for the timer
         (``_hand_out``), at ``until`` at the latest; something due by ``until`` that the
-        run cannot bring about ends it there, as the library's run ends. Otherwise it
+        run cannot bring about ends it there, a ``"24/7"`` net too, as the library's run
+        ends. Otherwise it
         is at rest as the library's run says (``Waits.at_rest``): on a clock that moves
         a net that waits for the clock, a reservation beside it or not, waits for the
         timer; else a ``"24/7"`` net idles, ``idle`` once per spell, carrying
@@ -2663,7 +2664,7 @@ class Owner:
             found_waiting = Waits.first(net, stuck=stuck, name=self._net_named)
         else:
             found_waiting = Waits.at_rest(net, stuck=stuck, begun=begun, name=self._net_named)
-        if loaded.entry.mode == CONTINUOUS_MODE:
+        if loaded.entry.mode == CONTINUOUS_MODE and stuck is None:
             if not loaded.idle:
                 loaded.idle = True
                 waiting = self._waiting(loaded.outer, found_waiting)
