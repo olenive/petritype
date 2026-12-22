@@ -922,7 +922,9 @@ class Owner:
         try or a deadline in a net a firing held, that was held up and is not once a
         request has launched or cancelled a firing, or switched its transition on, or
         shortened its wait (``_apply``), or once a failure that held it back has stopped
-        the run (``_goes_on``)."""
+        the run (``_goes_on``). One whose wait failed when a parameter changed fails at
+        the next call that lands, its transition switched on or off, and wakes at once,
+        in a net a firing holds once that lets go."""
         loaded = self._loaded
         net = loaded.outer.net
         if not loaded.between or ClockStates.stands_still(net._clock):
@@ -934,6 +936,10 @@ class Owner:
                 continue
             for flight in Flights.between_tries(flying.net):
                 if flight.handle.id != flying.firing:
+                    continue
+                if flight.firing_ids.wait_failure is not None:
+                    if HeldTokens.held_still(flying.net) is None:
+                        wakes.append(looked)
                     continue
                 due, deadline = Retries.due_at(flying.net, flight), flight.firing_ids.deadline_ms
                 wakes += [at for at in (due, deadline) if at is not None and at > looked]
