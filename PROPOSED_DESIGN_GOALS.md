@@ -102,12 +102,9 @@ carry: one way to define a net, one `Runner`, two execution modes.
 
 `SEQUENTIAL` stays the default; `CONCURRENT` is opt-in through `RunContext.mode`.
 
-- **Readers share, takers are alone**, and a taker passes over a token being read for
-  the oldest free one, as a bag requires. Head-of-line waiting, the rule it replaced,
-  let one long read of the front token stop every taker. Barring new readers from a
-  token a taker waits for was rejected: it overrode the selector and made a concurrent
-  run differ from one firing at a time. A taker that must not be overtaken is given a
-  higher priority.
+- **Readers share, takers are alone**, and a taker passes over a token being read: the
+  reasons, and what was set aside, are in `../petritype-rs/dev-docs/API_MODEL.md`,
+  "Firing".
 - **No lock deadlock**: a firing's tokens are chosen all at once before it launches,
   and nothing is held while a transition waits.
 - **Why sequential stays the default.** Concurrent mode has no deterministic replay,
@@ -169,24 +166,15 @@ the reasons for subnet places in `../petritype-rs/dev-docs/subnet-place-concept.
   program's own calls, the order of events does not depend on timing, and the drawing
   shows every way a transition reaches a net. The Rust library cannot express such a
   write.
-- **Every net is encapsulated unless it declares itself exposed, and `reaches` is
-  enforced**, so that the code and the drawing of a net cannot disagree: every way
-  tokens enter a net from outside is a port on its drawing, and every way a transition
-  function reaches into a token's net is named on its arc. Hence a top-level net is
-  encapsulated too, a function writes no port of a net inside the one it holds, which
-  no arc could name, and the knobs and whole-state loads of a held net stay with the
-  program. `reaches` stays an upper bound, since nets arrive in tokens as the net runs.
-- **An encapsulated net shields the nets inside it.** Addressing an inner net skipped
-  the outer net's drawn route: in the example it was decided on, a pot put into a
-  workshop's kiln through `NestedNets.subnet_scope` or an inject by path skipped
-  `Yard -> Inspect and Load -> Hatch`. `exposed` is the override, chosen over a new way
-  to expose an inner port because it already exists in the API, on the wire and on the
-  drawing; it is coarse, and the fine way is a port on the outer net and a transition
-  that carries the token in. A net keeps a note of the net and place it was last seen
-  at rest in, rather than a reference to the net around, so that no net keeps the one
-  around it alive.
-- **The knobs of a net inside an encapsulated net stay with the program**, since a
-  parameter puts no token anywhere.
+- **Every net is encapsulated unless it declares itself exposed**, a top-level net
+  included, it shields the nets inside it, and `reaches` is enforced: the reasons, and
+  why settings and whole-state loads stay with the program, are in
+  `../petritype-rs/DESIGN.md` §6.9. `reaches` stays an upper bound, since nets arrive in
+  tokens as the net runs.
+- **`exposed` is the override of the shield**, chosen over a new way to expose an inner
+  port because it already exists in the API, on the wire and on the drawing. It is
+  coarse; the fine way is a port on the outer net and a transition that carries the
+  token in.
 - **A question changes no net**: stricter than holding a guard to an arc's `reaches`,
   and simpler, since a drawing shows a guard as a condition, with no reach to permit;
   and these functions run between binding a firing and making it. A refusal fails
@@ -201,9 +189,8 @@ the reasons for subnet places in `../petritype-rs/dev-docs/subnet-place-concept.
   `NetJson.restore(NetJson.save(net))`.
 - **Sink transitions fire**, depositing nothing; the transit example needed it.
 - **An example runs its process on its own**, by plain stepping, never a net plus a
-  script that makes it work. The transit net's first form needed `Alight`, `Depart` and
-  `Arrive` fired by hand, and under plain stepping ping-ponged `Alight Depot` /
-  `Board Depot` for ever; a vehicle's state is where the door tokens in its cabin are.
+  script that makes it work: firing transitions by hand had hidden that the transit
+  example's first form, stepped, boarded and alighted its passengers for ever.
 - **Where the transit example departs from the proposal**: built as worded, the cabin
   ping-pongs between `Go To Door` and `Sit` and never reaches "three at the door,
   announcement cleared", so passengers at the door are not re-seated and the
@@ -224,20 +211,11 @@ the reasons for subnet places in `../petritype-rs/dev-docs/subnet-place-concept.
 
 # Groups
 
-A group is a named set of places and transitions of one net that only drawings read;
-the reasons, shared with the Rust library, are in
-`../petritype-rs/dev-docs/subnet-place-concept.md`. It replaced the viewer's clusters
-by name prefix: no character in a name has a meaning, so nothing is found by splitting
-one. A net whose rules all take from and put back into one shared place cannot be split
-into subnets without moving those rules into the net around them, so it stays flat and
-is read by gathering its parts under names:
-
-| | Group | Subnet place |
-|---|---|---|
-| What it is | a label on parts of one net | a separate net held by a place |
-| Token logic | the flat net's, unchanged | its own net, its own ids and turns |
-| Shared places | yes, freely | no, only ports |
-| What it is for | reading a large flat net | a part that is really separate |
+A group is a named set of places and transitions of one net that only drawings read. Why,
+and when a group and when a subnet place, are in
+`../petritype-rs/dev-docs/subnet-place-concept.md`, "Groups", shared with the Rust
+library. It replaced the viewer's clusters by name prefix: no character in a name has a
+meaning, so nothing is found by splitting one.
 
 The build errors decided for groups cannot arise in Python: a node names one group, a
 group is its name, there are no group handles to bring from another net, and an outer
@@ -271,13 +249,7 @@ A reset arc and a survey arc take or read every token of their place, zero or mo
 Decided from the Cyberpunk2020-Simulation game's proposal, revised after the owner's
 review; `../petritype-rs/DESIGN.md` §4.4, "Arcs on empty places", has its reasons.
 
-- **Why.** Every other input arc holds its transition back until its place has a
-  token. That is right for a token the transition works *on*, and wrong for a place it
-  only needs to *look at* when something is there ("every promotion running", where
-  none is a good answer), which needed an "empty twin" transition guarded on the place
-  being empty, one more per such place.
 - **An aggregate stays one token holding a list.** These arcs are for members that
   must be tokens of their own.
-- **One mechanic per example.** The proposal's shop, which priced orders with the
-  promotions running and drained them all at the close, was split into the shop and
-  the traffic light, since "draining promotions" read badly.
+- **One mechanic per example**: the proposal's shop became the shop, for the survey arc,
+  and the traffic light, for the reset arc.

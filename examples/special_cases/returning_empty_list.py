@@ -23,7 +23,7 @@ def _(mo):
         - `Integer Lists` holds `list[int]`, so a list is one token there. The input `0`
           makes `Generate List of Integers` return `[]`, which lands in `Integer Lists` as a
           token like any other list.
-        - `Final Output` holds `int`, so a list going there is a batch, one token per element.
+        - `Final Output` holds `int`, so a list going there gives one token per element.
           When `Pass Through List` takes that `[]` and returns it, no token is added to
           `Final Output`. Its arc says so: `at_least=0, at_most="any"`, drawn `0..any`,
           where an arc that declares nothing carries exactly one token.
