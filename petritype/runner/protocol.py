@@ -953,13 +953,14 @@ class PathStep(Wire):
 
 class NestedNet(Wire):
     """One inner net a token holds (§12.2): its name within the token, its stable
-    id, its path as of now, the template that built it, and how many tokens it
-    holds in all its places."""
+    id, its path as of now, the template that built it, its ``marking_stamp`` as it
+    stands, and how many tokens it holds in all its places."""
 
     name: str
     nested_id: str
     path: list[PathStep]
     template: Optional[str] = None
+    marking_stamp: int
     count: int
 
 
@@ -998,6 +999,7 @@ class SubnetEntry(Wire):
     nested_id: str
     path: list[PathStep]
     template: Optional[str] = None
+    marking_stamp: int
     count: int
 
 
@@ -1157,7 +1159,7 @@ class PlaceTokens(Wire):
 
 class TokenValue(Wire):
     """``get_token``: ``value`` for ``kind: "json"`` (which may be JSON ``null``),
-    ``text`` for ``kind: "text"``."""
+    ``text`` for ``kind: "text"``; ``marking_stamp`` of the net the token is in."""
 
     nullable_fields: ClassVar[frozenset[str]] = frozenset({"value"})
 
@@ -1167,6 +1169,7 @@ class TokenValue(Wire):
     kind: Literal["json", "text"]
     value: Any = None
     text: Optional[str] = None
+    marking_stamp: int
     running: bool
     running_stamp: int
     path: Optional[list[PathStep]] = None

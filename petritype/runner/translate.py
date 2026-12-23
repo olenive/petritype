@@ -283,10 +283,13 @@ class Tokens:
             return {}
 
     @staticmethod
-    def nets(token: Any, prefix: tuple[wire.PathStep, ...], place: str, token_id: int) -> list[wire.NestedNet]:
+    def nets(
+        token: Any, prefix: tuple[wire.PathStep, ...], place: str, token_id: int, stamp_of: Callable[[int], int],
+    ) -> list[wire.NestedNet]:
         """The ``nets`` of a nested token: one entry per inner net, its path the
         path of the net the token is in (``prefix``, empty for the loaded net)
-        and one step more. ``count`` is the tokens in the net's own places, its
+        and one step more. ``stamp_of`` gives the ``marking_stamp`` of the net with an
+        id, which the owner keeps. ``count`` is the tokens in the net's own places, its
         ports included; a subnet place holds none of its own."""
         entries = []
         for name, inner in NestedNets.of(token).items():
@@ -295,6 +298,7 @@ class Tokens:
                 nested_id=str(inner.net_id),
                 path=[*prefix, Paths.step(place, token_id, name)],
                 template=inner.template,
+                marking_stamp=stamp_of(inner.net_id),
                 count=NestedNets.token_count(inner),
             ))
         return entries

@@ -513,7 +513,7 @@ class TestLoadingAndRecords:
         entry = state["marking"]["places"]["Level 1"]
         assert set(entry) == {"subnet", "ports"}
         assert entry["subnet"] == {"nested_id": entry["subnet"]["nested_id"], "path": L1, "template": "Level",
-                                   "count": 0}
+                                   "marking_stamp": 0, "count": 0}
         by_id = result(await h.send("get_state", {"nested_id": entry["subnet"]["nested_id"]}))
         by_path = result(await h.send("get_state", {"path": L1}))
         assert by_id == by_path
@@ -1014,6 +1014,20 @@ class TestStamps:
         [(wrapper, landed)] = inner(lines, "landed")
         assert "outer_marking_stamp" not in landed and wrapper["marking_stamp"] == world_before + 1
         assert result(await h.send("get_state"))["marking_stamp"] == world_before + 1
+
+    async def test_a_subnets_entry_and_a_token_read_in_it_carry_its_stamp(self):
+        """§12.7, §6.5: ``subnet`` says the ``marking_stamp`` the subnet's own state says, at
+        any depth, and ``get_token`` that of the subnet it was addressed to."""
+        h = await loaded(tower, net="tower")
+        for _ in range(3):  # Enter, the floor's Go In, which moves the room too, and Enter again
+            await h.send("fire", {"wait": True})
+        world, floor, room = [result(await h.send("get_state", {"path": path})) for path in ([], FLOOR, ROOM)]
+        assert world["marking"]["places"]["Floor"]["subnet"]["marking_stamp"] == floor["marking_stamp"]
+        assert floor["marking"]["places"]["Room"]["subnet"]["marking_stamp"] == room["marking_stamp"]
+        assert len({world["marking_stamp"], floor["marking_stamp"], room["marking_stamp"], 0}) == 4, "each its own"
+        [bo] = floor["marking"]["places"]["Lobby"]["tokens"]
+        read = result(await h.send("get_token", {"id": bo["id"], "path": FLOOR}))
+        assert read["marking_stamp"] == floor["marking_stamp"]
 
     async def test_one_notification_may_carry_both_fields(self):
         h = await loaded(tower, net="tower")  # the room passive: its den keeps what it is given

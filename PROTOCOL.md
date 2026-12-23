@@ -200,8 +200,8 @@ response.
   and every net's state shows, the clock and `next_due`, `threads` and
   `running`, told by the loaded net's `clock` and `enabled` and by the
   `running` every line carries; what a token that carries nets
-  shows of them, its `label`, its `keys` and the counts of `nets[]` and
-  `subnet`, right as of the token's own last line, which a reader that wants
+  shows of them, its `label`, its `keys` and the `count` and `marking_stamp`
+  of `nets[]` and `subnet`, right as of the token's own last line, which a reader that wants
   fresh reads again; and what the net waits for, `waiting` (§5), worked out
   from the net and the nets inside it as the state is read, and told
   otherwise only by an `execution_stopped` or an `idle` (§7.2). In a net inside, `waiting_for_thread` is
@@ -833,7 +833,7 @@ A token is `{id, label, fill?, type_name?, keys?, nets?, held_by?}`:
   place may hold subclasses).
 - `keys?`: `{name: value}`, the token's keys, only when its place declares
   keys (§13.1).
-- `nets?`: `[{name, nested_id, path, template?, count}]`, the nets the token
+- `nets?`: `[{name, nested_id, path, template?, marking_stamp, count}]`, the nets the token
   holds, only when it holds some (§12.2).
 - `held_by?`: the firings that hold it, so a viewer never draws it as free,
   each `{firing, transition, nested_id?, reserved?, between_tries?}` as a held
@@ -878,7 +878,7 @@ clears `last_landed`; the firing ids go on (§4).
 | `load` | `{net, params?, threads?, clock?}` | `{status: "loaded", generation, marking_stamp}` | emits `load_progress`; cancels the firings in flight (§6.3); `reloaded` |
 | `get_state` | `{token_limit?, path?, nested_id?}` | State (§5), plus `path`, `nested_id`, `template?` for an inner net | |
 | `get_place_tokens` | `{place, port?, offset?, limit?, path?, nested_id?}` | `{place, port?, marking_stamp, count, matching?, offset, limit, tokens, has_more, path?, nested_id?}` | `limit` clamped to 1..1000, default 200 |
-| `get_token` | `{id, path?, nested_id?}` | `{id, place, type_name, kind: "json", value, path?, nested_id?, nets?}` or `{..., kind: "text", text, ...}` | live tokens only |
+| `get_token` | `{id, path?, nested_id?}` | `{id, place, type_name, kind: "json", value, marking_stamp, path?, nested_id?, nets?, held_by?}` or `{..., kind: "text", text, ...}` | live tokens only |
 | `fire` | `{transition?, wait?}` | `{firings: [F], reserved?: [F], marking_stamp}` | one firing: the transition named, or the net's choice, one deep step (§6.3, §12.3); answered at launch |
 | `step` | `{wait?}` | `{firings: [F], reserved?: [F], marking_stamp}` | a maximal step of the loaded net's own transitions (§6.3); answered at launch |
 | `launch` | `{transition \| firing, value?, wait?, path?, nested_id?}` | `{firings: [F], marking_stamp, path?, nested_id?}` | launches a firing reserved: the oldest of the transition named, or the one whose id is given (§6.3); answered as a named `fire`, or in a net inside as a firing there (§12.3) |
@@ -1374,7 +1374,9 @@ Rust runner since 2026-11-28, which sent `null` for the number until then).
 
 While firings are in flight, `get_token` is answered at once from the
 marking as it stands (§6.3): a token a firing took is in no place, and is
-`unknown_token`. The answer carries `held_by` as a token entry does (§5.3).
+`unknown_token`. The answer carries `held_by` as a token entry does (§5.3),
+and the `marking_stamp` of the net the token is in, the inner net's when the
+request names one.
 
 ### 6.6 Pressing a control
 
@@ -1704,9 +1706,11 @@ enforces that by its own means (§13.4).
   so that capacity means a place's alone (§5, §7.2); a net's `marking_version`
   is its `marking_stamp`, `subnet_marking_versions` `subnet_marking_stamps`
   and `outer_marking_version` `outer_marking_stamp`, so that a version is
-  the protocol's or a release's alone (§4, §12.7); and `running_stamp` stands
+  the protocol's or a release's alone (§4, §12.7); `running_stamp` stands
   beside `running`, and every result but those of `describe` and `shutdown`
-  carries both (§4, §6, §7). A reader of version 4 does not read version 3.
+  carries both (§4, §6, §7); and an entry of `nets`, a subnet place's `subnet`
+  and the answer to `get_token` carry `marking_stamp` (§6.5, §12.2, §12.7). A
+  reader of version 4 does not read version 3.
 - Version 3 differs from version 2 in these points. Most are names, each
   now the Petri net literature's term or plain words:
   - `edges` and `edge`, as keys and values, are `arcs` and `arc`
@@ -2180,9 +2184,11 @@ the list counted from 0.
   the place's stepping rule (§12.3).
 - A token that holds nets carries `nets` wherever a token entry is given in
   full (`get_state`, `get_place_tokens`, `get_token`, `query`): a list, in
-  the token's own order, of `{name, nested_id, path, template?, count}`: the
+  the token's own order, of `{name, nested_id, path, template?, marking_stamp, count}`: the
   net's name within the token, its nested id, its path as of now, the
-  template that built it (§12.5) when the runtime knows one, and `count`,
+  template that built it (§12.5) when the runtime knows one, its own
+  `marking_stamp`, so that a viewer that holds the net knows whether to read
+  it again, and `count`,
   the number of tokens in all its own places, so a viewer can badge the
   token without a further read; the tokens of its subnets, those in their
   ports included, are not counted. A token without nets has no `nets` field.
@@ -2197,7 +2203,7 @@ the list counted from 0.
   as `reaches`
   (§5.1, §12.7).
 - A subnet place's entry in `marking.places` carries its subnet's
-  `{nested_id, path, template?, count}` as `subnet` (§12.7).
+  `{nested_id, path, template?, marking_stamp, count}` as `subnet` (§12.7).
 - `describe` stays top level: it lists the nets a process can load, never
   their inner nets, which exist only once a net is built.
 
@@ -2223,8 +2229,8 @@ the list counted from 0.
   stamped on its reads and raised by exactly one for each of its state
   notifications, under §4's rules. An event inside an inner net moves the
   stamp of the net around it only when it changes a port place, which
-  that net sees too (§12.7). A token's `nets[].count` and a subnet's `count`
-  are readings (§4).
+  that net sees too (§12.7). The `count` and `marking_stamp` of a token's
+  `nets[]` and of a `subnet` are readings (§4).
 - **Stepping rules.** Every place that holds nets, a nested place or a
   subnet place, has one stepping rule. The net's definition gives it, the
   topology shows it as the place's `stepping` (§5.1), and nothing on the
@@ -2541,20 +2547,20 @@ at whatever depth, and the loaded net is the one the process loaded.
   `unknown_place`.
 - **State.** In the outer net's `get_state`, a subnet place's entry in
   `marking.places` is `{subnet, ports}`. `subnet` is
-  `{nested_id, path, template?, count}`, the fields of a token's `nets[]`
+  `{nested_id, path, template?, marking_stamp, count}`, the fields of a token's `nets[]`
   entry (§12.2) apart from `name`, where `count` is the number of tokens in
   the subnet's places, its ports included; tokens in a subnet of the subnet
   are counted in that subnet's own entry. `ports` maps each port's name to
   its `count`, `tokens` and, under a filter, `matching`, as `marking.places`
   gives them for a place (§5.3), capped by the same `token_limit`. The entry
   has no `count` or `tokens` of its own, since the place holds no tokens.
-  `subnet.count` is a reading, as `nets[].count` is (§4); the ports' counts
+  Its `count` and `marking_stamp` are readings, as those of `nets[]` are (§4); the ports' counts
   and tokens are stamped with the outer net, by the rule on stamps below.
 
   ```json
   {"places": {
     "Door": {"count": 1, "tokens": [{"id": "11", "label": "Hero(name='Ada')"}]},
-    "Level 3": {"subnet": {"nested_id": "5", "path": [{"place": "Level 3"}], "template": "Level", "count": 2},
+    "Level 3": {"subnet": {"nested_id": "5", "path": [{"place": "Level 3"}], "template": "Level", "marking_stamp": 7, "count": 2},
                 "ports": {"Lobby": {"count": 1, "tokens": [{"id": "3", "label": "Hero(name='Bram')"}]},
                           "Exit Hall": {"count": 0, "tokens": []}}}}}
   ```

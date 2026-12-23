@@ -295,12 +295,14 @@ class _PlaceView:
     ``net`` and ``key`` are the net the place is listed in and its name for the place,
     a port by its pair, of which a token's ``held_by`` is asked (§5.3), ``loaded``
     the loaded net, whose firings it names without a nested id, and ``keys`` the keys
-    the place keeps for each token, index for index (``Keys.kept_at``)."""
+    the place keeps for each token, index for index (``Keys.kept_at``). ``stamp_of``
+    gives the ``marking_stamp`` of a net a token carries, by its id (``Owner._stamp_of``)."""
 
     name: str
     type_name: str
     ids: list[int]
     tokens: list[Any]
+    stamp_of: Callable[[int], int]
     nested: bool = False
     prefix: tuple[wire.PathStep, ...] = ()
     place: Optional[Place] = None
@@ -346,7 +348,7 @@ class _PlaceView:
         """A token of the place as the state lists it, with the firings that hold it,
         of either net at a port, named as seen from ``loaded``, the loaded net; its
         keys ``kept``, those it rests with or was taken with, when given."""
-        nets = Tokens.nets(token, self.prefix, self.name, token_id) if self.nested else None
+        nets = Tokens.nets(token, self.prefix, self.name, token_id, self.stamp_of) if self.nested else None
         keys = Tokens.keys(self.place, token, kept) if self.place is not None else None
         held = (
             _holders(NetOperations.token_held_by(self.net, self.key, token_id), self.loaded)
@@ -1831,9 +1833,12 @@ class Owner:
         if found is None or not self._keeps(record, found[0], found[1], self._kept_for(record, found[0], found[1])):
             raise ProtocolError(ErrorCode.UNKNOWN_TOKEN, f"no live token {wanted!r}")
         place, token = found
-        common = {"id": wanted, "place": place, "type_name": type(token).__name__, **self._run_told()}
+        common = {
+            "id": wanted, "place": place, "type_name": type(token).__name__, "marking_stamp": record.marking_stamp,
+            **self._run_told(),
+        }
         if place in record.nested_places:
-            common["nets"] = Tokens.nets(token, self._path_of(record), place, token_id)
+            common["nets"] = Tokens.nets(token, self._path_of(record), place, token_id, self._stamp_of)
         held = (
             _holders(NetOperations.token_held_by(record.net, place, token_id), self._loaded.outer.net)
             if token_id is not None else None
@@ -1975,6 +1980,12 @@ class Owner:
                 self._emit(record, self._added(record, place_name, token_id, token, stamp), out, (place_name,))
         record.visible = set(visible)
 
+    def _stamp_of(self, net_id: int) -> int:
+        """The ``marking_stamp`` a net a token carries stands at, by its id: 0, where each
+        starts, for one the owner has no record of yet (``_net_for``)."""
+        record = self._loaded.inner.get(net_id)
+        return record.marking_stamp if record is not None else 0
+
     def _view(self, record: _NetRecord, key: PlaceKey) -> _PlaceView:
         """The place ``record`` names ``key`` as it stands, seen as its owner sees it:
         a port as a place of its subnet (``_owner_of``)."""
@@ -1987,6 +1998,7 @@ class Owner:
             type_name=owner.type_names[own],
             ids=list(place.token_ids),
             tokens=tokens,
+            stamp_of=self._stamp_of,
             keys=[Keys.kept_at(place, index, token) for index, token in enumerate(tokens)] if place.keys else [],
             nested=nested,
             prefix=self._path_of(owner) if nested else (),
@@ -2007,7 +2019,7 @@ class Owner:
         at_ports = sum(views[Port(place.name, port.name)].count for port in place.ports)
         return wire.SubnetEntry(
             nested_id=str(subnet.nested_id), path=list(self._path_of(subnet)), template=subnet.net.template,
-            count=inside + at_ports,
+            marking_stamp=subnet.marking_stamp, count=inside + at_ports,
         )
 
     def _capture(self, record: _NetRecord) -> _Snapshot:

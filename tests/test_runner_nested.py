@@ -533,6 +533,44 @@ class TestAddressing:
             assert (state["progress"]["counts"], state["progress"]["last_landed"]) == (once, "Up")
             assert state["transitions"]["Up"]["counts"] == once
 
+    async def test_an_entry_of_nets_carries_the_stamp_its_net_stands_at(self):
+        """§12.2: wherever a token is listed whole, its ``nets`` say the ``marking_stamp``
+        the inner net's own state says, a net a firing holds, listed with that firing's
+        tokens, among them; and ``get_token`` says that of the net the token is in."""
+        harness, shelf, spare = await loaded_boxes()
+        ids = {token["id"]: token["nets"][0]["nested_id"] for token in shelf + spare}
+
+        async def stands_at(token_id):
+            return result(await harness.send("get_state", {"nested_id": ids[token_id]}))["marking_stamp"]
+
+        def stamps(tokens):
+            return {token["id"]: token["nets"][0]["marking_stamp"] for token in tokens}
+
+        assert stamps(shelf + spare) == dict.fromkeys(ids, 0)
+        await harness.send("fire")  # the first box's counter counts: launched, landed
+        now = {token_id: await stands_at(token_id) for token_id in ids}
+        assert now == {shelf[0]["id"]: 2, shelf[1]["id"]: 0, spare[0]["id"]: 0}
+        state = result(await harness.send("get_state"))
+        places = state["marking"]["places"]
+        assert stamps(places["Shelf"]["tokens"] + places["Spare"]["tokens"]) == now
+        page = result(await harness.send("get_place_tokens", {"place": "Shelf"}))["tokens"]
+        found = [match["token"] for match in result(await harness.send("query"))["matches"]]
+        assert stamps(page) == {token["id"]: now[token["id"]] for token in shelf} and stamps(found) == now
+        one = result(await harness.send("get_token", {"id": shelf[0]["id"]}))
+        assert stamps([one]) == {shelf[0]["id"]: 2}, "the inner net's"
+        assert one["marking_stamp"] == state["marking_stamp"] == 0, "the net the box is in, unmoved"
+        counted = result(await harness.send("get_token", {"id": "2", "nested_id": ids[shelf[0]["id"]]}))
+        assert (counted["place"], counted["marking_stamp"]) == ("High", 2), "that of the net named"
+
+        GATE["open"] = asyncio.Event()
+        await harness.send("set_param", {"param": "fill", "value": True})
+        await harness.send("fire", {"transition": "Fill"}, land=False)
+        [flying] = result(await harness.send("get_state", land=False))["transitions"]["Fill"]["in_flight"]
+        assert stamps(flying["tokens"]) == {shelf[0]["id"]: 3}, "told held, which counts"
+        assert await stands_at(shelf[0]["id"]) == 3
+        GATE["open"].set()
+        await harness.land()
+
     async def test_a_running_net_stops_when_nothing_fires_anywhere(self):
         harness, shelf, spare = await loaded_boxes()
         lines = await harness.send("start")

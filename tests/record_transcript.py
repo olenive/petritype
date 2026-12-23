@@ -375,8 +375,9 @@ class Masker:
         return self.walk(item, net, place, old)
 
     def nets_entry(self, entry, holder: str | None, net: str = "", place: str | None = None, old=None):
-        """``{name, nested_id, path, template?, count}``: the nested id is named after
-        the token holding the net and the net's name there. Anything else under a
+        """``{name, nested_id, path, template?, marking_stamp, count}``: the nested id is
+        named after the token holding the net and the net's name there, and the stamp
+        masked. Anything else under a
         ``nets`` key (``describe``'s list of nets, whose ``params`` carry a
         ``type_name``) is walked as any other value."""
         if not isinstance(entry, dict) or not isinstance(entry.get("nested_id"), str):
@@ -387,6 +388,8 @@ class Masker:
         if isinstance(entry.get("path"), list):
             self.seen_at(entry["nested_id"], entry["path"])
             masked["path"] = self.path(entry["path"], _get(old, "path"))
+        if "marking_stamp" in entry:
+            masked["marking_stamp"] = "<stamp>"
         return masked
 
     def place_entry(self, entry, net: str, name: str, old=None):

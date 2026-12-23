@@ -160,8 +160,8 @@ ALWAYS_SENT = {
     ),
     "a token's value": (
         wire.TokenValue,
-        lambda: {"id": "1", "place": "In", "type_name": "int", "kind": "json", "value": 7, "running": False, "running_stamp": 2},
-        ["id", "place", "type_name", "kind", "running", "running_stamp"],
+        lambda: {"id": "1", "place": "In", "type_name": "int", "kind": "json", "value": 7, **ANSWERED},
+        ["id", "place", "type_name", "kind", "marking_stamp", "running", "running_stamp"],
     ),
     "a query's answer": (
         wire.QueryResult, lambda: {"count": 0, "matches": [], **ANSWERED},
@@ -170,6 +170,14 @@ ALWAYS_SENT = {
     "a distinct's answer": (
         wire.DistinctResult, lambda: {"key": "zone", "values": [], **ANSWERED},
         ["marking_stamp", "running", "running_stamp", "key", "values"],
+    ),
+    "a net a token carries": (
+        wire.NestedNet, lambda: {"name": "cabin", "nested_id": "3", "path": [], "marking_stamp": 4, "count": 0},
+        ["name", "nested_id", "path", "marking_stamp", "count"],
+    ),
+    "a subnet place's subnet": (
+        wire.SubnetEntry, lambda: {"nested_id": "5", "path": [{"place": "Cellar"}], "marking_stamp": 4, "count": 0},
+        ["nested_id", "path", "marking_stamp", "count"],
     ),
     "an enabled message": (wire.Enabled, enabled, ["marking_stamp", "running", "running_stamp", "transitions"]),
     "a progress": (wire.Progress, progress, ["counts", "last_landed", "last_progress_at"]),

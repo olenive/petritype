@@ -734,7 +734,7 @@ async def test_get_token_is_json_for_a_serializable_place_and_text_otherwise():
     [line] = await h.send("get_token", {"id": "2"})
     assert line["result"] == {
         "id": "2", "place": "Receiving", "type_name": "HeavyParcel", "kind": "json",
-        "value": {"id": 2, "weight": 50, "fill": "#123456"}, **AT_REST,
+        "value": {"id": 2, "weight": 50, "fill": "#123456"}, "marking_stamp": 0, **AT_REST,
     }
     await h.loaded("opaque", {"length": 3000})
     [line] = await h.send("get_state")
@@ -996,7 +996,8 @@ async def test_get_token_waits_for_no_token_a_firing_took_and_finds_the_one_it_p
     assert methods(lines) == ["landed", "enabled"]
     assert lines[1]["params"]["transitions"] == {} and lines[1]["params"]["threads"] == thread_limit()
     [line] = await h.send("get_token", {"id": "6"})
-    assert line["result"] == {"id": "6", "place": "Counters", "type_name": "int", "kind": "json", "value": 101, **AT_REST}
+    assert line["result"] == {"id": "6", "place": "Counters", "type_name": "int", "kind": "json", "value": 101,
+                              "marking_stamp": 2, **AT_REST}
 
 
 async def test_get_token_does_not_wait_for_a_plain_token_handed_over_through_a_read_arc():

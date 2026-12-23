@@ -644,12 +644,15 @@ def test_the_recorder_masks_a_path_step_by_step_and_keeps_the_names_it_re_record
     masker = Masker()
     cabin = [{"place": "Depot", "token": "17", "net": "cabin"}]
     state = masker.line({"id": "2", "result": {"marking": {"places": {"Depot": {"count": 1, "tokens": [
-        {"id": "17", "label": '{"name": "Bus 1"}', "nets": [{"name": "cabin", "nested_id": "3", "path": cabin, "count": 0}]},
+        {"id": "17", "label": '{"name": "Bus 1"}', "nets": [
+            {"name": "cabin", "nested_id": "3", "path": cabin, "marking_stamp": 2, "count": 0},
+        ]},
     ]}}}}})
     bus = state["result"]["marking"]["places"]["Depot"]["tokens"][0]
     assert bus["id"] == "<id:bus>"
     assert bus["nets"] == [{"name": "cabin", "nested_id": "<id:bus_cabin>",
-                            "path": [{"place": "Depot", "token": "<id:bus>", "net": "cabin"}], "count": 0}]
+                            "path": [{"place": "Depot", "token": "<id:bus>", "net": "cabin"}],
+                            "marking_stamp": "<stamp>", "count": 0}]
     moved = masker.line({"method": "nested", "params": {
         "path": [{"place": "In Transit", "token": "21", "net": "cabin"}], "nested_id": "3",
         "event": {"method": "param_changed", "params": {"param": "stopped", "marking_stamp": 1, "running": False}},
@@ -888,12 +891,13 @@ def test_the_recorder_names_a_ports_tokens_in_their_subnet():
     masker = Masker()
     state = masker.line({"id": "3", "result": {"marking": {"places": {
         "Door": {"count": 1, "tokens": [{"id": "1", "label": '{"name": "Ada"}'}]},
-        "Level 1": {"subnet": {"nested_id": "7", "path": [{"place": "Level 1"}], "count": 1},
+        "Level 1": {"subnet": {"nested_id": "7", "path": [{"place": "Level 1"}], "marking_stamp": 3, "count": 1},
                     "ports": {"Lobby": {"count": 1, "tokens": [{"id": "1", "label": '{"name": "Bo"}'}]}}},
     }}}})
     places = state["result"]["marking"]["places"]
     assert places["Door"]["tokens"][0]["id"] == "<id:ada>"
     assert places["Level 1"]["subnet"]["nested_id"] == "<id:level_1>"
+    assert places["Level 1"]["subnet"]["marking_stamp"] == "<stamp>"
     assert places["Level 1"]["ports"]["Lobby"]["tokens"][0]["id"] == "<id:level_1_bo>"
     told = masker.line({"method": "launched", "params": {
         "firing": 2, "transition": "Climb",
