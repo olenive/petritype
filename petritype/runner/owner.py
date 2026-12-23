@@ -1782,7 +1782,7 @@ class Owner:
     def _words(self, error: BaseException) -> str:
         """``error`` as an event tells it, ``"TypeName: message"``, a refusal of the
         library's named as ``_said`` names it."""
-        return f"{type(error).__name__}: {self._said(error)}"
+        return f"{_Refusals.type_name(error)}: {self._said(error)}"
 
     def _addressed(self, record: _NetRecord, model: wire.Wire) -> wire.Wire:
         """``path`` and ``nested_id`` on a result about an inner net."""
@@ -3144,7 +3144,7 @@ class Owner:
         try:
             token = Serializable.decode(node.type, params["token"])
         except ValueError as error:
-            raise ProtocolError(ErrorCode.INVALID_TOKEN, f"not a {record.type_names[key]}: {error}") from error
+            raise ProtocolError(ErrorCode.INVALID_TOKEN, f"not a {record.type_names[key]}: {self._said(error)}") from error
         try:
             self._apply(record, Extend(place=key, tokens=[token]))
         except EncapsulatedNetError as error:  # the rule on encapsulated nets (``EncapsulatedNets``)

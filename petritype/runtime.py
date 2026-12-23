@@ -727,7 +727,7 @@ def _reject(ctx: RunContext, reason: Union[str, BaseException]) -> bool:
     if ctx.strict:
         refused = ValueError(f"invalid command: {reason}")
         if isinstance(reason, BaseException) and (
-            getattr(reason, "_words_of", None) is not None or _Refusals.named_within(reason)
+            _Refusals.names_nets(reason) or _Refusals.quoted(reason)
         ):
             def words(name: Callable[[Net], str]) -> str:
                 said = _Refusals.words(reason, lambda net, _around: (name(net), name(net)))

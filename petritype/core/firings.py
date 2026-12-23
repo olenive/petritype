@@ -659,6 +659,7 @@ class Flights:
                 outcome: _Done = (True, result, ended, (ended - started) * 1000.0)
             except BaseException as error:
                 ended = RealTimeLimits.elapsed(firing_ids)
+                _Refusals.note_met(error, firing_ids)
                 outcome = (False, error, ended, (ended - started) * 1000.0)
             Flights._returned(flight, outcome, running)
 
@@ -702,6 +703,9 @@ class Flights:
             return ResultsByArc.placed(transition, await transition.function(**kwargs))
         except asyncio.CancelledError as cancellation:
             running.cancellation = cancellation
+            raise
+        except BaseException as error:
+            _Refusals.note_met(error, firing_ids)
             raise
         finally:
             net = firing_ids.net

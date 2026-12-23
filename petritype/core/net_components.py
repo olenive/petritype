@@ -27,6 +27,7 @@ import logging
 import math
 import numbers
 import queue
+import re
 import sys
 import threading
 import weakref
@@ -1026,7 +1027,8 @@ class _Refusals:
     from the words any other error that names a net keeps, its sentence as a function of
     how a net is named (``naming``), and keeps on the ``Failed`` of a firing it failed
     and the ``FunctionReturned`` of an abandoned function that raised it (``keep_on``).
-    One sentence serves both, so the two cannot drift apart."""
+    One sentence serves both, so the two cannot drift apart. An error of the program's
+    that quotes one of these has each it quotes named so too (``quoted``)."""
 
     @staticmethod
     def encapsulated_net(
@@ -1235,6 +1237,73 @@ class _Refusals:
         )
 
     @staticmethod
+    def names_nets(error: BaseException) -> bool:
+        """Whether ``error`` is one of the library's that keeps the nets its message
+        names, or the words of them (``naming``), so that ``words`` names each."""
+        return bool(getattr(error, "_nets", ())) or getattr(error, "_words_of", None) is not None
+
+    @staticmethod
+    def note_met(error: BaseException, firing_ids: "FiringTokenIds") -> None:
+        """``error``, raised by a function of the firing ``firing_ids``, keeps the
+        refusals that firing's functions met (``FiringTokenIds.met``), any of which its
+        message may quote though nothing links the two (``quoted``): one raised after the
+        function had caught the refusal and kept its words."""
+        if firing_ids.met:
+            cause = error.error if isinstance(error, _FunctionFailed) else error
+            object.__setattr__(cause, "_petritype_may_quote", tuple(firing_ids.met.values()))
+
+    @staticmethod
+    def quoted(error: BaseException) -> dict[str, BaseException]:
+        """The library's errors that name a net (``names_nets``) and that the message of
+        ``error`` quotes, by their words there: of those it was raised from or while
+        handling, those it was made with or groups, those a model's ``ValidationError``
+        tells, as a net's check that refuses it raises them, at any remove, and the
+        refusals its firing's functions met (``note_met``). A quote is the whole of an error's words,
+        as they are or as its ``repr`` spells them. Empty for one of these errors itself,
+        whose own words name its nets."""
+        if _Refusals.names_nets(error):
+            return {}
+        message: Optional[str] = None
+        found: dict[str, BaseException] = {}
+        look: list[Any] = [error]
+        seen: set[int] = set()
+        while look:
+            each = look.pop()
+            if not isinstance(each, BaseException) or id(each) in seen:
+                continue
+            seen.add(id(each))
+            for refusal in (*((each,) if _Refusals.names_nets(each) else ()), *getattr(each, "_petritype_may_quote", ())):
+                if message is None:
+                    message = str(error)
+                said = str(refusal)
+                if said in message or repr(said)[1:-1] in message:
+                    found.setdefault(said, refusal)
+            look += [each.__cause__, each.__context__, *each.args, *getattr(each, "exceptions", ())]
+            if isinstance(each, ValidationError):
+                look += [(detail.get("ctx") or {}).get("error") for detail in each.errors()]
+        return found
+
+    @staticmethod
+    def quoting_words(
+        message: str, quoted: Mapping[str, BaseException], name: Callable[["Net", bool], tuple[str, str]],
+    ) -> str:
+        """``message`` with each error it quotes, ``quoted`` by its words there, said with
+        its nets named by ``name`` (``words``): the longest first, and none looked for in
+        what stands for another."""
+        said: dict[str, str] = {}
+        for own, refusal in quoted.items():
+            named = _Refusals.words(refusal, name) or own
+            said[repr(own)[1:-1]] = repr(named)[1:-1]
+            said[own] = named
+        longest_first = sorted(said, key=len, reverse=True)
+        return re.sub("|".join(map(re.escape, longest_first)), lambda quote: said[quote[0]], message)
+
+    @staticmethod
+    def type_name(error: BaseException) -> str:
+        """The name of the type of ``error``, or of the error a twin stands for (``_Quoting``)."""
+        return error.type_name if isinstance(error, _Quoting) else type(error).__name__
+
+    @staticmethod
     def naming[E: BaseException](error: E, words_of: Callable[[Callable[["Net"], str]], str]) -> E:
         """``error``, whose message names nets as the library names them
         (``library_name``), keeping ``words_of``, its message as a function of how a
@@ -1242,6 +1311,14 @@ class _Refusals:
         private attribute, as ``keep_on`` keeps one."""
         error._words_of = words_of  # pyright: ignore[reportAttributeAccessIssue]
         return error
+
+    @staticmethod
+    def kept_answer(net: "Net", words: Callable[[str], str]) -> "KeptAnswerError":
+        """The ``KeptAnswerError`` of ``net``, ``words`` of how it is named, keeping them
+        (``naming``)."""
+        return _Refusals.naming(
+            KeptAnswerError(words(_Refusals.library_name(net))), lambda name: words(name(net)),
+        )
 
     @staticmethod
     def not_enabled_words(act: str, transition: str, why: Optional[str]) -> str:
@@ -1257,21 +1334,6 @@ class _Refusals:
         return f"{act} is refused: transition {transition!r} waits for a free token: {who}, and {why}"
 
     @staticmethod
-    def named_within(error: BaseException) -> list[tuple[BaseException, Callable[[Callable[["Net"], str]], str]]]:
-        """The errors that keep the words of their nets (``naming``) inside ``error``,
-        a model's ``ValidationError``, as a net's check that refuses it raises them,
-        each with those words; none for any other error."""
-        if not isinstance(error, ValidationError):
-            return []
-        found = []
-        for detail in error.errors():
-            inner = (detail.get("ctx") or {}).get("error")
-            words_of = getattr(inner, "_words_of", None)
-            if isinstance(inner, BaseException) and words_of is not None:
-                found.append((inner, words_of))
-        return found
-
-    @staticmethod
     def library_name(net: "Net") -> str:
         """A net as the library's messages name it: ``net`` and its label."""
         return _Refusals.library_words(EncapsulatedNets.label(net))[0]
@@ -1279,17 +1341,22 @@ class _Refusals:
     @staticmethod
     def twin(exception: BaseException) -> Optional[BaseException]:
         """A twin of ``exception``, made anew, when it is a refusal the library raised
-        or an error that keeps the words of its nets (``naming``), so that no traceback
-        of the function that met it is kept; ``None`` for any other error."""
+        or an error that keeps the words of its nets (``naming``), or one that quotes
+        these (``_Quoting``), so that no traceback of the function that met it is kept;
+        ``None`` for any other error."""
         if not _Refusals.keeping(exception):
-            if getattr(exception, "_words_of", None) is not None:
+            if getattr(exception, "_words_of", None) is not None or getattr(exception, "_nets", ()):
                 twin = type(exception).__new__(type(exception))
                 twin.args = exception.args
                 twin.__dict__.update(exception.__dict__)
                 return twin
-            if _Refusals.named_within(exception):
-                return copy.copy(exception)
-            return None
+            if isinstance(exception, ValidationError):
+                copied = copy.copy(exception)
+                if _Refusals.quoted(copied):  # each it quotes is one it tells, which the copy tells too
+                    return copied
+            twins = {said: _Refusals.twin(refusal) for said, refusal in _Refusals.quoted(exception).items()}
+            quotes = {said: twin for said, twin in twins.items() if twin is not None}
+            return _Quoting(type(exception).__name__, str(exception), quotes) if quotes else None
         if isinstance(exception, EncapsulatedNetError):
             net, around = exception._nets
             return _Refusals.encapsulated_net(net, exception.place, exception.act, exception.deeper, around)
@@ -1473,19 +1540,16 @@ class _Refusals:
         gives the net as first named and as named again after that, ``around`` true
         for the encapsulated net around the one refused. An error that keeps the words
         of its nets (``naming``) is said with each named so, ``act`` in place of its own
-        where it begins with that."""
+        where it begins with that, and one that quotes any of these (``quoted``) with the
+        nets of each it quotes."""
+        if isinstance(error, _Quoting):
+            return _Refusals.quoting_words(error.message, error.quotes, name)
         words_of = getattr(error, "_words_of", None)
         if words_of is not None:
             said = words_of(lambda net: name(net, False)[0])
             own = getattr(error, "act", None)
             if act is not None and isinstance(own, str) and said.startswith(f"{own} is refused"):
                 said = act + said[len(own):]
-            return said
-        within = _Refusals.named_within(error)
-        if within:
-            said = str(error)
-            for inner, inner_words in within:
-                said = said.replace(str(inner), inner_words(lambda net: name(net, False)[0]))
             return said
         if isinstance(error, SubnetHeldError) and error._nets:
             return _Refusals.subnet_held_words(
@@ -1512,7 +1576,8 @@ class _Refusals:
                 error.waits, error.cancel, error._between,
             )
         if not _Refusals.keeping(error):
-            return None
+            quoted = _Refusals.quoted(error)
+            return _Refusals.quoting_words(str(error), quoted, name) if quoted else None
         act = error.act if act is None else act
         if isinstance(error, EncapsulatedNetError):
             net, around = error._nets
@@ -1528,6 +1593,19 @@ class _Refusals:
         if isinstance(error, NotCarriedError):
             return _Refusals.not_carried_words(error.asked, first, act, error._why)
         return _Refusals.read_only_words(error.asked, first, act, error._why)
+
+
+class _Quoting(Exception):
+    """What an event keeps of an error of the program's whose message quotes some of the
+    library's that name a net (``_Refusals.twin``), for a reader that names nets its own
+    way: ``type_name``, the name of its type, its ``message``, and ``quotes``, the twin of
+    each it quotes by its words there. Never raised."""
+
+    def __init__(self, type_name: str, message: str, quotes: Mapping[str, BaseException]) -> None:
+        super().__init__(message)
+        self.type_name = type_name
+        self.message = message
+        self.quotes = quotes
 
 
 @dataclass(frozen=True)
@@ -2064,11 +2142,15 @@ def _stepping_changed(place: Any) -> None:
         KeptAnswers.unsettle(owner)
 
 
-def _owned_words(kind: str, place: Any, owner: int, name: Optional[Callable[["Net"], str]] = None) -> str:
-    """Why ``place``, a ``kind`` of the net ``owner`` names, is refused to another net,
-    that net named by ``name``, or as the library names one."""
-    net = _NETS_BY_ID.get(owner)
-    named = f"net {f'#{owner}'!r}" if net is None else (name or _Refusals.library_name)(net)
+def _owned_words(kind: str, place: Any, owner: int, net: Optional["Net"], name: Callable[["Net"], str]) -> str:
+    """Why ``place``, a ``kind`` of the net with the ``net_id`` ``owner``, is refused to
+    another net: that net, ``net``, named by ``name``. One that is gone, ``None``, is
+    named by its id in the library's own message (``_Refusals.library_name``), and to
+    any other reader as a net that is not loaded (PROTOCOL.md §3)."""
+    if net is not None:
+        named = name(net)
+    else:
+        named = f"net {f'#{owner}'!r}" if name is _Refusals.library_name else "a net that is not loaded"
     return (
         f"{kind} {place.name!r} belongs to {named}: a place belongs to one net, so a net is built from "
         f"places of its own. Build a new place, or a copy of this one (place.model_copy())"
@@ -4914,10 +4996,13 @@ class Net(BaseModel):
         for place in values.get("places", ()):
             if isinstance(place, (Place, SubnetPlace)) and place._net is not None:
                 kind = "subnet place" if isinstance(place, SubnetPlace) else "place"
-                owner = place._net
+                owner, holder = place._net, _NETS_BY_ID.get(place._net)
 
-                def owned(name: Callable[[Net], str], kind: str = kind, place: Any = place, owner: int = owner) -> str:
-                    return _owned_words(kind, place, owner, name)
+                def owned(
+                    name: Callable[[Net], str], kind: str = kind, place: Any = place, owner: int = owner,
+                    holder: Optional[Net] = holder,
+                ) -> str:
+                    return _owned_words(kind, place, owner, holder, name)
 
                 raise _Refusals.naming(ValueError(owned(_Refusals.library_name)), owned)
             if isinstance(place, SubnetPlace):
@@ -5584,6 +5669,9 @@ class FiringTokenIds:
     that the firing keeps, which fails the firing as it lands, also when the
     function caught the error, and ``refusal_kind`` whose it was: its placement
     function's, met as it was asked (``Questions``), or its transition function's.
+    ``met`` is the twin of each refusal its functions met, in every try and after they
+    were abandoned, by its words, which an error they raise may quote
+    (``_Refusals.quoted``).
     ``tokens`` is every token it took or read, as its ``Launched`` lists them,
     ``reserved_at`` the instant its tokens were taken and ``launched_at`` the
     instant of its launch, on its net's clock, the two one moment unless its
@@ -5651,6 +5739,7 @@ class FiringTokenIds:
     within: Optional["FiringTokenIds"] = field(default=None, repr=False, compare=False)
     refusal: Optional[Exception] = field(default=None, repr=False, compare=False)
     refusal_kind: Literal["transition_function", "placement_function"] = "transition_function"
+    met: dict[str, BaseException] = field(default_factory=dict, repr=False, compare=False)
     tokens: tuple[LaunchedToken, ...] = ()
     reserved_at: Optional[datetime.datetime] = None
     launched_at: Optional[datetime.datetime] = None
@@ -6312,10 +6401,10 @@ class AbandonedFunction:
     # The function's own running state: its task, whose loop a call looks at (``AbandonedFunctions._has_returned``),
     # and what a wait under any loop arms on (``AbandonedFunctions._until_one_returns``).
     _running: Optional["_Running"] = None
-    # What the function raised once abandoned, in words and as the refusal it was, if one, for its
-    # ``FunctionReturned`` (``AbandonedFunctions._raised``).
+    # What the function raised once abandoned, in words and as the twin of the refusal it was or quoted, if any
+    # (``_Refusals.twin``), for its ``FunctionReturned`` (``AbandonedFunctions._raised``).
     _error: Optional[str] = None
-    _refusal: Optional[PetritypeError] = None
+    _refusal: Optional[BaseException] = None
 
 
 class _Running:
@@ -10651,19 +10740,19 @@ class KeptAnswers:
         ``net``, ``short``, is what working it out in full finds, ``full``: where the
         net checks what it keeps, each short cut does the full work beside it."""
         if short != full:
-            raise KeptAnswerError(
-                f"net {EncapsulatedNets.label(net)!r} took a short cut to {what} and found {short!r}, where working "
+            raise _Refusals.kept_answer(net, lambda named: (
+                f"{named} took a short cut to {what} and found {short!r}, where working "
                 f"it out in full finds {full!r}: the library missed a change"
-            )
+            ))
 
     @staticmethod
     def _differs(net: Net, transition: Transition, what: str) -> NoReturn:
-        raise KeptAnswerError(
-            f"net {EncapsulatedNets.label(net)!r} kept an answer for transition {transition.name!r} that a fresh "
+        raise _Refusals.kept_answer(net, lambda named: (
+            f"{named} kept an answer for transition {transition.name!r} that a fresh "
             f"working out does not give: {what}. A guard, a filter, a key, a priority or a binding function depends "
             f"on something the net does not hold; mark its transition reads_external_state, or make that state a "
             f"parameter or a token"
-        )
+        ))
 
     # --- what the net around keeps of a net inside ---
 
@@ -10693,8 +10782,8 @@ class KeptAnswers:
             between = between or below.between
         fresh = _Tree(in_flight, abandoned, external, reserved, timed, between)
         if found is not None and found != fresh:
-            raise KeptAnswerError(
-                f"net {EncapsulatedNets.label(net)!r} kept {found} of itself and the nets inside it, and is {fresh}"
+            raise _Refusals.kept_answer(
+                net, lambda named: f"{named} kept {found} of itself and the nets inside it, and is {fresh}",
             )
         if net._gen == before:  # nothing changed meanwhile, from another thread say
             net._tree = fresh
@@ -10740,14 +10829,15 @@ class KeptAnswers:
         """Raise ``KeptAnswerError`` unless ``net``, kept quiet, is so afresh."""
         tree = KeptAnswers.tree(net)
         if tree.in_flight or tree.abandoned or tree.external or net._holding:
-            raise KeptAnswerError(f"net {EncapsulatedNets.label(net)!r} was kept quiet, and {tree} holds it")
+            raise _Refusals.kept_answer(net, lambda named: f"{named} was kept quiet, and {tree} holds it")
         for transition in net.transitions:
             if KeptAnswers._work_out(net, transition, None, None).binding is not None:
                 KeptAnswers._differs(net, transition, "the net was kept quiet, and the transition is enabled")
         for member in NestedNets.members(net):
             if member.net._quiet is not True:
-                raise KeptAnswerError(
-                    f"net {EncapsulatedNets.label(net)!r} was kept quiet, and the net it enters at {member.step} is not"
+                step = member.step
+                raise _Refusals.kept_answer(
+                    net, lambda named, step=step: f"{named} was kept quiet, and the net it enters at {step} is not",
                 )
             KeptAnswers._ensure_quiet(member.net)
 
@@ -11387,10 +11477,10 @@ class TimedTransitions:
 
     @staticmethod
     def _differs(net: Net, transition: Transition, what: str) -> NoReturn:
-        raise KeptAnswerError(
-            f"net {EncapsulatedNets.label(net)!r} noted timed transition {transition.name!r} {what}: an event was "
+        raise _Refusals.kept_answer(net, lambda named: (
+            f"{named} noted timed transition {transition.name!r} {what}: an event was "
             f"missed, or its timing depends on something it is not handed"
-        )
+        ))
 
 
 class NetClocks:
@@ -11511,10 +11601,13 @@ class NetClocks:
         outermost net."""
         EncapsulatedNets.ensure_controls(net, act)
         if Containment.around(net) is not None:
-            raise ValueError(
-                f"{act} of {_Refusals.library_words(EncapsulatedNets.label(net))[0]} is refused: the net is inside "
-                f"another and goes by the clock of the outermost net, which is moved through that net"
-            )
+            def words(name: Callable[[Net], str]) -> str:
+                return (
+                    f"{act} of {name(net)} is refused: the net is inside another and goes by the clock of the outermost "
+                    f"net, which is moved through that net"
+                )
+
+            raise _Refusals.naming(ValueError(words(_Refusals.library_name)), words)
 
     @staticmethod
     def ensure_between_firings(net: Net, act: str) -> None:
@@ -12584,10 +12677,10 @@ class _KeptKeys:
         if kept is None:
             owner = None if place._net is None else _NETS_BY_ID.get(place._net)
             if owner is not None and owner._check:
-                raise KeptAnswerError(
-                    f"net {EncapsulatedNets.label(owner)!r} was handed tokens for place {place.name!r} without "
+                raise _Refusals.kept_answer(owner, lambda named: (
+                    f"{named} was handed tokens for place {place.name!r} without "
                     f"their keys: the library missed a path by which a token lands"
-                )
+                ))
             return [(token, None, ()) for token in tokens]
         entries: list[_Entry] = []
         for index, token in enumerate(tokens):
@@ -14026,10 +14119,12 @@ class EncapsulatedNets:
         transition function of the firing ``active``, saying why it was abandoned:
         ``abandoned``, else as its firing says now (``AbandonedFunctions.abandoned_as``)."""
         why = abandoned or AbandonedFunctions.abandoned_as(active) or "cancelled"
-        return _Refusals.read_only(
+        refusal = _Refusals.read_only(
             AbandonedFunctions.function_words(active), net, act,
             why=f"{AbandonedFunctions.why(why)}: {_ABANDONED_WRITE_WHY}",
         )
+        EncapsulatedNets._may_be_quoted(active, refusal)
+        return refusal
 
     @staticmethod
     def ensure_may_read(nets: Union[Net, Iterable[Net]], act: str) -> None:
@@ -14392,8 +14487,10 @@ class EncapsulatedNets:
         function's whose firing has ended, kept nowhere, so that nothing on the firing,
         a later try's included, is taken for it, and the firing does not tell it. The
         function is raised the same refusal either way, and no code of the program's
-        runs under the lock."""
+        runs under the lock. Its words may be quoted by a later error of the function's
+        either way (``FiringTokenIds.met``)."""
         _Refusals.met(refusal)
+        EncapsulatedNets._may_be_quoted(active, refusal)
         running = active.running
         with running.lock if running is not None else nullcontext():
             if active.ended:
@@ -14404,6 +14501,16 @@ class EncapsulatedNets:
             for hold in holds:
                 if hold.refusal is None:
                     hold.refusal = refusal
+
+    @staticmethod
+    def _may_be_quoted(active: "FiringTokenIds", refusal: BaseException) -> None:
+        """Keep the twin of ``refusal``, which a function of the firing ``active`` met, by
+        its words, each once (``FiringTokenIds.met``)."""
+        said = str(refusal)
+        if said not in active.met:
+            twin = _Refusals.twin(refusal)
+            if twin is not None:
+                active.met[said] = twin
 
     @staticmethod
     def ensure_tokens(net: Net, place: PlaceKey, act: str) -> None:
@@ -20360,14 +20467,14 @@ class _LaterWords:
     tells a later failure (``LaterFailure``) keeps of the two, privately
     (``_Refusals.keep_later_on``), for a reader that names a net in a refusal its own
     way, the protocol runner: the first failure's words, the later one's kind and
-    words, its twin where it is a refusal the library raised, whether it is the try a
+    words, its twin where it is or quotes a refusal the library raised, whether it is the try a
     failing wait followed (``tried``), told as its ``TryFailed`` would have told it,
     and what failed after that try's first failure, kept likewise (``then``)."""
 
     first: str
     kind: Literal["transition_function", "placement_function", "result", "timed_out"]
     words: str
-    refusal: Optional[PetritypeError]
+    refusal: Optional[BaseException]
     tried: bool = False
     then: Optional["_LaterWords"] = None
 
@@ -21807,6 +21914,10 @@ class NetOperations:
         active_token = _ACTIVE_FIRING_IDS.set(firing_ids) if firing_ids is not None else None
         try:
             return ResultsByArc.placed(transition, transition.function(**merged_kwargs))
+        except BaseException as error:
+            if firing_ids is not None:
+                _Refusals.note_met(error, firing_ids)
+            raise
         finally:
             if active_token is not None:
                 _ACTIVE_FIRING_IDS.reset(active_token)

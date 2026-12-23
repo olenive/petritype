@@ -44,7 +44,7 @@ from typing import Any, Callable, Iterator, Mapping, Optional, Sequence
 from petritype.core.events import PlaceKey, Port
 from petritype.core.filters import COMPARISONS, EQUALITIES, ORDERS, STANDARD, Filter, KeyValue
 from petritype.core.net_components import (
-    _ASKED, _NETS_BY_ID, Containment, EncapsulatedNets, Key, KeptAnswerError, KeyFailedError, Net, Place,
+    _ASKED, _NETS_BY_ID, Containment, EncapsulatedNets, Key, KeyFailedError, Net, Place,
     MapPlaceNames, Questions,
     _Asked, _Change, _Keyless, _KeptKeys, _KeyFailure, _KIND_WORDS, _named, _Refusals,
 )
@@ -120,7 +120,7 @@ class Keys:
         if not _checks(place) or isinstance(kept, _Keyless):
             return kept
         net = _NETS_BY_ID[typing.cast(int, place._net)]
-        said = f"net {EncapsulatedNets.label(net)!r} kept keys {dict(kept)!r} for a token in place {place.name!r}"
+        said = f"kept keys {dict(kept)!r} for a token in place {place.name!r}"
         why = (
             "A key function depends only on its token: what it reads elsewhere, or a change made to the token in "
             "place, is not seen"
@@ -128,11 +128,12 @@ class Keys:
         try:
             fresh = Keys._now(place, token)
         except Exception as error:
-            raise KeptAnswerError(
-                f"{said}, and working them out afresh raises {type(error).__name__}: {error}. {why}"
+            raised = f"{type(error).__name__}: {error}"
+            raise _Refusals.kept_answer(
+                net, lambda named: f"{named} {said}, and working them out afresh raises {raised}. {why}",
             ) from error
         if _typed(fresh) != _typed(kept):
-            raise KeptAnswerError(f"{said}, which worked out afresh are {fresh!r}. {why}")
+            raise _Refusals.kept_answer(net, lambda named: f"{named} {said}, which worked out afresh are {fresh!r}. {why}")
         return kept
 
     @staticmethod

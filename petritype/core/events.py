@@ -277,7 +277,7 @@ class Failed:
     it as its ``TryFailed`` told it.
 
     When that exception was a refusal that names a net (``EncapsulatedNetError``,
-    ``UndeclaredReachError``, ``HeldByFiringError``, ``ReadOnlyError``), the library keeps it on the event too,
+    ``UndeclaredReachError``, ``HeldByFiringError``, ``ReadOnlyError``), or quoted one, the library keeps it on the event too,
     in a private attribute, and so the later failure, so that the protocol runner names the net in ``error``
     as its requests address it. It is no field: it takes no part
     in equality or the repr, and a copy or a pickle leaves it out."""
