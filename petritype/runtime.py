@@ -362,7 +362,8 @@ class RunContext:
     - ``net``       — the single source of truth (mutated in place).
     - ``mode``      — selects the firing orchestrator.
     - ``inbox``     — an ``asyncio.Queue`` of input commands, taken at the start of each
-                      round; a command put there wakes a run that waits.
+                      round; a command put there wakes a run that waits. A run whose
+                      ``stop_after_n_firings`` is spent takes none.
     - ``stop``      — an ``asyncio.Event``; set it to end ``run_indefinitely``, waiting
                       or not.
     - ``strict``    — if True, a malformed command raises; otherwise it is dropped-and-logged.
@@ -2226,23 +2227,27 @@ def _stopped(ctx: RunContext) -> bool:
     return ctx.stop is not None and ctx.stop.is_set()
 
 
-def _take_input(ctx: RunContext, held: list[Command]) -> int:
+def _take_input(ctx: RunContext, held: list[Command], limit: Optional[int], at_start: int) -> int:
     """A round's input: the command a blocked wait took from the inbox
     (``_wait_for_a_change``), then every command queued, applied in the order they
-    came (``_apply_command``); a ``Fire`` launches here. The input is a change of its
+    came (``_apply_command``); a ``Fire`` launches here. Once the run's limit on launches
+    is spent (``_launches_left``), by a command's launch too, none is taken: the rest wait
+    for the next run. The input is a change of its
     own: the keys it leaves to work out are worked out then, and one that fails ends
     the run before it chooses anything (``_KeptKeys.settled``). Returns how many were
     taken, applied or dropped."""
     taken = 0
-    while held:
-        _apply_command(ctx, held.pop(0))
-        taken += 1
     inbox = ctx.inbox
-    while inbox is not None:
-        try:
-            cmd = inbox.get_nowait()
-        except asyncio.QueueEmpty:
+    while limit is None or _launches_left(ctx, limit, at_start) != 0:
+        if held:
+            cmd = held.pop(0)
+        elif inbox is None:
             break
+        else:
+            try:
+                cmd = inbox.get_nowait()
+            except asyncio.QueueEmpty:
+                break
         _apply_command(ctx, cmd)
         taken += 1
     change = ctx._change
@@ -2266,7 +2271,7 @@ def _land_input(ctx: RunContext) -> list[_Flight]:
 
 async def _wait_for_a_change(
     ctx: RunContext, held: list[Command], *, stoppable: bool, at: Optional[int] = None,
-    returns: Sequence[AbandonedFunction] = (), net_held: bool = False,
+    returns: Sequence[AbandonedFunction] = (), net_held: bool = False, takes_input: bool = True,
 ) -> None:
     """Block a run whose round changed nothing until one of these: a transition function
     running in the net or a net inside it returns, whoever launched it
@@ -2292,8 +2297,9 @@ async def _wait_for_a_change(
     earliest instant, however many wait. No polling: with none of these to wait on,
     only a cancellation ends the wait. A command the wait takes from the inbox is put
     in ``held``, for the next round to take first, or back in the inbox if the run ends
-    first (``_give_back``)."""
-    inbox, stop = ctx.inbox, ctx.stop if stoppable else None
+    first (``_give_back``). A run whose limit on launches is spent takes none
+    (``takes_input``), and none wakes it."""
+    inbox, stop = ctx.inbox if takes_input else None, ctx.stop if stoppable else None
     if (inbox is not None and not inbox.empty()) or (stop is not None and stop.is_set()) or ctx._failures:
         return
     if any(record.returned.is_set() for record in returns):
@@ -2353,12 +2359,18 @@ async def _wait_for_a_change(
 
 def _give_back(ctx: RunContext, held: list[Command]) -> None:
     """As a run ends, put each command a wait took (``_wait_for_a_change``) that no
-    round applied back at the end of the inbox, in the order taken."""
-    while held and ctx.inbox is not None:
+    round applied back in the inbox, before those sent after it: all are put in again, in
+    the order sent. Where the inbox has filled up meanwhile, the last sent is dropped."""
+    inbox = ctx.inbox
+    if inbox is None or not held:
+        return
+    while not inbox.empty():
+        held.append(inbox.get_nowait())
+    while held:
         try:
-            ctx.inbox.put_nowait(held.pop(0))
+            inbox.put_nowait(held.pop(0))
         except asyncio.QueueFull:
-            _log.warning("dropping a command taken from a full inbox as the run ended")
+            _log.warning("dropping the last command sent: the inbox was full as the run ended")
 
 
 async def _between_rounds(ctx: RunContext, started: float, pace: Optional[float], stoppable: bool) -> None:
@@ -2501,7 +2513,8 @@ class Runner:
 
         ``stop_after_n_firings`` and the fuse count launches, in both modes, a later try,
         its firing carrying on, being none: at its limit the call still launches each try
-        due in its tree, until none is due (``_at_its_limit``). They count every
+        due in its tree, until none is due (``_at_its_limit``), and takes no command from
+        ``ctx.inbox``, which keeps them for the next call. They count every
         launch in the net and the nets inside it while the run goes, whoever made it,
         the run's own choice, an inner net's firing, a ``Fire`` or a ``Launch`` given
         as input and the program's own fire, step or launch, so the limit agrees with
@@ -2714,7 +2727,7 @@ class Runner:
                 # The last round's launch phase, however late it begins, launches what was due by then.
                 due_by = math.ceil(until) if last and until is not None else None
                 ctx.thread_limit = Launching.thread_limit(net, threads)
-                took = _take_input(ctx, held)
+                took = _take_input(ctx, held, stop_after_n_firings, at_start)
                 ran = _land_input(ctx) if took else ()
                 waiting_on = _abandoned_waited_for(ctx, stop_after_n_firings, at_start)
                 ctx._inside = net._inside is not None
@@ -2871,7 +2884,7 @@ class Runner:
                 # The last round's launch phase, however late it begins, launches what was due by then.
                 due_by = math.ceil(until) if last and until is not None else None
                 ctx.thread_limit = Launching.thread_limit(net, threads)
-                took = _take_input(ctx, held)
+                took = _take_input(ctx, held, stop_after_n_firings, at_start)
                 ran = _land_input(ctx) if took else ()
 
                 # The launch phase, once the input's launches are counted.
@@ -2936,7 +2949,7 @@ class Runner:
                     else:
                         await _wait_for_a_change(
                             ctx, held, stoppable=not ends, at=_until_wake(net, until), returns=waiting_on,
-                            net_held=net_held,
+                            net_held=net_held, takes_input=_launches_left(ctx, stop_after_n_firings, at_start) != 0,
                         )
                 elif ends and chose and not chosen and not inner_turn and not after \
                         and _ends_with_its_round(ctx, held):
