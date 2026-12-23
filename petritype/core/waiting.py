@@ -163,19 +163,22 @@ class FreeTokenWaiting(BaseModel):
 
 
 class HeldWaiting(BaseModel):
-    """A net a token carries has something enabled, at any depth, and is held still
-    by a firing that holds the token, which takes no turn of a deep step until that
-    firing lands or that function returns (``kind`` ``"held"``). ``path``, the way from
+    """A net has something enabled, at any depth, and is held still by a firing, so that
+    nothing launches there until that firing lands or fails, or its abandoned function
+    returns (``kind`` ``"held"``). Either a net a token carries: ``path``, the way from
     the net asked down to the net the token rests in; ``token``, the token there
     (``WaitingToken``); ``holder``, the firing that holds it (``WaitingHolder``), which
-    reads it or whose abandoned function keeps it. ``words`` says it for people."""
+    reads it or whose abandoned function keeps it. Or the net asked itself: ``token``
+    ``None``, ``path`` empty, and ``holder``, the first listed of the firings around it
+    that hold it, with a token it is carried by, at any depth, or at a port. ``words``
+    says it for people."""
 
     model_config = ConfigDict(frozen=True)
 
     kind: Literal["held"] = "held"
     words: str
     path: tuple[PathStep, ...] = ()
-    token: WaitingToken
+    token: Optional[WaitingToken] = None
     holder: WaitingHolder
 
 
@@ -205,8 +208,9 @@ class Waits:
     4. ``switch``: a firing between tries whose transition is switched off;
     5. ``free_token``: a transition kept enabled, here or in a net a deep step enters,
        that cannot launch for a token in use (``HeldTokens.in_use``);
-    6. ``held``: a net in a token a firing of the net it rests in holds, which a deep
-       step does not enter, has something enabled.
+    6. ``held``: the net asked, which a firing around it holds, has something enabled
+       (``held_itself``), or a net in a token a firing of the net it rests in holds, which a
+       deep step does not enter.
 
     An enabled transition that cannot launch has a token in use: its one working out
     finds it enabled only by counting such tokens (``EnablingDegrees._oldest``).
@@ -228,13 +232,14 @@ class Waits:
         something (``would_launch``), as a run's end reads it, unless all of it waits for
         a thread a net around has (``thread``), or where that reading
         meets an error, which a step meets rather than waits; else the first kind that
-        holds (``first``). A net itself held launches nothing, so where something is due in
-        it, that is its answer (``due_and_held``). One reading of the tree (``begin``), but
+        holds (``first``). A net itself held launches nothing, so what is due in it, or what
+        would launch there were it let go, is its answer (``due_and_held``, ``held_itself``). One reading of the tree (``begin``), but
         for the nets in ``begun``, whose reading a caller began already. ``around`` is as for ``thread``."""
         Waits.begin(net, begun)
         try:
-            if (not Waits.held_kinds(net) or Waits.due_and_held(net) is None) \
-                    and Waits.would_launch(net) and Waits.thread(net) is None:
+            held = bool(Waits.held_kinds(net))
+            if (not held or Waits.due_and_held(net) is None) \
+                    and Waits.would_launch(net) and not held and Waits.thread(net) is None:
                 return None
         except KeptAnswerError:
             raise
@@ -275,7 +280,7 @@ class Waits:
         """The first kind that holds (``Waits``), in a reading begun already; ``stuck`` is as
         for ``at_rest``, and else what waits, due, in a net a firing holds
         (``due_and_held``); ``around`` is as for ``thread``, and has the net of the firing
-        that holds ``net``, where one does, appended (``clock``)."""
+        that holds ``net``, where the answer names one, appended (``clock``, ``held_itself``)."""
         inside, tree = net._inside is not None, KeptAnswers.tree(net)
         if stuck is None and (inside or tree.timed or tree.between or tree.in_flight or tree.reserved):
             stuck = Waits.due_and_held(net)
@@ -294,7 +299,7 @@ class Waits:
         free = Waits.tokens(net, maps, (), name)
         if free is not None:
             return free
-        return Waits.held(net, ())
+        return (Waits.held_itself(net, name, around) if inside else None) or Waits.held(net, ())
 
     @staticmethod
     def would_launch(
@@ -679,6 +684,18 @@ class Waits:
                 cancel_asked=found.cancel_asked,
             ),
         )
+
+    @staticmethod
+    def held_itself(
+        net: Net, name: Callable[[Net], str] = _Refusals.library_name, around: Optional[list[Net]] = None,
+    ) -> Optional[HeldWaiting]:
+        """The firing around ``net`` that holds it (``holder``), its net named by ``name``
+        and appended to ``around``, where something there is enabled (``enabled``); ``None``
+        where none holds it (``held_kinds``)."""
+        if not Waits.held_kinds(net) or not Waits.enabled(net):
+            return None
+        holder, who = Waits.holder(net, net, name, around)
+        return HeldWaiting(words=f"the net has something enabled and is held by {who}", holder=holder)
 
     @staticmethod
     def held(net: Net, path: tuple[PathStep, ...]) -> Optional[HeldWaiting]:

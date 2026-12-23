@@ -239,7 +239,7 @@ Each of the library's own exceptions inherits from `PetritypeError`, which a cal
 | `clock`, `ClockWaiting` | something due at an instant, or due already in a net a firing holds | `advance` a clock that stands still; wait for that firing | `time.md` 20 |
 | `switch`, `SwitchWaiting` | a firing between tries, its transition switched off | `switch_on` the transition, or `cancel` the firing | `firing.md` 27, 28 |
 | `free_token`, `FreeTokenWaiting` | a token in use that an enabled transition needs | wait for the firing that holds it, or `cancel` it if reserved | `enabling.md` 8 |
-| `held`, `HeldWaiting` | a firing that holds a token whose net has something enabled | the same | `nets-inside-nets.md` 20 |
+| `held`, `HeldWaiting` | a firing that holds a token whose net has something enabled, or, `token` being `None`, the net asked itself | the same | `nets-inside-nets.md` 20 |
 
 A firing that has taken or reads a token holds the nets the token carries, as does an abandoned function handed it; a firing with an arc on a subnet's port holds the subnet. Until it lets go, a write, a setting or a firing there is refused (`HeldByFiringError`, `SubnetHeldError`). `NetHeldError` refuses a launch in a net that a transition of the net around holds still while it waits for a token in use. `NetOperations.net_held_by(net)` and `token_held_by(net, place, id)` name the firings that hold a net a token carries, or a token, and `in_flight_summary(net)` counts the firings reserved, between tries and in flight in a net and inside it, and the abandoned functions of its tree.
 

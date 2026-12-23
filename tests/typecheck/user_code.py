@@ -1072,7 +1072,8 @@ def what_it_waits_for(waiting: Optional[Waiting]) -> None:
         print(waiting.transition, due_try, waiting.holder.firing, waiting.holder.transition)
     else:
         assert_type(waiting, HeldWaiting)
-        print(waiting.token.id, waiting.holder.state)
+        which: Optional[WaitingToken] = waiting.token  # ``None`` where the net asked itself is held
+        print("this net" if which is None else which.id, waiting.holder.state)
     print(words, path)
 
 

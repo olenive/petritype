@@ -1930,8 +1930,9 @@ class Owner:
         else:
             if found.kind == "free_token":
                 said.transition, said.use = found.transition, found.use
-            said.token = token(found.token.place, found.token.id)
-            said.holder = self._waiting_holder(found.holder, where)
+            if found.token is not None:  # else the net asked itself is held
+                said.token = token(found.token.place, found.token.id)
+            said.holder = self._waiting_holder(found.holder, where, around)
         return said
 
     def _waiting_holder(

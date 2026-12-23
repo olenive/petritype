@@ -2105,7 +2105,8 @@ async def _at_until(
     ends it, ``False`` with no reason, where its firing limit is spent (``capped``) or a
     round more would launch something (``Waits.would_launch``), a function abandoned in
     the tree, which it does not wait for, holding that up or not, unless it all waits
-    for a thread of a net around (``Waits.thread``); else at rest. An error
+    for a thread of a net around (``Waits.thread``) or for a firing around that holds the
+    net (``_net_held``), which it then names; else at rest. An error
     that reading meets is raised. It ends on the round's answers: the nets whose choice
     the round began (``begun``) are asked nothing again, but where a landing changed
     what they read."""
@@ -2115,7 +2116,7 @@ async def _at_until(
     Waits.begin(net, begun)
     more = capped or Waits.would_launch(net)
     stuck = Waits.due_by(net, math.ceil(ctx._until), launches=more)
-    if more and stuck is None and (capped or Waits.thread(net) is None):
+    if more and stuck is None and (capped or not _net_held(net) and Waits.thread(net) is None):
         return False, None
     waiting = Waits.first(net, maps, stuck)
     return waiting is None, waiting

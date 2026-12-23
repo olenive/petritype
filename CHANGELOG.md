@@ -109,6 +109,7 @@ No status raises for a designer's function that fails. A guard or a filter that 
 - **The wire's `threads` says while the system refuses a thread**: `refused: true`, sent only while the refusal holds, so a reader works out from `threads` alone which firable transitions wait for a thread. The loaded net's `enabled` tells it as the refusal begins and ends, also after a step, a fire or a named fire's `waiting_for_thread` that told nothing else; `petritype.runner.protocol.ThreadLimit.refused` (PROTOCOL.md §5, §7.2; `rules/firing.md` 15).
 - **`FiringBetweenTries` is exported from `petritype`**, beside `FiringInFlight` and `FiringReserved`: it is what `NetOperations.firings_between_tries` answers.
 - **A firing says whether its cancel was asked**: `cancel_asked`, on `FiringReserved`, `FiringInFlight`, `FiringBetweenTries`, `Holder`, `LongestFiring`, `WaitingHolder` and a `Firing`, and on the wire wherever a firing is listed, there present only as true. One between tries launches no next try, so that try is left out of `next_due`, of what holds back `advance`, and of `waiting` (PROTOCOL.md §5, §6.3).
+- **A net that a firing around it holds says which one**, where something is enabled in it: `NetOperations.waiting` of that net, `RunSummary.waiting` of a run on it that ends at its instant, and its state on the wire answer with kind `held`, `HeldWaiting.token` being `None` and `path` empty for the net asked itself. They gave no answer (PROTOCOL.md §5).
 
 ### Fixes
 
