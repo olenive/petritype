@@ -19162,20 +19162,26 @@ class Bindings:
             bound = PlaceLimits._bound_after(limits, node.arc, {**counts, **taking}, inputs, aside, reserved)
             return None if bound is None else bound.most
 
-        given: dict[int, list[int]] = {}
-
-        def pool(node: _Node) -> list[int]:
-            used = given.get(id(node.place), ())
-            return [index for index in handed[node.arc.name] if index not in used]
-
+        given: dict[int, set[int]] = {id(node.place): set() for node in deciding}
         chosen: dict[str, list[int]] = {}
         if binding_function.function == "even_shares":
+            # The oldest candidates of each arc not given yet, each passed over once.
+            pools = {node.arc.name: iter(handed[node.arc.name]) for node in deciding}
+
+            def give(node: _Node) -> bool:
+                """Give the arc of ``node`` its oldest candidate left, if any."""
+                used = given[id(node.place)]
+                index = next((index for index in pools[node.arc.name] if index not in used), None)
+                if index is None:
+                    return False
+                used.add(index)
+                chosen[node.arc.name].append(index)
+                return True
+
             for node in deciding:
-                free = pool(node)
-                if len(free) < leasts[node.arc.name]:
+                chosen[node.arc.name] = []
+                if not all(give(node) for _ in range(leasts[node.arc.name])):
                     return None
-                chosen[node.arc.name] = free[:leasts[node.arc.name]]
-                given.setdefault(id(node.place), []).extend(chosen[node.arc.name])
             for node in deciding:
                 bound = fits(node)
                 if bound is not None and bound < taking[node.arc.name]:
@@ -19186,53 +19192,51 @@ class Bindings:
                 for node in deciding:
                     name = node.arc.name
                     bound = fits(node)
-                    if bound is not None and taking[name] >= bound:
-                        continue
-                    free = pool(node)
-                    if not free:
-                        continue
-                    chosen[name].append(free[0])
-                    given.setdefault(id(node.place), []).append(free[0])
-                    taking[name] += 1
-                    moved = True
+                    if (bound is None or taking[name] < bound) and give(node):
+                        taking[name] += 1
+                        moved = True
         else:
             for at, node in enumerate(deciding):
                 name = node.arc.name
-                free = pool(node)
+                used = given[id(node.place)]
+                free = [index for index in handed[name] if index not in used]
                 bound = fits(node)
                 count = len(free) if bound is None else min(len(free), bound)
                 if most is not None:
                     count = min(count, most)
-                while count >= leasts[name] and not Bindings._leaves_leasts(
-                    deciding[at + 1:], handed, given, node, free[:count], leasts,
-                ):
-                    count -= 1
+                count = Bindings._most_leaving_leasts(deciding[at + 1:], handed, given, node, free[:count], leasts)
                 if count < leasts[name]:
                     return None
                 chosen[name] = free[:count]
-                given.setdefault(id(node.place), []).extend(chosen[name])
+                used.update(chosen[name])
                 taking[name] = count
         return {name: tuple(sorted(indices)) for name, indices in chosen.items()}
 
     @staticmethod
-    def _leaves_leasts(
-        later: list[_Node], handed: Mapping[str, list[int]], given: Mapping[int, list[int]], node: _Node,
+    def _most_leaving_leasts(
+        later: list[_Node], handed: Mapping[str, list[int]], given: Mapping[int, set[int]], node: _Node,
         taking: list[int], leasts: Mapping[str, int],
-    ) -> bool:
-        """Whether, once ``node``'s arc takes ``taking`` beside what ``given`` gave
-        before, each arc of ``later`` on a place it shares can still take its least
-        of the tokens it was ``handed``, the oldest first."""
-        if not any([each.place is node.place for each in later]):
+    ) -> int:
+        """How many of ``taking``, its oldest, ``node``'s arc may take beside what
+        ``given`` gave before, so that each arc of ``later`` on a place it shares can
+        still take its least of the tokens it was ``handed``, the oldest first; -1 where
+        none leaves them that. Taking one token fewer never leaves a later arc less,
+        so the most is found by halving."""
+        sharing = [each for each in later if each.place is node.place]
+        if not sharing:
+            return len(taking)
+
+        def leaves(count: int) -> bool:
+            used = given[id(node.place)].union(taking[:count])
+            for each in sharing:
+                least = leasts[each.arc.name]
+                left = list(itertools.islice((index for index in handed[each.arc.name] if index not in used), least))
+                if len(left) < least:
+                    return False
+                used.update(left)
             return True
-        used = {key: set(indices) for key, indices in given.items()}
-        used.setdefault(id(node.place), set()).update(taking)
-        for each in later:
-            taken = used.setdefault(id(each.place), set())
-            free = [index for index in handed[each.arc.name] if index not in taken]
-            if len(free) < leasts[each.arc.name]:
-                return False
-            taken.update(free[:leasts[each.arc.name]])
-        return True
+
+        return bisect_left(range(len(taking) + 1), True, key=lambda count: not leaves(count)) - 1
 
     @staticmethod
     def _answer(
