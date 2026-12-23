@@ -1037,7 +1037,7 @@ class Owner:
         fails in it. A driving request with a number is judged by it before anything
         else it asks (``_judge_number``), and takes it once it is applied: answered with a
         result, now or as its firings end, or with an error that leaves its change or a
-        launch standing (``ProtocolError.applied``, ``_take_number``)."""
+        launch standing (``ProtocolError.applied``, ``_left_standing``, ``_take_number``)."""
         request_id, method, params = request.id, request.method, request.params
         if method not in METHODS:
             out.lines.append(Lines.error(request_id, ErrorCode.UNKNOWN_METHOD, f"no such method: {method!r}"))
@@ -1048,6 +1048,7 @@ class Owner:
         change = None
         number: Optional[tuple[str, int]] = None
         applied = True
+        before = self._standing()
         try:
             if ("request_number" in params or "viewer" in params) and method in DRIVING:
                 number = self._judge_number(params)
@@ -1074,17 +1075,40 @@ class Owner:
                     self._key_failed(request_id, change.failures, out)
         except ProtocolError as error:
             self._unanswered(change, out)
+            applied = error.applied or error.code is ErrorCode.INTERNAL and self._left_standing(before, out)
             out.lines.append(Lines.error(request_id, error.code, error.message, error.data))
-            applied = error.applied
         except Exception as error:  # the owner must survive anything a handler meets
-            applied = False
             self._unanswered(change, out)
+            applied = self._left_standing(before, out)
             out.lines.append(Lines.error(
                 request_id, ErrorCode.INTERNAL, f"{type(error).__name__}: {self._said(error)}",
             ))
         if number is not None and applied:
             self._take_number(*number)
         return False
+
+    def _standing(self) -> tuple:
+        """What a request changes, to be compared before and after it (``_left_standing``):
+        the generation, how often ``running`` has changed, the loaded net's count of
+        changes, in it or a net inside it (``Net._gen``), and where its clock was last put
+        and at what rate, which a clock's own movement leaves as they are."""
+        if self._loaded is None:
+            return (self.generation,)
+        net = self._loaded.outer.net
+        return self.generation, self.running_stamp, net._gen, net._clock.base, net._clock.rate
+
+    def _left_standing(self, before: tuple, out: Outgoing) -> bool:
+        """Whether a request answered ``internal`` left a change standing, ``before`` what
+        ``_standing`` gave as it came: an observer the program attached with
+        ``stop_on_failure`` raised as it was told of the change, say. The change's lines
+        are then written, before the answer."""
+        if self._standing() == before:
+            return False
+        try:
+            self._flush(out)
+        except Exception:  # what broke the request may break the telling too
+            _log.exception("telling what a request changed raised")
+        return True
 
     def _judge_number(self, params: dict) -> tuple[str, int]:
         """The ``viewer`` and ``request_number`` of a driving request that carries either
@@ -3403,10 +3427,17 @@ class Owner:
     def _apply(self, record: _NetRecord, command) -> None:
         """Through the engine's command path: the net's inbox, drained at once. A switch may
         let go of a try that came due while it was off, and a parameter its wait names make
-        one due in the past (``_Loaded.let_go``)."""
+        one due in the past (``_Loaded.let_go``). An error met once the command was applied,
+        an observer's, is no refusal of it, whatever its type: ``internal``."""
         self._loaded.let_go = True
         record.ctx.inbox.put_nowait(command)
-        Runner.drain_inbox(record.ctx)
+        before = record.net._gen
+        try:
+            Runner.drain_inbox(record.ctx)
+        except Exception as error:
+            if record.net._gen == before:
+                raise
+            raise ProtocolError(ErrorCode.INTERNAL, self._words(error)) from error
 
     # --- events ---
 

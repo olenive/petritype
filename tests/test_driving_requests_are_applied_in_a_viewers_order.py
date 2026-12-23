@@ -8,7 +8,9 @@ import asyncio
 
 import pytest
 
-from petritype import Arcs, Net, NetOperations, Place, Transition, petri_net
+from petritype import (
+    Arcs, ControlSpec, Extend, Net, NetOperations, Place, SetParam, SetTokens, SubnetPlace, SwitchOff, Transition, petri_net,
+)
 from petritype.runner.owner import DRIVING, METHODS, VIEWERS_KEPT, Owner
 from petritype.runner.protocol import ErrorCode, ProtocolError
 from tests.protocol_nets.shop import shop
@@ -221,8 +223,8 @@ async def test_a_press_that_failed_after_its_launch_takes_the_number():
     assert await highest(h, "anna") == 4
 
 
-async def test_an_error_nothing_foresaw_takes_no_number(monkeypatch):
-    """``internal``, as any refusal but the two above."""
+async def test_an_error_nothing_foresaw_that_changed_nothing_takes_no_number(monkeypatch):
+    """``internal``, as a refusal."""
     def broken_stop(_owner, _request_id, _params, _out) -> None:
         raise RuntimeError("no stop")
 
@@ -232,6 +234,96 @@ async def test_an_error_nothing_foresaw_takes_no_number(monkeypatch):
         patched.setattr(Owner, "_stop", broken_stop)
         assert refusal(await h.send("stop", numbered("anna", 4))) == ("internal", None)
     assert await highest(h, "anna") == 0
+
+
+CHANGES = frozenset({"Added", "Removed", "Switched", "ParamChanged"})
+
+
+def told_to(raises: type[Exception]):
+    """The factory of an exposed net with an observer that raises ``raises`` as it is told of any
+    change but a firing's, the call then failing, the change made. Of its controls
+    ``broken`` raises and ``no command`` gives what is none."""
+    def gives(command) -> ControlSpec:
+        return ControlSpec("Desk", "button", "Press", lambda _value: command)
+
+    def broken_control(_value):
+        raise raises("the control broke")
+
+    @petri_net(name="told", controls={
+        "add": gives(Extend("Desk", [7])), "replace all": gives(SetTokens("Desk", [8, 9])), "set": gives(SetParam("limit", 5)),
+        "off": gives(SwitchOff("File")), "broken": ControlSpec("Desk", "button", "Break", broken_control),
+        "no command": gives(7),
+    })
+    def told(limit: int = 1) -> Net:
+        tray = NetOperations.build([Place("Tray", int, port=True)])
+        net = NetOperations.build([
+            Place("Desk", int, [1], port=True), Place("Filed", int), SubnetPlace("Office", tray),
+            Transition("File", lambda paper: paper, inputs=[Arcs.take("paper", "Desk")],
+                       outputs=[Arcs.output("filed", "Filed")]),
+        ], params={"limit": limit}, exposed=True)
+
+        def seen(event, _path, _net) -> None:
+            if type(event).__name__ in CHANGES:
+                raise raises("the observer broke")
+
+        NetOperations.observe(net, seen, inside=True, stop_on_failure=True)
+        return net
+
+    return told
+
+
+@pytest.mark.parametrize("raises", [KeyError, RuntimeError, ValueError], ids=lambda raises: raises.__name__)
+@pytest.mark.parametrize("method, params, change", [
+    ("inject", {"place": "Desk", "token": 7}, "added"),
+    ("inject", {"place": "Office", "port": "Tray", "token": 7}, "added"),
+    ("set_param", {"param": "limit", "value": 5}, "param_changed"),
+    ("switch_off", {"transition": "File"}, "switched"),
+    ("press", {"control": "add"}, "added"),
+    ("press", {"control": "replace all"}, "removed"),
+    ("press", {"control": "set"}, "param_changed"),
+    ("press", {"control": "off"}, "switched"),
+], ids=lambda each: each if isinstance(each, str) else next(iter(each.values())))
+async def test_a_change_that_stands_though_an_observer_failed_takes_its_number(raises, method, params, change):
+    """Answered ``internal``, whatever the observer raised, a ``ValueError`` as the refusals
+    of a token or a value are among them, after the change's own lines. Sent again it is
+    refused, and nothing is applied twice."""
+    h = Harness(told_to(raises))
+    await h.loaded("told")
+    *lines, answer = await h.send(method, {**params, **numbered("anna", 4)})
+    assert answer["error"]["code"] == "internal" and answer["error"]["message"].startswith(f"{raises.__name__}: ")
+    assert "the observer broke" in answer["error"]["message"]
+    assert methods(lines)[0] == change, "told before the answer"
+    assert await highest(h, "anna") == 4
+    before = result(await h.send("get_state"))["marking"]
+    assert refusal(await h.send(method, {**params, **numbered("anna", 4)})) == overtaken(4)
+    assert result(await h.send("get_state"))["marking"] == before
+
+
+@pytest.mark.parametrize("control", ["broken", "no command"])
+async def test_a_control_that_failed_before_any_change_takes_no_number(control):
+    h = Harness(told_to(RuntimeError))
+    await h.loaded("told")
+    assert refusal(await h.send("press", numbered("anna", 4, control=control))) == ("internal", None)
+    assert await highest(h, "anna") == 0
+
+
+@pytest.mark.parametrize("method, params, fails", [
+    ("start", {}, "_result"), ("reset", {}, "_result"), ("load", {"net": "told"}, "_result"),
+    ("advance", {"by": 1}, "_tell_clock"), ("set_clock_rate", {"rate": 2}, "_tell_clock"),
+], ids=["start", "reset", "load", "advance", "set_clock_rate"])
+async def test_a_change_of_the_run_the_net_or_its_clock_that_stands_takes_its_number(monkeypatch, method, params, fails):
+    """Where the runner itself fails once the change is made. No failure of a net's own
+    leaves such a request ``internal``."""
+    def broken_step(*_args, **_more) -> None:
+        raise RuntimeError("broke")
+
+    h = Harness(told_to(RuntimeError))
+    await h.send("load", {"net": "told", **STILL})
+    with monkeypatch.context() as patched:
+        patched.setattr(Owner, fails, broken_step)
+        lines = await h.send(method, {**params, **numbered("anna", 4)})
+    assert [line["error"]["code"] for line in lines if "id" in line] == ["internal"]
+    assert await highest(h, "anna") == 4
 
 
 async def test_a_request_that_waits_is_applied_as_it_launches():
