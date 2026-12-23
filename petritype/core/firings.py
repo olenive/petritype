@@ -2509,6 +2509,7 @@ class Launching:
         act = Launching.cancel_act(transition, firing)
         EncapsulatedNets.ensure_not_driven(net, act)
         await Flights.land_tree(net)
+        EncapsulatedNets.ensure_not_driven(net, act)  # the landing may have given another call a turn
         launched: list[_Flight] = []
         try:
             Flights.launch_due(net, into=launched)
@@ -3182,7 +3183,9 @@ class Launching:
         ``net`` is in lands first, from the outermost down, and what is out of time
         fails, and what failed between tries (``_end_failed_between_tries``), but in a
         net a firing holds with a token, where it fails once the cancel, or a later
-        call, has ended that firing; no try launches, in any net of the tree. Then the
+        call, has ended that firing; no try launches, in any net of the tree. The
+        landing may give another call a turn, so ``net`` is refused then where a firing
+        holds it by now, as before the landing. Then the
         cancel of every other firing under way in ``net`` and the nets inside it, those a firing's tokens carry
         among them (``KeptAnswers.with_firings``), is asked
         (``Flights.ask_cancel``), so that none of them lands, or has a change taken,
@@ -3205,7 +3208,8 @@ class Launching:
         outermost = Containment.outermost(net)
         if not any(each._live for each in Flights.tree(outermost)):
             return []
-        EncapsulatedNets.ensure_not_driven(net, "a cancellation")
+        act = "a cancellation"
+        EncapsulatedNets.ensure_not_driven(net, act)
         ended: list[Firing] = []
         cancelled: list[_Flight] = []
         with NetEvents.one_change():
@@ -3218,6 +3222,7 @@ class Launching:
                 Flights._end_failed_between_tries(each, mine)
                 ended.extend(sorted(handed[before:], key=lambda firing: firing.id))
             NestedNets.drain(outermost)
+            EncapsulatedNets.ensure_not_driven(net, act)
             asked = {id(each): list(each._live.values()) for each in KeptAnswers.with_firings(net)}
             for flight in (flight for flights in asked.values() for flight in flights):
                 # One that failed between tries is still here where its net is held: it fails once this lets go of it.
