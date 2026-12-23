@@ -2,11 +2,11 @@
 
 Typed, executable, visual Petri nets in Python.
 
-Petritype turns [Petri nets](https://en.wikipedia.org/wiki/Petri_net) into a practical tool for building and visualising data processing pipelines. Places are typed containers, transitions are real Python functions, and tokens are your actual data — Pydantic models, dataclasses, primitives, whatever you need. Types are enforced at runtime, so wiring errors surface immediately rather than silently propagating.
+Petritype turns [Petri nets](https://en.wikipedia.org/wiki/Petri_net) into a practical tool for building and visualising data processing pipelines. Places are typed containers, transitions are Python functions, and tokens are your actual data: Pydantic models, dataclasses, primitives. Types are checked at runtime, so a wiring error surfaces at once.
 
 *Early stage — contributions and feedback welcome.*
 
-This README is a tour. How a net behaves is set out in short numbered rules in [`rules/`](https://github.com/olenive/petritype/tree/main/rules), shared with the Rust library, and each name's docstring says the rest. [`CHANGELOG.md`](https://github.com/olenive/petritype/blob/main/CHANGELOG.md) lists what each release changes, the changes that can break a program first, with what a program changes and why.
+This README is a tour. How a net behaves is set out in short numbered rules in [`rules/`](https://github.com/olenive/petritype/tree/main/rules), shared with the Rust library, and each name's docstring says the rest. [`CHANGELOG.md`](https://github.com/olenive/petritype/blob/main/CHANGELOG.md) lists what each release changes, what can break a program first.
 
 <p align="center"><img src="https://raw.githubusercontent.com/olenive/petritype/main/images/docs/illustrations/readme_example/animation.gif" alt="Pipeline animation" width="380"></p>
 
@@ -17,11 +17,11 @@ This README is a tour. How a net behaves is set out in short numbered rules in [
 A Petri net has two kinds of nodes connected by directed arcs:
 
 - **Places** (blue ovals) — typed containers that hold tokens
-- **Transitions** (green rectangles) — functions that consume tokens from input places and produce tokens into output places
+- **Transitions** (green rectangles) — functions that take tokens from input places and put tokens into output places
 
 A transition is **enabled** when it is switched on, a **binding** exists (a choice of tokens for its input arcs that their filters and its guard accept), its firing fits its places' limits, and fewer of its firings are reserved, in flight or between tries than its auto-concurrency, 1 unless declared. When it fires, it takes the tokens its input arcs take, calls its **transition function**, and puts the result along its output arcs. The tokens across all places, the **marking**, are the state of the system.
 
-Petritype adds a type system on top: each place declares the Python type it accepts, and every token is checked against it. The net itself then encodes the shape of your pipeline — what types flow where, what each function expects, and where different outcomes end up.
+Each place declares the Python type it accepts, and every token is checked against it, so the net encodes the shape of your pipeline: what types flow where, what each function expects, and where each outcome ends up.
 
 ## Quickstart
 
@@ -52,18 +52,13 @@ fired = asyncio.run(fire_until_rest())
 print(net.place('Output').tokens)  # [2, 4, 6]
 ```
 
-`build` takes the places and the transitions, each transition with its transition function and its arcs: an input arc names the function's argument and its place, an output arc names a result and its place. `fire` launches one transition, the net's choice or the one named, and returns at launch, or with `wait=True` once the firing has ended; a later call on the net lands what has returned. Every name this README uses is imported from `petritype`; only the drawing modules, which need the `viz` extra, are imported by their own path.
+`build` takes the places and the transitions, each transition with its function and its arcs: an input arc names the function's argument and its place, an output arc names a result and its place. `fire` launches one transition, the net's choice or the one named, and returns at launch, or with `wait=True` once the firing has ended; a later call on the net lands what has returned. Every name this README uses is imported from `petritype`; only the drawing modules, which need the `viz` extra, are imported by their own path.
 
 ## Key features
 
 ### Typed places
 
-A place declares the type of its tokens, and a token is checked wherever it enters: a value of another type is refused, and a result that fits no output place fails its firing, or is refused when the net is built where the function's return annotation shows it. A value fits a type strictly: `True` is no `int` and `1` no `float` (`rules/in-python.md`).
-
-```python
-Place('Scores', float, [0.95, 0.87])   # only accepts float tokens
-Place('Labels', str, ['cat', 'dog'])     # only accepts str tokens
-```
+A place declares the type of its tokens, as `Place('Scores', float, [0.95, 0.87])` does, and a token is checked wherever it enters: a value of another type is refused, and a result that fits no output place fails its firing, or is refused when the net is built where the function's return annotation shows it. A value fits a type strictly: `True` is no `int` and `1` no `float` (`rules/in-python.md`).
 
 For pipeline-shaped nets, `build(..., expect_acyclic=True)` (or `NetCheck.assert_acyclic(net)`) refuses token cycles, naming the path, and `NetCheck.assert_no_source_transitions(net)` refuses a transition that consumes nothing and so can fire forever; a net that passes both comes to rest. A net that cycles on purpose is bounded at run time instead (`RunContext.error_after_n_firings`).
 
@@ -106,7 +101,7 @@ An output arc carries one new token per firing unless it declares a `count` or a
 | `Arcs.output(..., passes_on="parcels")` | every token `parcels` took, passed on | `passes on parcels` |
 | `Arcs.output(..., passes_on="parcels", at_least=0)` | some of them, passed on | `passes on parcels`, `0..as many as parcels` |
 
-Output arcs of one transition may share a place where each carries something else. What an arc declares is checked when the net is built, and a firing that produces a number its arc does not allow fails as it lands. The full rules, and how each arc is drawn, are in `rules/arcs.md`. Worked examples: `tests/protocol_nets/kitchen.py` (an inhibitor arc, weights and arcs sharing a place), `examples/arcs_on_empty_places/shop.py` (a survey arc) and `traffic_light.py` (a reset arc).
+Output arcs of one transition may share a place where each carries something else. What an arc declares is checked when the net is built, and a firing that produces a number its arc does not allow fails as it lands. The full rules, and how each arc is drawn, are in `rules/arcs.md`.
 
 ### What a transition function returns
 
@@ -128,17 +123,7 @@ Transition('Classify', classify, placement_function=route_result,
                     Arcs.output('needs_review', 'Needs Review', at_least=0, at_most=1)])
 ```
 
-A placement function runs with the transition function, under its real-time limit, reads and changes no net, and is drawn in the transition's box as `placement route_result`. A function that sends on a token it took, unchanged, says so with `PassOn` along an arc that declares `passes_on`; the token keeps its id within its net, where any other result is a new token:
-
-```python
-from petritype import PassOn
-
-def sort(parcel: Parcel) -> PassOn[Parcel]:
-    return PassOn(parcel)
-
-Transition("Sort", sort, inputs=[Arcs.take("parcel", "Receiving")],
-           outputs=[Arcs.output("parcel", "Sorted", passes_on="parcel")])
-```
+A placement function runs with the transition function, under its real-time limit, and reads and changes no net. A function that sends on a token it took, unchanged, returns `PassOn(token)`, annotated `-> PassOn[Parcel]`, along an arc that declares `passes_on`; the token keeps its id within its net, where any other result is a new token.
 
 How a `None`, a list and a return annotation are read is in `rules/in-python.md`.
 
@@ -147,7 +132,7 @@ How a `None`, a list and a return annotation are read is in `rules/in-python.md`
 The engine searches for a binding with the arcs in declaration order and each arc's tokens oldest first, and fires the first that passes, so a run that fires one firing at a time repeats.
 
 - **`guard`** — a condition across a transition's arcs, made by `Guards`: `Guards.function(f)`, handed the input arcs and net parameters it names; `Guards.same_key(...)`, which pairs two arcs by a key of each; `Guards.all_of(...)`.
-- **`priority`** — a finite number, 0 by default, or `Priorities.function(f)`. A transition is **firable** when it is enabled and no transition of higher priority in its net is firable or has a firing in flight.
+- **`priority`** — a finite number, 0 by default, or `Priorities.function(f)`. A transition is **firable** when it is enabled, due if it is timed, and no transition of higher priority in its net is firable or has a firing in flight.
 - **`timing`** — when a transition is due on its net's clock, made by `Timings`: `after`, `every`, `daily_at` or `Timings.function(f)`. **`net_time_deadline`** is by when each firing must have landed.
 - **`transition_selector`** — the net's one selector, `Selectors.function(f)`, handed the names of the firable transitions that can launch now; without one, `tie_break` chooses: `"first_declared"` (the default), `"last_declared"` or `"round_robin"`.
 
@@ -175,7 +160,9 @@ NetOperations.build([...], params={"budget": 20}, transition_selector=Selectors.
 Transition("Ship", ship, net_time_deadline=Timings.after(timedelta(minutes=5)), inputs=[...])
 ```
 
-**Questions change no net.** A guard, a filter, a key function, a priority, a timing, a deadline, a selector and a binding function each answer a question, and while one runs every change to any net is refused with `ReadOnlyError`: a drawing shows a guard as a condition, and a token moved between binding a firing and making it could already be promised to that firing. Those handed tokens are handed the tokens themselves, never copies, so changing one is at your own risk, which a frozen token type rules out. A net keeps what it last worked out for each transition and asks again only where a change can reach, so a guard, a filter, a priority or a binding function that reads anything but its tokens, levels and parameters marks its transition `reads_external_state=ExternalState(...)`, and is then asked again in each piece of work: a choice, a step, a round of a run, a state told. Within one, no function is asked twice of the same tokens, and its one answer stands: a run about to end or to sleep asks nothing again, and rests on its round's answers. `NetOperations.check_kept_answers(net)` finds one left unmarked, for tests. The rules are in `rules/enabling.md`, `rules/nets-and-tokens.md` and `rules/firing.md` 4.
+**Questions change no net.** A guard, a filter, a key function, a priority, a timing, a deadline, a wait between tries, a selector and a binding function each answer a question. While one runs, every change to any net is refused with `ReadOnlyError`: a token moved between binding a firing and making it could already be promised to that firing. Those handed tokens get the tokens themselves, never copies, so changing one is at your own risk, which a frozen token type rules out.
+
+**A net keeps their answers**, and asks again only where a change can reach. A guard, a filter, a priority or a binding function that reads anything but its tokens, levels and parameters marks its transition `reads_external_state=ExternalState(...)`, and is then asked again in each piece of work: a choice, a step, a round of a run, a state told. Within one, no function is asked twice of the same tokens, and its one answer stands; a run about to end or to sleep rests on its round's answers. The rules are in `rules/enabling.md`, `rules/nets-and-tokens.md` and `rules/firing.md` 4.
 
 ### Binding functions
 
@@ -191,7 +178,7 @@ Transition("Load", load, binding_function=BindingFunctions.function(heaviest_two
            inputs=[Arcs.take("parcels", "Shelf", list_of=2), Arcs.take("pallet", "Pallets")], outputs=[...])
 ```
 
-Three standard ones decide arcs of all, each choosing among their free tokens, oldest first: `BindingFunctions.as_much_as_fits("a", least=..., most=...)`, the most that fits along one arc; `declaration_order(*arcs)`, each in the order declared taking as much as fits; and `even_shares(*arcs)`, each its least, then the room dealt one token at a time. A transition that passes on the tokens of two arcs of all into one place with a capacity, or puts as many there, needs one to say how that room is shared. The drawing writes `binding heaviest_two` in the transition's box and `chosen` at each arc it decides; the rules are in `rules/enabling.md` 16 to 23.
+Three standard ones decide arcs of all, oldest token first: `BindingFunctions.as_much_as_fits("a", least=..., most=...)`, the most that fits along one arc; `declaration_order(*arcs)`, each in the order declared taking as much as fits; and `even_shares(*arcs)`, each its least, then the room dealt one token at a time. A transition that passes on the tokens of two arcs of all into one place with a capacity, or puts as many there, needs one to say how that room is shared. The rules, and what is drawn, are in `rules/enabling.md` 16 to 23.
 
 ### Launching and landing
 
@@ -200,17 +187,17 @@ A firing has two moments, its launch and its landing. `fire` and `step` return a
 ```python
 firing = await NetOperations.fire(net, 'Double')     # by name, or the net's choice with none
 firings = await NetOperations.step(net)              # a maximal step of the net's own transitions
-outcomes = await NetOperations.wait(net, [firing, *firings])   # each landed, or failed with a kind and an error; None if reserved
-ended = await NetOperations.catch_up(net)            # what has returned, without blocking: for a frame loop
 await NetOperations.until_returned(net)              # woken, landing nothing, once there is something to land
-ended = await NetOperations.cancel_in_flight(net)    # land what has returned, cancel the rest: both, in that order
+ended = await NetOperations.catch_up(net)            # what has returned, without blocking: for a frame loop
+outcomes = await NetOperations.wait(net, [firing, *firings])   # each landed, or failed with a kind and an error
+ended = await NetOperations.cancel_in_flight(net)    # land what has returned, cancel the rest
 ```
 
-A firing by name that cannot launch now is refused with the first reason that applies, and nothing changes (`NotEnabledError`, `OutrankedError`, `WaitingForThreadError` and the others the docstring of `fire` lists). Where nothing can launch, `NetOperations.waiting(net)` says what the net waits for, as a typed `Waiting`.
+`wait` gives `None` for a firing reserved, or left between tries that nothing it waits for can end. `cancel_in_flight` first lands what has returned, then cancels what was under way in the net and the nets inside it when it asked, and hands back both; a firing in a net that an abandoned function still keeps is handed back with no outcome, and ends as cancelled once that function has returned. `cancel(net, 'Approve')` cancels the oldest reservation of a transition, and `cancel(net, firing=id)` a firing reserved or between tries. A firing by name that cannot launch now is refused with the first reason that applies, and nothing changes (`NotEnabledError`, `OutrankedError`, `WaitingForThreadError` and the others the docstring of `fire` lists).
 
-A synchronous transition function runs on a thread of its own, unless its transition declares `inline=True`, which runs it on the engine's thread; an async one runs as a task of the event loop running at its launch. The **thread limit** is how many threads the transition functions of a tree of nets may use at once: `threads=n` on `fire`, `step` or `launch`, or in a `RunContext`, states it, as `ThreadLimits.set(net, n)` does without launching, and it stays in force in the whole tree until stated again; 16 applies where none ever was. A call on a thread uses `1 / per_thread` of a thread from its launch until its firing lands or fails, or its try fails (`ThreadLimits`). In standard Python one thread runs Python code at a time whatever the limit, so threads overlap functions that wait.
+A synchronous transition function runs on a thread of its own, unless its transition declares `inline=True`, which runs it on the engine's thread; an async one runs as a task of the event loop running at its launch. The **thread limit** is how many threads the transition functions of a tree of nets may use at once: `threads=n` on `fire`, `step` or `launch`, or in a `RunContext`, states it, as `ThreadLimits.set(net, n)` does without launching, for the whole tree until stated again; 16 applies where none ever was. A call on a thread uses `1 / per_thread` of a thread from its launch until its firing lands or fails, or its try fails. In standard Python one thread runs Python code at a time whatever the limit, so threads overlap functions that wait.
 
-Every firing ends in a known time: a transition's `real_time_limit`, else its net's, else five minutes, is the real time a firing may take from its launch. A firing that reaches it fails, its tokens back. An async function is cancelled; one on a thread cannot be stopped, so it is abandoned: nothing in its tree launches until it returns (`FunctionStillRunningError`, `AbandonedFunctions.of(net)`), and every change it asks of a net of its tree is refused. A transition function asks for its firing with an argument named `firing`, a `FiringInfo` with its `real_time_left`, whether it was `abandoned`, and `note(...)` to hand back what the firing meant. The rules are in `rules/firing.md`.
+A transition's `real_time_limit`, else its net's, else five minutes, is the real time each try of a firing may take from its launch. A firing that reaches it with no try left fails, its tokens back. An async function is cancelled; one on a thread cannot be stopped, so it is abandoned: nothing in its tree launches until it returns (`FunctionStillRunningError`, `AbandonedFunctions.of(net)`), and every change it asks of a net of its tree is refused. A run that would launch there ends with that error, or waits for the return where the function's transition declares `switched_off_when_failed`. A transition function asks for its firing with an argument named `firing`, a `FiringInfo` with its `real_time_left`, whether it was `abandoned`, and `note(...)` to hand back what the firing meant. The rules are in `rules/firing.md`.
 
 ### Failure and tries
 
@@ -227,34 +214,48 @@ e.later                    # None, or a LaterFailure: a second failure of the sa
 
 `firing.outcome.kind` says what failed: the transition function, the placement function, the result, the real-time limit, a deadline or a cancel among them. *Expected* failures are the function's job: catch them and return an error token, and routing by type (`-> Receipt | FailedOrder`) delivers it to an error-handling place.
 
-A transition, or its net for each transition that does not, may declare `tries`, how many times a firing's function may be started, and `wait_between_tries`, made by `Timings` (doubling from one second unless given); the firing keeps its tokens between tries. `switched_off_when_failed=True` switches the transition off when a firing of it fails, a cancel excepted, and that failure ends no run:
+A transition, or its net for each transition that does not, may declare `tries`, how many times a firing's function may be started, and `wait_between_tries`, made by `Timings` (doubling from one second unless given); the firing keeps its tokens between tries. `switched_off_when_failed=True` switches the transition off when a firing of it fails, a cancel excepted, until `NetOperations.switch_on(net, "Charge")`; that failure ends no run:
 
 ```python
 Transition("Charge", charge, tries=3, switched_off_when_failed=True, inputs=[...], outputs=[...])
 ```
 
-All the library's own exceptions inherit from `PetritypeError` as well as a standard base, such as `ValueError`, `LookupError`, `RuntimeError` or `TimeoutError`, so a caller can catch `PetritypeError` without catching unrelated Python errors.
+Each of the library's own exceptions inherits from `PetritypeError`, which a caller can catch without catching unrelated Python errors, and from a standard base such as `ValueError` or `TimeoutError`.
+
+### Why nothing fires
+
+`TransitionStatuses.of(net, name)` says where one transition stands, and `of_net(net)` where each does: its `enabling` (enabled or not, its enabling degree, whether it waits for a free token), whether it is `firable`, the place's limit that alone holds it back (`held_back`), what outranks it (`outranked_by`), when it is `due`, and which of its functions failed (`enabling_failed` for a guard or a filter, `binding_failed`, `priority_failed`, `timing_failed`).
+
+`NetOperations.waiting(net)` says what a whole net waits for, and `RunSummary.waiting` what a run that ended with something left waits for: the first of these that holds, in the order of `rules/time.md` 20, its names and instants as fields and `words` for people; or `None`.
+
+| `kind`, class | The net waits for | What a program can do | Rule in `rules/` |
+| --- | --- | --- | --- |
+| `launch`, `LaunchWaiting` | the launch of a firing reserved | `launch` it or `cancel` it | `firing.md` 8, 9 |
+| `thread`, `ThreadWaiting` | in a net inside another, a thread that a firing outside it has | run it again once that firing has ended | `firing.md` 15 |
+| `clock`, `ClockWaiting` | something due at an instant, or due already in a net a firing holds | `advance` a clock that stands still; wait for that firing | `time.md` 20 |
+| `switch`, `SwitchWaiting` | a firing between tries, its transition switched off | `switch_on` the transition, or `cancel` the firing | `firing.md` 27, 28 |
+| `free_token`, `FreeTokenWaiting` | a token in use that an enabled transition needs | wait for the firing that holds it, or `cancel` it if reserved | `enabling.md` 8 |
+| `held`, `HeldWaiting` | a firing that holds a token whose net has something enabled | the same | `nets-inside-nets.md` 20 |
+
+A firing that has taken or reads a token holds the nets the token carries, as does an abandoned function handed it; a firing with an arc on a subnet's port holds the subnet. Until it lets go, a write, a setting or a firing there is refused (`HeldByFiringError`, `SubnetHeldError`). `NetHeldError` refuses a launch in a net that a transition of the net around holds still while it waits for a token in use. `NetOperations.net_held_by(net)` and `token_held_by(net, place, id)` name the firings that hold a net a token carries, or a token, and `in_flight_summary(net)` counts the firings reserved, between tries and in flight in a net and inside it, and the abandoned functions of its tree.
 
 ### Large data: `Shared`
 
-A field annotated `Shared[...]` holds one value, read as `.value`, that is never copied: it counts as frozen, so a frozen token is handed over as itself, and a token that is copied shares the field with the original. It suits a data frame, an array or a trained model, and a lock or a client, which cannot be copied at all:
+A field annotated `Shared[...]` holds one value that is never copied: it counts as frozen, so a frozen token is handed over as itself, and a token that is copied shares the field with the original. It suits a data frame, an array or a trained model, and a lock or a client, which cannot be copied at all:
 
 ```python
 from petritype import Shared
 
 class Batch(BaseModel, frozen=True):
     name: str
-    frame: Shared[pd.DataFrame]      # handed over as itself, never copied
-
-def summarise(batch: Batch) -> Summary:
-    return Summary(name=batch.name, rows=len(batch.frame.value))
+    frame: Shared[pd.DataFrame]      # read as batch.frame.value
 ```
 
-That a transition function leaves a shared value unchanged is your word, which the library cannot check: a failed firing puts the token back with the value as the function left it. A synchronous transition function runs on a thread, so a client that firings in flight at once share must be safe to use from several threads.
+The library cannot check that a transition function leaves a shared value unchanged: a failed firing puts the token back with the value as the function left it. A client that firings in flight at once share must be safe to use from several threads.
 
 ### A place's limits
 
-A place may declare a `capacity`, the most tokens it may hold, and a `minimum`, how many a token leaving it must leave behind: `Place("Truck", Parcel, capacity=12, minimum=2)`. A transition is enabled only if its firing fits: room for what its output arcs may carry, and each place it takes from keeping its minimum. A refusal to fire says which limit holds a transition back, a write from outside that would break a limit is refused whole (`PlaceFullError`, `BelowMinimumError`), and a limit no firing could ever meet is refused when the net is built. The drawing writes `capacity 12` and `keeps 2` under the place's name. The rules are in `rules/places.md`.
+A place may declare a `capacity`, the most tokens it may hold, and a `minimum`, how many a token leaving it must leave behind: `Place("Truck", Parcel, capacity=12, minimum=2)`. A transition is enabled only if its firing fits: room for what its output arcs may carry, and each place it takes from keeping its minimum. A write from outside that would break a limit is refused whole (`PlaceFullError`, `BelowMinimumError`), and a limit no firing could ever meet is refused when the net is built. The rules are in `rules/places.md`.
 
 ### Batch firing
 
@@ -281,7 +282,7 @@ print(len(net.place("Greenware").tokens))   # 3: one firing, three times; the lu
 
 ### Nets inside nets
 
-A token can hold Petri nets of its own: declare the place `nested=True`, and each token is a `Net` or an object whose `__petritype_nets__()` names the nets it holds. A **subnet place**, `SubnetPlace("Level 1", level_net)`, holds one net for the whole life of the net around it, reached through the subnet's [ports](#ports-and-encapsulated-nets). The net around runs the nets inside it as part of running itself, in the order each place's **stepping rule** gives: `"inner_first"` (the default), `"take_turns"`, `"outer_first"` or `"passive"`, which leaves them to the program. An arc that takes a token which carries a net names in its `reaches` the places of that net its transition function writes, and the function passes the token on back to its place:
+A token can hold nets of its own: declare the place `nested=True`, and each token is a `Net` or an object whose `__petritype_nets__()` names the nets it holds. A **subnet place**, `SubnetPlace("Level 1", level_net)`, holds one net for the whole life of the net around it, reached through the subnet's [ports](#ports-and-encapsulated-nets). The net around runs the nets inside it as part of running itself, in the order each place's **stepping rule** gives: `"inner_first"` (the default), `"take_turns"`, `"outer_first"` or `"passive"`, which leaves them to the program. An arc that takes a token which carries a net names in its `reaches` the places of that net its transition function writes, and the function passes the token on back to its place:
 
 ```python
 from petritype import NestedNets, PassOn, Port, SubnetPlace
@@ -307,7 +308,7 @@ Transition("Enter", moves, inputs=[Arcs.take("hero", "Door")],
            outputs=[Arcs.output("hero", Port("Level 1", "Lobby"), passes_on="hero")])
 ```
 
-A transition function changes no net of its own tree but the nets carried by the tokens its firing took, where what it writes lands with the firing; a write at a place its arc's `reaches` does not name is refused with `UndeclaredReachError`. A net carried by a token is in one place at a time: take it out first, or put a copy, `NestedNets.duplicate(token)`. A net also carries **net parameters** (`build(..., params={"seats": 2})`), handed to a guard or a transition function that names them. Worked examples: `examples/tokens_as_nets/transit.py`, buses and ferries whose cabins are nets, and `examples/subnet_places/levels.py`, heroes entering two levels through a port.
+A transition function changes no net of its own tree but the nets carried by the tokens its firing took, where what it writes lands with the firing; a write at a place its arc's `reaches` does not name is refused with `UndeclaredReachError`. A net carried by a token is in one place at a time: take it out first, or put a copy, `NestedNets.duplicate(token)`. A net also carries **net parameters** (`build(..., params={"seats": 2})`), handed to a guard or a transition function that names them.
 
 ### Ports and encapsulated nets
 
@@ -322,19 +323,11 @@ NestedNets.put(post, "Inbox", ["Dear Ada"])   # lands
 NestedNets.put(post, "Ledger", ["IOU"])       # EncapsulatedNetError
 ```
 
-To make a refused write land, start the net with the token in its definition, mark the place as a port, or, for a net meant to be written anywhere, declare it exposed. A place's tokens, a net's `params` and its `switched_off` are read-only, but Python cannot stop a program changing a token object in place, which the net does not see, or a transition function keeping a reference to a token: change a token through the library, `NestedNets.replace(net, place, token_id, token)`. The rules are in `rules/nets-inside-nets.md` and `rules/from-outside.md`.
+To make a refused write land, start the net with the token in its definition, mark the place as a port, or, for a net meant to be written anywhere, declare it exposed. A place's tokens, a net's `params` and its `switched_off` are read-only, but Python cannot stop a program changing a token object in place, which the net does not see, or a transition function keeping a reference to one: change a token through the library, `NestedNets.replace(net, place, token_id, token)`. The rules are in `rules/nets-inside-nets.md` and `rules/from-outside.md`.
 
 ### Groups
 
-A **group** is a named set of places and transitions of one net, set with `group=` on the node, that only drawings read: it changes nothing about how the net runs.
-
-```python
-Place("Energy", Energy, [Energy(level=3)])               # every concern's: in no group
-Place("Trail", str, ["Leg 1", "Leg 2"], group="Walk")
-Transition("Walk", walk, group="Walk", inputs=[...])
-```
-
-The Graphviz drawing frames each group with a dotted line titled with its name, and `net.groups` lists them. A group is a label on parts of one net that share places freely; a part that is really separate, with its own tokens and reached only through ports, is a subnet place. `examples/groups/hike.py` is the worked example.
+A **group** is a named set of places and transitions of one net, set with `group="Walk"` on each node, that only drawings read: it changes nothing about how the net runs. The Graphviz drawing frames each group with a dotted line titled with its name, and `net.groups` lists them. A group is a label on parts of one net that share places freely; a part that is really separate, with its own tokens and reached only through ports, is a subnet place.
 
 ### Token keys and queries
 
@@ -351,12 +344,13 @@ Query.matches(net, Filters.absent("courier"), places=["Dock"])               # i
 Query.distinct(net, "courier")                                               # ['Ada', 'Ben', ...]
 ```
 
-A key is a string, a whole number, true or false, or a number with a fraction. A filter is made by `Filters`: the standard ones compare a key with a value or a net parameter, and `Filters.function(f)` is a designer's own. A filter makes an arc keyed and draws a filtered view, which says how many tokens it hides, and the standard ones drive the net protocol's queries. `examples/token_view_filtering/wildlife.py` is the worked example.
+A key is a string, a whole number, true or false, or a number with a fraction. It is worked out again when a net its token carries changes; where that fails, the change stands, the token rests without keys until a later change gives it lawful ones, and the call or the run that made the change raises `KeyFailedError` (`rules/nets-and-tokens.md` 12).
+
+A filter is made by `Filters`: the standard ones compare a key with a value or a net parameter, and `Filters.function(f)` is a designer's own. A filter makes an arc keyed and draws a filtered view, which says how many tokens it hides, and the standard ones drive the net protocol's queries.
 
 ### Visualisation
 
-> Needs the `viz` extra: `pip install 'petritype[viz]'`, plus the Graphviz `dot`
-> binary on your PATH (`brew install graphviz` / `apt install graphviz`).
+> Needs the [`viz` extra](#installation) and the Graphviz `dot` binary on your PATH (`brew install graphviz` / `apt install graphviz`).
 
 Built-in Graphviz rendering shows the net structure, types and current tokens, and, in concurrent runs, the transitions whose firings are in flight. The example notebooks (marimo) step through and animate execution live.
 
@@ -403,7 +397,7 @@ def traffic_light() -> Net:
     return build_traffic_light()
 ```
 
-The protocol runner serves the controls in the topology and runs one when a viewer presses it, so a viewer draws the buttons without knowing the net; `petritype.marimo_controls` renders the same controls in a marimo notebook. `examples/arcs_on_empty_places/traffic_light.py` is the worked example.
+The protocol runner serves the controls in the topology and runs one when a viewer presses it, so a viewer draws the buttons without knowing the net; `petritype.marimo_controls` renders the same controls in a marimo notebook.
 
 ## Runtime — observable, interactive nets
 
@@ -423,17 +417,34 @@ NetOperations.unobserve(net, watching)
 - **Observation** — `NetOperations.observe(net, observer)` calls the observer at every change, in order, with the event (`Launched`, `Landed`, `Added` and the rest), the path to the net it happened in, and that net. With `record_events=True` a net also keeps its events for `net.drain_events()`. A net that keeps no record and has no observer makes no event.
 - **Input** — typed commands put on `RunContext.inbox` are taken by each round: `Extend`, `SetTokens`, `Remove`, `Replace`, `SwitchOn`, `SwitchOff`, `Fire`, `SetParam`, `Launch` and `Cancel`, each applied whole or refused whole. `Extend` and `SetTokens` land only at a port of an encapsulated net. A UI only produces commands; the runner is the only thing that changes the net.
 - **Waiting for a launch** — `Transition(..., waits_for_launch=True)`: a firing chosen for it is reserved, its tokens held, until `NetOperations.launch(net, "Approve", value=True)` launches it or `NetOperations.cancel` fails it.
-- **A net's clock** — a tree of nets goes by one clock: the time of day, or `Clock.simulated(start)`, which stands still until a run or `NetOperations.advance` moves it, or runs at a `rate`; a test on a clock that stands still never sleeps. Timed transitions and deadlines fall due on it; the real-time limit stays real time.
-
-  ```python
-  net = NetOperations.build([..., Transition("AutoSample", sample, timing=Timings.every(timedelta(minutes=5)), outputs=[...])],
-                            clock=Clock.simulated(NINE))   # NINE: 09:00 UTC
-  await Runner.run(RunContext(net=net), until=NINE + timedelta(minutes=15))   # samples due at 09:05, 09:10 and 09:15
-  ```
-- **Limits** — `Runner.run(ctx, stop_after_n_firings=N)` returns a `RunSummary` whose `quiesced` tells "stopped by the limit" from "nothing left to fire", and whose `waiting` says what a run that ended at rest short of quiescence waits for. `RunContext.error_after_n_firings` raises `TooManyFiringsError` before a net fires past it.
+- **A net's clock** — a tree of nets goes by one clock: the time of day, or `Clock.simulated(start)`, which stands still until a run or `NetOperations.advance` moves it, or runs at a `rate`. Timed transitions and deadlines fall due on it; the real-time limit stays real time.
+- **Limits** — `Runner.run(ctx, stop_after_n_firings=N)` ends a run by its launches, and `until=instant` at an instant on the net's clock, launching nothing after it. The `RunSummary` it returns tells by `quiesced` whether nothing was left to fire, and by `waiting` [what it left waiting](#why-nothing-fires), the first thing due by `until` that did not launch among it. `RunContext.error_after_n_firings` raises `TooManyFiringsError` before a net fires past it, never for a net that comes to rest at that number. Every launch in the net and the nets inside it counts.
 - **Real time** — `run_indefinitely(ctx)` runs until `ctx.stop` is set, waiting for input when nothing can fire; `pace=0.1` puts at least a tenth of a second between the starts of two rounds.
 
-The `RunContext` and `Runner` docstrings say the rest. Runnable examples: `examples/execution_modes/` (sequential and concurrent) and `examples/interactive/parcel_sorter.py` (a parcel sorter on a timer with controls), opened with `uv run --extra examples marimo edit <path>`.
+The `RunContext` and `Runner` docstrings say the rest.
+
+### Testing a net
+
+A test on a clock that stands still never sleeps: a run given `until` moves the clock to each instant something is due.
+
+```python
+import asyncio
+from datetime import datetime, timedelta, timezone
+from petritype import Arcs, Clock, NetOperations, Place, RunContext, Runner, Timings, Transition
+
+NINE = datetime(2026, 1, 5, 9, tzinfo=timezone.utc)
+
+def test_a_sample_is_taken_every_five_minutes():
+    net = NetOperations.build([
+        Transition("Sample", lambda: 20.5, timing=Timings.every(timedelta(minutes=5)), outputs=[Arcs.output("level", "Levels")]),
+        Place("Levels", float),
+    ], clock=Clock.simulated(NINE))
+    NetOperations.check_kept_answers(net)
+    asyncio.run(Runner.run(RunContext(net=net), until=NINE + timedelta(minutes=15)))
+    assert net.place("Levels").tokens == [20.5, 20.5, 20.5]   # 09:05, 09:10 and 09:15
+```
+
+`check_kept_answers` raises `KeptAnswerError` where a guard, a filter, a key, a priority or a binding function reads what the net does not hold and no transition declares. `NetOperations.set_clock` gives a built net another clock and `set_clock_rate` lets a simulated one run; `next_due` tells the next instant anything is due, and `recheck_in` how long until external state is read again. A clock may name its source of real time: `Clock.real(ManualTime(NINE))` takes it, for real-time limits too, from one the test moves with `move_on` in place of the machine's, `RealTime()`. A binding function is tested by calling it with a `Candidates(tokens, level)`, its `Level` made by hand.
 
 ## Net protocol — run a net as a process
 
@@ -442,29 +453,19 @@ python -m petritype.runner --module your.nets            # serve on stdin/stdout
 python -m petritype.runner --describe --module your.nets # list the nets it carries
 ```
 
-`petritype.runner` serves the nets a module declares with `@petri_net` over the [net protocol](https://github.com/olenive/petritype/blob/main/PROTOCOL.md): newline-delimited JSON on stdin and stdout, the same protocol the Rust library's `petritype-runner` speaks, so a host or a viewer drives either runtime the same way. It loads, reads, fires, steps, runs, writes to and queries a net, nets inside it included, and tells every change as a notification. A `print` in a transition function goes to stderr; stdout belongs to the protocol. No extra is needed: the runner is the standard library plus `pydantic`. Conformance is checked by the recorded transcripts under `tests/protocol/`, which both runtimes replay.
+`petritype.runner` serves the nets a module declares with `@petri_net` over the [net protocol](https://github.com/olenive/petritype/blob/main/PROTOCOL.md): newline-delimited JSON on stdin and stdout, the same protocol the Rust library's `petritype-runner` speaks, so a host or a viewer drives either runtime the same way. It loads, reads, fires, steps, runs, writes to and queries a net, nets inside it included, and tells every change as a notification. A `print` in a transition function goes to stderr; stdout belongs to the protocol. No extra is needed. Both runtimes are checked by replaying the recorded transcripts under `tests/protocol/`.
 
 ## When to use this
 
-Petritype is useful when you have stateful data processing where:
+Petritype suits stateful data processing where stages hold data in different forms, which the typed places make explicit; where outcomes are hard to predict, and the net shows the branching that conditionals hide; and where a complex process must be reasoned about, since the net is both the implementation and the documentation. It has been particularly useful for processes with many calls to stateful external data sources, where not all paths can be known in advance.
 
-1. **Data flows through multiple stages with different representations** — the typed places make the shape of each stage explicit.
-2. **Outcomes are not easily predictable** — different result types route to different places, making branching logic visible in the net rather than hidden in conditionals.
-3. **You need to reason about complex processes** — the net is both the implementation and the documentation.
-
-It has been particularly useful for processes involving many calls to stateful external data sources, where the data flow paths depend on responses and not all paths can be known in advance.
-
-When not to use it:
-
-1. **Simple pipelines** — if your processing is a straightforward chain of pure functions, the Petri net overhead adds complexity without benefit.
-2. **Order-sensitive processing with shared state** — each firing changes the net in place. If the order matters and is hard to control, this can be a source of bugs.
-3. **Complex net dynamics** — cycles, deadlocks, and infinite loops are all possible in Petri nets and can be difficult to debug. Use the formalism with care.
+It suits less well a straightforward chain of pure functions, where a net adds complexity without benefit; processing where the order of changes to shared state matters and is hard to control, since each firing changes the net in place; and work where cycles, deadlocks and endless loops, all possible in Petri nets, would be hard to debug.
 
 ## Background: What is a Petri Net?
 
-A [Petri net](https://en.wikipedia.org/wiki/Petri_net) is a bipartite directed graph used to model concurrent processes. It was originally developed by Carl Adam Petri in 1962 and has been applied across chemistry, logistics, manufacturing, protocol verification, and many other fields. Places hold **tokens** representing the state of the system; in the textbook a transition is enabled when each of its input places holds at least as many tokens as its arc's weight, and firing it consumes them and adds tokens to its output places. Petri nets model concurrency, synchronisation and resource contention in a way that is both formally analysable and visually intuitive.
+A [Petri net](https://en.wikipedia.org/wiki/Petri_net) is a bipartite directed graph, developed by Carl Adam Petri in 1962 and applied since in chemistry, logistics, manufacturing and protocol verification, for its formal analysis and its picture of concurrency, synchronisation and contention. In the textbook a transition is enabled when each of its input places holds at least as many tokens as its arc's weight.
 
-In the literature's terms petritype builds *coloured Petri nets*: a token's value is its colour and the type a place holds is its colour set, with guards as guards and a transition's function in place of arc expressions. A place is a bag: a transition is enabled when some choice of its tokens will do, and the order of arrival only settles which choice fires, the oldest. The net is run as the program itself, with no state-space analysis. A token that carries a net of its own is what the literature calls *nets within nets*, or object nets, and a subnet place is nearest to the *substitution place* of hierarchical coloured nets, with the difference that the inside is a net of its own, with its own stepping. Colour in that sense has nothing to do with the display colour a token may be given.
+In the literature's terms petritype builds *coloured Petri nets*: a token's value is its colour and a place's type its colour set, with a transition's function in place of arc expressions. A place is a bag: the order of arrival only settles which choice of tokens fires, the oldest. The net is run as the program itself, with no state-space analysis. A token that carries a net of its own is what the literature calls *nets within nets*, or object nets, and a subnet place is nearest to the *substitution place* of hierarchical coloured nets, but that the inside is a net of its own, with its own stepping. A token's display colour is something else.
 
 ## Not built yet
 
@@ -473,17 +474,10 @@ In the literature's terms petritype builds *coloured Petri nets*: a token's valu
 ## Installation
 
 ```bash
-pip install petritype
+pip install petritype   # or, with uv: uv add petritype
 ```
 
-Or with [uv](https://docs.astral.sh/uv/):
-
-```bash
-uv add petritype
-```
-
-Requires Python 3.12+. The base install is deliberately light — `pydantic` only.
-Optional features live behind extras:
+Requires Python 3.12+. The base install needs `pydantic` alone; optional features live behind extras:
 
 | Extra | Provides | Install |
 | --- | --- | --- |
@@ -491,27 +485,32 @@ Optional features live behind extras:
 | `marimo` | Interactive notebook controls (`petritype.marimo_controls`) | `pip install 'petritype[marimo]'` |
 | `examples` | Dependencies for running the example notebooks (see [Examples](#examples)) | `pip install 'petritype[examples]'` |
 
-The `viz` extra also needs the Graphviz `dot` binary on your PATH
-(`brew install graphviz` / `apt install graphviz`).
-
-The package is typed: it ships `py.typed`, so your type checker reads its annotations.
-CI type-checks code written against the public API, as this README uses it, with pyright in its standard mode.
+The package ships `py.typed`, so your type checker reads its annotations; CI checks code written against the public API with pyright.
 
 ## Examples
 
-See the [`examples/`](https://github.com/olenive/petritype/tree/main/examples) directory:
+The notebooks in [`examples/`](https://github.com/olenive/petritype/tree/main/examples):
 
-- **Time Series** (`examples/time_series_stats/stats_net.py`) — statistical processing of time series data
-- **Rooms** (`examples/toy/state_machines/01_rooms.py`) — a state machine: a character moves between rooms, each room's way out a transition whose placement function sends the character to the room a **Go to** button names
-- **Transit** (`examples/tokens_as_nets/transit_journey.py`) — nets as tokens: a city whose vehicles hold cabins that are nets of their own, with the followed bus's cabin drawn beside the city
-- **Levels** (`examples/subnet_places/levels_journey.py`) — subnet places: a world with two levels built from one template, heroes entering each through its `Lobby` port and leaving through its `Exit Hall` port
-- **Hike** (`examples/groups/hike_day.py`) — groups: a hiker's walking, eating and resting, each concern drawn as a dotted frame and the shared energy outside them
-- **Wildlife** (`examples/token_view_filtering/wildlife_filter.py`) — token keys: species across habitats, drawn through a filter picked from tabs built with `Query.distinct`
-- **Shop** (`examples/arcs_on_empty_places/shop_day.py`) — a survey arc: orders priced with whatever promotions are running, none included
-- **Traffic light** (`examples/arcs_on_empty_places/traffic_light_junction.py`) — a reset arc: cars wait at a light that cycles by itself, and `Go` takes every car waiting while it is green; `Hold`, which waits for its launch, holds the light until it is released with a reason
+| Shows | Notebook |
+| --- | --- |
+| Statistics of a time series | `examples/time_series_stats/stats_net.py` |
+| A state machine: a character moves between rooms, sent on by placement functions | `examples/toy/state_machines/01_rooms.py` |
+| Results routed by their type | `examples/illustrations/hypothetical_web_scrape.py` |
+| What a returned list becomes, an empty one included | `examples/special_cases/returning_empty_list.py` |
+| Arcs that take all, a guard, and tokens passed back | `examples/toy/match_up_tokens/01_match_lengths.py` |
+| A timed transition on a simulated clock, and priorities | `examples/toy/interactive_traffic_monitor_notebook.py` |
+| A survey arc: orders priced with whatever promotions are running, none included | `examples/arcs_on_empty_places/shop_day.py` |
+| A reset arc, a firing that waits for its launch, and declared controls: a traffic light | `examples/arcs_on_empty_places/traffic_light_junction.py` |
+| Nets as tokens: a city whose vehicles' cabins are nets | `examples/tokens_as_nets/transit_journey.py` |
+| Subnet places: heroes enter two levels, built from one template, through ports | `examples/subnet_places/levels_journey.py` |
+| Groups: a hiker's walking, eating and resting | `examples/groups/hike_day.py` |
+| Token keys: species drawn through a filter | `examples/token_view_filtering/wildlife_filter.py` |
+| Sequential and concurrent runs | `examples/execution_modes/` |
+| A run with controls: a parcel sorter | `examples/interactive/parcel_sorter.py` |
 
-The notebooks live in the repository, not in the pip package, so run them from a
-clone. Each opens with the same command, given its path from the list above:
+Nets under `tests/protocol_nets/`, which the recorded transcripts drive, show what no notebook does: binding functions (`depot.py`), tries (`workshop.py`), a place's limits and batch firing (`kiln.py`), and inhibitor arcs, weights and arcs sharing a place (`kitchen.py`).
+
+The notebooks are not in the pip package; run them from a clone:
 
 ```bash
 git clone https://github.com/olenive/petritype
@@ -521,4 +520,4 @@ uv run --extra examples marimo edit <path>   # e.g. examples/toy/state_machines/
 
 ## Housekeeping
 
-For working in a clone. `just housekeeping` reports free disk space, the size of build folders and caches, and newer dependency versions, and changes nothing; it exits with 1 when something needs attention. Its limits are in the `Justfile`, and what it checks in `scripts/housekeeping.py`, which petritype-rs shares. `just bench` measures what one firing of a small net costs; no gate runs it.
+For working in a clone. `just housekeeping` reports free disk space, the size of build folders and caches, and newer dependency versions, and changes nothing. `just bench` measures what one firing of a small net costs; no gate runs it.
