@@ -39,7 +39,7 @@ from petritype import (
 from petritype.core.keys import Key
 from petritype.core.serialisation import Templates
 from tests.firing_helpers import HeldStarts
-from tests.test_a_token_s_keys_are_worked_out_as_it_lands import Wire
+from tests.test_a_token_s_keys_are_worked_out_as_it_lands import Wire, where
 
 pytestmark = pytest.mark.counts_calls
 
@@ -356,6 +356,188 @@ def test_a_cancelled_carrier_that_moves_into_a_port_is_asked_there(fails):
     assert keys.take() == ["Berth(2)", "Berth(3)"]
     assert net.place_named("Full").tokens == [dock] and dock.place_named("Berth").tokens == [entering]
     assert keys_of(dock, "Berth") == [{} if fails else {"crates": 3}]
+
+
+def harbour(keys: Keys, cancels: bool, inline: bool) -> tuple[Net, Net]:
+    """A harbour whose ``Enter`` takes a bay, which it changes, a crate put into it or,
+    where it ``cancels``, its reservation cancelled, and moves it through the port ``Bays``
+    of the dock it passes on to ``Full``, both places keyed; and the bay."""
+    dock = NetOperations.build([
+        Place("Bays", Net, nested=True, stepping="passive", port=True, keys={"crates": keys.counted("Bays")}),
+    ])
+    entering = bay(3, waits=cancels)
+
+    def enter(bay: Net, dock: Net) -> PassOn:
+        if not cancels:
+            NestedNets.put(bay, "Crates", [9])
+        NestedNets.put(dock, "Bays", [PassOn(bay)])
+        return PassOn(dock)
+
+    async def enter_async(bay: Net, dock: Net) -> PassOn:
+        return enter(bay, dock)
+
+    return NetOperations.build([
+        Place("Quay", Net, [entering], nested=True, stepping="passive"),
+        Place("Docks", Net, [dock], nested=True, stepping="passive"),
+        Place("Full", Net, nested=True, stepping="passive", keys={"crates": keys.counted("Full")}),
+        Transition("Enter", enter if inline else enter_async, inline=inline, inputs=[
+            Arcs.take("bay", "Quay", cancels_reserved=cancels, reaches=("Crates",)),
+            Arcs.take("dock", "Docks", reaches=(Arcs.reach("Bays", passes_on="bay"),)),
+        ], outputs=[Arcs.output("out", "Full", passes_on="dock")]),
+    ], exposed=True), entering
+
+
+@pytest.mark.parametrize("fails", [False, True], ids=["none fails", "each fails"])
+@pytest.mark.parametrize("cancels", [False, True], ids=["written", "cancelled"])
+@pytest.mark.parametrize("depth", [0, 1, 2], ids=["alone", "carried", "carried twice"])
+def test_of_the_carriers_a_call_changed_the_innermost_is_asked_first(depth: int, cancels: bool, fails: bool):
+    """The bay, then the dock it is in, then each carrier around the harbour, outward,
+    though those around changed first, and each once: the call raises the bay's failure,
+    and tells the others in that order beside it (PROTOCOL.md §13.1)."""
+    keys = Keys()
+    net, entering = harbour(keys, cancels, inline=False)
+    inner, around = net, ["Harbours", "Seas"][:depth]
+    for name in around:
+        net = NetOperations.build([
+            Place(name, Net, [net], nested=True, stepping="passive", keys={"crates": keys.counted(name)}),
+        ], exposed=True)
+
+    async def go():
+        if cancels:
+            await NetOperations.fire(entering, "Load")
+        firing = await NetOperations.fire(inner, "Enter")
+        await asyncio.wait({firing._flight.task})
+        keys.take()
+        crates = 3 if cancels else 4
+        asked = [f"Bays({crates})", f"Full({crates})", *(f"{name}(0)" for name in around)]
+        keys.fails.update(asked if fails else ())
+        return asked, await met(NetOperations.catch_up(net))
+
+    asked, told = run(go())
+    assert keys.take() == ["Full(0)", *asked], "the first as the landing is made ready"
+    assert told == ([(each.split("(")[0], f"{each} broke") for each in asked] if fails else [])
+
+
+def test_a_run_asks_the_innermost_first_too_and_ends_with_its_failure():
+    """A sequential one, which launches and lands as one part of its change."""
+    keys = Keys()
+    inner, _bay = harbour(keys, cancels=False, inline=True)
+    net = NetOperations.build([
+        Place("Harbours", Net, [inner], nested=True, keys={"crates": keys.counted("Harbours")}),
+    ], exposed=True)
+    keys.take()
+    keys.fails.update({"Bays(4)", "Full(4)", "Harbours(0)"})
+    assert run(met(Runner.run(RunContext(net=net)))) == [
+        (name, f"{name}({crates}) broke") for name, crates in (("Bays", 4), ("Full", 4), ("Harbours", 0))
+    ]
+    assert keys.take() == ["Bays(3)", "Full(0)", "Bays(4)", "Full(4)", "Harbours(0)"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("carried", [False, True], ids=["the loaded net's", "a carried net's"])
+async def test_the_wire_names_the_innermost_key_that_failed(carried: bool):
+    """The answer of the ``fire`` that moves the bay, in the loaded net or in one it
+    carries: ``data`` names the bay's key, and the message then the others."""
+    keys, inner = Keys(), []
+
+    @petri_net(name="harbour")
+    def loaded_net() -> Net:
+        net, _bay = harbour(keys, cancels=False, inline=True)
+        inner.append(net)
+        if not carried:
+            return net
+        return NetOperations.build([
+            Place("Harbours", Net, [net], nested=True, keys={"crates": keys.counted("Harbours")}),
+        ], exposed=True)
+
+    wire = Wire(loaded_net)
+    await wire.send("load", {"net": "harbour"})
+    keys.fails.update({"Bays(4)", "Full(4)", "Harbours(0)"})
+    keys.take()
+    error = (await wire.answer("fire", {} if carried else {"transition": "Enter"}))["error"]
+    [dock] = inner[0].place_named("Full").tokens
+    place = where(wire.owner, dock)
+    assert error["code"] == "key_failed"
+    assert error["data"] == {"key": "crates", "place": "Bays", "token": str(dock.place_named("Bays").token_ids[0]), **place}
+    said = [error["message"].index(f"{each} broke") for each in ("Bays(4)", "Full(4)", *(["Harbours(0)"] if carried else []))]
+    assert said == sorted(said)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("told", ["an answer", "a stop", "a notification"])
+async def test_the_wire_names_the_innermost_key_though_an_event_read_the_outer_first(told: str):
+    """The landing's event tells the key of the yard it moved, asked then, before the bay's,
+    inside it, whose reservation the landing cancelled."""
+    keys, made = Keys(), []
+
+    @petri_net(name="yards")
+    def loaded_net() -> Net:
+        made[:] = port(keys, [bay(3, waits=True)], cancels=True, inline=told != "a notification")
+        return made[0]
+
+    wire = Wire(loaded_net)
+    await wire.send("load", {"net": "yards"})
+    yard = made[1]
+    await NetOperations.fire(yard.place_named("Bays").tokens[0], "Load")
+    keys.fails.update({"Bays(3)", "Moved(3)"})
+    keys.take()
+    out = await wire.send("start" if told == "a stop" else "fire")
+    lines = [*out.lines, *await wire.woken(out)]
+    assert keys.take() == ["Moved(2)", "Moved(3)", "Bays(3)"]
+    [found] = [line.get("error") or line["params"] for line in lines
+               if "data" in (line.get("error") or line.get("params") or {})]
+    assert found["data"] == {"key": "crates", "place": "Bays", "token": str(yard.place_named("Bays").token_ids[0]),
+                             **where(wire.owner, yard)}
+    assert found["message"].index("Bays(3) broke") < found["message"].index("Moved(3) broke")
+
+
+def docks(keys: Keys) -> tuple[Net, list[Net]]:
+    """A net whose ``Docks`` holds a dock whose ``Bays`` holds a bay, both places keyed, and
+    the dock and the bay, in each of which ``Load`` moves a crate as a task."""
+    async def loads(crate: int) -> int:
+        return crate
+
+    def load(*more: Any) -> Net:
+        return NetOperations.build([
+            Place("Crates", int, [1, 2]), Place("Loaded", int), *more,
+            Transition("Load", loads, inputs=[Arcs.take("crate", "Crates")], outputs=[Arcs.output("out", "Loaded")]),
+        ], exposed=True)
+
+    inside = load()
+    dock = load(Place("Bays", Net, [inside], nested=True, stepping="passive", keys={"crates": keys.counted("Bays")}))
+    return NetOperations.build([
+        Place("Docks", Net, [dock], nested=True, stepping="passive", keys={"crates": keys.counted("Docks")}),
+        Place("Bells", int, [1]), Transition("Ring", lambda x: None, inputs=[Arcs.take("x", "Bells")], inline=True),
+    ], exposed=True), [dock, inside]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("by", ["a call", "a request"])
+async def test_a_call_that_lands_around_a_carrier_and_then_in_it_asks_the_inner_key_first(by: str):
+    """It lands from the outermost net down, so the dock changed first."""
+    keys, made = Keys(), []
+
+    @petri_net(name="docks")
+    def loaded_net() -> Net:
+        made[:] = docks(keys)
+        return made[0]
+
+    wire = Wire(loaded_net)
+    await wire.send("load", {"net": "docks"})
+    net, (dock, inside) = made
+    firings = [await NetOperations.fire(each, "Load") for each in (dock, inside)]
+    await asyncio.wait({firing._flight.task for firing in firings})
+    keys.take()
+    keys.fails.update({"Bays", "Docks"})
+    if by == "a call":
+        assert await met(NetOperations.catch_up(net)) == [("Bays", "Bays(1) broke"), ("Docks", "Docks(2) broke")]
+    else:
+        error = (await wire.answer("fire", {"transition": "Ring"}))["error"]
+        assert error["code"] == "key_failed"
+        assert error["data"] == {"key": "crates", "place": "Bays", "token": str(dock.place_named("Bays").token_ids[0]),
+                                 **where(wire.owner, dock)}
+        assert error["message"].index("Bays(1) broke") < error["message"].index("Docks(2) broke")
+    assert keys.take() == ["Bays(1)", "Docks(2)"]
 
 
 @pytest.mark.parametrize("mode", [ExecutionMode.SEQUENTIAL, ExecutionMode.CONCURRENT])

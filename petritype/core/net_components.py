@@ -12240,12 +12240,13 @@ class _Keyless(dict):
 class _KeyFailure:
     """A key that could not be worked out again for a change (``_Change``): the error,
     as a landing raises it (``petritype.core.keys.Keys._landing``), the key, the place
-    that declares it and the token's id there."""
+    that declares it, the token's id there and the nets the token carries."""
 
     error: Exception
     key: str
     place: "Place"
     token_id: Optional[int]
+    carried: tuple["Net", ...] = ()
 
 
 @dataclass
@@ -12253,7 +12254,7 @@ class _Change:
     """A change a program's call, a run or the protocol runner makes (``_KeptKeys``):
     the thread it is made on; each net a token carries that it changed, at any depth, by
     its ``id``, with the place its token was in then, in the order the changes reached
-    them, the innermost first; the keys that could not be worked out again; and whether
+    them, asked the innermost first (``_KeptKeys._innermost_first``); the keys that could not be worked out again; and whether
     it is whole."""
 
     thread: int
@@ -12338,10 +12339,50 @@ class _KeptKeys:
         first, unless a read worked them out since: whether one has failed in it."""
         from petritype.core.keys import Keys  # the module imports this one
         carriers = change.carriers
-        while carriers:
-            place, inner = carriers.pop(next(iter(carriers)))
-            Keys._worked_out_again(place, inner, change)
+        for key, (place, inner) in _KeptKeys._carriers(change):
+            if carriers.pop(key, None) is not None:  # else a key asked meanwhile read it
+                Keys._worked_out_again(place, inner, change)
         return bool(change.failures)
+
+    @staticmethod
+    def _innermost_first(carried: Sequence[Sequence["Net"]]) -> list[int]:
+        """Given the nets each of some tokens carries, the positions of the tokens in the
+        order given, but each after those inside it, at any depth, where they are now
+        (``Containment.noted_around``). A change notes a net before those around it, but
+        may reach a net inside, or move one in, after it noted the net around."""
+        if len(carried) < 2:
+            return list(range(len(carried)))
+        carrier = {id(net): position for position, nets in enumerate(carried) for net in nets}
+        inside: dict[int, list[int]] = {}
+        for position, nets in enumerate(carried):
+            for outer in Containment.noted_around(nets[0]) if nets else ():
+                around = carrier.get(id(outer))
+                if around is not None:
+                    inside.setdefault(around, []).append(position)
+        order: dict[int, None] = {}
+
+        def take(position: int) -> None:
+            for each in inside.pop(position, ()):
+                take(each)
+            order.setdefault(position)
+
+        for position in range(len(carried)):
+            take(position)
+        return list(order)
+
+    @staticmethod
+    def _carriers(change: _Change) -> list[tuple[int, tuple["Place", "Net"]]]:
+        """The tokens ``change`` noted so far, in the order their keys are worked out, the
+        innermost first (``_innermost_first``)."""
+        noted = list(change.carriers.items())
+        return [noted[position] for position in _KeptKeys._innermost_first([(inner,) for _key, (_place, inner) in noted])]
+
+    @staticmethod
+    def innermost_first(failures: Sequence[_KeyFailure]) -> list[_KeyFailure]:
+        """``failures`` as they were met, but each after those of the tokens inside its
+        own: a read in the middle of a change may have met an outer one first. As the
+        protocol tells them (PROTOCOL.md §13.1)."""
+        return [failures[position] for position in _KeptKeys._innermost_first([each.carried for each in failures])]
 
     @staticmethod
     def _raise_first(failures: list[Exception]) -> None:
@@ -12496,7 +12537,7 @@ class _KeptKeys:
         if not change.carriers:
             return
         from petritype.core.keys import Keys  # the module imports this one
-        for place, inner in list(change.carriers.values()):
+        for _key, (place, inner) in _KeptKeys._carriers(change):
             Keys._worked_out_again(place, inner, change)
 
     @staticmethod

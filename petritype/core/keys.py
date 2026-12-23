@@ -276,7 +276,7 @@ class Keys:
                 if value is not None:
                     keys[name] = value
         except Exception as error:
-            return _Keyless(), _KeyFailure(error, name, place, token_id)
+            return _Keyless(), _KeyFailure(error, name, place, token_id, tuple(Containment.carried(token)))
         return keys, None
 
     @staticmethod

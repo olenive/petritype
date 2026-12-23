@@ -1024,8 +1024,8 @@ class Owner:
     def _key_failed(self, request_id: str, failures: list[_KeyFailure], out: Outgoing) -> None:
         """A request whose change stood though a key of a token whose net it changed
         could not be worked out again (§13.1): ``key_failed`` in place of the answer
-        it had, or waited to have, its ``data`` naming the first key that failed, the
-        innermost, its place, the net that place is in where that is not the loaded
+        it had, or waited to have, its ``data`` naming the innermost key that failed,
+        its place, the net that place is in where that is not the loaded
         net, and the token (``_key_data``), its message that key's error and each
         other after it (``_key_words``)."""
         answer = self._key_answer(request_id, failures)
@@ -1038,9 +1038,10 @@ class Owner:
         out.lines.append(answer)
 
     def _key_answer(self, request_id: str, failures: list[_KeyFailure]) -> dict:
-        """The answer ``key_failed`` (§13.1), its ``data`` naming the first key that
-        failed (``_key_data``), its message that key's error and each other after it
-        (``_key_words``)."""
+        """The answer ``key_failed`` (§13.1), its ``data`` naming the innermost key that
+        failed (``_KeptKeys.innermost_first``, ``_key_data``), its message that key's
+        error and each other after it (``_key_words``)."""
+        failures = _KeptKeys.innermost_first(failures)
         return Lines.error(request_id, ErrorCode.KEY_FAILED, self._key_words(failures), self._key_data(failures[0]))
 
     def _key_words(self, failures: list[_KeyFailure], typed: bool = True) -> str:
@@ -1112,11 +1113,12 @@ class Owner:
 
     def _tell_keys(self, failures: list[_KeyFailure], out: Outgoing) -> None:
         """Keys that failed where no answer and no stop tells them: a ``key_failed``
-        notification (§7.2), its ``data`` as the answer ``key_failed`` names the first,
-        the innermost (``_key_data``), its ``error_type`` and ``message`` as a stop gives
+        notification (§7.2), its ``data`` as the answer ``key_failed`` names the
+        innermost (``_key_data``), its ``error_type`` and ``message`` as a stop gives
         them (``_key_words``)."""
         if not failures:
             return
+        failures = _KeptKeys.innermost_first(failures)
         out.lines.append(wire.KeyFailed(
             data=self._key_data(failures[0]), error_type=type(failures[0].error).__name__,
             message=self._key_words(failures, typed=False),
@@ -2534,8 +2536,9 @@ class Owner:
     def _stop_keys(self, failures: list[_KeyFailure], out: Outgoing) -> None:
         """A running net stops on keys that failed as its turn or a wake changed a net
         a token carries (``_keys_met``, §13.1): ``execution_stopped``, ``key_failed``,
-        with the first key's error's type, the words of a stop (``_key_words``) and the
-        ``data`` a ``key_failed`` answer carries (``_key_data``)."""
+        with the innermost key's error's type, the words of a stop (``_key_words``) and
+        the ``data`` a ``key_failed`` answer carries (``_key_data``)."""
+        failures = _KeptKeys.innermost_first(failures)
         self._loaded.running = False
         out.lines.append(wire.ExecutionStopped(
             reason="key_failed", error_type=type(failures[0].error).__name__,
