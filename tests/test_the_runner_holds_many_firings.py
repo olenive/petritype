@@ -457,9 +457,9 @@ def refuse(x: int) -> int:
     ("failing", {"method": "failed", "kind": "transition_function"}),
 ], ids=["well", "failing"])
 async def test_reset_lands_what_has_returned_and_cancels_the_rest(returns, told):
-    """As every call does, a ``reset`` first lands what has returned, a transition
+    """As before any request, what has returned lands first, a transition
     function that returned well or one that raised; only the firing still running is
-    cancelled."""
+    cancelled, by the ``reset``."""
     running = Gate()
 
     @petri_net(name="pair")
@@ -479,8 +479,8 @@ async def test_reset_lands_what_has_returned_and_cancels_the_rest(returns, told)
     [wake] = h.pending
     landing = await asyncio.wait_for(wake.coroutine, 5)  # Quick returned; nothing landed
     lines = await h.send("reset", land=False)
-    assert methods(lines) == [told["method"], "failed", "enabled", "reloaded", "result"]
-    quick, slow = lines[0]["params"], lines[1]["params"]
+    assert methods(lines) == [told["method"], "enabled", "failed", "enabled", "reloaded", "result"]
+    quick, slow = lines[0]["params"], lines[2]["params"]
     assert (quick["transition"], quick.get("kind")) == ("Quick", told.get("kind"))
     assert (slow["transition"], slow["kind"]) == ("Slow", "cancelled")
     assert (await h.owner.completed(landing)).lines == [], "a wake of the generation replaced"
@@ -586,6 +586,6 @@ async def test_the_wait_handed_out_ends_when_the_transition_function_returns_and
     assert not task.done(), "the transition function has not returned"
     gate.open.set()
     landing = await asyncio.wait_for(task, 5)
-    assert result(await h.send("get_state"))["marking"]["places"]["Out"]["count"] == 0, "nothing landed yet"
+    assert h.owner._loaded.outer.net.place("Out").tokens == [], "nothing landed yet"
     h.pending.clear()
     assert methods((await h.owner.completed(landing)).lines) == ["landed", "enabled"]

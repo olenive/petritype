@@ -22,7 +22,7 @@ from tests.test_a_cancel_waits_for_the_net_an_abandoned_function_keeps import (
     CANCELLED, LANDS, MINUTE, NINE, WAITS, fired, how,
 )
 from tests.test_a_wait_that_failed_at_a_parameter_ends_its_firing_whatever_call_comes_next import (
-    close, loaded, woken_at_once,
+    MOVING, close, loaded, woken_at_once,
 )
 from tests.test_the_wire_tells_the_clock import STILL
 
@@ -147,20 +147,17 @@ def test_so_do_those_in_nets_the_cancel_had_not_come_to():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("clock", [MOVING, STILL], ids=["a clock that moves", "a clock that stands still"])
 @pytest.mark.parametrize("waits", WAITS)
-async def test_the_runner_wakes_at_once_for_it(waits: str):
-    """The program's own cancel, on the runner's net, is interrupted, and the next request
-    lands nothing."""
-    h, net = await loaded(lambda: yard(waits)[0])
+async def test_the_runner_ends_it_before_it_serves_the_next_request(waits: str, clock: dict):
+    """The program's own cancel, on the runner's net, is interrupted: ``Park`` has stopped,
+    which the runner lands first, and ends what the cancel left as it does."""
+    h, net = await loaded(lambda: yard(waits)[0], clock)
     [till] = net.place("Bay").tokens
-    _park, charge = await interrupted(net, till)
-    await h.send("switch_on", {"transition": "Ring"}, land=False)
-    assert how(charge) is None
-    lines = await woken_at_once(h)
-    assert how(charge) == "cancelled"
-    assert [line["params"]["event"]["method"] for line in lines if line.get("method") == "nested"][0] == "failed"
-    await h.send("switch_on", {"transition": "Ring"}, land=False)
-    assert h.owner._left_timer() is None, "once"
+    park, charge = await interrupted(net, till)
+    [*_told, state] = await h.send("get_state", land=False)
+    assert how(park) == how(charge) == "cancelled" and state["result"]["transitions"]["Park"]["in_flight"] == []
+    assert h.owner._left_timer() is None and h.pending == [], "once"
     close(h)
 
 
@@ -187,14 +184,3 @@ async def test_the_runner_wakes_for_it_once_a_request_lets_go_of_its_net(waits: 
     assert how(charge) == "cancelled"
     close(h)
 
-
-@pytest.mark.asyncio
-async def test_on_a_clock_that_stands_still_it_waits_for_the_next_request_that_lands():
-    h, net = await loaded(lambda: yard("reserved")[0], STILL)
-    [till] = net.place("Bay").tokens
-    _park, charge = await interrupted(net, till)
-    await h.send("switch_on", {"transition": "Ring"}, land=False)
-    assert h.owner._left_timer() is None and how(charge) is None
-    await h.send("fire", {"transition": "Ring"}, land=False)
-    assert how(charge) == "cancelled"
-    close(h)

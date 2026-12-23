@@ -24,6 +24,7 @@ from pydantic import ValidationError
 from petritype import Arcs, Net, NetOperations, PassOn, Place, Transition, petri_net
 from petritype.runner import protocol as wire
 from tests.test_runner_owner import Harness, methods, result
+from tests.firing_helpers import HeldStarts
 
 pytestmark = pytest.mark.asyncio
 
@@ -122,8 +123,9 @@ async def test_a_batch_transition_carries_its_bounds_and_another_carries_neither
 # --- times, where a firing is told ---------------------------------------------------------------
 
 
-async def test_a_batch_firing_tells_its_times_at_its_launch_and_in_its_in_flight_entry():
+async def test_a_batch_firing_tells_its_times_at_its_launch_and_in_its_in_flight_entry(monkeypatch):
     h = await loaded()
+    starts = HeldStarts(monkeypatch)
     lines = await h.send("fire", {"transition": "Throw"}, land=False)
     [launched] = told(lines, "launched")
     assert launched["times"] == 3, "three lumps, between its least of 2 and its most of 4"
@@ -131,6 +133,7 @@ async def test_a_batch_firing_tells_its_times_at_its_launch_and_in_its_in_flight
     [flying] = entries(result(await h.send("get_state")), "Throw", "in_flight")
     assert flying["times"] == 3
     assert list(flying) == ["firing", "launched_at", "tokens", "room_reserved", "times"]
+    starts.open.set()
     landed = await h.land()
     assert "times" not in told(landed, "landed")[0], "told at its first piece alone"
 
@@ -167,8 +170,9 @@ async def test_the_log_entry_of_a_batch_firing_carries_its_times_beside_its_star
     assert list(log)[:6] == ["seq", "firing", "transition", "started_at", "times", "duration_ms"]
 
 
-async def test_times_is_on_a_batch_firing_alone_and_not_on_another_in_flight_beside_it():
+async def test_times_is_on_a_batch_firing_alone_and_not_on_another_in_flight_beside_it(monkeypatch):
     h = await loaded()
+    starts = HeldStarts(monkeypatch)
     lines = await h.send("fire", {"transition": "Sweep"}, land=False)
     lines += await h.send("fire", {"transition": "Throw"}, land=False)
     assert [(each["transition"], each.get("times")) for each in told(lines, "launched")] == [
@@ -177,6 +181,7 @@ async def test_times_is_on_a_batch_firing_alone_and_not_on_another_in_flight_bes
     state = result(await h.send("get_state"))
     assert [each.get("times") for each in entries(state, "Sweep", "in_flight")] == [None]
     assert [each.get("times") for each in entries(state, "Throw", "in_flight")] == [3]
+    starts.open.set()
     await h.land()
     log = result(await h.send("get_log"))["entries"]
     assert [(each["transition"], each.get("times")) for each in log] == [("Sweep", None), ("Throw", 3)]

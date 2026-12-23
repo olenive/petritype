@@ -531,11 +531,11 @@ def waiting(lines: list, transition: str) -> list[bool]:
 
 @pytest.mark.asyncio
 async def test_the_runner_tells_the_library_s_count_and_a_fire_lands_what_holds_the_thread_first():
-    """With one thread, ``Slow`` in the subnet launches and returns, and its landing
-    waits on the runner's wake. ``Own``, injected for, is told waiting for a thread;
-    ``in_use`` stays at the limit, as the state says too. A fire of ``Own`` lands ``Slow``
-    first, its ``landed`` told before ``Own``'s ``launched``, and ``Own`` launches on
-    the thread it gave back."""
+    """With one thread, ``Slow`` in the subnet launches and runs on. ``Own``, injected for, is
+    told waiting for a thread, and ``in_use`` is at the limit, as the state says too. Once
+    ``Slow`` has returned, its wake not handled yet, a fire of ``Own`` is served once ``Slow`` has
+    landed: its ``landed`` and the answer that waited for it are told before ``Own``'s
+    ``launched``, and ``Own`` launches on the thread it gave back."""
     gate = threading.Event()
     h = Harness(the_runner_s_net(gate))
     told = await h.loaded("room-and-jobs", threads=1)
@@ -544,8 +544,6 @@ async def test_the_runner_tells_the_library_s_count_and_a_fire_lands_what_holds_
             if line.get("method") == "nested" and line["params"]["event"]["method"] == "launched"] == ["Slow"]
     told += lines
     wake = h.pending.pop(0)
-    gate.set()
-    landing = await wake.coroutine  # Slow has returned; its landing waits for ``completed``
     lines = await h.send("inject", {"place": "Jobs", "token": 5}, land=False)
     assert waiting(lines, "Own") == [True]
     told += lines
@@ -553,14 +551,20 @@ async def test_the_runner_tells_the_library_s_count_and_a_fire_lands_what_holds_
     assert result(state)["threads"] == {"limit": 1, "in_use": [[1, 1]]}
     assert result(state)["transitions"]["Own"]["waiting_for_thread"] is True
     told += state
+    gate.set()
+    landing = await wake.coroutine  # Slow has returned, and nothing has landed it
     lines = await h.send("fire", {"transition": "Own", "wait": True}, land=False)
     assert [
         (line["params"]["event"]["method"], line["params"]["event"]["params"]["transition"])
         if line.get("method") == "nested" else (line.get("method"), line.get("params", {}).get("transition"))
         for line in lines if line.get("method") in ("nested", "launched")
     ][:2] == [("landed", "Slow"), ("launched", "Own")], lines
+    [slow] = [at for at, line in enumerate(lines) if line.get("id") == "2"]
+    assert lines[slow]["result"]["firings"][0]["status"] == "landed"
+    assert slow < [line.get("method") for line in lines].index("launched")
     told += lines
-    lines = await h._follow(await h.owner.completed(landing), True)
+    assert (await h.owner.completed(landing)).lines == [], "a request landed what it was for"
+    lines = await h.land()
     assert [entry["status"] for entry in result(lines)["firings"]] == ["landed"]
     told += lines
     told_limits = thread_limits(told)

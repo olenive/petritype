@@ -26,6 +26,7 @@ from petritype import (
 )
 from petritype.core.events import Port
 from tests.test_runner_owner import NOW, Harness, methods, result
+from tests.firing_helpers import HeldStarts
 
 pytestmark = pytest.mark.asyncio
 
@@ -173,7 +174,7 @@ def held_line(stamp, *holders, places=None):
     return {"method": "held", "params": {**params, "marking_stamp": stamp, "running": False, "running_stamp": 0}}
 
 
-async def test_a_held_nets_stream_alone_keeps_its_state_through_take_launch_and_landing():
+async def test_a_held_nets_stream_alone_keeps_its_state_through_take_launch_and_landing(monkeypatch):
     harness, token, held, state = await loaded_yard()
     follower = Follower(state)
     assert "held_by" not in state and state["transitions"]["Fill"]["enabling_degree"] == 1
@@ -194,6 +195,7 @@ async def test_a_held_nets_stream_alone_keeps_its_state_through_take_launch_and_
         "the held net's own transition is held back by the room its holder reserved there"
     )
 
+    starts = HeldStarts(monkeypatch)
     launched = await harness.send("launch", {"firing": 1}, land=False)
     follower.follow(launched)
     await follower.agrees(harness)
@@ -202,6 +204,7 @@ async def test_a_held_nets_stream_alone_keeps_its_state_through_take_launch_and_
         "a reservation launched: its holder is no longer reserved, and the room stays"
     )
 
+    starts.open.set()
     landed = await harness.land()
     follower.follow(landed)
     await follower.agrees(harness)

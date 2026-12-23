@@ -46,6 +46,7 @@ from petritype import (
 from petritype.core.keys import Keys
 from petritype.runtime import Command, Extend, SetTokens, SwitchOn, by_control
 from tests.test_runner_owner import Harness, methods, result
+from tests.firing_helpers import HeldStarts
 
 
 def tenfold(n: int) -> int:
@@ -360,9 +361,10 @@ class TestAPress:
         }}]
 
     @pytest.mark.asyncio
-    async def test_a_removal_of_a_token_a_firing_reads_is_tokens_being_read_until_it_lands(self):
+    async def test_a_removal_of_a_token_a_firing_reads_is_tokens_being_read_until_it_lands(self, monkeypatch):
         h = await bench_loaded()
         [seen] = ids(the_net(h), "Seen")
+        starts = HeldStarts(monkeypatch)
         await h.send("fire", {"transition": "Look"}, land=False)
         lines = await h.send("press", {"control": "read"})
         assert lines == [{"id": "3", "error": {"code": "tokens_being_read", "message": (
@@ -371,6 +373,7 @@ class TestAPress:
             "what it read is still true when it lands, and only a firing that has a token alone takes it. Make the "
             "change once that firing has landed."
         )}}]
+        starts.open.set()
         await h.land()
         lines = await h.send("press", {"control": "read"})
         assert methods(lines) == ["removed", "enabled", "result"] and lines[0]["params"]["id"] == str(seen)

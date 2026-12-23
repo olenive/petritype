@@ -268,6 +268,6 @@ async def test_the_tries_a_told_return_and_a_cancel_launch_are_judged_by_the_one
     assert (await state(h))["threads"] == {"limit": 1, "in_use": [[2, 1]]}
 
     gates.open[1].set()
-    lines = await h._follow(await h.owner.completed(await h.pending.pop(0).coroutine), True)
+    lines = await h.land()
     assert launched(lines) == [1], "the try launches once Work has landed"
     assert [line["params"]["firing"] for line in lines if line.get("method") == "landed"] == [3, 1]

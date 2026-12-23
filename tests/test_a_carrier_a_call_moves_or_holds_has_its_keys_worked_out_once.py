@@ -13,6 +13,7 @@ the moment and the argument of each ask."""
 import asyncio
 import copy
 import dataclasses
+import datetime
 from typing import Any, Callable, Iterable, Literal, Optional
 
 import pytest
@@ -24,6 +25,7 @@ from petritype import (
     KeyFailedError,
     Landed,
     Launched,
+    ManualTime,
     NestedNets,
     Net,
     NetOperations,
@@ -32,6 +34,7 @@ from petritype import (
     Query,
     RunContext,
     Runner,
+    Timings,
     Transition,
     TransitionFailedError,
     petri_net,
@@ -532,8 +535,10 @@ async def test_a_call_that_lands_around_a_carrier_and_then_in_it_asks_the_inner_
     if by == "a call":
         assert await met(NetOperations.catch_up(net)) == [("Bays", "Bays(1) broke"), ("Docks", "Docks(2) broke")]
     else:
-        *_told, notification, answer = (await wire.send("fire", {"transition": "Ring"})).lines
-        assert "result" in answer and notification["method"] == "key_failed", "it only landed them, and no answer waits"
+        lines = list((await wire.send("fire", {"transition": "Ring"})).lines)
+        order = [line.get("method") for line in lines]
+        assert "result" in lines[-1] and order.index("key_failed") < order.index("launched"), "landed before it is served"
+        notification = lines[order.index("key_failed")]
         error = notification["params"]
         assert error["data"] == {"key": "crates", "place": "Bays", "token": str(dock.place_named("Bays").token_ids[0]),
                                  **where(wire.owner, dock)}
@@ -890,32 +895,48 @@ def test_a_filter_and_a_query_read_a_moved_carrier_s_keys_as_the_call_left_them(
 
 @pytest.mark.parametrize("fails", [False, True])
 def test_a_state_that_lists_a_held_carrier_asks_its_key_once_and_the_landing_tells_a_failure(fails, monkeypatch):
-    """``Leave`` holds the bay a ``Load`` landed in, in the same request. A read of the
+    """``Leave`` holds the bay a due try of ``Load`` landed in, in the same request. A read of the
     bay's own net asks nothing of its key; the loaded net's state shows the keys, asked
     once however many states are read, none where the key fails; and the landing at the
     wake, which no request waits for, tells the failure by a ``key_failed``
     notification."""
     keys = Keys()
 
+    time, tries = ManualTime(datetime.datetime(2026, 12, 23, 9, tzinfo=datetime.timezone.utc)), []
+
     def leave(bay: Net) -> int:
         return 1
+
+    def load(crate: int) -> int:
+        tries.append(crate)
+        if len(tries) == 1:
+            raise ValueError("dropped")
+        return crate
+
+    def loading() -> Net:
+        return NetOperations.build([
+            Place("Crates", int, [0, 1, 2]), Place("Loaded", int),
+            Transition("Load", load, inputs=[Arcs.take("crate", "Crates")], outputs=[Arcs.output("out", "Loaded")],
+                       inline=True, tries=2, wait_between_tries=Timings.after(datetime.timedelta(seconds=60))),
+        ], exposed=True)
 
     @petri_net(name="held-in-a-state")
     def factory() -> Net:
         return NetOperations.build([
-            Place("Bays", Net, [bay(3)], nested=True, stepping="inner_first", keys={"crates": keys.counted("Bays")}),
+            Place("Bays", Net, [loading()], nested=True, stepping="inner_first", keys={"crates": keys.counted("Bays")}),
             Place("Used", int),
             Transition("Leave", leave, inputs=[Arcs.take("bay", "Bays")], outputs=[Arcs.output("out", "Used")]),
         ], exposed=True)
 
-    wire = Wire(factory)
+    wire = Wire(factory, time)
 
     async def go():
         await wire.send("load", {"net": "held-in-a-state"})
         bays = (await wire.answer("get_state"))["result"]["marking"]["places"]["Bays"]["tokens"]
         inside = {"nested_id": bays[0]["nets"][0]["nested_id"]}
         [wake] = (await wire.send("fire")).launches
-        returned = await wake.coroutine  # Load has returned, and nothing has landed it
+        time.move_on(datetime.timedelta(seconds=60))
+        due = await wake.coroutine  # the next try of Load, which no call has launched
         starts = HeldStarts(monkeypatch)
         keys.take()
         left = await wire.send("fire", {"transition": "Leave"})
@@ -930,7 +951,7 @@ def test_a_state_that_lists_a_held_carrier_asks_its_key_once_and_the_landing_tel
         assert keys.take() == ["Bays(2)"]
         await starts.at_the_gate()
         await starts.let_through(1)
-        woken = await wire.owner.completed(returned)
+        woken = await wire.owner.completed(due)
         return [*woken.lines, *await wire.woken(woken), *await wire.woken(left)]
 
     lines = run(go())

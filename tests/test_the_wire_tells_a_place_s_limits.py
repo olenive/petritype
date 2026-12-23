@@ -26,6 +26,7 @@ from petritype.runner import protocol as wire
 from petritype.runner.translate import Topologies
 from petritype.runtime import Extend, SetTokens
 from tests.test_runner_owner import Harness, methods, result
+from tests.firing_helpers import HeldStarts
 
 
 
@@ -301,7 +302,7 @@ class TestAReaderOfALimit:
 class TestTheState:
 
     @pytest.mark.asyncio
-    async def test_a_place_with_a_capacity_tells_out_and_coming_and_no_other_place_does(self):
+    async def test_a_place_with_a_capacity_tells_out_and_coming_and_no_other_place_does(self, monkeypatch):
         h = await loaded("pantry")
         places = result(await h.send("get_state"))["marking"]["places"]
         assert places["Cup"] == {"count": 0, "out": 0, "coming": 0, "tokens": []}, "0 included"
@@ -311,15 +312,17 @@ class TestTheState:
         cup = result(await h.send("get_state"))["marking"]["places"]["Cup"]
         assert (cup["count"], cup["out"], cup["coming"]) == (0, 0, 2)
         await h.send("launch", {"transition": "Pour", "wait": True})
+        starts = HeldStarts(monkeypatch)
         await h.send("fire", {"transition": "Spill"}, land=False)
         cup = result(await h.send("get_state"))["marking"]["places"]["Cup"]
         assert (cup["count"], cup["out"], cup["coming"]) == (0, 1, 1), "one taken out, one coming"
+        starts.open.set()
         await h.land()
         cup = result(await h.send("get_state"))["marking"]["places"]["Cup"]
         assert (cup["count"], cup["out"], cup["coming"]) == (0, 0, 1), "the room it held freed as it landed"
 
     @pytest.mark.asyncio
-    async def test_a_reservation_holds_its_room_and_tells_it_and_the_second_is_held_back_by_it(self):
+    async def test_a_reservation_holds_its_room_and_tells_it_and_the_second_is_held_back_by_it(self, monkeypatch):
         h = await loaded("pantry")
         first, second = (await h.send("fire", {"transition": "Pour"}), await h.send("fire", {"transition": "Pour"}))
         [reserved] = told(first, "reserved")
@@ -334,6 +337,7 @@ class TestTheState:
         assert pour["enabled"] is False and pour["switched_on"] is True
         refused = error(await h.send("fire", {"transition": "Pour"}))
         assert refused["code"] == "not_enabled" and "no room in place 'Cup'" in refused["message"]
+        starts = HeldStarts(monkeypatch)
         launched = await h.send("launch", {"transition": "Pour"}, land=False)
         [entry] = told(launched, "launched")
         assert "tokens" not in entry and "room_reserved" not in entry and "left_behind" not in entry, (
@@ -341,6 +345,7 @@ class TestTheState:
         )
         flying = result(await h.send("get_state"))["transitions"]["Pour"]["in_flight"]
         assert flying[0]["room_reserved"] == [{"place": "Cup", "room": 1}], "held from its reservation on"
+        starts.open.set()
         await h.land()
 
     @pytest.mark.asyncio
@@ -405,11 +410,12 @@ class TestTheState:
 class TestRoomInACarriedNet:
 
     @pytest.mark.asyncio
-    async def test_a_firing_names_the_carried_place_by_the_nets_nested_id_and_a_full_one_holds_it_back(self):
+    async def test_a_firing_names_the_carried_place_by_the_nets_nested_id_and_a_full_one_holds_it_back(self, monkeypatch):
         h = await loaded("trays")
         state = result(await h.send("get_state"))
         unit = state["marking"]["places"]["Field"]["tokens"][0]["nets"][0]["nested_id"]
         await h.send("inject", {"place": "Orders", "token": "a"})
+        starts = HeldStarts(monkeypatch)
         lines = await h.send("fire", {"transition": "Hand Over"}, land=False)
         [launched] = told(lines, "launched")
         assert launched["room_reserved"] == [{"place": "Orders In", "nested_id": unit, "room": 1}]
@@ -417,6 +423,7 @@ class TestRoomInACarriedNet:
         assert flying[0]["room_reserved"] == launched["room_reserved"]
         inner = result(await h.send("get_state", {"nested_id": unit}))["marking"]["places"]["Orders In"]
         assert (inner["count"], inner["out"], inner["coming"]) == (0, 0, 1)
+        starts.open.set()
         await h.land()
         lines = await h.send("inject", {"place": "Orders", "token": "b"})
         [enabled] = told(lines, "enabled")

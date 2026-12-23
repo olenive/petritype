@@ -2244,10 +2244,31 @@ class Flights:
         real-time limit has passed or the clock reads its net-time deadline, or the loop
         of an async one has closed. Changes nothing but keeping the limit it finds passed
         (``_overdue``)."""
-        if flight.done is not None or Flights._overdue(flight) is not None:
-            return True
+        return flight.done is not None or Flights._overdue(flight) is not None or Flights._task_over(flight)
+
+    @staticmethod
+    def _task_over(flight: _Flight) -> bool:
+        """Whether the task of an async transition function has ended, or the loop it runs
+        on has closed."""
         task, loop = flight.task, flight.loop
         return task is not None and (task.done() or (loop is not None and loop.is_closed()))
+
+    @staticmethod
+    def any_returned(net: Net) -> bool:
+        """Whether a transition function of a firing in flight in ``net``'s tree has come to
+        something no call has landed, an async one's task ended included, or a function
+        abandoned there has returned and is not yet told. A limit that has passed is no
+        return. Changes nothing."""
+        for each in Flights.tree(net, abandoned=True):
+            if any(
+                flight.started and (flight.done is not None or Flights._task_over(flight))
+                for flight in each._live.values()
+            ) or any(
+                not record.told and AbandonedFunctions._has_returned(record)
+                for record in AbandonedFunctions._holding(each)
+            ):
+                return True
+        return False
 
     @staticmethod
     async def until_returned(net: Net, recheck: bool = True) -> None:

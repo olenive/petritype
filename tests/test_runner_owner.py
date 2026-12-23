@@ -37,6 +37,7 @@ from petritype.runner.owner import METHODS, Owner
 from petritype.runner.process import Frames, Gauges
 from petritype.runner.registry import Registry
 from petritype.runtime import ControlSpec
+from tests.firing_helpers import HeldStarts
 
 pytestmark = pytest.mark.asyncio
 
@@ -861,9 +862,10 @@ async def test_a_failing_transition_function_answers_a_fire_that_waits_with_its_
     assert line["result"]["progress"]["last_landed"] is None
 
 
-async def test_a_failing_transition_function_puts_the_launched_tokens_back_where_they_were():
+async def test_a_failing_transition_function_puts_the_launched_tokens_back_where_they_were(monkeypatch):
     h = Harness(fails)
     await h.loaded("fails")
+    starts = HeldStarts(monkeypatch)
     lines = await h.send("fire", land=False)
     assert_lines([
         note("launched", 1, firing=1, transition="Explode", launched_at=WHEN, tokens=[took("x", "In", "1")]),
@@ -873,6 +875,7 @@ async def test_a_failing_transition_function_puts_the_launched_tokens_back_where
     ], lines)
     [line] = await h.send("get_place_tokens", {"place": "In"})  # while the function runs: token 1 has left
     assert [t["id"] for t in line["result"]["tokens"]] == ["2"]
+    starts.open.set()
     lines = await h.land()
     assert lines == [
         note("failed", 2, firing=1, transition="Explode", kind="transition_function", error="ValueError: cannot take 1",
@@ -971,9 +974,10 @@ async def test_every_request_is_answered_at_once_while_a_firing_is_in_flight():
     assert h.pending == []
 
 
-async def test_get_token_waits_for_no_token_a_firing_took_and_finds_the_one_it_put_back():
+async def test_get_token_waits_for_no_token_a_firing_took_and_finds_the_one_it_put_back(monkeypatch):
     h = Harness(shapes)
     await h.loaded("shapes")
+    starts = HeldStarts(monkeypatch)
     lines = await h.send("fire", land=False)
     assert_lines([
         note("launched", 1, firing=1, transition="Bump", launched_at=WHEN, tokens=[
@@ -990,6 +994,7 @@ async def test_get_token_waits_for_no_token_a_firing_took_and_finds_the_one_it_p
     for taken in ("1", "2"):  # in no place, and answered at once
         [line] = await h.send("get_token", {"id": taken})
         assert line["error"]["code"] == "unknown_token"
+    starts.open.set()
     lines = await h.land()
     # ``Bump`` is no more enabled once it lands than while it was in flight: ``enabled``
     # tells only the threads in use.
@@ -1059,12 +1064,14 @@ async def test_get_state_does_not_wait_for_a_transition_function_running_on_its_
     assert out.lines[1]["params"]["transitions"] == told(Slow=1)
 
 
-async def test_shutdown_is_answered_while_airborne():
+async def test_shutdown_is_answered_while_airborne(monkeypatch):
     h = Harness(chain)
     await h.loaded("chain")
+    starts = HeldStarts(monkeypatch)
     await h.send("fire", land=False)
     [line] = await h.send("shutdown")
     assert line["result"] == {"status": "ok"} and h.exit
+    starts.open.set()
     for launch in h.pending:
         launch.coroutine.close()  # abandoned with the process
 
@@ -1092,7 +1099,7 @@ def ids_by_place(state) -> dict:
     return {name: [token["id"] for token in place["tokens"]] for name, place in state["marking"]["places"].items()}
 
 
-async def test_what_take_reset_read_and_survey_arcs_hand_over():
+async def test_what_take_reset_read_and_survey_arcs_hand_over(monkeypatch):
     """``launched`` names what the argument arcs take and read, arc by arc: the
     front token of a take or a read, and every token of one of list_of "all", an
     empty one's none. While the transition function runs, the taken tokens are
@@ -1124,6 +1131,7 @@ async def test_what_take_reset_read_and_survey_arcs_hand_over():
         ])
 
     h = Harness(mixed_arcs)
+    starts = HeldStarts(monkeypatch)
     await h.loaded("mixed-arcs")
     assert_lines([
         note("launched", 1, firing=1, transition="Work", launched_at=WHEN, tokens=[
@@ -1139,6 +1147,7 @@ async def test_what_take_reset_read_and_survey_arcs_hand_over():
         assert result(await h.send("get_token", {"id": read}))["id"] == read
     [line] = await h.send("get_token", {"id": "1"})
     assert line["error"]["code"] == "unknown_token"
+    starts.open.set()
     lines = await h.land()
     assert methods(lines) == ["landed", "enabled"], "no read waited for the landing"
 
@@ -1186,7 +1195,7 @@ async def test_a_keyed_take_beside_a_plain_take_on_one_place_hands_over_both():
         assert ids_by_place(result(await h.send("get_state")))["Nums"] == left, transition
 
 
-async def test_arcs_paired_by_same_key_hand_over_what_the_order_names():
+async def test_arcs_paired_by_same_key_hand_over_what_the_order_names(monkeypatch):
     """The order taken is the one whose courier is there; the arc paired with the
     order by its courier takes that courier, and puts it back with one more load,
     a new token, and the read arc paired with it hands over that courier's entry."""
@@ -1228,6 +1237,7 @@ async def test_arcs_paired_by_same_key_hand_over_what_the_order_names():
         ])
 
     h = Harness(bound_handover)
+    starts = HeldStarts(monkeypatch)
     await h.loaded("bound-handover")
     assert_lines([
         note("launched", 1, firing=1, transition="Dispatch", launched_at=WHEN, tokens=[
@@ -1242,6 +1252,7 @@ async def test_arcs_paired_by_same_key_hand_over_what_the_order_names():
         assert result(await h.send("get_token", {"id": untouched}))["id"] == untouched
     [line] = await h.send("get_token", {"id": "4"})
     assert line["error"]["code"] == "unknown_token"
+    starts.open.set()
     lines = await h.land()
     assert_lines([
         note("landed", 2, firing=1, transition="Dispatch", duration_ms=MS, produced=[
@@ -1252,7 +1263,7 @@ async def test_arcs_paired_by_same_key_hand_over_what_the_order_names():
     assert ids_by_place(result(await h.send("get_state")))["Couriers"] == ["3", "8"]
 
 
-async def test_a_read_in_flight_lacks_the_keyed_taken_tokens_and_what_is_passed_on_goes_back_to_its_place():
+async def test_a_read_in_flight_lacks_the_keyed_taken_tokens_and_what_is_passed_on_goes_back_to_its_place(monkeypatch):
     """Two keyed takes from one place, and one from each of two others whose token
     the transition function passes on back: while the transition function runs the
     state lists the rest of each place in order and ``get_token`` answers at once,
@@ -1292,6 +1303,7 @@ async def test_a_read_in_flight_lacks_the_keyed_taken_tokens_and_what_is_passed_
 
     h = Harness(two_keyed_takes)
     await h.loaded("two-keyed-takes")
+    starts = HeldStarts(monkeypatch)
     assert_lines([
         note("launched", 1, firing=1, transition="Work", launched_at=WHEN, tokens=[
             took("first", "Items", "2"), took("second", "Items", "4"), took("one", "Targets", "7"),
@@ -1306,6 +1318,7 @@ async def test_a_read_in_flight_lacks_the_keyed_taken_tokens_and_what_is_passed_
     for taken in ("7", "10"):
         [line] = await h.send("get_token", {"id": taken})
         assert line["error"]["code"] == "unknown_token"
+    starts.open.set()
     lines = await h.land()
     [landed] = [line["params"] for line in lines if line.get("method") == "landed"]
     assert [[entry["arc"], entry["place"], entry["id"]] for entry in landed["produced"]] == [
@@ -1341,12 +1354,14 @@ async def test_start_runs_to_quiescence_and_stops():
     assert not h.owner.running
 
 
-async def test_stop_cancels_nothing_and_ends_the_run():
+async def test_stop_cancels_nothing_and_ends_the_run(monkeypatch):
     h = Harness(chain)
     await h.loaded("chain", {"n": 3})
+    starts = HeldStarts(monkeypatch)
     assert methods(await h.send("start", land=False)) == ["result", "launched", "enabled"]
     [line] = await h.send("stop")
     assert line["result"]["running"] is False
+    starts.open.set()
     lines = await h.land()
     assert methods(lines) == ["landed", "enabled"]  # landed and reported; nothing more launched
     assert h.pending == [] and not h.owner.running

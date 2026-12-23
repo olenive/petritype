@@ -291,6 +291,7 @@ async def test_the_runner_s_wake_lands_in_every_net_before_it_launches_a_try_due
     told += await h.send("fire", {"transition": "Again"}, land=False)
     lines = await h._follow(await h.owner.completed(await h.pending.pop(0).coroutine), False)
     assert "try_failed" in [line.get("method") for line in lines], "its first call raised"
+    gates.open[2].clear()
     told += lines
     timer = h.pending.pop(0)
     told += await h.send("fire", {"transition": "Slow"}, land=False)
@@ -309,6 +310,7 @@ async def test_the_runner_s_wake_lands_in_every_net_before_it_launches_a_try_due
     state = await h.send("get_state", {}, land=False)
     assert result(state)["threads"] == {"limit": 2, "in_use": [[1, 2]]}, "Slow and the try"
     told += state
+    gates.open[2].set()
     gates.open[7].set()
     while h.pending:
         told += await h._follow(await h.owner.completed(await h.pending.pop(0).coroutine), False)

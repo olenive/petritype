@@ -27,8 +27,11 @@ net: it lands what has returned in every net of its tree, then launches the trie
 there, the earliest due first (``NetOperations.catch_up``). A function abandoned
 at a time-out or a cancellation is handed out likewise (``Outgoing.returning``), its
 return passed back through ``function_returned``, where a call on the net tells it.
-Every request is handled when it arrives, a read included. A ``reset`` or ``load``
-lands what has returned and cancels the rest first (``NetOperations.cancel_in_flight``).
+Every request is handled when it arrives, a read included, once what has returned by then
+has landed as its wake would land it (``Owner._land_first``), so that an answer and the
+lines around it do not depend on which came first; what else a request's own call ends, a
+firing out of time or the try of one that is due, it tells itself. A ``reset`` or ``load``
+then cancels what is in flight (``NetOperations.cancel_in_flight``).
 
 A started net fires one transition at a time, each turn the net's choice, the next
 launched once the run's own last firing has ended: at its landing, or through the
@@ -749,7 +752,8 @@ class Owner:
     # --- inputs ---
 
     async def handle(self, request: Union[dict, Request, Malformed]) -> Outgoing:
-        """One request (a decoded JSON object, or one already parsed)."""
+        """One request (a decoded JSON object, or one already parsed), served once what
+        has returned has landed (``_land_first``)."""
         out = Outgoing()
         parsed = Requests.parse(request) if isinstance(request, dict) else request
         if isinstance(parsed, Malformed):
@@ -757,6 +761,7 @@ class Owner:
             return out
         self._begins()
         self._look_at_until()
+        await self._land_first(out)
         if await self._serve(parsed, out):
             return out
         await self._after(out)
@@ -766,7 +771,8 @@ class Owner:
         """The wake ended, a call on the net having something to land: catch up the
         loaded net's tree (``_catch_up``), answer what waited, and keep a running net
         going. A ``Landing`` with no wake is a run's next
-        turn; one of a wake no longer out changes nothing."""
+        turn, taken once what has returned has landed (``_land_first``); one of a wake no
+        longer out changes nothing."""
         out = Outgoing()
         loaded = self._loaded
         if loaded is None or landing.generation != self.generation:
@@ -774,20 +780,21 @@ class Owner:
         self._begins()
         if landing.wake is None:
             loaded.turn_due = False
+            self._look_at_until()
+            await self._land_first(out)
         else:
             if landing.wake is not loaded.wake:
                 return out  # handed back already, or another handed out in its place
-            if loaded.wake_at is not None and ClockStates.reading(loaded.outer.net._clock) >= loaded.wake_at:
-                loaded.timed_at = loaded.wake_at
-            loaded.wake = loaded.wake_at = None
+            self._wake_came()
             self._look_at_until()
             await self._catch_up(out)
         await self._after(out)
         return out
 
     async def function_returned(self, returned: Returned) -> Outgoing:
-        """A function the engine abandoned returned: the runner catches up the loaded
-        net (``_catch_up``), which tells the return, its ``function_returned`` written by
+        """A function the engine abandoned returned: unless an input since has told it, the
+        runner catches up the loaded
+        net (``_land_first``), which tells the return, its ``function_returned`` written by
         the net its firing was in, and launches a try the function held, due in any net
         of the tree; and the net, free to launch once every abandoned function has
         returned, keeps going."""
@@ -796,9 +803,35 @@ class Owner:
             return out
         self._begins()
         self._look_at_until()
-        await self._catch_up(out, telling=True)
+        await self._land_first(out)
         await self._after(out)
         return out
+
+    async def _land_first(self, out: Outgoing) -> None:
+        """What every input but a wake does before anything of its own: where a function
+        has returned and no input has landed it (``Flights.any_returned``), do what its
+        wake would, as if that had come first. What has returned lands, each key is asked,
+        the changes are told, the answers they complete are written, and a running net
+        stops on what failed (``_catch_up``, ``_settle``). The wake out has then come. A
+        run's next turn is left to the end of the input, so that a ``stop`` is heard
+        before the net fires again."""
+        loaded = self._loaded
+        if loaded is None or not Flights.any_returned(loaded.outer.net):
+            return
+        if loaded.wake is not None:
+            if not loaded.wake.done():
+                loaded.wake.set_result(None)  # what it hands back changes nothing (``completed``)
+            self._wake_came()
+        await self._catch_up(out, telling=True)
+        await self._settle(out)
+
+    def _wake_came(self) -> None:
+        """The wake handed out has come, and with it the instant it was handed out for, if
+        the clock reads it."""
+        loaded = self._loaded
+        if loaded.wake_at is not None and ClockStates.reading(loaded.outer.net._clock) >= loaded.wake_at:
+            loaded.timed_at = loaded.wake_at
+        loaded.wake = loaded.wake_at = None
 
     async def _catch_up(self, out: Outgoing, *, telling: bool = False) -> None:
         """Catch up the loaded net (``NetOperations.catch_up``) where a net of its tree

@@ -6,12 +6,13 @@ looked at, and changes nothing; a request with neither param is applied as it ar
 
 import asyncio
 import threading
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
 from petritype import (
-    Arcs, Cancel, ControlSpec, Extend, Guards, Net, NetOperations, NotEnabledError, Place, SetParam, SetTokens, SubnetPlace,
-    SwitchOff, Transition, petri_net,
+    Arcs, Cancel, ControlSpec, Extend, Guards, ManualTime, Net, NetOperations, NotEnabledError, Place, SetParam, SetTokens,
+    SubnetPlace, SwitchOff, Transition, petri_net,
 )
 from petritype.runner.owner import DRIVING, METHODS, VIEWERS_KEPT, Owner
 from petritype.runner.protocol import ErrorCode, ProtocolError
@@ -328,16 +329,22 @@ async def test_a_change_of_the_run_the_net_or_its_clock_that_stands_takes_its_nu
     assert await highest(h, "anna") == 4
 
 
-def filing(told: str, raises: type[Exception] = RuntimeError, breaks_at: int = 0):
+def filing(
+    told: str, raises: type[Exception] = RuntimeError, breaks_at: int = 0, of: str = "", posts: bool = True,
+):
     """The factory of a net that files papers: ``File`` waits for its launch, and its guard
-    raises for the paper ``breaks_at``; ``Post``, async, returns at once. An observer raises
-    ``raises`` as it is told of the event named ``told``, the call then failing."""
+    raises for the paper ``breaks_at``; ``Post``, async, returns at once, or never unless it
+    ``posts``, its limit five seconds. An observer raises
+    ``raises`` as it is told of the event named ``told``, ``of`` a transition alone where given,
+    the call then failing."""
     def fits(paper: int) -> bool:
         if paper == breaks_at:
             raise RuntimeError("the guard broke")
         return True
 
     async def post(letter: int) -> int:
+        if not posts:
+            await asyncio.Event().wait()
         return letter
 
     @petri_net(name="filing", controls={
@@ -351,11 +358,12 @@ def filing(told: str, raises: type[Exception] = RuntimeError, breaks_at: int = 0
             Transition("File", lambda paper: paper, inline=True, waits_for_launch=True, auto_concurrency=3,
                        guard=Guards.function(fits),
                        inputs=[Arcs.take("paper", "Papers")], outputs=[Arcs.output("filed", "Filed")]),
-            Transition("Post", post, inputs=[Arcs.take("letter", "Letters")], outputs=[Arcs.output("posted", "Posted")]),
+            Transition("Post", post, inputs=[Arcs.take("letter", "Letters")], outputs=[Arcs.output("posted", "Posted")],
+                       real_time_limit=5),
         ])
 
         def seen(event, _path, _net) -> None:
-            if type(event).__name__ == told:
+            if type(event).__name__ == told and event.transition.startswith(of):
                 raise raises(*(("File", "an observer's fire", "why") if raises is NotEnabledError else ("the observer broke",)))
 
         NetOperations.observe(net, seen, inside=True, stop_on_failure=True)
@@ -393,19 +401,36 @@ async def test_a_cancel_an_observer_met_takes_its_number_and_is_applied_once(met
 
 @pytest.mark.parametrize("method, params, act", CANCELS[::2], ids=["cancel", "press"])
 async def test_an_error_met_before_the_cancel_takes_no_number(method, params, act):
-    """An observer raises as the request lands ``Post``, before it cancels anything."""
-    h = Harness(filing("Landed"))
+    """An observer raises as the request fails ``Post``, out of time, before it cancels anything."""
+    h = Harness(filing("Failed", of="Post", posts=False), real_time=ManualTime(datetime(2026, 12, 23, 9, tzinfo=timezone.utc)))
     await h.loaded("filing")
     await h.send("fire", {"transition": "File"})
     await h.send("fire", {"transition": "Post"}, land=False)
-    for _ in range(3):
-        await asyncio.sleep(0)  # Post, a task, begins and returns
+    await asyncio.sleep(0)  # Post, a task, begins
+    h.real_time.move_on(timedelta(seconds=5))
     lines = await h.send(method, {**params, **numbered("anna", 1)}, land=False)
-    assert "landed" in methods(lines)
+    assert methods(lines)[0] == "failed"
     assert lines[-1]["error"]["message"] == f"{act} met an error before any launch: RuntimeError: the observer broke"
     assert reserved(h) == [1] and await highest(h, "anna") == 0
     lines = await h.send(method, {**params, **numbered("anna", 1)}, land=False)
     assert methods(lines) == ["failed", "enabled", "result"], "sent again, it cancels"
+    assert reserved(h) == [] and await highest(h, "anna") == 1
+    for launch in h.pending:
+        launch.coroutine.close()
+
+
+@pytest.mark.parametrize("method, params, act", CANCELS[::2], ids=["cancel", "press"])
+async def test_an_error_met_as_what_had_returned_lands_first_is_no_request_s(method, params, act):
+    """An observer raises as ``Post`` lands, which the runner logs, as at a wake. The request
+    is then served, and takes its number."""
+    h = Harness(filing("Landed"))
+    await h.loaded("filing")
+    await h.send("fire", {"transition": "File"})
+    await h.send("fire", {"transition": "Post"}, land=False)
+    [flight] = [each for each in h.owner._loaded.outer.net._live.values() if each.task is not None]
+    await asyncio.wait([flight.task])
+    lines = await h.send(method, {**params, **numbered("anna", 1)}, land=False)
+    assert methods(lines) == ["landed", "failed", "enabled", "result"]
     assert reserved(h) == [] and await highest(h, "anna") == 1
     for launch in h.pending:
         launch.coroutine.close()
@@ -489,9 +514,10 @@ async def test_a_refusal_by_the_library_keeps_its_code(method, params, code):
 
 async def test_a_step_the_library_refuses_keeps_its_code():
     """While a function on a thread, its firing cancelled, has not returned."""
-    gate = threading.Event()
+    begun, gate = threading.Event(), threading.Event()
 
     def work(job: int) -> None:
+        begun.set()
         gate.wait(30)  # reached only where the test fails before it opens the gate
 
     @petri_net(name="working")
@@ -502,6 +528,7 @@ async def test_a_step_the_library_refuses_keeps_its_code():
     await h.loaded("working")
     try:
         await h.send("fire", {"transition": "Work"}, land=False)
+        assert await asyncio.to_thread(begun.wait, 30)
         await NetOperations.cancel_in_flight(h.owner._loaded.outer.net)
         *_told, answer = await h.send("step", numbered("anna", 1), land=False)
         assert answer["error"]["code"] == "function_still_running" and await highest(h, "anna") == 0

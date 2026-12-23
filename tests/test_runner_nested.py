@@ -31,6 +31,7 @@ from petritype.core.serialisation import Templates  # noqa: E402
 from petritype.runner.owner import Owner  # noqa: E402
 from petritype.runner.registry import Registry  # noqa: E402
 from petritype.runtime import ControlSpec, Replace, SetTokens  # noqa: E402
+from tests.firing_helpers import HeldStarts
 
 pytestmark = pytest.mark.asyncio
 
@@ -257,13 +258,14 @@ class TestReadsWhileHeld:
         assert [token["id"] for token in after] == [token["id"] for token in shelf]
         assert result(await harness.send("get_token", {"id": shelf[0]["id"]}))["nets"][0]["count"] == 2
 
-    async def test_a_read_of_an_inner_net_during_an_inner_transition_function_comes_from_its_snapshot(self):
+    async def test_a_read_of_an_inner_net_during_an_inner_transition_function_comes_from_its_snapshot(self, monkeypatch):
         """A ``fire`` whose turn falls to a net inside is answered at that firing's
         landing, so while the inner transition function runs the reads come
         first."""
         harness, shelf, spare = await loaded_boxes()
         nested_id = shelf[0]["nets"][0]["nested_id"]
         path = [step("Shelf", shelf[0]["id"], "counter")]
+        starts = HeldStarts(monkeypatch)
         lines = await harness.send("fire", land=False)
         assert methods(lines) == ["nested", "enabled", "nested"], "no answer until the inner firing lands"
         assert [lines[0]["params"]["event"]["method"], lines[2]["params"]["event"]["method"]] == ["launched", "enabled"]
@@ -279,6 +281,7 @@ class TestReadsWhileHeld:
         assert outer["marking"]["places"]["Shelf"]["count"] == 2, "the outer snapshot, with the holding box rendered"
         holding = result(await harness.send("get_token", {"id": shelf[0]["id"]}))
         assert holding["nets"][0]["count"] == 0, "answered at once, without the token the inner firing took"
+        starts.open.set()
         lines = await harness.land()
         assert lines[0]["method"] == "nested" and lines[0]["params"]["event"]["method"] == "landed"
         produced = lines[0]["params"]["event"]["params"]["produced"]
