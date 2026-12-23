@@ -2258,7 +2258,10 @@ class Flights:
         """Whether a transition function of a firing in flight in ``net``'s tree has come to
         something no call has landed, an async one's task ended included, or a function
         abandoned there has returned and is not yet told. A limit that has passed is no
-        return. Changes nothing."""
+        return. Changes nothing, and walks no tree in which no function runs."""
+        kept = KeptAnswers.tree(net)
+        if not (kept.in_flight or kept.abandoned):
+            return False
         for each in Flights.tree(net, abandoned=True):
             if any(
                 flight.started and (flight.done is not None or Flights._task_over(flight))
