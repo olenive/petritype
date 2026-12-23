@@ -1259,11 +1259,13 @@ class Owner:
         """Keys that failed in the change of a request, each told by the answer that waits
         for the firing whose end it was (``_to_answers``), if any. The request's own answer
         tells those its own change failed (``_key_failed``), unless it is ``refused``, answered
-        with an error of its own. One a landing of the request's call failed stops a running net
-        as the call settles, as where a wake lands the firing (``_keys_met``, ``_settle``),
+        with an error of its own. One that failed as the request's call ended a firing it only
+        found (``Launching.found_key``, ``Launching.own_key``) stops a running net
+        as the call settles, as at a wake (``_keys_met``, ``_settle``),
         unless a firing that failed there stops it. Any that neither tells is told before the
-        request's answer (``_unstopped``). Only a request that launches or cancels lands
-        anything (``Launching.found_key``, ``Launching.own_key``)."""
+        request's answer (``_unstopped``). What had returned as the request came has landed
+        (``_land_first``), so that a call that launches or cancels finds only a firing out of
+        time, a try that is due and a function that has returned since."""
         if not failures:
             return
         self._to_answers(failures, self._ended())
@@ -1288,17 +1290,13 @@ class Owner:
         it, which are the loaded net's own, carried by no token."""
         return {key for key, end in self._loaded.ends.items() if end}
 
-    def _to_answers(
-        self, failures: list[_KeyFailure], ended: set[tuple[Optional[int], int]],
-    ) -> list[_KeyFailure]:
-        """Keep each of ``failures`` that an answer that waits tells on that answer, and
-        hand those back: the
+    def _to_answers(self, failures: list[_KeyFailure], ended: set[tuple[Optional[int], int]]) -> None:
+        """Keep each of ``failures`` that an answer that waits tells on that answer: the
         first, in the order asked, that waits for one of the firings ``ended``, those the
         change ended (``_ended_in``), in a net the failing key's token carries, at any
         depth (``_carries``), since that end changed the net. Such an answer is
         ``key_failed`` once each of its firings has ended (``_settle``)."""
         loaded = self._loaded
-        told: list[_KeyFailure] = []
         for failure in failures:
             for pending in loaded.pending:
                 if any(
@@ -1306,9 +1304,7 @@ class Owner:
                     for key, _entry in pending.entries
                 ):
                     pending.keys_failed.append(failure)
-                    told.append(failure)
                     break
-        return told
 
     def _tell_keys(self, failures: list[_KeyFailure], out: Outgoing) -> None:
         """Keys that failed where no answer and no stop tells them: a ``key_failed``

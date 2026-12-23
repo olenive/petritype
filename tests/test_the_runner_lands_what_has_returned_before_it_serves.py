@@ -311,42 +311,67 @@ async def test_a_run_s_next_turn_is_taken_after_the_landing_as_where_the_wake_ca
         assert order.index("answer 2") < order.index("launched"), "answered before the turn"
 
 
+def loading_with_tries(load, **more: Any) -> Harness:
+    """The runner on a net whose ``Load`` runs ``load`` and whose ``Pack`` fails, its next try due
+    a second on, on a clock that stands still, so that a due try waits for a request."""
+    def pack(crate: int) -> int:
+        raise ValueError("dropped")
+
+    @petri_net(name="tries")
+    def tries() -> Net:
+        return NetOperations.build([
+            Place("Crates", int, [1, 2]), Place("Loaded", int),
+            Transition("Load", load, inputs=[Arcs.take("crate", "Crates")], outputs=[Arcs.output("out", "Loaded")], **more),
+            Transition("Pack", pack, inputs=[Arcs.take("crate", "Crates")], outputs=[Arcs.output("out", "Loaded")],
+                       inline=True, tries=3, wait_between_tries=Timings.after(SECOND)),
+        ])
+
+    return Harness(tries, real_time=ManualTime(NINE))
+
+
 async def test_a_wake_whose_return_a_request_landed_changes_nothing():
-    """On a clock that stands still a try that an ``advance`` made due waits for a request,
-    whichever came first: ``Pack`` failed, its next try a second on."""
-    async def left(wakes_first: bool) -> list[list[str]]:
+    """The ``advance`` landed ``Load`` and made a try of ``Pack`` due, which the wake that comes
+    then leaves, as where it came first."""
+    async def left(wakes_first: bool) -> list[str]:
         go_on = asyncio.Event()
 
         async def load(crate: int) -> int:
             await go_on.wait()
             return crate
 
-        def pack(crate: int) -> int:
-            raise ValueError("dropped")
-
-        @petri_net(name="tries")
-        def tries() -> Net:
-            return NetOperations.build([
-                Place("Crates", int, [1, 2]), Place("Loaded", int),
-                Transition("Load", load, inputs=[Arcs.take("crate", "Crates")], outputs=[Arcs.output("out", "Loaded")]),
-                Transition("Pack", pack, inputs=[Arcs.take("crate", "Crates")], outputs=[Arcs.output("out", "Loaded")],
-                           inline=True, tries=3, wait_between_tries=Timings.after(SECOND)),
-            ])
-
-        h = Harness(tries, real_time=ManualTime(NINE))
+        h = loading_with_tries(load)
         await h.send("load", {"net": "tries", "clock": STILL}, land=False)
         assert "try_failed" in methods(await h.send("fire", {"transition": "Pack"}, land=False))
         await h.send("fire", {"transition": "Load"}, land=False)
         go_on.set()
         landing = await h.pending.pop().coroutine
-        lines = [methods((await h.owner.completed(landing)).lines)] if wakes_first else []
-        lines.append(methods(await h.send("advance", {}, land=False)))
+        lines = methods((await h.owner.completed(landing)).lines) if wakes_first else []
+        lines += methods(await h.send("advance", {}, land=False))
         if not wakes_first:
             assert (await h.owner.completed(landing)).lines == []
         assert h.pending == [] and "try_launched" in methods(await h.send("fire", {"transition": "Load"}, land=False))
-        return [each for some in lines for each in some]
+        return lines
 
     assert await left(False) == await left(True) == ["landed", "clock", "result"]
+
+
+async def test_an_abandoned_function_s_return_a_request_told_changes_nothing_as_it_is_handed_in():
+    """As for a wake: the try of ``Pack`` the ``advance`` made due is left."""
+    held = Held()
+    h = loading_with_tries(lambda crate: held.function(crate), real_time_limit=5)
+    await h.send("load", {"net": "tries", "clock": STILL}, land=False)
+    await h.send("fire", {"transition": "Load"}, land=False)
+    assert await asyncio.to_thread(held.begun.wait, 10)
+    h.real_time.move_on(6 * SECOND)
+    assert "failed" in methods(await h.send("step", land=False)), "refused, once it has failed Load"
+    held.go_on.set()
+    returned = await h.returning.pop()
+    assert methods(await h.send("fire", {"transition": "Pack"}, land=False))[0] == "function_returned"
+    assert "clock" in methods(await h.send("advance", {}, land=False))
+    assert (await h.owner.function_returned(returned)).lines == []
+    assert "try_launched" in methods(await h.send("fire", {"transition": "Load"}, land=False))
+    for launch in h.pending:
+        launch.coroutine.close()
 
 
 def belt(function, **more: Any) -> Harness:
