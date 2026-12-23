@@ -667,16 +667,15 @@ async def test_a_reader_in_a_subnet_across_a_port_is_said_where_it_is():
 
 @pytest.mark.asyncio
 async def test_a_reader_in_the_net_around_across_a_port_has_no_way_down_to_it():
+    """It holds the net asked at its port, so that is the answer, whatever token ``Grab`` waits for."""
     gate = Gate()
     outer, sub = desk(gate, "the net around")
     peeking = await NetOperations.fire(outer, "Peek")
     assert peeking is not None
     await asyncio.wait_for(gate.begun.wait(), 5)
     found = NetOperations.waiting(sub)
-    assert isinstance(found, FreeTokenWaiting)
-    assert (found.transition, found.path, found.use) == ("Grab", (), "take")
-    assert found.token == WaitingToken(place="Inbox", id=sub.place_named("Inbox").token_ids[0])
-    assert found.holder == WaitingHolder(firing=peeking.id, transition="Peek", path=None, state="reads")
+    assert isinstance(found, HeldWaiting) and (found.path, found.token) == ((), None)
+    assert found.holder == WaitingHolder(firing=peeking.id, transition="Peek", path=None, state="in_flight")
     gate.open.set()
     await NetOperations.wait(outer, [peeking])
 

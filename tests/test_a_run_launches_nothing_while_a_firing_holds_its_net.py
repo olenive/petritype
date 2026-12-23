@@ -14,9 +14,9 @@ from typing import Any, Optional
 import pytest
 
 from petritype import (
-    AbandonedFunctions, Arcs, Clock, ClockWaiting, ExecutionMode, Extend, Fire, Firing, FunctionStillRunningError, Landed,
-    ManualTime, Net, NetOperations, PassOn, Place, Port, RunContext, Runner, RunSummary, SubnetPlace, Timings, Transition,
-    WaitingHolder,
+    AbandonedFunctions, Arcs, Clock, ClockWaiting, ExecutionMode, Extend, Fire, Firing, FunctionStillRunningError,
+    HeldWaiting, Landed, ManualTime, Net, NetOperations, PassOn, Place, Port, RunContext, Runner, RunSummary, SubnetPlace,
+    Timings, Transition, WaitingHolder,
 )
 from petritype.runtime import _wait_for_a_change
 
@@ -292,9 +292,13 @@ def test_its_instant_passed_while_its_net_is_held_it_names_what_was_due_and_who_
             summary = await asyncio.wait_for(run, 5)
         finally:
             city.gate.set()
-        assert not summary.quiesced and isinstance(summary.waiting, ClockWaiting)
-        assert (summary.waiting.what, summary.waiting.transition) == ("fire" if timed else "try", "Ring")
-        assert summary.waiting.at == NINE + MINUTE
+        assert not summary.quiesced
+        if timed:  # Ring is enabled: the firing that holds the net goes before what is due
+            assert isinstance(summary.waiting, HeldWaiting) and summary.waiting.token is None
+        else:
+            assert isinstance(summary.waiting, ClockWaiting)
+            assert (summary.waiting.what, summary.waiting.transition) == ("try", "Ring")
+            assert summary.waiting.at == NINE + MINUTE
         assert summary.waiting.holder == WaitingHolder(
             firing=move.id, transition="Move", path=None, state="reads" if holds == "reads its token" else "in_flight",
         )

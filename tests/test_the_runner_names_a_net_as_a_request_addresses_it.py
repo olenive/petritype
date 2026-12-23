@@ -139,10 +139,11 @@ async def test_what_a_net_waits_for_names_the_net_across_a_port_that_holds_its_t
     address = {"path": [{"place": "Desk"}]} if asked is desk else None
     found = result(await h.send("get_state", address))["waiting"]
     runner = "net 'across'" if holder is net else named(desk)
-    said = (
-        "transition 'Grab' waits for a free token: firing 1 of transition 'Peek' of {} reads a token it would take, "
-        "until it lands, and " + TAKER_WHY
-    )
+    said = "the net has something enabled and is held by firing 1 of transition 'Peek' of {}, until it lands" \
+        if asked is desk else (
+            "transition 'Grab' waits for a free token: firing 1 of transition 'Peek' of {} reads a token it would take, "
+            "until it lands, and " + TAKER_WHY
+        )
     assert found["words"] == said.format(runner), "the loaded net by its name, a subnet by its nested id"
     library = NetOperations.waiting(asked)
     assert library is not None and library.words == said.format(labelled(holder))

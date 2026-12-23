@@ -3,6 +3,8 @@ one of its ports, it waits until that firing lets go, and what the net waits for
 since when it has been due and the firing (``ClockWaiting.holder``): a timed transition, a
 due try and a deadline between tries alike, in the net around, whatever is in flight, in
 the held net asked itself, as a run ends and on the wire (rules/time.md 20, PROTOCOL.md §5).
+In the held net asked itself a timed transition is enabled, and the firing that holds the
+net then goes before what is due (``HeldWaiting``).
 No test sleeps: clocks stand still, and a function on a thread waits at a gate."""
 
 import asyncio
@@ -13,7 +15,7 @@ from typing import Any, Optional
 import pytest
 
 from petritype import (
-    AbandonedFunctions, Arcs, Clock, ClockWaiting, ExecutionMode, LaunchWaiting, Net, NetOperations, Place, RunContext,
+    AbandonedFunctions, Arcs, Clock, ClockWaiting, ExecutionMode, HeldWaiting, LaunchWaiting, Net, NetOperations, Place, RunContext,
     Runner, SubnetPlace, Timings, Transition, WaitingHolder, petri_net,
 )
 from tests.test_runner_owner import result
@@ -60,7 +62,8 @@ def test_what_is_due_in_a_held_net_is_named_with_its_instant_and_the_firing_that
             await yard.held(how, advanced=False)
             before = NetOperations.waiting(net)
             before = before.clock if isinstance(before, LaunchWaiting) else before
-            assert before is None or before.holder is None, "nothing is due yet"
+            enabled = what == "a timed transition" and not around
+            assert before is None or enabled or before.holder is None, "nothing is due yet"
             NetOperations.advance(yard.net)
             found = NetOperations.waiting(net)
             found = beside(found, how) if around else found
@@ -68,11 +71,13 @@ def test_what_is_due_in_a_held_net_is_named_with_its_instant_and_the_firing_that
                 assert found is None or found.what == "try" and found.at == DUE + MINUTE and found.holder is None
                 return
             kind, firing, words = WHAT[what]
+            holder = WaitingHolder(firing=1, transition="Move", path=() if around else None, state=state_of(holds, how))
+            if enabled:
+                assert isinstance(found, HeldWaiting) and (found.token, found.holder) == (None, holder) and before == found
+                return
             assert isinstance(found, ClockWaiting)
             assert (found.at, found.what, found.transition, found.firing) == (DUE, kind, "Charge", firing)
-            assert found.holder == WaitingHolder(
-                firing=1, transition="Move", path=() if around else None, state=state_of(holds, how),
-            )
+            assert found.holder == holder
             until = "until it lands" + (" or is cancelled" if how == "reserved" else "")
             said = f"waits for the clock: {words}, its net held by firing 1 of transition 'Move' of net " \
                    f"'#{yard.net.net_id}', {until}"
@@ -201,21 +206,27 @@ def test_of_two_firings_that_read_the_token_the_first_listed_is_named():
     asyncio.run(go())
 
 
-def test_a_net_inside_the_held_net_says_it_too():
+@pytest.mark.parametrize("what", ["a try", "a timed transition"])
+def test_a_net_inside_the_held_net_says_it_too(what: str):
     """The till is a subnet of the net whose token is read."""
     async def go() -> None:
-        inner = till("a timed transition")
+        inner = till(what)
         middle = NetOperations.build([SubnetPlace("Till", inner)], exposed=True)
         net = NetOperations.build([
             Place("Bay", Net, [middle], nested=True, stepping="passive"), Place("Go", int, [1]),
             Transition("Look", lambda **_handed: None, inputs=[Arcs.read("till", "Bay"), Arcs.take("go", "Go")],
                        waits_for_launch=True),
         ], exposed=True, clock=Clock.simulated(NINE))
+        if what == "a try":
+            await NetOperations.fire(inner, "Charge")
         await NetOperations.fire(net, "Look")
         NetOperations.advance(net)
         for each, places in ((inner, []), (middle, ["Till"])):
             found = NetOperations.waiting(each)
-            assert isinstance(found, ClockWaiting) and [step.place for step in found.path] == places
+            if what == "a try":
+                assert isinstance(found, ClockWaiting) and [step.place for step in found.path] == places
+            else:  # ``Charge`` is enabled, in the net asked or in one a step of it enters
+                assert isinstance(found, HeldWaiting) and found.token is None and found.path == ()
             assert found.holder == WaitingHolder(firing=1, transition="Look", path=None, state="reads")
 
     asyncio.run(go())
@@ -242,22 +253,29 @@ def test_the_net_a_token_was_reached_in_through_a_port_says_it_too(holds: str):
 
 
 def test_what_waits_in_a_held_net_goes_before_a_thread_its_holder_has():
-    """``Mix``, which has the one thread, reads the net whose ``Bake`` is due and needs one."""
+    """``Mix``, which has the one thread, reads the net where the next try of ``Bake`` is due
+    and needs one."""
     async def go() -> None:
         gate = threading.Event()
 
         def mix(net: Net) -> None:
             assert gate.wait(5), "the test never opened the gate"
 
+        def burnt(x: int) -> int:
+            raise ValueError("burnt")
+
         inner = NetOperations.build([
             Place("Dough", int, [1]), Place("Bread", int),
-            Transition("Bake", lambda x: x, inputs=[Arcs.take("x", "Dough")], outputs=[Arcs.output("y", "Bread")],
-                       timing=Timings.after(MINUTE)),
+            Transition("Bake", burnt, inputs=[Arcs.take("x", "Dough")], outputs=[Arcs.output("y", "Bread")],
+                       tries=2, wait_between_tries=Timings.after(MINUTE)),
         ], exposed=True)
         net = NetOperations.build([
             Place("Bay", Net, [inner], nested=True), Transition("Mix", mix, inputs=[Arcs.read("net", "Bay")]),
         ], exposed=True, clock=Clock.simulated(NINE))
         try:
+            bake = await NetOperations.fire(inner, "Bake")
+            assert bake is not None
+            await NetOperations.wait(inner, [bake])
             await NetOperations.fire(net, "Mix", threads=1)
             NetOperations.advance(net)
             found = NetOperations.waiting(inner)
@@ -299,7 +317,11 @@ async def test_the_wire_names_the_thing_and_the_firing_in_the_loaded_net_s_state
     assert result(await h.send("get_state"))["waiting"] == waiting
     held = result(await h.send("get_state", {"nested_id": nested_id}))
     assert held["held_by"] == [{"firing": 1, "transition": "Look", "reserved": True}]
-    assert held["waiting"] == {**clock, "words": said}
+    assert held["waiting"] == {
+        "kind": "held", "path": path, "nested_id": nested_id, "holder": clock["holder"],
+        "words": "the net has something enabled and is held by firing 1 of transition 'Look' of net 'yard', until it "
+                 "lands or is cancelled",
+    }, "Charge is enabled there, so the firing that holds the net is told first"
     lines = await h.send("start")
     told = next(line["params"] for line in lines if line.get("method") == "idle") if mode else stopped(lines)
     assert told["waiting"] == waiting

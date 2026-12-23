@@ -321,11 +321,9 @@ async def test_a_holder_in_the_net_around_the_net_asked_is_said_by_its_path_from
     await h.send("fire", {"transition": "Peek"}, land=False)
     inside = result(await h.send("get_state", {"path": [{"place": "Desk"}]}))
     found = inside["waiting"]
-    assert (found["kind"], found["transition"], found["path"], found["nested_id"]) == (
-        "free_token", "Grab", [{"place": "Desk"}], inside["nested_id"],
-    )
-    assert found["token"] == {"place": "Inbox", "id": inside["marking"]["places"]["Inbox"]["tokens"][0]["id"]}
-    assert found["holder"] == {"firing": 1, "transition": "Peek", "state": "reads"}, "the loaded net's: no path"
+    assert (found["kind"], found["path"], found["nested_id"]) == ("held", [{"place": "Desk"}], inside["nested_id"])
+    assert "token" not in found, "the net asked is itself held, at its port"
+    assert found["holder"] == {"firing": 1, "transition": "Peek", "state": "in_flight"}, "the loaded net's: no path"
     assert "waiting" not in result(await h.send("get_state")), "a subnet held at a port is not looked into"
     gate.open.set()
     await h.land()
@@ -349,7 +347,7 @@ async def test_a_holder_in_the_net_around_a_subnet_deeper_inside_is_said_by_its_
     assert inside["waiting"]["path"] == [{"place": "Floor"}, {"place": "Desk"}]
     assert inside["waiting"]["holder"] == {
         "firing": peeking.id, "transition": "Peek", "path": [{"place": "Floor"}], "nested_id": floor["nested_id"],
-        "state": "reads",
+        "state": "in_flight",
     }
     gate.open.set()
     await NetOperations.wait(net, [peeking])
