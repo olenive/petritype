@@ -228,53 +228,74 @@ response.
 
 ## 5. The state shape
 
-`get_state` returns:
+`get_state` returns the following, here from the Python runner with the
+`words` of `waiting` cut short:
 
-```json
+```json State
 {
   "protocol_version": 4,
   "runtime": "python",
-  "net": "parcel-distribution",
+  "net": "parcel-office",
   "generation": 1,
-  "marking_stamp": 42,
-  "running": false, "running_stamp": 4,
-  "clock": {"kind": "simulated", "now": "2026-12-08T10:00:02.000Z", "rate": 1},
+  "marking_stamp": 5,
+  "running": false, "running_stamp": 0,
+  "clock": {"kind": "simulated", "now": "2026-12-08T10:00:01.300Z", "rate": 1},
   "topology": {
-    "places": [{"name": "Receiving", "type_name": "Parcel", "serializable": true}],
-    "transitions": [{"name": "Sort", "detail": {"signature": "(parcel: Parcel) -> Sorted"},
-                     "runs": "thread", "waits_for_launch": false, "real_time_limit": 300.0,
-                     "auto_concurrency": 1, "per_thread": 1, "priority": 0.0}],
+    "places": [{"name": "Receiving", "type_name": "Parcel", "serializable": true},
+               {"name": "Rates", "type_name": "Rates", "serializable": true},
+               {"name": "Sorting", "type_name": "Parcel", "serializable": true}],
+    "transitions": [
+      {"name": "Sort",
+       "detail": {"function_name": "sort", "signature": "(parcel: Parcel, rates: Rates) -> PassOn[Parcel]"},
+       "runs": "thread", "waits_for_launch": false, "real_time_limit": 300.0, "auto_concurrency": 1,
+       "per_thread": 1, "priority": 0.0, "tries": 1, "switched_off_when_failed": false},
+      {"name": "Weigh", "detail": {"function_name": "weigh", "signature": "(parcel: Parcel) -> PassOn[Parcel]"},
+       "runs": "thread", "waits_for_launch": false, "real_time_limit": 0.5, "auto_concurrency": 1,
+       "per_thread": 1, "priority": 0.0, "tries": 1, "switched_off_when_failed": false}
+    ],
     "arcs": [
       {"name": "parcel", "place": "Receiving", "transition": "Sort", "direction": "in", "does": "take"},
-      {"name": "parcel", "place": "Sorting", "transition": "Sort", "direction": "out"}
+      {"name": "rates", "place": "Rates", "transition": "Sort", "direction": "in", "does": "read"},
+      {"name": "parcel", "place": "Sorting", "transition": "Sort", "direction": "out",
+       "count": {"as_many_as": "parcel"}, "passes_on": "parcel"},
+      {"name": "parcel", "place": "Receiving", "transition": "Weigh", "direction": "in", "does": "take"},
+      {"name": "parcel", "place": "Sorting", "transition": "Weigh", "direction": "out",
+       "count": {"as_many_as": "parcel"}, "passes_on": "parcel"}
     ],
-    "tie_break": "first_declared",
-    "hints": {"positions": {"Receiving": {"x": 0, "y": 0}}}
+    "tie_break": "first_declared"
   },
   "transitions": {
-    "Sort": {"switched_on": true, "enabled": true, "enabling_degree": 1, "waiting_for_free_token": false,
-             "firable": true, "waiting_for_thread": false, "reserved": [],
-             "in_flight": [{"firing": 7, "launched_at": "2026-12-08T10:00:00.000Z",
-                            "tokens": [{"arc": "parcel", "place": "Receiving", "does": "take", "id": "4",
-                                        "label": "Parcel(id=4, ...)"},
-                                       {"arc": "rates", "place": "Rates", "does": "read", "id": "3",
-                                        "label": "Rates(...)",
-                                        "held_by": [{"firing": 7, "transition": "Sort"}]}]}],
-             "counts": {"reserved": 7, "launched": 7, "landed": 6, "failed": 0}, "priority": 0.0}
+    "Sort": {"switched_on": true, "enabled": false, "enabling_degree": 0, "waiting_for_free_token": false,
+             "firable": false, "waiting_for_thread": false, "reserved": [],
+             "in_flight": [{"firing": 2, "launched_at": "2026-12-08T10:00:00.284Z",
+                            "tokens": [{"arc": "parcel", "place": "Receiving", "does": "take", "id": "2",
+                                        "label": "{\"id\":2}"},
+                                       {"arc": "rates", "place": "Rates", "does": "read", "id": "4",
+                                        "label": "{\"zone\":7}",
+                                        "held_by": [{"firing": 2, "transition": "Sort"}]}]}],
+             "between_tries": [], "counts": {"reserved": 2, "launched": 2, "landed": 1, "failed": 0}},
+    "Weigh": {"switched_on": true, "enabled": true, "enabling_degree": 0, "waiting_for_free_token": true,
+              "firable": true, "waiting_for_thread": false, "reserved": [], "in_flight": [], "between_tries": [],
+              "counts": {"reserved": 1, "launched": 1, "landed": 0, "failed": 1}, "priority": 0.0}
   },
   "marking": {
     "places": {
-      "Receiving": {"count": 7, "tokens": [{"id": "1", "label": "Parcel(id=1, ...)", "fill": "#d94f4f"}]},
-      "Rates": {"count": 1, "tokens": [{"id": "3", "label": "Rates(...)",
-                                         "held_by": [{"firing": 7, "transition": "Sort"}]}]}
+      "Receiving": {"count": 1, "tokens": [{"id": "3", "label": "{\"id\":3}", "fill": "#d94f4f",
+                                            "held_by": [{"firing": 3, "transition": "Weigh"}]}]},
+      "Rates": {"count": 1, "tokens": [{"id": "4", "label": "{\"zone\":7}",
+                                        "held_by": [{"firing": 2, "transition": "Sort"}]}]},
+      "Sorting": {"count": 1, "tokens": [{"id": "1", "label": "{\"id\":1}"}]}
     }
   },
   "progress": {
-    "counts": {"reserved": 7, "launched": 7, "landed": 6, "failed": 0}, "last_landed": "Sort",
-    "last_progress_at": "2026-12-08T09:59:58.120Z"
+    "counts": {"reserved": 3, "launched": 3, "landed": 1, "failed": 1}, "last_landed": "Sort",
+    "last_progress_at": "2026-12-08T10:00:00.003Z"
   },
-  "abandoned": [{"firing": 5, "transition": "Weigh", "kind": "timed_out", "launched_at": "2026-12-08T09:54:00.000Z"}],
-  "threads": {"limit": 4, "in_use": [[1, 1]]}
+  "abandoned": [{"firing": 3, "transition": "Weigh", "kind": "timed_out", "launched_at": "2026-12-08T10:00:00.284Z"}],
+  "threads": {"limit": 4, "in_use": [[1, 2]]},
+  "waiting": {"kind": "free_token", "words": "transition 'Weigh' waits for a free token: ...",
+              "transition": "Weigh", "token": {"place": "Receiving", "id": "3"}, "use": "take",
+              "holder": {"firing": 3, "transition": "Weigh", "state": "keeps"}}
 }
 ```
 
@@ -517,7 +538,7 @@ once per generation and lays it out.
   (`slot`, the result's position, went on 2026-12-04; a reader keeps it as
   it came). From the conformance net `parcel-distribution` (§11):
 
-  ```json
+  ```json Arc
   {"name": "parcels", "place": "Staging Area", "transition": "Dispatch Truck", "direction": "in", "does": "take", "list_of": "all", "at_least": 2}
   {"name": "dispatched", "place": "Dispatched", "transition": "Dispatch Truck", "direction": "out", "at_least": 0, "at_most": {"as_many_as": "parcels"}, "passes_on": "parcels"}
   {"name": "left", "place": "Staging Area", "transition": "Dispatch Truck", "direction": "out", "at_least": 0, "at_most": {"as_many_as": "parcels"}}
@@ -914,7 +935,7 @@ also takes `viewer` and `request_number` (§6.7).
 
 ### 6.1 `describe`
 
-```json
+```json Describe
 {
   "protocol_version": 4,
   "runtime": "rust",
@@ -1463,7 +1484,7 @@ with the net at rest:
 2. The `start` arrives, and is refused. The net stays at rest, as the viewer
    last asked:
 
-   ```json
+   ```json error
    {"id": "31", "error": {"code": "overtaken",
      "message": "request 5 of viewer 'k3v9' is overtaken: its request 6 is applied already",
      "data": {"last_applied": 6, "running": false, "running_stamp": 4}}}
@@ -1620,7 +1641,7 @@ No `enabled` is sent for a baseline itself.
 `get_log {after?, limit?}` returns `{entries: [...]}` from a bounded ring the
 runner keeps (at least the last 1000 firings). An entry is:
 
-```json
+```json LogEntry
 {"seq": 12, "firing": 12, "transition": "Sort", "started_at": "...", "duration_ms": 3.1,
  "outcome": "landed", "consumed": [{"arc": "parcel", "place": "Receiving", "id": "4"}],
  "produced": [{"arc": "parcel", "place": "Sorting", "id": "4"}]}
@@ -1653,7 +1674,7 @@ at the time) and the inner net's place names and token ids; `seq` is shared.
 `get_log` with a `path` or `nested_id` returns only the entries of that net
 and of nets inside it. A firing in the bus's cabin:
 
-```json
+```json LogEntry
 {"seq": 13, "firing": 1, "transition": "Sit", "started_at": "...", "duration_ms": 0.4,
  "outcome": "landed", "consumed": [{"arc": "passenger", "place": "Door", "id": "1"}],
  "produced": [{"arc": "seats", "place": "Seats", "id": "1"}],
@@ -2044,9 +2065,9 @@ enforces that by its own means (§13.4).
 Conformance is tested by recorded transcripts in `tests/protocol/`, one JSON
 file per scenario, each over one conformance net. Both runtimes replay every
 one, through the runner's state machine without a process and over pipes
-against the runner binary.
+against the runner binary. One of them, shortened:
 
-```json
+```json partial
 {
   "net": "parcel-distribution",
   "params": {},
@@ -2057,7 +2078,7 @@ against the runner binary.
      "expect": ["..."]},
     {"send": {"method": "fire", "params": {"wait": true}},
      "expect": [
-       {"method": "launched", "params": {"firing": 1, "transition": "Sort",
+       {"method": "launched", "params": {"firing": 1, "transition": "Sort", "launched_at": "<time>",
                                          "tokens": [{"arc": "parcel", "place": "Receiving", "id": "<id:r1>", "does": "take"}],
                                          "marking_stamp": "<stamp>", "running": false, "running_stamp": 0}},
        {"method": "enabled", "params": {"transitions": {"Sort": {"enabling_degree": 0, "waiting_for_free_token": false,
@@ -2459,10 +2480,11 @@ the list counted from 0.
 An event inside an inner net reaches the host as one `nested` notification
 (§7.2) wrapping the notification the inner net would have sent on its own:
 
-```json
+```json notification
 {"method": "nested", "params": {
   "path": [{"place": "Depot", "token": "17", "net": "cabin"}], "nested_id": "3",
   "event": {"method": "launched", "params": {"firing": 1, "transition": "Sit",
+                                             "launched_at": "2026-12-08T10:00:04.000Z",
                                              "tokens": [{"arc": "passenger", "place": "Door", "id": "1", "does": "take"},
                                                         {"arc": "doors_open", "place": "Doors Open", "id": "2", "does": "read"}],
                                              "marking_stamp": 4, "running": false, "running_stamp": 2}},
@@ -2498,7 +2520,7 @@ The JSON form of a token that holds nets (`get_token` with `kind: "json"`,
 `inject`, and a saved net) is the token's own fields plus, under the name of
 each inner net, that net's state:
 
-```json
+```json token
 {"name": "Bus 1", "kind": "Bus", "destination": null,
  "cabin": {"template": "Cabin",
            "marking": {"Door": [], "Seats": ["Ada", "Bram"], "Standing": ["Cato"], "Announcements": [],
@@ -2598,15 +2620,18 @@ at whatever depth, and the loaded net is the one the process loaded.
   outer topology lists no other place of the subnet, and an arc of the
   outer net names a port with `port` beside `place`:
 
-  ```json
-  {"places": [{"name": "Door", "type_name": "Hero", "serializable": true},
-              {"name": "Level 3", "type_name": "Level", "subnet": true, "stepping": "inner_first",
-               "ports": [{"name": "Lobby", "type_name": "Hero", "serializable": true},
-                         {"name": "Exit Hall", "type_name": "Hero", "serializable": true}]}],
-   "transitions": [{"name": "Enter", "runs": "thread", "real_time_limit": 300.0, "auto_concurrency": 1,
-                    "per_thread": 1, "priority": 0.0}],
+  ```json Topology
+  {"places": [{"name": "Door", "type_name": "Hero", "serializable": false},
+              {"name": "Level 3", "type_name": "Level", "subnet": true,
+               "ports": [{"name": "Lobby", "type_name": "Hero", "serializable": false},
+                         {"name": "Exit Hall", "type_name": "Hero", "serializable": false}],
+               "stepping": "inner_first"}],
+   "transitions": [{"name": "Enter", "detail": {"function_name": "move", "signature": "(hero: Hero) -> PassOn[Hero]"},
+                    "runs": "thread", "waits_for_launch": false, "real_time_limit": 300.0, "auto_concurrency": 1,
+                    "per_thread": 1, "priority": 0.0, "tries": 1, "switched_off_when_failed": false}],
    "arcs": [{"name": "hero", "place": "Door", "transition": "Enter", "direction": "in", "does": "take"},
-            {"name": "hero", "place": "Level 3", "port": "Lobby", "transition": "Enter", "direction": "out"}],
+            {"name": "hero", "place": "Level 3", "port": "Lobby", "transition": "Enter", "direction": "out",
+             "count": {"as_many_as": "hero"}, "passes_on": "hero"}],
    "tie_break": "first_declared"}
   ```
 
@@ -2634,7 +2659,7 @@ at whatever depth, and the loaded net is the one the process loaded.
   Its `count` and `marking_stamp` are readings, as those of `nets[]` are (§4); the ports' counts
   and tokens are stamped with the outer net, by the rule on stamps below.
 
-  ```json
+  ```json Marking
   {"places": {
     "Door": {"count": 1, "tokens": [{"id": "11", "label": "Hero(name='Ada')"}]},
     "Level 3": {"subnet": {"nested_id": "5", "path": [{"place": "Level 3"}], "template": "Level", "marking_stamp": 7, "count": 2},
@@ -2744,9 +2769,10 @@ at whatever depth, and the loaded net is the one the process loaded.
   write these four lines, shown here as one array, with the `enabled`
   lines left out:
 
-  ```json
+  ```json notification
   [
     {"method": "launched", "params": {"firing": 3, "transition": "Enter",
+                                      "launched_at": "2026-12-08T10:00:04.000Z",
                                       "tokens": [{"arc": "hero", "place": "Door", "id": "11", "does": "take"}],
                                       "marking_stamp": 43, "running": false, "running_stamp": 2}},
     {"method": "landed", "params": {"firing": 3, "transition": "Enter",
@@ -2756,6 +2782,7 @@ at whatever depth, and the loaded net is the one the process loaded.
     {"method": "nested", "params": {
       "path": [{"place": "Level 3"}], "nested_id": "5",
       "event": {"method": "launched", "params": {"firing": 2, "transition": "Walk In",
+                                                 "launched_at": "2026-12-08T10:00:05.000Z",
                                                  "tokens": [{"arc": "hero", "place": "Lobby", "id": "4", "does": "take"}],
                                                  "outer_marking_stamp": 45,
                                                  "marking_stamp": 9, "running": false, "running_stamp": 2}},
@@ -3018,7 +3045,7 @@ implement this section.
 
 A filter is a function with its arguments, one object naming its `"function"`:
 
-```json
+```json filter
 {"function": "greater_than", "key": "weight", "value": 20.0}
 {"function": "greater_than", "key": "weight", "parameter": "limit"}
 {"function": "one_of", "key": "zone", "values": [7, 9]}
@@ -3172,9 +3199,9 @@ handed the tokens of the arcs it reads and the net's parameters it asks for,
 never the net, and gives the same answer for the same inputs; how often it is
 asked is not promised. On the wire (§5.1):
 
-```json
+```json guard
 {"function": "same_key", "arcs": [{"arc": "parcel", "key": "zone"}, {"arc": "van", "key": "zone"}]}
-{"function": "all_of", "guards": [{"function": "same_key", "arcs": [...]}, {"function": "fits"}]}
+{"function": "all_of", "guards": [{"function": "same_key", "arcs": [{"arc": "parcel", "key": "zone"}, {"arc": "van", "key": "zone"}]}, {"function": "fits"}]}
 {"function": "fits"}
 ```
 
@@ -3205,7 +3232,7 @@ starts: the tokens of each input arc that takes that it decides, marked
 the tokens of every other arc (`rules/enabling.md` 16 to 23). On the wire
 (§5.1):
 
-```json
+```json binding function
 {"function": "as_much_as_fits", "arc": "parcels", "least": 1, "most": {"parameter": "load"}}
 {"function": "declaration_order", "arcs": ["a", "b"]}
 {"function": "even_shares", "arcs": []}
