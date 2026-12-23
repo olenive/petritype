@@ -545,6 +545,69 @@ def test_transcript_is_shared_safe(path: Path):
     assert not problems, f"{path.name}:\n" + "\n".join(problems)
 
 
+def _running_told(line: dict) -> list[tuple]:
+    """``(running, running_stamp)`` as a line says them (§4): in a notification, once more
+    in the event a ``nested`` wraps, in a result and in an ``overtaken``'s ``data``. None for
+    a line that says neither."""
+    body = next((line[key] for key in ("params", "result") if key in line), line.get("error", {}).get("data", {}))
+    said = [(body.get("running"), body.get("running_stamp"))] if body.keys() & {"running", "running_stamp"} else []
+    return said + (_running_told(_event(line)) if _event(line) else [])
+
+
+def _out_of_step(transcript: dict) -> list[str]:
+    """Where a transcript's ``running_stamp`` is not the count of the changes of ``running``
+    from 0 at rest (§4): from line to line it rises by one where ``running`` changes and
+    stays where it does not, a ``nested`` and the event it wraps saying the same."""
+    problems = []
+    last = (False, 0)
+    for index, exchange in enumerate(transcript["exchanges"]):
+        for n, line in enumerate(exchange["expect"]):
+            for running, stamp in _running_told(line):
+                expected = last[1] + (running != last[0])
+                if stamp != expected:
+                    problems.append(f"exchange {index} line {n}: running {running} at {stamp!r}, not {expected}")
+                last = (running, stamp)
+    return problems
+
+
+@pytest.mark.parametrize("path", TRANSCRIPTS, ids=[path.stem for path in TRANSCRIPTS])
+def test_a_transcripts_running_stamp_rises_where_running_changes_and_nowhere_else(path: Path):
+    transcript = load_transcript(path)
+    assert any(_running_told(line) for exchange in transcript["exchanges"] for line in exchange["expect"])
+    problems = _out_of_step(transcript)
+    assert not problems, f"{path.name}:\n" + "\n".join(problems)
+
+
+def test_a_transcript_with_one_stamp_altered_is_out_of_step():
+    """Whichever it is: a notification's, inside a ``nested``, a result's or an
+    ``overtaken``'s; and so is one whose ``running`` is."""
+    pair = {"running": True, "running_stamp": 1}
+    event = {"method": "landed", "params": {**pair}}
+    transcript = {"exchanges": [
+        {"expect": [{"method": "reloaded", "params": {"running": False, "running_stamp": 0}},
+                    {"id": "1", "result": {"running": False, "running_stamp": 0}}]},
+        {"expect": [{"id": "2", "result": {**pair}}, {"method": "nested", "params": {"event": event, **pair}}]},
+        {"expect": [{"id": "3", "error": {"code": "overtaken", "data": {"last_applied": 2, **pair}}}]},
+        {"expect": [{"id": "4", "error": {"code": "not_enabled"}}, {"id": "5", "result": {"status": "ok"}}]},
+        {"expect": [{"id": "6", "result": {"running": False, "running_stamp": 2}}]},
+    ]}
+    assert _out_of_step(transcript) == []
+
+    def pairs(value) -> list[dict]:
+        inside = value.values() if isinstance(value, dict) else value if isinstance(value, list) else []
+        return [value] * (isinstance(value, dict) and "running" in value) + [each for item in inside for each in pairs(item)]
+
+    assert len(pairs(transcript)) == 7
+    for said in pairs(transcript):
+        kept = dict(said)
+        for altered in ({"running_stamp": kept["running_stamp"] + 1}, {"running_stamp": kept["running_stamp"] - 1},
+                        {"running": not kept["running"]}):
+            said.update(altered)
+            assert _out_of_step(transcript), altered
+            said.update(kept)
+    assert _out_of_step(transcript) == []
+
+
 # --- the harness itself --------------------------------------------------------------------
 
 
