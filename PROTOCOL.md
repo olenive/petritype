@@ -1076,48 +1076,49 @@ request when it arrives.
   `fire` and a `step` are refused only for what stops the whole net. Any other
   refusal changes nothing in the net; a `waiting_for_thread` met as the
   system refused a thread follows the `enabled` that tells that refusal (§5).
-- **The thread limit.** `load` states the loaded net's `threads`
-  (§6.2), kept by `reset`. The calls of transition functions on threads in
-  the net and in every net inside it, whoever launched them, never use more:
-  each uses `1 / per_thread` of a thread (§5.1) while it counts (§5), and an
-  inline or async one none. A transition
-  whose function does not fit waits for a thread (§5.2): `step` and the
-  net's choice pass over it, a named `fire` is refused. Where the system
-  refuses a thread while a call counts, that launch waits so, and so does
-  every function on a thread in the tree while the refusal holds (§5); with
-  none counting it is `thread_unavailable`, also for a try the request finds
-  due, whose firing stays between tries. So is the answer that waits for that
-  firing, whoever found the try due, a request, a wake or a run's turn; at a
-  wake or a turn a running net stops on it, reason `transition_failed` (since
-  2026-12-22), and where neither tells it the
+- **The thread limit.** `load` states the loaded net's `threads` (§6.2), kept
+  by `reset`. The calls of transition functions on threads in the net and in
+  every net inside it, whoever launched them, never use more: each uses `1 /
+  per_thread` of a thread (§5.1) while it counts (§5), and an inline or async
+  one none. A transition whose function does not fit waits for a thread
+  (§5.2): `step` and the net's choice pass over it, a named `fire` is refused.
+  Where the system refuses a thread while a call counts, that launch waits so,
+  and so does every function on a thread in the tree while the refusal holds
+  (§5); with none counting it is `thread_unavailable`, also for a try the
+  request finds due, whose firing stays between tries. So is the answer that
+  waits for that firing, whoever found the try due, a request, a wake or a
+  run's turn; at a wake or a turn a running net stops on it, reason
+  `transition_failed` (since 2026-12-22), and where neither tells it the
   notification `thread_unavailable` does (§7.2), and the try stays due until a
-  later call lands. Every launch anywhere
-  in the tree is judged against it, a try due included: `fire`, `step`,
-  `launch`, `cancel`, a press, a wake and a run; the launch of an async
-  function changes no `threads`. Each of these first lands what has
-  returned anywhere in the tree, from the loaded net down, its `landed` or
-  `failed` told before its own lines, so no thread a result already back
-  holds refuses a launch. Each transition function runs as its
+  later call lands. Every launch anywhere in the tree is judged against it, a
+  try due included: `fire`, `step`, `launch`, `cancel`, a press, a wake and a
+  run; the launch of an async function changes no `threads`. What has returned
+  anywhere in the tree has landed by then (below), so no thread a result
+  already back holds refuses a launch. Each transition function runs as its
   transition's `runs` says (§5.1): the Python runner runs an async one as a
-  task of its event loop, the Rust runner on the executor its host hands it. A runtime whose executor is its own event loop,
-  as the Python runner's is, never sends `no_spawner` or `wait_would_block`.
-  In a started net either is a refusal of the run's own choice, and stops it
-  as any does: `execution_stopped`, reason `transition_failed`, the Rust
-  runner's `error_type` `"error"`. An inline function holds the runner,
-  which reads no request until its firing lands.
-- **The runner lands a firing when its transition function returns**, woken
-  by the return itself, and writes `landed` or `failed`, then `enabled`. No
-  polling: it wakes for a request, a function's return, the earliest
-  real-time limit or
-  net-time deadline of a firing in flight, an abandoned function's return,
-  and, while running on a clock that moves, with one timer for the earliest in
-  the tree, the next instant something comes due: a timed transition's due
-  instant, the instant a transition that reads external state is to be asked
-  again (`rechecked every`, §5.1), and the run's `until`. On a clock that
-  stands still those come only by `advance`, and no timer is set; nor is one
-  for a net not running, but at the next try or the deadline of a firing
-  between tries, which wakes it on a clock that moves, running or not (Tries,
-  below).
+  task of its event loop, the Rust runner on the executor its host hands it. A
+  runtime whose executor is its own event loop, as the Python runner's is,
+  never sends `no_spawner` or `wait_would_block`. In a started net either is a
+  refusal of the run's own choice, and stops it as any does:
+  `execution_stopped`, reason `transition_failed`, the Rust runner's
+  `error_type` `"error"`. An inline function holds the runner, which reads no
+  request until its firing lands.
+- **The runner lands a firing when its transition function returns**, woken by
+  the return itself: it writes `landed` or `failed`, then `enabled`, then the
+  answers that completes, then the stop of a run where a firing or a key
+  failed. A request of any kind, a read too, or a run's next turn that comes
+  before that wake is handled is served after all this, on the net as it then
+  is, the run's next turn after the request (since 2026-12-23). A firing out
+  of time or a due try that a request's own call ends is told before its
+  answer. No polling: the runner wakes for a request, the return of a
+  function, an abandoned one too, the earliest real-time limit or net-time
+  deadline of a firing in flight, and, while running on a clock that moves,
+  with one timer for the earliest in the tree, the next instant something
+  comes due: a timed transition's due instant, the instant a transition that
+  reads external state is asked again (`rechecked every`, §5.1), and the run's
+  `until`. On a clock that stands still those come only by `advance`, and no
+  timer is set; nor is one for a net not running, but at the next try or the
+  deadline of a firing between tries, on a clock that moves (Tries, below).
 - **The clock.** `advance {to}` moves the loaded net's simulated clock to the
   instant `to`, `advance {by}` by `by` seconds, a number, 0 or more, and
   `advance {}` to the next time anything is due in its tree; it answers the
@@ -1145,62 +1146,63 @@ request when it arrives.
   transition that reads external state is asked again, which happens at its
   net's next choice or reading (a `fire`, a `step`, a state, an `advance`, a
   `set_clock_rate`). On a clock that moves, `advance` passes what is due.
-- **`start {until?}`** runs the net until `stop`, one transition at a time: each turn
-  is an unnamed `fire`, the next launched once the run's own last firing has
-  ended. A `fire`, `step`, `launch` or press that arrives meanwhile is judged at
-  once and launches beside the run's firing if it can; its refusal does not stop
-  the run. The run stops, launching nothing more, a due try included (since
-  2026-12-22; Tries, below), when a firing anywhere in the tree fails while it
-  runs, whoever launched it, the host included, or a choice of its own fails or
-  is refused (`execution_stopped`, reason `transition_failed`, the first
-  failure told), or a key fails as its turn or a landing, whichever call lands
-  it, changes a net a token carries (reason `key_failed`, §13.1); a firing
-  cancelled by a `cancel`, a press or an arc that cancels what is reserved
-  stops nothing. The answer of a request whose call landed what stops the run,
-  and every answer completed by what a turn, a wake or a request lands, come
-  before the `execution_stopped`, whatever its reason, with `running: true`.
-  With nothing to fire and nothing in flight it is at rest, and says what it waits for as the library's run
-  that ends there does (§5 `waiting`), worked out in the reading of the turn
-  that found nothing to fire: on a clock that stands still, a net whose `mode`
-  is `"24/7"` idles (`idle`, once per idle spell, with `next_due` while
-  anything is due in the tree and `waiting` where it waits; an `advance` wakes
-  it), and any other stops, `"waiting"` with `waiting`, and `next_due` where
-  that is the clock, or `"no_enabled_transitions"` where nothing waits. On a
-  clock that moves a net waiting for the clock neither stops nor idles,
-  whatever is reserved: its timer wakes it at the next due instant and it goes on. A turn that reserves is
-  followed by the next at once. With nothing to fire and something in flight it
-  waits for a landing. `until`, an instant, is the library's: `invalid_params`
-  when it is no instant or before the clock's reading. On a clock that stands
-  still, a run at rest advances the clock to the next instant something is due
-  by `until`, a deadline excepted, each advance told by `clock` and `enabled`
-  before what follows, and with nothing more due by then to `until`; something
-  due by `until` that it cannot bring about stops it there. When the clock
-  reads `until` the run stops, on either kind of clock and for a `"24/7"` net
-  too. On a clock that moves, the turn that begins once the clock reads `until`
-  is the last: it goes as any turn, but that what is due only after `until`
-  neither launches nor is named, and the run stops as it ends, or at once
-  where it fires nothing or an abandoned function holds it up, a firing the
-  run did not launch in flight or not. For a firing of its own the run waits;
-  one in flight as `until` passed leaves it no last turn: the run stops once
-  that has ended, launching nothing more, a due try included, and so it does
-  where the function of any firing returned past `until` before that turn
-  began (since 2026-12-22). Either way it names what was due by `until` and
-  did not launch, the first of it: `waiting` is that thing, its `at` at or
-  before `now`, with `next_due`, or a `launch` with it as its `clock`. The
-  reason is then `"waiting"`, on either kind of clock, where nothing is in
-  flight and a turn more would launch nothing, and `"until_reached"` where one
-  would, or a firing in flight may let it once that lands. With nothing left
-  due the reason is `"until_reached"`, with no field beside it. A due try the
-  run held back so, or due only after `until`, launches once the run has
-  stopped, told after `execution_stopped`, as any does in a net not running
-  (Tries, below).
+- **`start {until?}`** runs the net until `stop`, one transition at a time:
+  each turn is an unnamed `fire`, the next launched once the run's own last
+  firing has ended. A `fire`, `step`, `launch` or press that arrives meanwhile
+  is judged at once and launches beside the run's firing if it can; its
+  refusal does not stop the run. The run stops, launching nothing more, a due
+  try included (since 2026-12-22; Tries, below), when a firing anywhere in the
+  tree fails while it runs, whoever launched it, the host included, or a
+  choice of its own fails or is refused (`execution_stopped`, reason
+  `transition_failed`, the first failure told), or a key fails as §13.1 says
+  (reason `key_failed`); a firing cancelled by a `cancel`, a press or an arc
+  that cancels what is reserved stops nothing. The answer of a request whose
+  own call ended what stops the run, and every answer completed by what a
+  turn, a wake or a request lands, come before any `execution_stopped`, with
+  `running: true`. With nothing to fire and nothing in flight it is at rest,
+  and says what it waits for as the library's run that ends there does (§5
+  `waiting`), worked out in the reading of the turn that found nothing to
+  fire: on a clock that stands still, a net whose `mode` is `"24/7"` idles
+  (`idle`, once per idle spell, with `next_due` while anything is due in the
+  tree and `waiting` where it waits; an `advance` wakes it), and any other
+  stops, `"waiting"` with `waiting`, and `next_due` where that is the clock,
+  or `"no_enabled_transitions"` where nothing waits. On a clock that moves a
+  net waiting for the clock neither stops nor idles, whatever is reserved: its
+  timer wakes it at the next due instant and it goes on. A turn that reserves
+  is followed by the next at once. With nothing to fire and something in
+  flight it waits for a landing. `until`, an instant, is the library's:
+  `invalid_params` when it is no instant or before the clock's reading. On a
+  clock that stands still, a run at rest advances the clock to the next
+  instant something is due by `until`, a deadline excepted, each advance told
+  by `clock` and `enabled` before what follows, and with nothing more due by
+  then to `until`; something due by `until` that it cannot bring about stops
+  it there. When the clock reads `until` the run stops, on either kind of
+  clock and for a `"24/7"` net too. On a clock that moves, the turn that
+  begins once the clock reads `until` is the last: it goes as any turn, but
+  that what is due only after `until` neither launches nor is named, and the
+  run stops as it ends, or at once where it fires nothing or an abandoned
+  function holds it up, a firing the run did not launch in flight or not. For
+  a firing of its own the run waits; one in flight as `until` passed leaves it
+  no last turn: the run stops once that has ended, launching nothing more, a
+  due try included, and so it does where the function of any firing returned
+  past `until` before that turn began (since 2026-12-22). Either way it names
+  what was due by `until` and did not launch, the first of it: `waiting` is
+  that thing, its `at` at or before `now`, with `next_due`, or a `launch` with
+  it as its `clock`. The reason is then `"waiting"`, on either kind of clock,
+  where nothing is in flight and a turn more would launch nothing, and
+  `"until_reached"` where one would, or a firing in flight may let it once
+  that lands. With nothing left due the reason is `"until_reached"`, with no
+  field beside it. A due try the run held back so, or due only after `until`,
+  launches once the run has stopped, told after `execution_stopped`, as any
+  does in a net not running (Tries, below).
   `stop` is answered at once and cancels nothing: what is in flight lands, and
   the net launches nothing more on its own.
-- **`reset` and `load` are done at once**, whatever is in flight: a run ends
-  first, so every line but a `load_progress` says `running: false`; what has
-  returned lands, then each firing still in flight is cancelled, told `failed`
-  with `kind: "cancelled"` and its `put_back`, before `reloaded`. A function
-  of such a firing that has not returned is abandoned, below.
+- **`reset` and `load` are done at once**, whatever is in flight: once what
+  has returned has landed, a run ends, so every later line but a
+  `load_progress` says `running: false`, and each firing still in flight is
+  cancelled, told `failed` with `kind: "cancelled"` and its `put_back`, before
+  `reloaded`. A function of such a firing that has not returned is abandoned,
+  below.
 - **The real-time limit, the net-time deadline and abandoned functions.** A
   firing's functions are its transition function and, where the transition
   has one, the placement function asked right after it returns, where it
@@ -1624,7 +1626,7 @@ holds a token there, are changes of the port place, told so.
 | `clock` | `{now, rate, next_due?}` | after an `advance` or a `set_clock_rate` that was done, a run's advance among them: the loaded net's clock, its reading, rate and `next_due` (§5), so that every viewer follows (§6.3) |
 | `idle` | `{idle_since, next_due?, waiting?}` | a `"24/7"` net found nothing to fire; once per idle spell; `next_due` while anything is due in its tree, `waiting` what it waits for (§5), where it waits |
 | `execution_stopped` | `{reason, error_type?, message?, next_due?, waiting?, data?}` | the net stopped running on its own: `reason` `"transition_failed"`, `"key_failed"`, with `data` (§13.1), `"waiting"`, with `waiting` (§5) and, where that is the clock, `next_due`, `"no_enabled_transitions"`, nothing waiting, or `"until_reached"`, a run at its `until`, with `waiting` and `next_due` as `"waiting"` has them where something due by then had not launched that a turn more, or a landing, could let launch (§6.3) |
-| `key_failed` | `{data: {key, place, token, path?, nested_id?}, error_type, message}` | a key of a token could not be worked out again as a net it carries changed, and neither an answer nor a stop tells it: after the change's own lines, at a landing in a net not running that no request waits for, before the answer of a request whose call landed it, before the `reloaded` of a `reset` or a `load` that ends what is in flight, before the answer of a request answered with an error of its own, or, with `running: true`, before the `execution_stopped` of a run another failure stops; `data` as the error `key_failed` carries it (§13.1) |
+| `key_failed` | `{data: {key, place, token, path?, nested_id?}, error_type, message}` | a key of a token could not be worked out again as a net it carries changed, and neither an answer nor a stop tells it: after the change's own lines, as §13.1 says, with `data` as the error `key_failed` carries it |
 | `thread_unavailable` | `{error_type, message, firing, transition, path?, nested_id?}` | the system refused a thread, no call counting, to a due try of the firing named, which stays between tries, as the runner caught up on its own, and neither an answer nor a stop tells it (§6.3, since 2026-12-22): after the lines of what that landed, before the answers that completes; `error_type` and `message` as a stop on it gives them, `path` and `nested_id` where the firing's net is a net inside, as an F names it |
 | `no_spawner` | `{error_type, message, firing, transition, path?, nested_id?}` | as `thread_unavailable`, for a due try of an async transition function that no executor takes; the Rust runner's alone (§6.3) |
 | `heartbeat` | `{reserved, in_flight, between_tries, abandoned, longest?: {firing, transition, launched_at, path?, nested_id?}}` | periodic while loaded: `reserved`, the firings reserved in the loaded net and every net inside it, those between tries apart; `in_flight`, the firings in flight in the loaded net and every net inside it, one whose function has returned and that has not landed included; `between_tries`, those between tries; `abandoned`, the abandoned functions that make the tree refuse launches, each until its `function_returned`, so it agrees with the states' `abandoned` lists, and those carried over a `reset` or `load` and not listed until they return (§6.3); `longest`, the firing in flight launched earliest, absent when none is, with `path` and `nested_id` when its net is a net inside, as an F names it (§6.3). An abandoned function and a reservation are never the longest |
@@ -3013,33 +3015,33 @@ implement this section.
 - A token's keys are worked out again as a net it carries changes, at any
   depth, once, as the change is whole: a request's, or a landing's or a
   turn's; or by the first read before that. Those of a token a firing holds
-  are worked out as a state first shows them, and one that fails there is
-  told as that firing ends. Where one cannot be, its function raising or
-  answering a value not of its kind or not finite, the change stands and the
-  token rests without keys, a token entry carrying `keys: {}`, until a later
-  change gives it lawful ones. A request whose change it was, an `inject`, a
-  `press`, a `fire`, `step`, `launch` or `cancel` among them, has its
-  notifications written as usual and is answered `key_failed` (§3), in place
-  of its result or of the answer that would wait for its firings: `data` is
-  `{key, place, token, path?, nested_id?}`, the key, its place, the token's
-  id and, for a place of a net inside, that net (§12.1), of the innermost of
-  the failed keys that answer or notification tells; `message` names it and
-  each other. So is an answer that waits for its firings, once each has
-  ended, where a key failed as one of them ended, whatever call landed it,
-  in a net the key's token carries; a request that only landed that firing
-  has its own result or refusal. A running net stops on a key that fails as
-  its turn or a landing, a request's call's among them, changes such a net,
-  launching nothing more, after that request's answer and those the landing
-  completes: `execution_stopped {reason: "key_failed", error_type, message,
+  are worked out as a state first shows them, and one that fails there is told
+  as that firing ends. Where one cannot be, its function raising or answering
+  a value not of its kind or not finite, the change stands and the token rests
+  without keys, a token entry carrying `keys: {}`, until a later change gives
+  it lawful ones. A request whose change it was, an `inject`, a `press`, a
+  `fire`, `step`, `launch` or `cancel` among them, has its notifications
+  written as usual and is answered `key_failed` (§3), in place of its result
+  or of the answer that would wait for its firings: `data` is `{key, place,
+  token, path?, nested_id?}`, the key, its place, the token's id and, for a
+  place of a net inside, that net (§12.1), of the innermost of the failed keys
+  that answer or notification tells; `message` names it and each other. So is
+  an answer that waits for its firings, once each has ended, where a key
+  failed as one of them ended, whatever ended it, in a net the key's token
+  carries; a request whose call only ended that firing has its own result or
+  refusal. A running net stops on a key that fails as its turn or a landing
+  changes such a net, launching nothing more, after the answers §6.3 puts
+  first: `execution_stopped {reason: "key_failed", error_type, message,
   data}`, `data` the same object, `error_type` and `message` the key's
-  error's, each other that failed named in `message` (§6.3). Where neither an answer nor a stop tells a key that failed, the
-  notification `key_failed {data, error_type, message}` does, these three as
-  the stop's, after the change's own lines: a landing in a net not running
-  that no request waits for, before the answer of a request whose call
-  landed it; a `reset` or a `load` that ends what is in flight, before its
-  `reloaded`; a request answered with an error of its own; and a run
-  stopped, reason `transition_failed`, by a firing that failed in the same
-  call or by its turn's choice, before the `execution_stopped`.
+  error's, each other that failed named in `message` (§6.3). Where neither an
+  answer nor a stop tells a key that failed, the notification `key_failed
+  {data, error_type, message}` does, these three as the stop's, after the
+  change's own lines: a landing in a net not running that no request waits
+  for, before the next answer; a `reset` or a `load` that ends what is in
+  flight, before its `reloaded`; a request answered with an error of its own;
+  and, with `running: true`, a run stopped, reason `transition_failed`, by a
+  firing that failed in the same call or by its turn's choice, before the
+  `execution_stopped`.
 
 ### 13.2 Filters
 
