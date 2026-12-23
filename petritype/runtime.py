@@ -427,6 +427,8 @@ class RunContext:
     # The reading of the net's clock as the run's last round began: a timed transition
     # due by then was looked at, and wakes the run no more (``_wait_for_a_change``).
     _looked_at: int = field(default=0, init=False, repr=False)
+    # Whether the net was inside another as the round came to launch, so that the round launches the tries due around it.
+    _inside: bool = field(default=False, init=False, repr=False)
     # While a run goes through this context, the firings that failed in its tree since it
     # started, one cancelled as asked for or declared left out, in the order told
     # (``_told``); ``None`` while no run goes (``_in_a_run``).
@@ -1410,7 +1412,7 @@ async def _land_returned(
     (``later``, ``_land_inner``). Each is tallied (``_land``). After each landing a failure told
     in the run's tree ends the run (``_ends_on_a_failure``), whoever launched and
     landed the firing, and what is left lands as the run ends. While the run goes,
-    the tries due in the run's tree launch once all that has landed
+    the tries due in the tree its net is in launch once all that has landed
     (``_launch_due``), first that of each inline firing whose try failed here and
     whose next is due at once, none past the run's instant. As the run ends, ``raised`` is given: a failure ends nothing
     then, no try launches, ``later`` is left to the caller, and what an observer raises as a landing is told is handed
@@ -1463,8 +1465,9 @@ def _fail_around(ctx: RunContext) -> int:
     """Fail each firing between tries whose deadline has passed or whose wait has failed,
     and end each one a cancel left, in the nets of the run's tree that are neither the
     run's net nor inside it, as a call that lands does there before it launches the tries
-    due (``Flights.launch_due_in``), of which a run launches none: those in its own nets
-    fail as it launches the tries due there (``_launch_due``). Such a failure ends no run.
+    due (``Flights.launch_due_in``), which a round does later, once it has read its thread
+    limit and taken its input (``_launch_due``): those in its own nets fail then. Such a
+    failure ends no run.
     Returns how many ended."""
     outermost = Containment.outermost(ctx.net)
     tree = KeptAnswers.tree(outermost)
@@ -1502,21 +1505,25 @@ def _abandoned_waited_for(
 def _launch_due(
     ctx: RunContext, goes_on: Optional[Callable[[int], bool]] = None, landed: Sequence[_Flight] = (),
 ) -> int:
-    """Launch the tries that are due in every net of the run's tree, the run's net and
-    every net inside it, the nets of passive places included, where the run fires
-    nothing new: a try is its firing carrying on, as its landing is. The earliest due
-    first, then from the run's net down, then the lower firing id
+    """Launch the tries that are due in every net of the tree the run's net is in, that
+    net, every net inside it, the nets of passive places included, and the nets around
+    it, where the run fires nothing new: a try is its firing carrying on, as its landing
+    is, and a call launches them so too (``Flights.launch_due``). The earliest due
+    first, then from the outermost net down, then the lower firing id
     (``Flights.launch_due_in``). Judged against the run's thread limit, its
     count read from the tree again: what a round does once it has landed and before it
     chooses anything new. Before them all, each inline firing of ``landed``, those the
     run has just landed, whose try failed and whose next is due at once is tried until
-    it ends or a wait follows a try, one after another (``rules/firing.md`` 27). An inline try lands as it launches, and a failure told then
-    ends the run, nothing more launched, and once ``goes_on``, given, says no none
-    launches (``_goes_on``, ``_was_due_by``). Returns how many tries launched or ended. A
-    net that holds no nets and none of whose transitions' tries come to more than 1
-    (``_Index``) has no firing between tries, and is not looked at."""
+    it ends or a wait follows a try, one after another (``rules/firing.md`` 27). An inline
+    try lands as it launches, and a failure told then in the run's net or a net inside it
+    ends the run, nothing more launched, one around it ending no run, and once
+    ``goes_on``, given, says no none launches (``_goes_on``, ``_was_due_by``). Returns how many tries launched or ended. A
+    net inside none that holds no nets and none of whose transitions' tries come to more
+    than 1 (``_Index``) has no firing between tries, and is not looked at. The events of
+    what a try moves are gathered into the run's net's log, or, where a firing around it
+    may end or try, into the outermost net's, in the order they happened."""
     def walk() -> list[Net]:
-        return Flights.tree(ctx.net)
+        return Flights.tree(top)
 
     def between() -> dict[int, tuple[_Flight, int]]:
         return {
@@ -1524,14 +1531,15 @@ def _launch_due(
         }
 
     def moved() -> None:
-        NestedNets.drain(ctx.net)
+        NestedNets.drain(top)
         _ends_on_a_failure(ctx)
 
     net = ctx.net
     index = net._index
     if index is None:
         index = KeptAnswers.index(net)
-    if not index.holds_nets and not index.tries_again:
+    top = Containment.outermost(net) if ctx._inside and _waits_around(net) else net
+    if top is net and not index.holds_nets and not index.tries_again:
         if net._check:
             KeptAnswers.agrees(net, "the firings between tries in its tree", 0, len(between()))
         return 0
@@ -1545,12 +1553,23 @@ def _launch_due(
                 Flights.launch_due_in(walk, ctx.thread_limit, after=moved, goes_on=goes_on, again=flight)
         Flights.launch_due_in(walk, ctx.thread_limit, after=moved, goes_on=goes_on)
     finally:
-        NestedNets.drain(ctx.net)
+        NestedNets.drain(top)
     after = between()
     count = sum(1 for key, (_flight, tries) in before.items() if key not in after or after[key][1] != tries)
     if count and not past:
         _held_past(ctx)
     return count
+
+
+def _waits_around(net: Net) -> bool:
+    """Whether a firing in a net around ``net``, or in one beside it, waits between tries, or
+    was left there by a cancel (``Flights._may_end_waiting``)."""
+    outermost = Containment.outermost(net)
+    tree = KeptAnswers.tree(outermost)
+    if not (tree.between or tree.reserved):
+        return False
+    own = {id(each) for each in Flights.tree(net)}
+    return any(Flights._may_end_waiting(each) for each in Flights.tree(outermost) if id(each) not in own)
 
 
 def _past_until(ctx: RunContext) -> bool:
@@ -2129,7 +2148,7 @@ async def _at_its_limit(
     (``_launches_left``): it chooses nothing and takes no input, and carries on the
     firings under way, a later try being its firing carrying on and no new launch
     (``rules/firing.md`` 27). It lands what is in flight in its tree, whoever launched it,
-    waiting for each, and launches the tries due there (``_launch_due``), until nothing is
+    waiting for each, and launches the tries due (``_launch_due``), until nothing is
     in flight and none is due that can launch, as a concurrent run's rounds do: one due
     later is left, and so is one held up. A failure told meanwhile ends the run
     (``_ends_on_a_failure``). Given an instant (``until``) on a clock that moves, no try
@@ -2143,6 +2162,7 @@ async def _at_its_limit(
         moved = await _land_returned(ctx, first=True)
         if not ctx._over:
             ctx.thread_limit = Launching.thread_limit(net, threads)
+            ctx._inside = net._inside is not None
             moved += _launch_due(
                 ctx, None if until is None else _was_due_by(math.ceil(until)) if last else _goes_on(ctx),
             )
@@ -2260,10 +2280,11 @@ async def _wait_for_a_change(
     ``returns``, the abandoned functions the run waits for, returns, under whatever loop
     it was abandoned (``AbandonedFunctions._until_one_returns``). While a firing holds the
     run's net (``_net_held``) also as the function of one that does returns, which the
-    next round lands, at its limit, at its deadline where it is between tries
-    (``_fail_around``), and as a firing around the net starts, fails or lets
-    go of a net; at once if the net was held as the round looked, ``net_held``, and is
-    not now. A clock
+    next round lands, at its limit, at its deadline and as its next try is due where it is
+    between tries (``_fail_around``, ``_launch_due``), or, where that try, due, waits for a
+    thread, as any function in the tree returns, and as a firing around the net starts,
+    fails or lets go of a net; at once if the net was held as the round looked,
+    ``net_held``, and is not now. A clock
     that stands still comes to an instant only when moved. One wake serves for the
     earliest instant, however many wait. No polling: with none of these to wait on,
     only a cancellation ends the wait. A command the wait takes from the inbox is put
@@ -2276,19 +2297,24 @@ async def _wait_for_a_change(
         return  # one returned already: the next round tells it
     flying = _started_in_tree(ctx.net)
     watched = ctx.net
-    # The deadlines of the firings between tries that hold the net; one passed as the round looked, its own net
-    # held too, ends once that is let go.
+    # The deadlines and the next tries of the firings between tries that hold the net; one passed, or due, as the
+    # round looked, its own net held too, ends or launches once that is let go.
     ends: list[int] = []
     if watched._inside is not None:
         if _net_held(watched):
             holding = Flights.holding(watched)
             ends = [
-                flight.firing_ids.deadline_ms for flight in holding
-                if flight.reserved and flight.firing_ids.deadline_ms is not None
-                and flight.firing_ids.deadline_ms > ctx._looked_at
+                at for flight in holding if flight.reserved
+                for at in (flight.firing_ids.deadline_ms, Retries.due_at(flight.net, flight))
+                if at is not None and at > ctx._looked_at
             ]
             flying += holding
             watched = Containment.outermost(watched)
+            if any(
+                flight.reserved and (due := Retries.due_at(flight.net, flight)) is not None and due <= ctx._looked_at
+                and Flights._waits_for_thread(flight.net, flight) for flight in holding
+            ):
+                flying = _started_in_tree(watched)  # what may give a thread back, anywhere in the tree
         elif net_held:
             return  # let go of since the round looked
     if any(flight.done is not None for flight in flying):
@@ -2405,7 +2431,12 @@ class Runner:
         waking as its transition function returns and at its real-time limit or
         deadline, when it fails it. A try is its firing carrying on, so the run
         launches the tries due there too, as in its own net, the earliest due first
-        across the nets, and sleeps to their due instants. The program's handle on it tells the outcome afterwards. The run
+        across the nets, and sleeps to their due instants. It launches those due in the
+        nets around its net too, as a call does, but sleeps to the due instant of one
+        there only while its firing holds the run's net; how such a firing ends is none of
+        the run's.
+
+        The program's handle on a firing the run lands tells the outcome afterwards. The run
         counts every reservation, launch, landing and failure in its tree while it
         goes, whoever made it (``RunSummary.counts``): one launched before it
         started counts as landed or failed, and the program's launches count against
@@ -2618,15 +2649,15 @@ class Runner:
         is out of time, in every net of the tree the net is in, from the outermost
         down (``_land_returned`` with ``first``), before it reads its thread limit;
         then takes the input that has arrived, landing each inline firing it launched
-        (``_land_input``); then launches the tries due in the net
-        and the nets inside it, the earliest due first (``_launch_due``); then, when
+        (``_land_input``); then launches the tries due in every net of that tree, the
+        earliest due first (``_launch_due``); then, when
         nothing of the net is in flight and the limit is not reached
         (``_launches_left``, the input's launches counted; once it is, the run carries on
         what is under way and ends, ``_at_its_limit``) and no firing around the net
         holds it (``_net_held``), makes one deep step
         (``NetOperations.fire`` naming none: a firing inside a net within it is
         launched, run and landed there); then lands what has returned in the net and
-        the nets inside it, whoever launched it, and then launches the tries due there
+        the nets inside it, whoever launched it, and then launches the tries due
         (``_land_returned``), and waits for every firing of the net in flight, its own
         and those the program or a ``Fire`` launched, landing what returns meanwhile
         there and inside.
@@ -2683,10 +2714,11 @@ class Runner:
                 took = _take_input(ctx, held)
                 ran = _land_input(ctx) if took else ()
                 waiting_on = _abandoned_waited_for(ctx, stop_after_n_firings, at_start)
+                ctx._inside = net._inside is not None
                 if not waiting_on:
                     took += _launch_due(ctx, goes_on if due_by is None else _was_due_by(due_by), ran)
                 fired = chose = False
-                net_held = net._inside is not None and _net_held(net)
+                net_held = ctx._inside and _net_held(net)
                 if not waiting_on and not net_held and not Flights.in_flight(net) and (goes_on is None or goes_on()) \
                         and _launches_left(ctx, stop_after_n_firings, at_start) != 0:
                     chose = True
@@ -2764,7 +2796,7 @@ class Runner:
         from the outermost down (``_land_returned`` with ``first``), before it reads its
         thread limit; take the input that has arrived (a ``Fire`` launches here, and an
         inline firing it launched lands, ``_land_input``); the
-        launch phase, the tries due in the net and the nets inside it, the earliest due
+        launch phase, the tries due in every net of that tree, the earliest due
         first (``_launch_due``), then, unless a firing around the net holds it
         (``_net_held``), an inner firing ahead of the outer net's turn if
         one has a firing, else the outer net's turn, one step after another until one
@@ -2773,7 +2805,7 @@ class Runner:
         firing behind it; the land phase, every firing in
         the net and the nets inside it whose transition function has returned, whoever
         launched it, landed net by net, each net's in the order launched, those out of
-        time failed, then the round's inner firing, and then the tries due there
+        time failed, then the round's inner firing, and then the tries due
         launched, first those due at once of the inline firings it landed
         (``_land_returned``), without waiting for a transition function. Nothing lands in the launch phase: an inline
         transition function runs as it launches and an inner firing's as it is chosen,
@@ -2843,9 +2875,10 @@ class Runner:
                 chosen = 0
                 inner_turn = chose = False
                 waiting_on = _abandoned_waited_for(ctx, stop_after_n_firings, at_start)
+                ctx._inside = net._inside is not None
                 if not waiting_on:
                     took += _launch_due(ctx, goes_on if due_by is None else _was_due_by(due_by), ran)  # the tries due first, before anything new is chosen
-                net_held = net._inside is not None and _net_held(net)
+                net_held = ctx._inside and _net_held(net)
                 if not waiting_on and not net_held and (goes_on is None or goes_on()) \
                         and _launches_left(ctx, stop_after_n_firings, at_start) != 0:
                     chose = True

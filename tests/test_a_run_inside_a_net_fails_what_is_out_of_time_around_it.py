@@ -1,7 +1,7 @@
 """A run's round first lands what has returned and fails what is out of time in every net of
 its tree, as any call that lands does (rules/firing.md 2): so a run on a net inside another
 fails a firing between tries in the net around once its deadline has passed
-(rules/time.md 17), or its wait has failed (rules/time.md 23). It launches no try there.
+(rules/time.md 17), or its wait has failed (rules/time.md 23).
 Where that firing holds the run's net, which then launches nothing, the run wakes at the
 deadline, fails it, and goes on (rules/nets-inside-nets.md 20).
 
@@ -94,22 +94,6 @@ def test_one_that_holds_nothing_is_failed_by_the_runs_first_round(why: str, mode
         await ran(inner, mode)
         assert charge.outcome is not None and charge.outcome.kind == ("deadline_passed" if late else "net_function")
         assert [event.kind for event in net.drain_events() if isinstance(event, Failed)] == [charge.outcome.kind]
-
-    asyncio.run(go())
-
-
-@MODES
-def test_the_run_launches_no_try_around_it(mode: ExecutionMode):
-    """One due, in time, waits for a call that launches there."""
-    async def go() -> None:
-        inner = NetOperations.build(jobs())
-        net = around(inner)
-        charge = await fired(net, "Charge")
-        NetOperations.advance(net, by=MINUTE)
-        await ran(inner, mode)
-        assert charge.between_tries and tries_made(net) == [1]
-        await NetOperations.catch_up(net)
-        assert tries_made(net) == [2]
 
     asyncio.run(go())
 
