@@ -13662,28 +13662,20 @@ class _Asked:
         self.refusal: Optional[Exception] = None
 
     def words(self) -> str:
-        return {
-            "guard": f"the guard of transition {self.owner!r}",
-            "priority": f"the priority of transition {self.owner!r}",
-            "timing": f"the timing of transition {self.owner!r}",
-            "deadline": f"the net-time deadline of transition {self.owner!r}",
-            "keys": f"a key function of place {self.owner!r}",
-            "filter": f"the filter {self.owner!r}",
-            "selector": "the transition selector",
-            "placement": f"the placement function of transition {self.owner!r}",
-            "control": f"the function of control {self.owner!r}",
-            "binding": f"the binding function of transition {self.owner!r}",
-        }[self.kind]
+        """The function asked, as a refusal of the change it asks for names it: a selector
+        as the net's, any other as ``Questions.whose`` does."""
+        return "the transition selector" if self.kind == "selector" else Questions.whose(self.kind, self.owner)
 
 
 class Questions:
     """Functions of the rule that a question changes no net.
 
-    The library calls eight kinds of function of the net author's to decide what
+    The library calls nine kinds of function of the net author's to decide what
     fires and when: a transition's ``guard``, ``priority``, ``timing``, net-time
-    ``deadline`` and binding function (``binding``), a place's key functions
-    (``keys``), a designer's ``filter`` and a ``transition_selector``. A deadline that fails fails its firing. Each answers a
-    question. So does a control's function as a press asks it (``control``), which
+    ``deadline``, wait between tries (``wait``) and binding function (``binding``), a
+    place's key functions (``keys``), a designer's ``filter`` and a
+    ``transition_selector``. A deadline or a wait that fails fails its firing. Each
+    answers a question. So does a control's function as a press asks it (``control``), which
     reads the net and gives a command. A transition's
     ``placement_function`` is no question: it runs with the transition function, in
     flight, and reads no net either (``ResultsByArc.placed``), but it is asked
@@ -13721,12 +13713,12 @@ class Questions:
     def ask(kind: str, owner: Optional[str], function: Callable, /, *arguments: Any, **keywords: Any) -> Any:
         """Call ``function`` with ``arguments`` and ``keywords`` as a question of
         ``kind`` (``"guard"``, ``"priority"``, ``"timing"``, ``"deadline"``, ``"keys"``,
-        ``"filter"``, ``"selector"``, ``"placement"``, ``"control"``, ``"binding"``) that belongs to
-        ``owner``, a transition's or a place's name, a filter's or a control's label, and
-        return its answer. A refusal the
+        ``"filter"``, ``"selector"``, ``"placement"``, ``"control"``, ``"binding"``,
+        ``"wait"``) that belongs to ``owner``, a transition's or a place's name, a
+        filter's or a control's label, and return its answer. A refusal the
         function met and caught is raised when it returns. An answer that is an
         awaitable, from an async function hidden behind a synchronous wrapper, is an
-        error of the function, ``TypeError``, its coroutine closed: never an answer. An
+        error of the function, ``TypeError``, its coroutine closed: never an answer. A
         placement function's is judged as its firing lands
         (``ResultsByArc.placed``)."""
         asked = _Asked(kind, owner, _ASKED.get())
@@ -13759,8 +13751,8 @@ class Questions:
             return f"a key function of place {owner!r}"
         if kind == "control":
             return f"the function of control {owner!r}"
-        if kind == "binding":
-            return f"the binding function of transition {owner!r}"
+        if kind in ("binding", "placement"):
+            return f"the {kind} function of transition {owner!r}"
         return f"the {kind} {owner!r}" if owner is not None else f"the {kind}"
 
     @staticmethod

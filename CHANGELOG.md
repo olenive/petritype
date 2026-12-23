@@ -177,6 +177,7 @@ No status raises for a designer's function that fails. A guard or a filter that 
 - On the wire, an answer that waits for a firing is `key_failed` where a key failed as that firing ended, also where another request landed it; it said that the firing landed, and only that request, or a notification beside its refusal, told the key. That request, having only landed the firing, has its own result or refusal, and where no answer waits for the firing a `key_failed` notification before that tells the key. It is still `key_failed` where a key failed by its own change (PROTOCOL.md §13.1).
 - A started net whose firing a request's own call lands stops, `key_failed`, where a key failed as that firing ended, after the request's answer and the one that waits for the firing, as where the runner's wake lands it; it ran on (PROTOCOL.md §6.3, §13.1).
 - A run on a net inside another fails, as each round begins, a firing between tries in the nets around whose deadline has passed or whose wait has failed, and ends one a cancel left there, as any other call that lands does. Where such a firing holds the run's net, the run wakes at that deadline and goes on; it waited for another call to end the firing (`rules/firing.md` 2).
+- A wait between tries that tries to change a net fails its firing with the `ReadOnlyError` that refuses the change and names the wait, as for a guard; the change was refused, but the error was `KeyError: 'wait'`.
 
 ## 0.7.0, 2026-12-15
 
