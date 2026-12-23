@@ -150,7 +150,7 @@ without parsing `message`:
 | `not_reserved` | a `launch` or a `cancel`, or a press of a launch or cancel control, when nothing is reserved for the transition, the firing named is not reserved, or the transition does not wait for its launch (§6.3) |
 | `clock_not_simulated` | `advance` or `set_clock_rate` on a real clock (§6.3) |
 | `due_first` | `advance` on a clock that stands still while something due has not happened, or past the next time something is due; `message` names what, its net and the instant (§6.3) |
-| `net_function_failed` | a guard, filter, binding function, priority, timing or selector, or a copy of a token, failed; `message` says before any launch, or after how many, each told before the answer (§6.3) |
+| `net_function_failed` | a guard, filter, binding function, priority, timing or selector, or a copy of a token, failed, or an observer the program attached; `message` says what the request had done, told before the answer: before any launch, after how many, or after the cancel (§6.3) |
 | `key_failed` | the request's change was made: the change, or the end of a firing the answer waits for, stands and was told, but a key of a token whose net it changed could not be worked out again, and the token rests without keys; `data` names it (§13.1) |
 | `unsupported` | this runtime cannot do this (for example `set_param` in a runtime without it) |
 | `internal` | anything else; `message` says what; the request's change, where it was made, stands and was told |
@@ -1044,13 +1044,13 @@ request when it arrives.
   runtime's own thread; and
   `net_function_failed`, when a guard, filter, binding function, priority,
   timing or selector, or a copy of a token, failed: `message` reads `"<act>
-  met an error before any launch: <error>"`, or, where the request had
-  launched firings or later tries, `after 1 launch` or `after 2 launches` in
-  place of `before any launch`: what it launched is told before the answer,
-  landed where its function has returned. An unnamed `fire` and a `step` are
-  refused only for what stops the whole net. Any other refusal changes nothing
-  in the net; a `waiting_for_thread` met as the system refused a thread
-  follows the `enabled` that tells that refusal (§5).
+  met an error before any launch: <error>"`, or says what the request had
+  done, later tries counted: `after 2 launches`, `after 1 reservation`,
+  `after 1 launch and 1 reservation`, `after the cancel`. That is told before
+  the answer, what launched landed where its function has returned. An unnamed
+  `fire` and a `step` are refused only for what stops the whole net. Any other
+  refusal changes nothing in the net; a `waiting_for_thread` met as the
+  system refused a thread follows the `enabled` that tells that refusal (§5).
 - **The thread limit.** `load` states the loaded net's `threads`
   (§6.2), kept by `reset`. The calls of transition functions on threads in
   the net and in every net inside it, whoever launched them, never use more:
@@ -1478,10 +1478,10 @@ with a higher one the viewer reads the state to learn whether it was.
 
 A request is **applied** when it is answered with a result, or with an error
 that leaves its change or a launch standing: `key_failed`,
-`net_function_failed` after a launch, or `internal` after its change. One that
-waits for its firings is applied as it launches them. Any other refusal takes
-no number. A runner may forget a viewer once 1000 others have had a request
-applied since.
+`net_function_failed` after a launch, or any error after its own change, a
+reservation or a cancel among them. One that waits for its firings is applied
+as it launches them. Any other refusal takes no number. A runner may forget a
+viewer once 1000 others have had a request applied since.
 
 A viewer sends `start`, `stop` and `reset` at once, whatever it still waits
 for, and the highest number wins: a `reset` that a later `start` overtakes is

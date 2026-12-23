@@ -9,14 +9,15 @@ import asyncio
 import pytest
 
 from petritype import (
-    Arcs, ControlSpec, Extend, Net, NetOperations, Place, SetParam, SetTokens, SubnetPlace, SwitchOff, Transition, petri_net,
+    Arcs, Cancel, ControlSpec, Extend, Guards, Net, NetOperations, NotEnabledError, Place, SetParam, SetTokens, SubnetPlace,
+    SwitchOff, Transition, petri_net,
 )
 from petritype.runner.owner import DRIVING, METHODS, VIEWERS_KEPT, Owner
 from petritype.runner.protocol import ErrorCode, ProtocolError
 from tests.protocol_nets.shop import shop
 from tests.test_a_token_s_keys_are_worked_out_as_it_lands import recorded_tanks
 from tests.test_runner_owner import ANSWERED, Harness, at_the_desk, broken, chain, methods, result, runs, watcher
-from tests.test_the_wire_says_how_much_launched_before_an_error import shipping, watched
+from tests.test_the_wire_says_how_much_launched_before_an_error import shipping, trying, watched
 
 pytestmark = pytest.mark.asyncio
 
@@ -324,6 +325,153 @@ async def test_a_change_of_the_run_the_net_or_its_clock_that_stands_takes_its_nu
         lines = await h.send(method, {**params, **numbered("anna", 4)})
     assert [line["error"]["code"] for line in lines if "id" in line] == ["internal"]
     assert await highest(h, "anna") == 4
+
+
+def filing(told: str, raises: type[Exception] = RuntimeError, breaks_at: int = 0):
+    """The factory of a net that files papers: ``File`` waits for its launch, and its guard
+    raises for the paper ``breaks_at``; ``Post``, async, returns at once. An observer raises
+    ``raises`` as it is told of the event named ``told``, the call then failing."""
+    def fits(paper: int) -> bool:
+        if paper == breaks_at:
+            raise RuntimeError("the guard broke")
+        return True
+
+    async def post(letter: int) -> int:
+        return letter
+
+    @petri_net(name="filing", controls={
+        "file": ControlSpec.fire("File", "File"), "file it": ControlSpec.launch("File", "File"),
+        "cancel": ControlSpec.cancel("File", "Cancel"), "cancel 1": ControlSpec("File", "button", "1", lambda _v: Cancel(firing=1)),
+    })
+    def factory() -> Net:
+        net = NetOperations.build([
+            Place("Papers", int, [1, 2, 3]), Place("Filed", int), Place("Letters", int, [7]), Place("Posted", int),
+            Transition("File", lambda paper: paper, inline=True, waits_for_launch=True, auto_concurrency=3,
+                       guard=Guards.function(fits),
+                       inputs=[Arcs.take("paper", "Papers")], outputs=[Arcs.output("filed", "Filed")]),
+            Transition("Post", post, inputs=[Arcs.take("letter", "Letters")], outputs=[Arcs.output("posted", "Posted")]),
+        ])
+
+        def seen(event, _path, _net) -> None:
+            if type(event).__name__ == told:
+                raise raises(*(("File", "an observer's fire", "why") if raises is NotEnabledError else ("the observer broke",)))
+
+        NetOperations.observe(net, seen, inside=True, stop_on_failure=True)
+        return net
+
+    return factory
+
+
+def reserved(h: Harness) -> list[int]:
+    """The ids of the firings of ``File`` reserved now."""
+    return [flight.handle.id for flight in h.owner._loaded.outer.net._live.values() if flight.handle.reserved]
+
+
+CANCELS = [
+    ("cancel", {"transition": "File"}, "cancelling 'File'"), ("cancel", {"firing": 1}, "cancelling firing 1"),
+    ("press", {"control": "cancel"}, "a press of 'cancel'"), ("press", {"control": "cancel 1"}, "a press of 'cancel 1'"),
+]
+
+
+@pytest.mark.parametrize("method, params, act", CANCELS, ids=[" ".join(map(str, p.values())) + f" by {m}" for m, p, _ in CANCELS])
+async def test_a_cancel_an_observer_met_takes_its_number_and_is_applied_once(method, params, act):
+    """Told after its own lines, and sent again it cancels no other reservation."""
+    h = Harness(filing("Failed"))
+    await h.loaded("filing")
+    for _ in range(2):
+        await h.send("fire", {"transition": "File"})
+    lines = await h.send(method, {**params, **numbered("anna", 1)})
+    assert methods(lines) == ["failed", "enabled", "error"] and lines[0]["params"]["firing"] == 1
+    assert lines[-1]["error"] == {
+        "message": f"{act} met an error after the cancel: RuntimeError: the observer broke", "code": "net_function_failed",
+    }
+    assert refusal(await h.send(method, {**params, **numbered("anna", 1)})) == overtaken(1)
+    assert reserved(h) == [2]
+
+
+@pytest.mark.parametrize("method, params, act", CANCELS[::2], ids=["cancel", "press"])
+async def test_an_error_met_before_the_cancel_takes_no_number(method, params, act):
+    """An observer raises as the request lands ``Post``, before it cancels anything."""
+    h = Harness(filing("Landed"))
+    await h.loaded("filing")
+    await h.send("fire", {"transition": "File"})
+    await h.send("fire", {"transition": "Post"}, land=False)
+    for _ in range(3):
+        await asyncio.sleep(0)  # Post, a task, begins and returns
+    lines = await h.send(method, {**params, **numbered("anna", 1)}, land=False)
+    assert "landed" in methods(lines)
+    assert lines[-1]["error"]["message"] == f"{act} met an error before any launch: RuntimeError: the observer broke"
+    assert reserved(h) == [1] and await highest(h, "anna") == 0
+    lines = await h.send(method, {**params, **numbered("anna", 1)}, land=False)
+    assert methods(lines) == ["failed", "enabled", "result"], "sent again, it cancels"
+    assert reserved(h) == [] and await highest(h, "anna") == 1
+    for launch in h.pending:
+        launch.coroutine.close()
+
+
+@pytest.mark.parametrize("method, params, act", [
+    ("fire", {"transition": "File"}, "firing 'File' by name"), ("fire", {}, "a firing"), ("step", {}, "a step"),
+    ("press", {"control": "file"}, "a press of 'file'"),
+], ids=["named fire", "fire", "step", "press"])
+async def test_a_reservation_an_observer_met_takes_its_number_and_is_made_once(method, params, act):
+    h = Harness(filing("Reserved"))
+    await h.loaded("filing")
+    lines = await h.send(method, {**params, **numbered("anna", 1)})
+    assert methods(lines) == ["reserved", "enabled", "error"]
+    assert lines[-1]["error"] == {
+        "message": f"{act} met an error after 1 reservation: RuntimeError: the observer broke",
+        "code": "net_function_failed",
+    }
+    assert refusal(await h.send(method, {**params, **numbered("anna", 1)})) == overtaken(1)
+    assert reserved(h) == [1]
+
+
+@pytest.mark.parametrize("breaks_at, when, made", [
+    (1, "before any launch", []), (2, "after 1 reservation", [1]), (3, "after 2 reservations", [1, 2]),
+])
+async def test_a_step_whose_guard_failed_after_a_reservation_takes_its_number(breaks_at, when, made):
+    """No observer: the step reserves a firing for each paper before the one its guard fails for."""
+    h = Harness(filing("nothing", breaks_at=breaks_at))
+    await h.loaded("filing")
+    [*_told, answer] = await h.send("step", numbered("anna", 1))
+    assert answer["error"]["message"] == f"a step met an error {when}: RuntimeError: the guard broke"
+    assert reserved(h) == made and await highest(h, "anna") == (1 if made else 0)
+
+
+@pytest.mark.parametrize("told, before, method, params", [
+    ("Failed", True, "cancel", {"transition": "File"}), ("Failed", True, "press", {"control": "cancel"}),
+    ("Launched", True, "launch", {"transition": "File"}), ("Launched", True, "press", {"control": "file it"}),
+    ("Reserved", False, "fire", {"transition": "File"}), ("Reserved", False, "step", {}),
+    ("Launched", False, "fire", {"transition": "Post"}),
+], ids=["cancel", "press of a cancel", "launch", "press of a launch", "a reservation", "step", "fire"])
+async def test_an_error_of_a_refusals_type_after_the_change_takes_the_number(told, before, method, params):
+    """An observer raises what the library refuses a launch with, once the change is made:
+    answered with that refusal's code, the change stands and is told."""
+    h = Harness(filing(told, NotEnabledError))
+    await h.loaded("filing")
+    if before:
+        await h.send("fire", {"transition": "File"})
+    [first, *_more, answer] = await h.send(method, {**params, **numbered("anna", 1)}, land=False)
+    assert first["method"] == told.lower() and answer["error"]["code"] == "not_enabled"
+    assert await highest(h, "anna") == 1
+    for launch in h.pending:
+        launch.coroutine.close()
+
+
+@pytest.mark.parametrize("open_to_ship, code, applied", [(False, "not_enabled", 0), (True, "net_function_failed", 1)])
+async def test_a_try_a_request_found_due_leaves_a_launch_and_not_its_own_change(open_to_ship, code, applied):
+    """``Ship`` launches nothing: refused, the request takes no number, though a try
+    launched; where a function failed after that launch, it does (§6.7)."""
+    h = Harness(trying)
+    await h.send("load", {"net": "trying", **STILL})
+    await h.send("step")
+    await h.send("switch_off", {"transition": "Charge"})
+    await h.send("advance", {"by": 1})
+    await h.send("switch_on", {"transition": "Charge"})
+    await h.send("set_param", {"param": "open", "value": open_to_ship})
+    lines = await h.send("fire", numbered("anna", 1, transition="Ship"))
+    assert methods(lines)[0] == "try_launched" and lines[-1]["error"]["code"] == code
+    assert await highest(h, "anna") == applied
 
 
 async def test_a_request_that_waits_is_applied_as_it_launches():

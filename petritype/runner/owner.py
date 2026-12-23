@@ -121,7 +121,7 @@ from pydantic import TypeAdapter
 from petritype.core import events as core_events
 from petritype.core.clock import LAST_WORDS, Clock, ClockStates, RealTime
 from petritype.core.events import CarriedPlace, LaunchedToken, LeftBehind, PlaceKey, Port
-from petritype.core.firings import Firing, Flights, Launching
+from petritype.core.firings import _OwnChange, Firing, Flights, Launching
 from petritype.core.net_components import (
     Containment,
     _NETS_BY_ID,
@@ -2369,20 +2369,26 @@ class Owner:
             refusal = AbandonedFunctions._refusal(act, found, self._loaded.outer.net)
             raise ProtocolError(ErrorCode.FUNCTION_STILL_RUNNING, str(refusal))
 
-    async def _launching(self, act: str, call: Callable[[], Awaitable[Any]], out: Outgoing) -> Any:
-        """Await ``call``, a launch or a cancel through the library, and answer what
-        refused it with its code (``REFUSALS``) and the library's words, ``act`` named as
-        what was refused (a press, which the library refuses as a ``fire``), or with
+    async def _launching(
+        self, act: str, call: Callable[[_OwnChange], Awaitable[Any]], out: Outgoing, *, cancels: bool = False,
+    ) -> Any:
+        """Await ``call``, a launch, or with ``cancels`` a cancel, through the library,
+        handed what gathers its own change (``_OwnChange``), and answer what refused it
+        with its code (``REFUSALS``) and the library's words, ``act`` named as what was
+        refused (a press, which the library refuses as a ``fire``), or with
         ``net_function_failed`` for any other error: a guard, a filter, a binding
         function, a priority, a timing or a selector that failed, or a copy of a token.
-        Its words say how many launches the call had made by then, a later try's
-        counted (``_launches_in``); those, and what the call landed, are told before
-        the error, and where there was one the request is applied (``ProtocolError.applied``).
+        Its words say what the call had done by then (``_done_by_then``); that, and what
+        the call landed, are told before the error. The request is applied
+        (``ProtocolError.applied``) where it had launched, reserved or cancelled a firing
+        itself, whatever the error, an observer's of a refusal's type say, or met a
+        ``net_function_failed`` after any launch.
         A due try it was refused a thread for is told by the answer that waits for that
         try's firing too (``_Loaded.no_thread_answered``). A try due that the firing held
         back has a wake of its own to launch it (``_tries_timer``)."""
+        own = _OwnChange()
         try:
-            handles = await call()
+            handles = await call(own)
             self._loaded.let_go = True
             return handles
         except Exception as error:
@@ -2392,15 +2398,15 @@ class Owner:
             for kind, code in REFUSALS:
                 if isinstance(error, kind):
                     said = self._said(error)
-                    own = getattr(error, "act", None)
-                    if isinstance(own, str) and own != act and said.startswith(f"{own} is refused"):
-                        said = act + said[len(own):]
-                    raise ProtocolError(code, said) from error
-            when = "before any launch" if not launches else f"after {launches} launch{'es' if launches > 1 else ''}"
+                    named = getattr(error, "act", None)
+                    if isinstance(named, str) and named != act and said.startswith(f"{named} is refused"):
+                        said = act + said[len(named):]
+                    raise ProtocolError(code, said, applied=bool(own.flights)) from error
             raise ProtocolError(
                 ErrorCode.NET_FUNCTION_FAILED,
-                f"{act} met an error {when}: {type(error).__name__}: {self._said(error)}",
-                applied=launches > 0,
+                f"{act} met an error {_done_by_then(launches, own, cancels)}: "
+                f"{type(error).__name__}: {self._said(error)}",
+                applied=launches > 0 or bool(own.flights),
             ) from error
 
     async def _fire(self, request_id: str, params: dict, out: Outgoing) -> None:
@@ -2412,9 +2418,9 @@ class Owner:
         wait = _flag(params, "wait")
         net = self._loaded.outer.net
         if name is not None:
-            handle = await self._launching(f"firing {name!r} by name", lambda: NetOperations.fire(net, name), out)
+            handle = await self._launching(f"firing {name!r} by name", lambda own: Launching.fire(net, name, own=own), out)
         else:
-            handle = await self._launching("a firing", lambda: Launching.fire(net, None, run_inside=False), out)
+            handle = await self._launching("a firing", lambda own: Launching.fire(net, None, run_inside=False, own=own), out)
         self._flush(out)
         self._answer(request_id, [handle] if handle is not None else [], wait, out)
 
@@ -2423,7 +2429,7 @@ class Owner:
         (``NetOperations.step``), answered at launch (``_answer``)."""
         wait = _flag(params, "wait")
         net = self._loaded.outer.net
-        handles = await self._launching("a step", lambda: NetOperations.step(net), out)
+        handles = await self._launching("a step", lambda own: Launching.step(net, own=own), out)
         self._flush(out)
         self._answer(request_id, handles, wait, out)
 
@@ -2456,7 +2462,8 @@ class Owner:
         wait = _flag(params, "wait")
         record = self._target(params)
         handle = await self._launching(
-            Launching.act(name, firing), lambda: Launching.launch(record.net, name, firing=firing, value=value), out,
+            Launching.act(name, firing),
+            lambda own: Launching.launch(record.net, name, firing=firing, value=value, own=own), out,
         )
         self._flush(out)
         self._answer(request_id, [handle], wait, out, record)
@@ -2480,7 +2487,8 @@ class Owner:
             )
         record = self._target(params)
         handle = await self._launching(
-            Launching.cancel_act(name, firing), lambda: NetOperations.cancel(record.net, name, firing=firing), out,
+            Launching.cancel_act(name, firing), lambda own: _cancelling(record.net, name, firing, own), out,
+            cancels=True,
         )
         self._flush(out)
         self._answer(request_id, [handle], False, out, record)
@@ -3172,19 +3180,21 @@ class Owner:
             if isinstance(command, Fire):
                 transition = command.transition
 
-                def call() -> Awaitable[Optional[Firing]]:
-                    return NetOperations.fire(outer.net, transition)
+                def call(own: _OwnChange) -> Awaitable[Optional[Firing]]:
+                    return Launching.fire(outer.net, transition, own=own)
             elif isinstance(command, Cancel):
                 cancel = command
 
-                def call() -> Awaitable[Optional[Firing]]:
-                    return NetOperations.cancel(outer.net, cancel.transition, firing=cancel.firing)
+                def call(own: _OwnChange) -> Awaitable[Optional[Firing]]:
+                    return _cancelling(outer.net, cancel.transition, cancel.firing, own)
             else:
                 launch = command
 
-                def call() -> Awaitable[Optional[Firing]]:
-                    return NetOperations.launch(outer.net, launch.transition, firing=launch.firing, value=launch.value)
-            handle = await self._launching(f"a press of {name!r}", call, out)
+                def call(own: _OwnChange) -> Awaitable[Optional[Firing]]:
+                    return Launching.launch(
+                        outer.net, launch.transition, firing=launch.firing, value=launch.value, own=own,
+                    )
+            handle = await self._launching(f"a press of {name!r}", call, out, cancels=isinstance(command, Cancel))
             self._flush(out)
             key, entry = self._firing_entry(handle)
             if handle.reserved:
@@ -4355,6 +4365,27 @@ def _launches_in(events: list) -> int:
                    (core_events.Launched, core_events.TryLaunched))
         for event in events
     )
+
+
+async def _cancelling(net: Net, transition: Optional[str], firing: Optional[int], own: _OwnChange) -> Firing:
+    """``NetOperations.cancel`` within the change of a request, ``own`` gathering what it
+    changes itself."""
+    with Flights.handing_back() as handed:
+        return await Launching.cancel(net, transition, firing=firing, handed=handed, own=own)
+
+
+def _done_by_then(launches: int, own: _OwnChange, cancels: bool) -> str:
+    """What a request that met an error had done, as its answer says it (§6.3): ``before
+    any launch``, or after how many ``launches``, a later try's counted
+    (``_launches_in``), and reservations, or after the cancel it asked for."""
+    reservations = 0 if cancels else sum(flight.handle.reserved for flight in own.flights)
+    done = [
+        f"{count} {word}{ending if count > 1 else ''}"
+        for count, word, ending in ((launches, "launch", "es"), (reservations, "reservation", "s")) if count
+    ]
+    if cancels and own.flights:
+        done.append("the cancel")
+    return f"after {' and '.join(done)}" if done else "before any launch"
 
 
 def _carries(failure: _KeyFailure, net: Optional[Net]) -> bool:

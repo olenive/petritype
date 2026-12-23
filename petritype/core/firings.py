@@ -64,7 +64,7 @@ import functools
 import logging
 import math
 from contextlib import contextmanager, nullcontext
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable, Iterator, Literal, NoReturn, Optional, Sequence
 
 from pydantic import BaseModel, ConfigDict
@@ -2392,6 +2392,16 @@ class Flights:
                 Flights._log_stopped(flight, raised.error, "cancelled")
 
 
+@dataclass
+class _OwnChange:
+    """What a call that launches or cancels changes itself, beside what it finds to land
+    and the tries it finds due (``Launching``), gathered as it goes, so that the caller
+    has it where the call then fails: ``flights``, the firings it launched, reserved or
+    cancelled. For the protocol runner, which answers a request by it."""
+
+    flights: list[_Flight] = field(default_factory=list)
+
+
 class Launching:
     """The calls that launch: a firing by name, the net's choice, a maximal step."""
 
@@ -2591,24 +2601,32 @@ class Launching:
         return f"cancelling {transition!r}" if transition is not None else f"cancelling firing {firing}"
 
     @staticmethod
-    def cancellation(net: Net, transition: Optional[str], firing: Optional[int], act: str) -> Firing:
+    def cancellation(
+        net: Net, transition: Optional[str], firing: Optional[int], act: str, own: Optional[_OwnChange] = None,
+    ) -> Firing:
         """Fail as cancelled the oldest firing reserved of the transition named
         ``transition``, or the reserved firing whose id is ``firing``, as
         ``cancel_in_flight`` fails each reservation (``Flights.drop``), switched on or
         off, and hand back its handle; or refuse with the first reason that applies,
         and nothing changes: ``UnknownTransitionError``, ``NotReservedError``. Nothing
-        that keeps a transition function from starting refuses it."""
+        that keeps a transition function from starting refuses it. ``own``, given, has the
+        firing once it has ended, an observer raising as it is told or not."""
         named = Launching._named(net, transition, act)
         flight = Launching._reserved(net, named, firing, act, cancel=True)
         NestedNets.drain(net)
-        return Flights.drop(flight, cancelled=True)
+        try:
+            return Flights.drop(flight, cancelled=True)
+        finally:
+            if own is not None and flight.handle.ended:
+                own.flights.append(flight)
 
     @staticmethod
     async def cancel(
         net: Net, transition: Optional[str] = None, *, firing: Optional[int] = None,
-        handed: Optional[list[Firing]] = None,
+        handed: Optional[list[Firing]] = None, own: Optional[_OwnChange] = None,
     ) -> Firing:
-        """``NetOperations.cancel``; ``handed`` is as for ``Flights.land_net``."""
+        """``NetOperations.cancel``; ``handed`` is as for ``Flights.land_net``, and ``own``,
+        given, gathers what the call changes itself."""
         if (transition is None) == (firing is None):
             raise TypeError("a cancel names a transition or a firing: one of the two, not both and not neither")
         act = Launching.cancel_act(transition, firing)
@@ -2617,7 +2635,7 @@ class Launching:
         launched: list[_Flight] = []
         try:
             Flights.launch_due(net, into=launched)
-            cancelled = Launching.cancellation(net, transition, firing, act)
+            cancelled = Launching.cancellation(net, transition, firing, act, own)
         except Exception as error:
             Launching._land_launched(net, launched, error)
             raise
@@ -3102,7 +3120,7 @@ class Launching:
     async def fire(
         net: Net, transition: Optional[str] = None, *, wait: bool = False, threads: Optional[int] = None,
         run_inside: bool = True, begun: Optional[list[Net]] = None, goes_on: Optional[Callable[[int], bool]] = None,
-        chooses: Optional[Callable[[], bool]] = None, due_by: Optional[int] = None,
+        chooses: Optional[Callable[[], bool]] = None, due_by: Optional[int] = None, own: Optional[_OwnChange] = None,
     ) -> Optional[Firing]:
         """``NetOperations.fire``. Without ``run_inside`` (the protocol runner), a turn
         that falls to a net inside is handed back in flight unless its transition
@@ -3111,17 +3129,18 @@ class Launching:
         try launches (``Flights.launch_due_in``), and
         ``chooses``, given, once what has returned has landed, before a due try launches
         and before an unnamed fire chooses: nothing launches once it says no. ``due_by``
-        is as for ``choice``."""
+        is as for ``choice``. ``own``, given, gathers what the call changes itself."""
         def may_try(due: int) -> bool:
             return (chooses is None or chooses()) and (goes_on is None or goes_on(due))
 
         act = "a firing" if transition is None else f"firing {transition!r} by name"
         EncapsulatedNets.ensure_not_driven(net, act)
         await Flights.land_tree(net, act=act)
-        launched: list[_Flight] = []
+        tried: list[_Flight] = []
+        launched: list[_Flight] = [] if own is None else own.flights
         try:
             thread_limit = Launching.thread_limit(net, threads)
-            Flights.launch_due(net, thread_limit, into=launched, goes_on=may_try)
+            Flights.launch_due(net, thread_limit, into=tried, goes_on=may_try)
             if transition is not None:
                 flight = Launching.named(net, transition, thread_limit, act)
             else:
@@ -3147,7 +3166,7 @@ class Launching:
             if observer_error is not None:
                 raise observer_error
         except Exception as error:
-            Launching._land_launched(net, launched, error)
+            Launching._land_launched(net, [*tried, *launched], error)
             raise
         if wait:
             await Flights.until_ended(net, [flight])
@@ -3162,18 +3181,20 @@ class Launching:
         value: LaunchValue = None,
         wait: bool = False,
         threads: Optional[int] = None,
+        own: Optional[_OwnChange] = None,
     ) -> Firing:
-        """``NetOperations.launch``."""
+        """``NetOperations.launch``; ``own``, given, gathers what the call changes itself."""
         if (transition is None) == (firing is None):
             raise TypeError("a launch names a transition or a firing: one of the two, not both and not neither")
         value = Launching.checked_value(value)
         act = Launching.act(transition, firing)
         EncapsulatedNets.ensure_not_driven(net, act)
         await Flights.land_tree(net, act=act)
-        launched: list[_Flight] = []
+        tried: list[_Flight] = []
+        launched: list[_Flight] = [] if own is None else own.flights
         try:
             thread_limit = Launching.thread_limit(net, threads)
-            Flights.launch_due(net, thread_limit, into=launched)
+            Flights.launch_due(net, thread_limit, into=tried)
             flight = Launching.reservation(net, transition, firing, thread_limit, act, value)
             launched.append(flight)
             observer_error = flight.observer_error
@@ -3184,24 +3205,27 @@ class Launching:
             if observer_error is not None:
                 raise observer_error
         except Exception as error:
-            Launching._land_launched(net, launched, error)
+            Launching._land_launched(net, [*tried, *launched], error)
             raise
         if wait:
             await Flights.until_ended(net, [flight])
         return flight.handle
 
     @staticmethod
-    async def step(net: Net, *, wait: bool = False, threads: Optional[int] = None) -> list[Firing]:
+    async def step(
+        net: Net, *, wait: bool = False, threads: Optional[int] = None, own: Optional[_OwnChange] = None,
+    ) -> list[Firing]:
         """``NetOperations.step``. Where it fails, an error a designer's function or an
         observer raised, or what no firing catches raised by an inline function of the
         step, its firing ended (``Flights._end_and_raise``), what the step launched
         whose function has returned lands before the error leaves the call
-        (``_land_launched``)."""
+        (``_land_launched``). ``own``, given, gathers what the call changes itself."""
         act = "a step"
         EncapsulatedNets.ensure_not_driven(net, act)
         await Flights.land_tree(net, act=act)
         raised: list[Exception] = []
-        so_far: list[_Flight] = []
+        tried: list[_Flight] = []
+        so_far: list[_Flight] = [] if own is None else own.flights
 
         def after(flight: _Flight) -> None:
             so_far.append(flight)
@@ -3211,7 +3235,7 @@ class Launching:
 
         try:
             thread_limit = Launching.thread_limit(net, threads)
-            Flights.launch_due(net, thread_limit, into=so_far)
+            Flights.launch_due(net, thread_limit, into=tried)
             Launching.none_abandoned(net, act, thread_limit)
             Launching.held(net, act)
             NestedNets.drain(net)
@@ -3226,7 +3250,7 @@ class Launching:
                 if Flights._at_once(flight):
                     Flights.try_again(flight, thread_limit, so_far)
         except BaseException as error:
-            Launching._land_launched(net, so_far, error)
+            Launching._land_launched(net, [*tried, *so_far], error)
             raise
         if wait:
             await Flights.until_ended(net, launched)
