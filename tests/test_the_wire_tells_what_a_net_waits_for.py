@@ -1,6 +1,6 @@
 """The wire tells what a net waits for as the library answers it (PROTOCOL.md §4, §5,
 §6.3, §7.2): a ``waiting`` object on ``execution_stopped``, whose reason is then
-``"waiting"``, on ``idle``, and as a reading in a state, which moves no version. Its
+``"waiting"``, on ``idle``, and as a reading in a state, which moves no stamp. Its
 fields are the library's, times as the wire writes instants, a token's id as a string,
 and each ``path`` from the loaded net down with the ``nested_id`` beside it.
 ``no_enabled_transitions`` means quiescent at every depth and nothing else. A started
@@ -74,14 +74,14 @@ RING = {"kind": "clock", "words": f"waits for the clock: transition 'Ring' is du
 async def test_a_started_net_with_a_firing_reserved_stops_waiting_saying_so():
     h = await loaded(factory("hold", hold_nodes), clock=STILL, net="hold")
     lines = await h.send("start")
-    assert stopped(lines) == {"reason": "waiting", "waiting": LAUNCH, "marking_version": 1, "running": False}
+    assert stopped(lines) == {"reason": "waiting", "waiting": LAUNCH, "marking_stamp": 1, "running": False}
 
 
 async def test_a_started_net_beside_a_reservation_stops_waiting_with_the_clock_beside_it():
     h = await loaded(factory("beside", lambda: [*hold_nodes(), *ring_nodes()]), clock=STILL, net="beside")
     lines = await h.send("start")
     assert stopped(lines) == {
-        "reason": "waiting", "waiting": {**LAUNCH, "clock": RING}, "marking_version": 1, "running": False,
+        "reason": "waiting", "waiting": {**LAUNCH, "clock": RING}, "marking_stamp": 1, "running": False,
     }
 
 
@@ -89,7 +89,7 @@ async def test_a_started_net_that_waits_for_the_clock_stops_waiting_with_next_du
     h = await loaded(factory("ring", ring_nodes), clock=STILL, net="ring")
     lines = await h.send("start")
     assert stopped(lines) == {
-        "reason": "waiting", "waiting": RING, "next_due": at(10), "marking_version": 0, "running": False,
+        "reason": "waiting", "waiting": RING, "next_due": at(10), "marking_stamp": 0, "running": False,
     }
 
 
@@ -120,7 +120,7 @@ async def test_a_started_net_whose_try_waits_for_its_switch_stops_waiting_for_it
     await h.send("switch_off", {"transition": "Charge"})
     lines = await h.send("start")
     assert stopped(lines) == {
-        "reason": "waiting", "marking_version": 3, "running": False, "waiting": {
+        "reason": "waiting", "marking_stamp": 3, "running": False, "waiting": {
             "kind": "switch", "firing": 1, "transition": "Charge",
             "words": "firing 1 of transition 'Charge' waits between tries for its transition to be switched on",
         },
@@ -171,7 +171,7 @@ async def test_a_run_until_an_instant_that_ends_at_something_late_stops_saying_i
 async def test_a_started_net_stops_no_enabled_transitions_only_where_nothing_waits():
     h = await loaded(factory("quiet", lambda: [Place("In", int), Transition("T", same, inputs=[Arcs.take("x", "In")])]),
                      clock=STILL, net="quiet")
-    assert stopped(await h.send("start")) == {"reason": "no_enabled_transitions", "marking_version": 0, "running": False}
+    assert stopped(await h.send("start")) == {"reason": "no_enabled_transitions", "marking_stamp": 0, "running": False}
 
 
 # --- idle ---------------------------------------------------------------------------------------------
@@ -194,15 +194,15 @@ async def test_a_24_7_net_that_waits_for_nothing_idles_without_it():
 # --- a state --------------------------------------------------------------------------------------------
 
 
-async def test_a_state_reads_what_the_net_waits_for_which_moves_no_version():
+async def test_a_state_reads_what_the_net_waits_for_which_moves_no_stamp():
     h = await loaded(factory("ring", ring_nodes), clock=STILL, net="ring")
     state = result(await h.send("get_state"))
     assert state["waiting"] == RING
-    version = state["marking_version"]
+    stamp = state["marking_stamp"]
     lines = await h.send("advance", {})
     assert [line.get("method") for line in lines if "method" in line] == ["clock", "enabled"]
     state = result(await h.send("get_state"))
-    assert "waiting" not in state and state["marking_version"] == version, "Ring can launch: nothing waits"
+    assert "waiting" not in state and state["marking_stamp"] == stamp, "Ring can launch: nothing waits"
 
 
 def lot_with_a_till() -> list[Any]:

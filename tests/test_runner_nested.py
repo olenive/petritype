@@ -118,13 +118,13 @@ def told(**degrees):
     }
 
 
-def held_line(marking_version, *holders, places=None):
+def held_line(marking_stamp, *holders, places=None):
     """A ``held`` line as a ``nested`` wrapper carries it (PROTOCOL.md §7.1): who holds
-    the net, each holder ``(firing, transition)``, at the net's own version."""
+    the net, each holder ``(firing, transition)``, at the net's own stamp."""
     params = {"held_by": [{"firing": firing, "transition": transition} for firing, transition in holders]}
     if places is not None:
         params["places"] = places
-    return {"method": "held", "params": {**params, "marking_version": marking_version, "running": False}}
+    return {"method": "held", "params": {**params, "marking_stamp": marking_stamp, "running": False}}
 
 
 def thread_limit(*in_use):
@@ -283,12 +283,12 @@ class TestReadsWhileHeld:
         assert lines[0]["method"] == "nested" and lines[0]["params"]["event"]["method"] == "landed"
         produced = lines[0]["params"]["event"]["params"]["produced"]
         assert lines[1:] == [
-            {"method": "enabled", "params": {"transitions": {}, "threads": thread_limit(), "marking_version": 0,
+            {"method": "enabled", "params": {"transitions": {}, "threads": thread_limit(), "marking_stamp": 0,
                                              "running": False}},
             {"id": "3", "result": {"firings": [{
                 "firing": 1, "transition": "Up", "path": path, "nested_id": nested_id, "status": "landed",
                 "produced": produced,
-            }], "marking_version": 0, "running": False}},
+            }], "marking_stamp": 0, "running": False}},
         ], "the fire is answered after the landing"
         assert produced == [{"arc": "high", "place": "High", "id": "2", "label": "2"}]
 
@@ -489,7 +489,7 @@ class TestReadsWhileHeld:
 
 class TestAddressing:
 
-    async def test_inner_state_names_and_versions(self):
+    async def test_inner_state_names_and_stamps(self):
         harness, shelf, spare = await loaded_boxes()
         nested_id = shelf[1]["nets"][0]["nested_id"]
         path = [step("Shelf", shelf[1]["id"], "counter")]
@@ -500,13 +500,13 @@ class TestAddressing:
         assert (by_id["net"], by_id["generation"], by_id["path"], by_id["nested_id"], by_id["template"]) == (
             "counter", 1, path, nested_id, "Counter",
         )
-        assert by_id["marking_version"] == 0
+        assert by_id["marking_stamp"] == 0
         assert by_id["topology"]["places"][0] == {"name": "Low", "type_name": "int", "serializable": True, "port": True}
         assert result(await harness.send("get_state"))["topology"]["places"][0] == {
             "name": "Shelf", "type_name": "Box", "serializable": True, "nested": True, "stepping": "outer_first",
         }
 
-    async def test_fire_fires_inner_nets_in_order_and_versions_are_per_net(self):
+    async def test_fire_fires_inner_nets_in_order_and_stamps_are_per_net(self):
         harness, shelf, spare = await loaded_boxes()
         first, second = (token["nets"][0]["nested_id"] for token in shelf)
         lines = await harness.send("fire")
@@ -515,9 +515,9 @@ class TestAddressing:
         assert result(lines) == {"firings": [{
             "firing": 1, "transition": "Up", "path": [step("Shelf", shelf[0]["id"], "counter")], "nested_id": first,
             "status": "landed", "produced": [{"arc": "high", "place": "High", "id": "2", "label": "2"}],
-        }], "marking_version": 0, "running": False}, "a firing inside is answered at its landing"
-        assert lines[0]["params"]["event"]["params"]["marking_version"] == 1, "the inner net's own version"
-        assert lines[0]["params"]["marking_version"] == 0, "the outer net's, unmoved"
+        }], "marking_stamp": 0, "running": False}, "a firing inside is answered at its landing"
+        assert lines[0]["params"]["event"]["params"]["marking_stamp"] == 1, "the inner net's own stamp"
+        assert lines[0]["params"]["marking_stamp"] == 0, "the outer net's, unmoved"
         lines = await harness.send("fire")
         assert lines[0]["params"]["nested_id"] == second
         assert (fired(lines)["nested_id"], fired(lines)["firing"]) == (second, 1), "each net counts its own firings"
@@ -552,7 +552,7 @@ class TestAddressing:
         assert methods(lines) == ["nested", "nested", "result"]
         assert lines[0]["params"]["event"]["method"] == "added" and lines[1]["params"]["event"]["method"] == "enabled"
         injected = result(lines)
-        assert injected["marking_version"] == 1
+        assert injected["marking_stamp"] == 1
         token = result(await harness.send("get_token", {"id": injected["id"], "nested_id": nested_id}))
         assert (token["value"], token["nested_id"], token["place"]) == (5, nested_id, "Low")
         # Ids are per net: the same id names a box on the outer shelf.
@@ -607,7 +607,7 @@ class TestAddressing:
         assert page["count"] == 2 and "path" not in page
         injected = result(await harness.send("inject", {"place": "Spare", "path": [], "token": {
             "label": "d", "counter": {"template": "Counter", "marking": {}}}}))
-        assert set(injected) == {"status", "id", "marking_version"}
+        assert set(injected) == {"status", "id", "marking_stamp"}
 
     async def test_a_path_of_the_wrong_shape_is_invalid_params(self):
         """§12.1: a path that is not a list, a step without ``place``, a step with
@@ -685,10 +685,10 @@ def relabel_first_box(_value, net: Net):
 
 class TestInnerNetRecords:
 
-    async def test_live_inner_nets_and_subnets_keep_their_versions_while_others_are_destroyed(self):
-        """A record dropped while its net lives would be built afresh, at version 0.
+    async def test_live_inner_nets_and_subnets_keep_their_stamps_while_others_are_destroyed(self):
+        """A record dropped while its net lives would be built afresh, at stamp 0.
         The net is declared exposed, so that the runner's injects reach the nets
-        inside it and raise their versions."""
+        inside it and raise their stamps."""
         @petri_net(name="prune-test")
         def prune_test() -> Net:
             subnet = NetOperations.build([
@@ -733,17 +733,17 @@ class TestInnerNetRecords:
         await harness.send("inject", {"place": "Low", "nested_id": keeper, "token": 5})
         await harness.send("inject", {"place": "Port", "nested_id": subnet, "token": 2})
 
-        async def versions():
-            return [result(await harness.send("get_state", {"nested_id": nested_id}))["marking_version"]
+        async def stamps():
+            return [result(await harness.send("get_state", {"nested_id": nested_id}))["marking_stamp"]
                     for nested_id in (keeper, subnet)]
 
-        assert await versions() == [1, 1]
+        assert await stamps() == [1, 1]
         for destroyed in trash:
             assert fired(await harness.send("fire", {"wait": True}))["transition"] == "Discard"
             assert error(await harness.send("get_state", {"nested_id": destroyed})) == "unknown_net"
-            assert await versions() == [1, 1]
+            assert await stamps() == [1, 1]
         assert fired(await harness.send("fire", {"wait": True}))["transition"] == "Move"
-        assert await versions() == [3, 1], "the keeper's net is told held and let go, and keeps its version"
+        assert await stamps() == [3, 1], "the keeper's net is told held and let go, and keeps its stamp"
 
     async def test_a_token_read_while_a_transition_function_runs_is_answered_alone_and_a_failure_lands_no_write(self):
         """The transition function holds box ``a``, taken from the inbox, and box
@@ -753,7 +753,7 @@ class TestInnerNetRecords:
         function fails, so what it wrote inside ``r`` never lands and is never told:
         ``failed``, each box's counter let go (``held``), and the ``enabled`` that has
         ``Fail`` back are all. Box ``a``, put back by the failure, keeps its net's
-        version, raised by an inject before the fire and by its two ``held`` lines:
+        stamp, raised by an inject before the fire and by its two ``held`` lines:
         the net is declared exposed, so that the inject reaches box ``a``'s
         counter."""
         gate = asyncio.Event()
@@ -806,8 +806,8 @@ class TestInnerNetRecords:
         assert lines[3]["params"]["transitions"] == told(Fail=1)
         assert "restored" not in lines[0]["params"]
         inside = result(await harness.send("get_state", {"nested_id": written}))
-        assert (inside["marking"]["places"]["Low"]["count"], inside["marking_version"]) == (0, 2), "the write never landed"
-        assert result(await harness.send("get_state", {"nested_id": taken}))["marking_version"] == 3
+        assert (inside["marking"]["places"]["Low"]["count"], inside["marking_stamp"]) == (0, 2), "the write never landed"
+        assert result(await harness.send("get_state", {"nested_id": taken}))["marking_stamp"] == 3
 
     async def test_the_owner_forgets_the_records_of_inner_nets_that_die(self):
         """Reaches inside the owner (``_loaded.inner``) on purpose: no request reads
@@ -1002,10 +1002,10 @@ class TestTransitOverTheProtocol:
         moved = result(await harness.send("get_state", {"nested_id": cabin}))
         in_transit = result(await harness.send("get_place_tokens", {"place": "In Transit"}))["tokens"][0]["id"]
         assert moved["path"] == [step("In Transit", in_transit, "cabin")] and moved["nested_id"] == cabin
-        version = moved["marking_version"]
+        stamp = moved["marking_stamp"]
         assert [(line["params"]["path"], line["params"]["event"]) for line in lines if line.get("method") == "nested"] == [
-            ([step("Depot", bus["id"], "cabin")], held_line(version - 1, (6, "Depart Depot"))),
-            ([step("In Transit", in_transit, "cabin")], held_line(version)),
+            ([step("Depot", bus["id"], "cabin")], held_line(stamp - 1, (6, "Depart Depot"))),
+            ([step("In Transit", in_transit, "cabin")], held_line(stamp)),
         ], "departing reaches nothing inside the cabin: the cabin is told only who holds it, where its bus stood"
         lines = await harness.send("fire", {"wait": True})
         assert fired(lines)["transition"] == "Arrive"

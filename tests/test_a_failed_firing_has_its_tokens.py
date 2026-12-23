@@ -349,7 +349,7 @@ class TestAFailureAtLanding:
                     assert lines[-1] == {"id": "2", "result": {"firings": [{
                         "firing": 1, "transition": "Make", "status": "failed", "kind": "result",
                         "error": failed["error"],
-                    }], "marking_version": 2, "running": False}}
+                    }], "marking_stamp": 2, "running": False}}
                     state = (await owner.handle({"id": "2b", "method": "get_state", "params": {}})).lines[-1]
                     places = state["result"]["marking"]["places"]
                     assert [token["label"] for token in places["P"]["tokens"]] == ["1", "2", "3"]

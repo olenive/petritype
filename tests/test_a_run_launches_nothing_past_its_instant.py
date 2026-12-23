@@ -465,7 +465,7 @@ async def test_a_started_net_whose_own_firing_passes_until_launches_nothing_and_
     lines = await landed_at_15(h, held, looks)
     assert [each for each in methods(lines) if each != "enabled"] == ["landed", "execution_stopped"]
     assert stopped(lines) == {
-        "reason": "until_reached", "waiting": BAKE, "next_due": at(5), "marking_version": 2, "running": False,
+        "reason": "until_reached", "waiting": BAKE, "next_due": at(5), "marking_stamp": 2, "running": False,
     }
     assert not h.pending
 

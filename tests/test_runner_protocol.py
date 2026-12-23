@@ -50,12 +50,24 @@ def test_a_param_default_of_none_is_json_null_and_no_default_is_absent():
 
 
 def test_notification_lines_carry_the_stamp_last():
-    line = wire.Switched(transition="T", switched_on=False, marking_version=4, running=True).line()
+    line = wire.Switched(transition="T", switched_on=False, marking_stamp=4, running=True).line()
     assert line == {"method": "switched", "params": {
-        "transition": "T", "switched_on": False, "marking_version": 4, "running": True,
+        "transition": "T", "switched_on": False, "marking_stamp": 4, "running": True,
     }}
-    assert list(line["params"])[-2:] == ["marking_version", "running"]
-    assert wire.Switched.moves_version and not wire.Enabled.moves_version
+    assert list(line["params"])[-2:] == ["marking_stamp", "running"]
+    assert wire.Switched.moves_stamp and not wire.Enabled.moves_stamp
+
+
+def test_a_notification_carries_its_nets_marking_stamp_and_one_that_says_marking_version_is_refused():
+    """A net's count of its changes is its ``marking_stamp`` (§4), and a reader of
+    version 4 refuses a line that gives it the name version 3 did."""
+    line = wire.Switched(transition="T", switched_on=False, marking_stamp=4, running=True).line()
+    assert list(line["params"]) == ["transition", "switched_on", "marking_stamp", "running"]
+    assert wire.Switched.model_validate(line["params"]).line() == line
+    of_version_3 = {**line["params"], "marking_version": 4}
+    del of_version_3["marking_stamp"]
+    with pytest.raises(ValidationError, match="Switched lacks 'marking_stamp', which version 4"):
+        wire.Switched.model_validate(of_version_3)
 
 
 def test_envelopes():
@@ -71,23 +83,23 @@ def test_envelopes():
 def test_a_key_that_failed_is_told_with_the_data_of_its_answer_in_the_order_written():
     """``key_failed`` (§7.2, §13.1) and a stop for a key carry the ``data`` the error
     ``key_failed`` carries, their members in the order the protocol writes them; the
-    notification moves no version, and a reader reads both back."""
+    notification moves no stamp, and a reader reads both back."""
     data = {"key": "crates", "place": "Bays", "token": "1", "path": [{"place": "Yards", "token": "1"}],
             "nested_id": "4"}
-    told = wire.KeyFailed(data=data, error_type="KeyFailedError", message="no", marking_version=3, running=False).line()
+    told = wire.KeyFailed(data=data, error_type="KeyFailedError", message="no", marking_stamp=3, running=False).line()
     assert told == {"method": "key_failed", "params": {
-        "data": data, "error_type": "KeyFailedError", "message": "no", "marking_version": 3, "running": False,
+        "data": data, "error_type": "KeyFailedError", "message": "no", "marking_stamp": 3, "running": False,
     }}
-    assert list(told["params"]) == ["data", "error_type", "message", "marking_version", "running"]
-    assert not wire.KeyFailed.moves_version
+    assert list(told["params"]) == ["data", "error_type", "message", "marking_stamp", "running"]
+    assert not wire.KeyFailed.moves_stamp
     assert wire.KeyFailed.model_validate(told["params"]).line() == told
     stopped = wire.ExecutionStopped(
-        reason="key_failed", error_type="KeyFailedError", message="no", data=data, marking_version=3, running=False,
+        reason="key_failed", error_type="KeyFailedError", message="no", data=data, marking_stamp=3, running=False,
     ).line()
-    assert list(stopped["params"]) == ["reason", "error_type", "message", "data", "marking_version", "running"]
+    assert list(stopped["params"]) == ["reason", "error_type", "message", "data", "marking_stamp", "running"]
     assert wire.ExecutionStopped.model_validate(stopped["params"]).line() == stopped
     with pytest.raises(ValueError, match="'data'"):
-        wire.KeyFailed.model_validate({"error_type": "KeyFailedError", "message": "no", "marking_version": 3,
+        wire.KeyFailed.model_validate({"error_type": "KeyFailedError", "message": "no", "marking_stamp": 3,
                                        "running": False})
 
 
@@ -121,7 +133,7 @@ def test_the_failure_kinds_are_the_closed_set_the_two_libraries_tell(copied: str
     ):
         assert kinds == FAILURE_KINDS
     failed = {"firing": 1, "transition": "Charge", "error": "RuntimeError: no copy", "put_back": [],
-              "marking_version": 4, "running": False}
+              "marking_stamp": 4, "running": False}
     read = wire.Failed.model_validate({**failed, "kind": copied})
     assert read.kind == copied and Lines.notification(read)["params"]["kind"] == copied, "read and written back"
     entry = {"firing": 1, "transition": "Charge", "status": "failed", "error": "RuntimeError: no copy"}

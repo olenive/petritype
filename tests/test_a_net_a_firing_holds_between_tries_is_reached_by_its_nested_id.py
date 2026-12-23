@@ -1,8 +1,8 @@
 """A net a firing holds through a token it took is reached by its ``nested_id`` between
 the firing's tries too, as while the firing is reserved or in flight (PROTOCOL.md §12.1,
 §12.3): a read is answered, naming the holder ``between_tries``, a change is refused
-``held_by_firing``, and the net's version goes on across the wait. It was ``unknown_net``
-until the next try launched, and its version began again at 0."""
+``held_by_firing``, and the net's stamp goes on across the wait. It was ``unknown_net``
+until the next try launched, and its stamp began again at 0."""
 
 import datetime
 
@@ -81,24 +81,24 @@ async def test_every_net_the_token_carries_is_read_and_no_change_to_it_is_taken(
     launch.coroutine.close()
 
 
-async def test_its_version_and_its_state_go_on_across_the_wait():
-    """The yard's lines, one ``held`` at each change of who holds it, count its version
+async def test_its_stamp_and_its_state_go_on_across_the_wait():
+    """The yard's lines, one ``held`` at each change of who holds it, count its stamp
     on from the launch to the landing."""
     quay = Quay()
     h = quay.h
     await quay.loaded()
-    before = (await quay.state(quay.yard))["marking_version"]
+    before = (await quay.state(quay.yard))["marking_stamp"]
     lines = await h.send("fire", {"transition": "Move"}, land=False)
-    after_try = (await quay.state(quay.yard))["marking_version"]
+    after_try = (await quay.state(quay.yard))["marking_stamp"]
     h.real_time.move_on(datetime.timedelta(seconds=5))
     lines += await h.land(again=False)
     for launch in h.pending:
         launch.coroutine.close()
     assert "landed" in methods(lines)
-    versions = [
-        line["params"]["event"]["params"]["marking_version"] for line in lines
+    stamps = [
+        line["params"]["event"]["params"]["marking_stamp"] for line in lines
         if line.get("method") == "nested" and line["params"]["event"]["method"] == "held"
     ]
-    assert len(versions) >= 2 and versions == list(range(before + 1, before + 1 + len(versions)))
-    assert before < after_try <= versions[-1]
-    assert (await quay.state(quay.yard))["marking_version"] == versions[-1]
+    assert len(stamps) >= 2 and stamps == list(range(before + 1, before + 1 + len(stamps)))
+    assert before < after_try <= stamps[-1]
+    assert (await quay.state(quay.yard))["marking_stamp"] == stamps[-1]

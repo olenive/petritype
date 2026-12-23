@@ -197,7 +197,7 @@ class TestQueryAndDistinct:
             ("Savanna", "Egret"), ("Tundra", "Snowy Owl"),
         ]
         assert answer["matches"][0]["json"]["class"] == "Bird" and answer["matches"][0]["json"]["population"] == 120
-        assert answer["marking_version"] == 0
+        assert answer["marking_stamp"] == 0
 
     async def test_query_restricted_and_capped(self):
         harness = await loaded_wildlife()
@@ -221,7 +221,7 @@ class TestQueryAndDistinct:
     async def test_distinct(self):
         harness = await loaded_wildlife()
         assert result(await harness.send("distinct", {"key": "class"})) == {
-            "marking_version": 0, "key": "class", "values": ["Bird", "Mammal", "Fish", "Reptile"],
+            "marking_stamp": 0, "key": "class", "values": ["Bird", "Mammal", "Fish", "Reptile"],
         }
         assert result(await harness.send("distinct", {"key": "diet", "places": ["Tundra"]}))["values"] == [
             "Omnivore", "Herbivore", "Carnivore",
@@ -322,7 +322,7 @@ class TestProjection:
 
     async def test_reads_list_only_matching_tokens_and_count_both(self):
         harness = await loaded_wildlife()
-        assert result(await harness.send("set_filter", {"filter": BIRDS})) == {"marking_version": 0}
+        assert result(await harness.send("set_filter", {"filter": BIRDS})) == {"marking_stamp": 0}
         state = result(await harness.send("get_state"))
         forest = state["marking"]["places"]["Forest"]
         assert (forest["count"], forest["matching"]) == (4, 2)
@@ -347,12 +347,12 @@ class TestProjection:
         gecko = {"name": "Gecko", "class": "Reptile", "diet": "Insectivore", "population": 5}
         lines = await harness.send("inject", {"place": "Forest", "token": gecko})
         assert methods(lines) == ["hidden", "result"]
-        assert lines[0]["params"] == {"kind": "added", "place": "Forest", "marking_version": 1, "running": False}
+        assert lines[0]["params"] == {"kind": "added", "place": "Forest", "marking_stamp": 1, "running": False}
         owl = {"name": "Owl", "class": "Bird", "diet": "Carnivore", "population": 5}
         lines = await harness.send("inject", {"place": "Forest", "token": owl})
         assert methods(lines) == ["added", "result"]
         assert lines[0]["params"]["keys"]["species"] == "Owl"
-        assert lines[0]["params"]["marking_version"] == 2, "hidden moved the version too"
+        assert lines[0]["params"]["marking_stamp"] == 2, "hidden moved the stamp too"
         state = result(await harness.send("get_state"))
         assert (state["marking"]["places"]["Forest"]["count"], state["marking"]["places"]["Forest"]["matching"]) == (6, 3)
 

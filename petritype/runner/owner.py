@@ -49,7 +49,7 @@ Nested nets (PROTOCOL.md §12)
 The owner serves a tree of nets: the outer net the host loaded
 and, inside the tokens of its ``nested`` places, inner nets at any depth, each
 addressed by a ``path`` or a ``nested_id`` and each with its own
-``marking_version``, ``enabled`` record, topology and log view. One ``_NetRecord``
+``marking_stamp``, ``enabled`` record, topology and log view. One ``_NetRecord``
 per net holds what the protocol keeps about it, built when the owner first
 knows of the net: at the load for the nets the factory seeded, at the ``inject``
 that carried its token, at the landing of the firing that produced it, which
@@ -57,7 +57,7 @@ is when its ``enabled`` baseline is taken. The outer one is ``_Loaded.outer`` an
 method below takes the net it acts on. A firing may be in any net: ``fire``
 naming none and a run's turn make one deep step of the loaded net (§12.3), by the
 stepping rules of its places, as the library takes it. An inner net's notifications go out wrapped in
-``nested`` with the inner version inside and the loaded net's on the
+``nested`` with the inner stamp inside and the loaded net's on the
 wrapper; the engine delivers inner events to the outer log already wrapped as
 ``Nested`` records with the path as it stood. A net that a token a firing took or read carries
 directly is told who holds it on its own stream, ``held``, at each moment of that firing: an observer
@@ -86,15 +86,15 @@ library's ``Port`` pair, which every per-place table of a ``_NetRecord`` is keye
 capture's views); a port's node is its subnet's own place, the one list of
 tokens both nets read, and its filter, ids and visible set are the subnet's
 (``_owner_of``). A change of a port place is in the markings of two nets, so
-the state notification that tells it raises the version of the net across the
-port as well and carries that version (``_cross``), and the net across it has
+the state notification that tells it raises the stamp of the net across the
+port as well and carries that stamp (``_cross``), and the net across it has
 its ``enabled`` compared too, a net's before the nets inside it.
 
 Reads
 -----
 A transition function is handed copies of the tokens it takes or reads, unless they
 are frozen, and the marking changes only on the owner's turn, at a launch or a
-landing, so every read is answered at once, from the live marking at the version it
+landing, so every read is answered at once, from the live marking at the stamp it
 stands at. A taken token is in no place, so ``get_token`` for it answers
 ``unknown_token``, and a path through it names no net; the nets it carries, held by
 its firing, are reached by ``nested_id`` (``_held_nets``), as they stood at the
@@ -365,11 +365,11 @@ class _PlaceView:
 
 @dataclass
 class _Snapshot:
-    """A net's marking as of one version. ``places`` is keyed as the net names
+    """A net's marking as of one stamp. ``places`` is keyed as the net names
     its places, a port by its ``Port`` pair, in declaration order with a subnet
     place's ports at its position; ``subnets`` holds each subnet place's entry."""
 
-    marking_version: int
+    marking_stamp: int
     transitions: dict[str, wire.TransitionState]
     places: dict[PlaceKey, _PlaceView]
     progress: wire.Progress
@@ -392,7 +392,7 @@ class _NetRecord:
     place_nodes: dict
     incoming: dict
     read: dict
-    marking_version: int
+    marking_stamp: int
     # Where each transition stood when ``enabled`` last told it, or at the baseline.
     last_enabled: dict[str, TransitionStatus]
     nested_id: Optional[int] = None
@@ -657,8 +657,8 @@ class Owner:
         self.real_time = real_time
         # Loads and resets so far: 0 until the first load.
         self.generation = 0
-        # The outer net's version carries across load and reset (PROTOCOL.md §4).
-        self._carried_version = 0
+        # The outer net's stamp carries across load and reset (PROTOCOL.md §4).
+        self._carried_stamp = 0
         self._loaded: Optional[_Loaded] = None
         # The abandoned functions whose return the caller has been handed to await
         # (``Outgoing.returning``), each with the generation it was abandoned in,
@@ -668,8 +668,8 @@ class Owner:
     # --- read-only views for the io layer ---
 
     @property
-    def marking_version(self) -> int:
-        return self._loaded.outer.marking_version if self._loaded is not None else self._carried_version
+    def marking_stamp(self) -> int:
+        return self._loaded.outer.marking_stamp if self._loaded is not None else self._carried_stamp
 
     @property
     def running(self) -> bool:
@@ -1141,7 +1141,7 @@ class Owner:
         out.lines.append(wire.KeyFailed(
             data=self._key_data(failures[0]), error_type=type(failures[0].error).__name__,
             message=self._key_words(failures, typed=False),
-            marking_version=self.marking_version, running=self._loaded.running,
+            marking_stamp=self.marking_stamp, running=self._loaded.running,
         ).line())
 
     def _unanswered(self, change: Optional[_Change], out: Outgoing) -> None:
@@ -1187,11 +1187,11 @@ class Owner:
         kwargs = NetEntries.bind(entry, raw)
         out.lines.append(wire.LoadProgress(
             step="build", message=f"building {entry.name}",
-            marking_version=self.marking_version, running=self.running,
+            marking_stamp=self.marking_stamp, running=self.running,
         ).line())
         await self._build(entry, raw, kwargs, "load", threads, clock, out)
         out.lines.append(Lines.result(request_id, {
-            "status": "loaded", "generation": self.generation, "marking_version": self.marking_version,
+            "status": "loaded", "generation": self.generation, "marking_stamp": self.marking_stamp,
         }))
 
     async def _reset(self, request_id: str, params: dict, out: Outgoing) -> None:
@@ -1199,7 +1199,7 @@ class Owner:
         kwargs = NetEntries.bind(loaded.entry, loaded.params)
         await self._build(loaded.entry, loaded.params, kwargs, "reset", loaded.threads, loaded.clock, out)
         out.lines.append(Lines.result(request_id, {
-            "status": "reset", "generation": self.generation, "marking_version": self.marking_version,
+            "status": "reset", "generation": self.generation, "marking_stamp": self.marking_stamp,
         }))
 
     async def _build(
@@ -1237,7 +1237,7 @@ class Owner:
         try:
             if threads is not None:
                 ThreadLimits.set(net, threads)
-            outer = self._new_net(net, self.marking_version)
+            outer = self._new_net(net, self.marking_stamp)
             # What the entry declares beside the net: its controls and place styles (§5.1).
             controls = NetEntries.controls(entry)
             Topologies.declare(outer.topology, Controls.wire(controls, net), entry.place_styles)
@@ -1245,7 +1245,7 @@ class Owner:
             raise ProtocolError(ErrorCode.LOAD_FAILED, f"{type(error).__name__}: {self._said(error)}") from error
         if self._loaded is not None:
             await self._cancel_in_flight(out)
-            outer.marking_version = self.marking_version
+            outer.marking_stamp = self.marking_stamp
         if reason == "reset" and self._loaded is not None:
             # The net built afresh at a reset goes on numbering its firings where the
             # old one stopped: a firing's id is never used twice in one net.
@@ -1258,7 +1258,7 @@ class Owner:
         # on the way is part of it, so nothing recorded so far is reported.
         net.record_events = True
         net.drain_events()
-        self._carried_version = outer.marking_version
+        self._carried_stamp = outer.marking_stamp
         if self._loaded is not None:
             NetOperations.unobserve(self._loaded.outer.net, self._loaded.observation)
             if self._loaded.told is not None:
@@ -1285,7 +1285,7 @@ class Owner:
         self._know_new()
         out.lines.append(wire.Reloaded(
             generation=self.generation, reason=reason,
-            marking_version=outer.marking_version, running=False,
+            marking_stamp=outer.marking_stamp, running=False,
         ).line())
 
     async def _cancel_in_flight(self, out: Outgoing) -> None:
@@ -1315,7 +1315,7 @@ class Owner:
         await self._settle(out)
         self._watch(out)
 
-    def _new_net(self, net: Net, marking_version: int, nested_id: Optional[int] = None) -> _NetRecord:
+    def _new_net(self, net: Net, marking_stamp: int, nested_id: Optional[int] = None) -> _NetRecord:
         """What the protocol keeps about a net, outer or inner, whose topology
         shows its ports whichever net it is. A synchronous transition function
         runs on a thread unless its transition declares it inline, so user code
@@ -1333,7 +1333,7 @@ class Owner:
             place_nodes=place_nodes,
             incoming=MapTransitionNames.to_incoming_arcs(net),
             read=MapTransitionNames.to_read_arcs(net),
-            marking_version=marking_version,
+            marking_stamp=marking_stamp,
             last_enabled={},
             nested_id=nested_id,
         )
@@ -1637,7 +1637,7 @@ class Owner:
         library's named as ``_said`` names it."""
         return f"{type(error).__name__}: {self._said(error)}"
 
-    def _stamp(self, record: _NetRecord, model: wire.Wire) -> wire.Wire:
+    def _addressed(self, record: _NetRecord, model: wire.Wire) -> wire.Wire:
         """``path`` and ``nested_id`` on a result about an inner net."""
         if not record.is_outer:
             model.path = list(self._path_of(record))
@@ -1677,7 +1677,7 @@ class Owner:
             runtime=wire.RUNTIME,
             net=self._net_name(record),
             generation=self.generation if record.is_outer else 1,
-            marking_version=snapshot.marking_version,
+            marking_stamp=snapshot.marking_stamp,
             running=self._loaded.running,
             clock=_clock_reading(record.net, self._next_due()),
             topology=record.topology,
@@ -1702,7 +1702,7 @@ class Owner:
                 record.net, begun=(record.net,), name=self._net_named, around=around,
             ), around),
         )
-        out.lines.append(Lines.result(request_id, self._stamp(record, state)))
+        out.lines.append(Lines.result(request_id, self._addressed(record, state)))
 
     def _waiting(
         self, record: _NetRecord, found: Optional[Waiting], around: Sequence[Net] = (),
@@ -1791,10 +1791,10 @@ class Owner:
         limit = _page_limit(params, "limit")
         record = self._target(params)
         key = self._place_key(record, place, port)
-        view, version = self._view(record, key), record.marking_version
+        view = self._view(record, key)
         tokens = view.entries(offset, limit)
-        out.lines.append(Lines.result(request_id, self._stamp(record, wire.PlaceTokens(
-            place=place, port=port, marking_version=version, count=view.count, matching=view.matching,
+        out.lines.append(Lines.result(request_id, self._addressed(record, wire.PlaceTokens(
+            place=place, port=port, marking_stamp=record.marking_stamp, count=view.count, matching=view.matching,
             offset=offset, limit=limit, tokens=tokens, has_more=offset + len(tokens) < view.total(),
         ))))
 
@@ -1827,7 +1827,7 @@ class Owner:
                 value = None  # a token of a serializable type that will not dump: show its text
         if value is None:
             value = wire.TokenValue(kind="text", text=_repr(token), **common)
-        out.lines.append(Lines.result(request_id, self._stamp(record, value)))
+        out.lines.append(Lines.result(request_id, self._addressed(record, value)))
 
     def _get_log(self, request_id: str, params: dict, out: Outgoing) -> None:
         after = _count(params, "after") or 0
@@ -1878,7 +1878,7 @@ class Owner:
                 else:
                     matches.append(None)  # counted, not listed
         out.lines.append(Lines.result(request_id, wire.QueryResult(
-            marking_version=snapshot.marking_version, count=len(matches),
+            marking_stamp=snapshot.marking_stamp, count=len(matches),
             matches=[match for match in matches if match is not None],
         )))
 
@@ -1892,9 +1892,8 @@ class Owner:
             # alone selects nothing, since it holds no tokens (§12.7).
             places = WireFilters.places(places, self._place_names(record), '"places"')
         values = Query.distinct(record.net, key, places)
-        version = record.marking_version
         out.lines.append(Lines.result(request_id, wire.DistinctResult(
-            marking_version=version, key=key, values=values,
+            marking_stamp=record.marking_stamp, key=key, values=values,
         )))
 
     def _set_filter(self, request_id: str, params: dict, out: Outgoing) -> None:
@@ -1903,7 +1902,7 @@ class Owner:
         record = self._target(params)
         record.filter = self._filter_of(record, params)
         self._sync_visible(record)
-        out.lines.append(Lines.result(request_id, {"marking_version": record.marking_version}))
+        out.lines.append(Lines.result(request_id, {"marking_stamp": record.marking_stamp}))
 
     def _filter_of(self, record: _NetRecord, params: dict) -> Optional[ConnectionFilter]:
         """A request's ``filter``, ``places`` and ``prefix`` for ``record``
@@ -1945,7 +1944,7 @@ class Owner:
                 ):
                     visible[ids[index]] = (place.name, token)
         if out is not None:
-            stamp = {"marking_version": record.marking_version, "running": self._loaded.running}
+            stamp = {"marking_stamp": record.marking_stamp, "running": self._loaded.running}
             for token_id in sorted(record.visible - set(visible)):
                 found = TokenIds.locate(record.net, token_id)
                 if found is not None:  # still live, just no longer kept
@@ -1997,7 +1996,7 @@ class Owner:
         net = record.net
         places = {key: self._view(record, key) for key in record.place_nodes}
         return _Snapshot(
-            marking_version=record.marking_version,
+            marking_stamp=record.marking_stamp,
             transitions=self._transition_states(record),
             places=places,
             progress=wire.Progress(
@@ -2306,7 +2305,7 @@ class Owner:
         that ``path`` or ``nested_id`` names (``_target``), encapsulated or exposed. In
         the loaded net it is answered as a named ``fire`` is (``_answer``); in a net
         inside, as a firing there is, once it has ended, the answer naming that net as
-        ``inject``'s does, with its version. Judged in the loaded net's tree: its
+        ``inject``'s does, with its stamp. Judged in the loaded net's tree: its
         abandoned functions refuse it, and its thread limit bounds it.
         ``invalid_params`` for both or neither, or a value of another kind;
         ``unknown_net`` for an address that names no live net; ``held_by_firing`` for a
@@ -2404,14 +2403,14 @@ class Owner:
         reserved: Optional[list[wire.FiringEntry]] = None, record: Optional[_NetRecord] = None,
     ) -> wire.LaunchResult:
         """The answer's result: about the loaded net, or about ``record``, the net inside
-        a ``launch`` addressed, as ``inject``'s is, its version that net's own, with
+        a ``launch`` addressed, as ``inject``'s is, its stamp that net's own, with
         its ``path`` and ``nested_id`` (§12.3)."""
         result = wire.LaunchResult(
             firings=[self._ended_entry(key, entry) for key, entry in entries], reserved=reserved or None,
-            marking_version=self.marking_version if record is None else record.marking_version,
+            marking_stamp=self.marking_stamp if record is None else record.marking_stamp,
             running=self._loaded.running,
         )
-        return result if record is None else self._stamp(record, result)
+        return result if record is None else self._addressed(record, result)
 
     async def _settle(self, out: Outgoing) -> None:
         """What the firings that ended let go on: the answers whose firings have all
@@ -2473,7 +2472,7 @@ class Owner:
         out.lines.append(wire.ThreadUnavailable(
             error_type=type(error).__name__, message=self._said(error), firing=firing, transition=error.transition,
             path=list(self._path_of(record)) if inner else None, nested_id=None if net_id is None else str(net_id),
-            marking_version=self.marking_version, running=self._loaded.running,
+            marking_stamp=self.marking_stamp, running=self._loaded.running,
         ).line())
 
     def _answer_pending(self, out: Outgoing, no_thread: Optional[ThreadUnavailableError] = None) -> None:
@@ -2549,7 +2548,7 @@ class Owner:
             reason="transition_failed",
             error_type=type(cause).__name__ if cause is not None else "Error",
             message=message,
-            marking_version=self.marking_version, running=False,
+            marking_stamp=self.marking_stamp, running=False,
         ).line())
 
     def _stop_keys(self, failures: list[_KeyFailure], out: Outgoing) -> None:
@@ -2562,7 +2561,7 @@ class Owner:
         out.lines.append(wire.ExecutionStopped(
             reason="key_failed", error_type=type(failures[0].error).__name__,
             message=self._key_words(failures, typed=False), data=self._key_data(failures[0]),
-            marking_version=self.marking_version, running=False,
+            marking_stamp=self.marking_stamp, running=False,
         ).line())
 
     def _start(self, request_id: str, params: dict, out: Outgoing) -> None:
@@ -2598,7 +2597,7 @@ class Owner:
         loaded.over = False
         loaded.went_on = False
         out.lines.append(Lines.result(request_id, {
-            "status": "started", "marking_version": self.marking_version, "running": True,
+            "status": "started", "marking_stamp": self.marking_stamp, "running": True,
         }))
 
     def _stop(self, request_id: str, params: dict, out: Outgoing) -> None:
@@ -2606,7 +2605,7 @@ class Owner:
         self._loaded.until = None
         self._loaded.until_turn = None
         out.lines.append(Lines.result(request_id, {
-            "status": "stopped", "marking_version": self.marking_version, "running": False,
+            "status": "stopped", "marking_stamp": self.marking_stamp, "running": False,
         }))
 
     def _stopped(
@@ -2622,7 +2621,7 @@ class Owner:
         loaded.until = None
         loaded.until_turn = None
         out.lines.append(wire.ExecutionStopped(
-            reason=reason, next_due=next_due, waiting=waiting, marking_version=self.marking_version, running=False,
+            reason=reason, next_due=next_due, waiting=waiting, marking_stamp=self.marking_stamp, running=False,
         ).line())
 
     def _until_reached(self) -> bool:
@@ -2844,7 +2843,7 @@ class Owner:
         loaded.until_turn = None
         out.lines.append(wire.ExecutionStopped(
             reason="transition_failed", error_type=type(error).__name__, message=self._said(error),
-            marking_version=self.marking_version, running=False,
+            marking_stamp=self.marking_stamp, running=False,
         ).line())
 
     def _reads_a_turn_more(self) -> bool:
@@ -2931,7 +2930,7 @@ class Owner:
                 waiting = self._waiting(loaded.outer, found_waiting)
                 out.lines.append(wire.Idle(
                     idle_since=_iso(ClockStates.now(clock)), next_due=self._next_due(), waiting=waiting,
-                    marking_version=self.marking_version, running=True,
+                    marking_stamp=self.marking_stamp, running=True,
                 ).line())
         elif found_waiting is None:
             self._stopped("no_enabled_transitions", out)
@@ -2999,9 +2998,9 @@ class Owner:
         ), None)
         if added is None:
             raise ProtocolError(ErrorCode.INTERNAL, "the token was added without an event")
-        injected = {"status": "injected", "id": str(added.token_id), "marking_version": record.marking_version}
+        injected = {"status": "injected", "id": str(added.token_id), "marking_stamp": record.marking_stamp}
         if not record.is_outer:
-            # A result about an inner net names it (§12.3), the version its own.
+            # A result about an inner net names it (§12.3), the stamp its own.
             injected["path"] = Paths.to_wire(self._path_of(record))
             injected["nested_id"] = str(record.nested_id)
         out.lines.append(Lines.result(request_id, injected))
@@ -3064,11 +3063,11 @@ class Owner:
             key, entry = self._firing_entry(handle)
             if handle.reserved:
                 result = wire.PressResult(
-                    status="pressed", firings=[], reserved=[entry], marking_version=self.marking_version,
+                    status="pressed", firings=[], reserved=[entry], marking_stamp=self.marking_stamp,
                 )
             else:
                 result = wire.PressResult(
-                    status="pressed", firings=[self._ended_entry(key, entry)], marking_version=self.marking_version,
+                    status="pressed", firings=[self._ended_entry(key, entry)], marking_stamp=self.marking_stamp,
                 )
             out.lines.append(Lines.result(request_id, result))
             return
@@ -3084,7 +3083,7 @@ class Owner:
             raise refused from error
         self._flush(out)
         out.lines.append(Lines.result(request_id, wire.PressResult(
-            status="pressed", marking_version=self.marking_version,
+            status="pressed", marking_stamp=self.marking_stamp,
         )))
 
     @staticmethod
@@ -3156,7 +3155,7 @@ class Owner:
 
     def _nothing(self, request_id: str, reason: str, out: Outgoing) -> None:
         out.lines.append(Lines.result(request_id, wire.PressResult(
-            status="nothing", reason=reason, marking_version=self.marking_version,
+            status="nothing", reason=reason, marking_stamp=self.marking_stamp,
         )))
 
     def _switch_on(self, request_id: str, params: dict, out: Outgoing) -> None:
@@ -3170,7 +3169,7 @@ class Owner:
         self._transition(transition)
         self._apply(self._loaded.outer, command(transition=transition))
         self._flush(out)
-        out.lines.append(Lines.result(request_id, {"marking_version": self.marking_version}))
+        out.lines.append(Lines.result(request_id, {"marking_stamp": self.marking_stamp}))
 
     def _set_param(self, request_id: str, params: dict, out: Outgoing) -> None:
         """``set_param``: one of the net's own parameters (``net.params``), through
@@ -3198,7 +3197,7 @@ class Owner:
             raise ProtocolError(ErrorCode.INVALID_PARAMS, str(error)) from error
         self._apply(outer, SetParam(param=param, value=value))
         self._flush(out)
-        out.lines.append(Lines.result(request_id, {"marking_version": self.marking_version}))
+        out.lines.append(Lines.result(request_id, {"marking_stamp": self.marking_stamp}))
 
     def _advance(self, request_id: str, params: dict, out: Outgoing) -> None:
         """``advance {to?, by?}``: move the loaded net's simulated clock forward, to the
@@ -3269,7 +3268,7 @@ class Owner:
             self._report_enabled(inner, looked)
         out.lines.append(wire.ClockChanged(
             now=_iso(reading), rate=_number(loaded.outer.net._clock.rate), next_due=self._next_due(),
-            marking_version=self.marking_version, running=self.running,
+            marking_stamp=self.marking_stamp, running=self.running,
         ).line())
         out.lines.extend(looked.lines)
 
@@ -3320,14 +3319,14 @@ class Owner:
     def _flush(self, out: Outgoing) -> list:
         """Drain the outer net's events (inner nets' included, wrapped as
         ``Nested``) and write one notification per event, each state
-        notification raising its net's ``marking_version`` by one, keeping the
+        notification raising its net's ``marking_stamp`` by one, keeping the
         firings in flight as their lines tell them (``_note``), what each line tells as
         it stood at its event (``_observe``), each followed by the
         ``held`` lines its moment has (``_observe``, ``_tell_held``); then ``enabled``
         for each net whose transitions' entries or, for the loaded net, the threads in
         use moved (``_report_enabled``, ``_reached``), but a net gone with its token
         (``_live_inner``), and the baselines of the nets that came into the tree
-        (``_know_new``). A change of a port place raises the version
+        (``_know_new``). A change of a port place raises the stamp
         of the net across the port too (``_cross``); a net's ``enabled`` comes before
         those of the nets inside it (§12.4, §12.7). With no event, the loaded net's
         ``enabled`` is told where the system began or ended a refusal of a thread,
@@ -3353,25 +3352,25 @@ class Owner:
                     inner.last_path = path
                 notification = self._notification(inner, said, _at_event(at_events, said))
                 if inner is not None:
-                    if notification.moves_version:
-                        inner.marking_version += 1
+                    if notification.moves_stamp:
+                        inner.marking_stamp += 1
                         for across in self._cross(inner, notification, self._changes(event.nested_id, said)):
                             touch(across)
-                    notification.marking_version = inner.marking_version
+                    notification.marking_stamp = inner.marking_stamp
                     touch(inner)
                 self._note(inner, event.nested_id, path, said, notification)
-                # The wrapper carries the loaded net's version, moved when the event
+                # The wrapper carries the loaded net's stamp, moved when the event
                 # changed one of its port places.
                 out.lines.append(wire.NestedEvent(
                     path=list(path), nested_id=str(event.nested_id), event=notification.line(),
-                    marking_version=outer.marking_version, running=loaded.running,
+                    marking_stamp=outer.marking_stamp, running=loaded.running,
                 ).line())
             else:
                 said = event
                 notification = self._notification(outer, event, _at_event(at_events, event))
-                if notification.moves_version:
-                    outer.marking_version += 1
-                    notification.marking_version = outer.marking_version
+                if notification.moves_stamp:
+                    outer.marking_stamp += 1
+                    notification.marking_stamp = outer.marking_stamp
                     for across in self._cross(outer, notification, self._changes(None, event)):
                         touch(across)
                 self._note(outer, None, (), event, notification)
@@ -3411,17 +3410,17 @@ class Owner:
 
     def _tell_held(self, note: _HeldNote, out: Outgoing) -> _NetRecord:
         """The ``held`` line of ``note`` on the stream of the net it names, wrapped in
-        ``nested`` at the path the net had at its moment, raising that net's version by
+        ``nested`` at the path the net had at its moment, raising that net's stamp by
         one (§7.1, §12.3). Returns the net's record."""
         loaded = self._loaded
         record = self._net_for(note.net, note.path)
-        record.marking_version += 1
+        record.marking_stamp += 1
         line = wire.Held(
-            held_by=note.held_by, places=note.places, marking_version=record.marking_version, running=loaded.running,
+            held_by=note.held_by, places=note.places, marking_stamp=record.marking_stamp, running=loaded.running,
         ).line()
         out.lines.append(wire.NestedEvent(
             path=list(note.path), nested_id=str(record.nested_id), event=line,
-            marking_version=loaded.outer.marking_version, running=loaded.running,
+            marking_stamp=loaded.outer.marking_stamp, running=loaded.running,
         ).line())
         return record
 
@@ -3757,34 +3756,34 @@ class Owner:
 
     def _cross(self, record: _NetRecord, notification: wire.Notification, changed) -> list[_NetRecord]:
         """A state notification of ``record`` that changed the places ``changed``
-        (keyed as ``record`` names them), whose own version the caller has raised: a
+        (keyed as ``record`` names them), whose own stamp the caller has raised: a
         port place is in the markings of two nets, so for each port it changed the
-        version of the net across the port rises by one too, and the notification
+        stamp of the net across the port rises by one too, and the notification
         carries it (§12.7). A port of one of ``record``'s subnet places, named by its
-        pair, moves that subnet, given as ``subnet_marking_versions``; a port place
+        pair, moves that subnet, given as ``subnet_marking_stamps``; a port place
         of ``record``'s own, when ``record`` is a subnet, moves the net around it, given
-        as ``outer_marking_version``. Each net moves once per notification, however
+        as ``outer_marking_stamp``. Each net moves once per notification, however
         many of its tokens changed. Returns the nets moved, the net around first."""
         across: list[_NetRecord] = []
-        versions: dict[str, int] = {}
-        outer_version: Optional[int] = None
+        stamps: dict[str, int] = {}
+        outer_stamp: Optional[int] = None
         for key in changed:
             if isinstance(key, Port):
-                if key.place not in versions:
+                if key.place not in stamps:
                     subnet = self._subnet_of(record, key.place)
-                    subnet.marking_version += 1
-                    versions[key.place] = subnet.marking_version
+                    subnet.marking_stamp += 1
+                    stamps[key.place] = subnet.marking_stamp
                     across.append(subnet)
-            elif outer_version is None and record.parent is not None:
+            elif outer_stamp is None and record.parent is not None:
                 node = record.place_nodes.get(key)
                 if node is not None and node.port:
-                    record.parent.marking_version += 1
-                    outer_version = record.parent.marking_version
+                    record.parent.marking_stamp += 1
+                    outer_stamp = record.parent.marking_stamp
                     across.insert(0, record.parent)
-        if versions:
-            notification.subnet_marking_versions = versions
-        if outer_version is not None:
-            notification.outer_marking_version = outer_version
+        if stamps:
+            notification.subnet_marking_stamps = stamps
+        if outer_stamp is not None:
+            notification.outer_marking_stamp = outer_stamp
         return across
 
     def _report_enabled(self, record: _NetRecord, out: Outgoing) -> None:
@@ -3834,16 +3833,16 @@ class Owner:
         if changed or threads is not None:
             self._emit(record, wire.Enabled(
                 transitions=changed, threads=threads,
-                marking_version=record.marking_version, running=self._loaded.running,
+                marking_stamp=record.marking_stamp, running=self._loaded.running,
             ), out)
 
     def _emit(self, record: _NetRecord, notification: wire.Notification, out: Outgoing, changed=()) -> None:
-        """Write a notification of ``record``, raising its version if the
-        notification moves one, and the versions across the ports among the
+        """Write a notification of ``record``, raising its stamp if the
+        notification moves one, and the stamps across the ports among the
         places ``changed`` (``_cross``), wrapped in ``nested`` for an inner net."""
-        if notification.moves_version:
-            record.marking_version += 1
-            notification.marking_version = record.marking_version
+        if notification.moves_stamp:
+            record.marking_stamp += 1
+            notification.marking_stamp = record.marking_stamp
             self._cross(record, notification, changed)
         out.lines.append(self._wrap(record, notification.line()))
 
@@ -3854,13 +3853,13 @@ class Owner:
         loaded = self._loaded
         return wire.NestedEvent(
             path=list(self._path_of(record)), nested_id=str(record.nested_id), event=line,
-            marking_version=loaded.outer.marking_version, running=loaded.running,
+            marking_stamp=loaded.outer.marking_stamp, running=loaded.running,
         ).line()
 
     def _notification(
         self, record: Optional[_NetRecord], event, at: Optional[_AtEvent] = None,
     ) -> wire.Notification:
-        """One event as its notification, stamped with the net's current version
+        """One event as its notification, stamped with the net's current stamp
         (the caller raises it for a state notification). ``record`` is ``None`` for
         an inner net that no longer exists, whose tokens cannot be read now. What
         ``at`` read at the event is told as it read it (``_note_at_event``), and
@@ -3870,8 +3869,9 @@ class Owner:
         counted in its subnet's visible set (§12.7)."""
         placed = at.placed if at is not None else {}
         judged = at.kept if at is not None else {}
-        version = record.marking_version if record is not None else 0
-        stamp = {"marking_version": version, "running": self._loaded.running}
+        stamp = {
+            "marking_stamp": record.marking_stamp if record is not None else 0, "running": self._loaded.running,
+        }
 
         def owner(key: PlaceKey) -> _NetRecord:
             return self._owner_of(record, key)[0]

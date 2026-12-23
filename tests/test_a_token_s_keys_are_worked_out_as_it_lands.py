@@ -405,9 +405,9 @@ class TestTheProtocolRunner:
                            f"the {failing} key broke",
                 "data": {"key": "crates", "place": failing, "token": "1",
                          **(where(wire.owner, yard) if failing == "Bays" else {})},
-                "marking_version": stopped["marking_version"], "running": False,
+                "marking_stamp": stopped["marking_stamp"], "running": False,
             }
-            assert list(stopped) == ["reason", "error_type", "message", "data", "marking_version", "running"]
+            assert list(stopped) == ["reason", "error_type", "message", "data", "marking_stamp", "running"]
             assert list(stopped["data"]) == ["key", "place", "token", *(["path", "nested_id"] * (failing == "Bays"))]
             assert not [line for line in lines if line.get("method") == "key_failed"], "one telling"
             assert asked == ["Bays(1)", "Yards(1)"] * (2 if on_a_thread else 1)
@@ -490,7 +490,7 @@ class TestTheProtocolRunner:
                                                    "data": data}}
             assert stopped["params"] == {
                 "reason": "key_failed", "error_type": "KeyFailedError", "message": words, "data": data,
-                "marking_version": stopped["params"]["marking_version"], "running": False,
+                "marking_stamp": stopped["params"]["marking_stamp"], "running": False,
             }
             assert lines.index(answer) < lines.index(stopped)
             assert not [line for line in lines if line.get("method") == "key_failed"]
@@ -531,9 +531,9 @@ class TestTheProtocolRunner:
             assert told == {"method": "key_failed", "params": {
                 "data": {"key": "crates", "place": "Bays", "token": "1", **where(wire.owner, yard)},
                 "error_type": "KeyFailedError", "message": words,
-                "marking_version": wire.owner.marking_version, "running": False,
+                "marking_stamp": wire.owner.marking_stamp, "running": False,
             }}
-            assert list(told["params"]) == ["data", "error_type", "message", "marking_version", "running"]
+            assert list(told["params"]) == ["data", "error_type", "message", "marking_stamp", "running"]
             assert [line["params"]["event"]["method"] for line in changed if line.get("method") == "nested"][0] == (
                 "landed"
             ), "after the landing's lines"
@@ -578,7 +578,7 @@ class TestTheProtocolRunner:
                 "error_type": "KeyFailedError",
                 "message": "key 'crates' of token 1 in 'Bays' cannot be read: its function raised RuntimeError: the "
                            "Bays key broke",
-                "marking_version": wire.owner.marking_version, "running": False,
+                "marking_stamp": wire.owner.marking_stamp, "running": False,
             }}
             [earlier] = [line for line in lines if line.get("id") == "2"]
             assert earlier["result"]["firings"][0]["status"] == "landed"
@@ -637,16 +637,16 @@ class TestAKeyThatFailsWhereAnotherFailureStopsTheRun:
     DATA = {"key": "crates", "place": "Yards", "token": "1"}
 
     @classmethod
-    def told(cls, version: int) -> dict:
+    def told(cls, stamp: int) -> dict:
         return {"method": "key_failed", "params": {
-            "data": cls.DATA, "error_type": "KeyFailedError", "message": cls.WORDS, "marking_version": version,
+            "data": cls.DATA, "error_type": "KeyFailedError", "message": cls.WORDS, "marking_stamp": stamp,
             "running": True,
         }}
 
     @staticmethod
-    def stopped(version: int, error_type: str, message: str) -> dict:
+    def stopped(stamp: int, error_type: str, message: str) -> dict:
         return {"method": "execution_stopped", "params": {
-            "reason": "transition_failed", "error_type": error_type, "message": message, "marking_version": version,
+            "reason": "transition_failed", "error_type": error_type, "message": message, "marking_stamp": stamp,
             "running": False,
         }}
 
@@ -674,8 +674,8 @@ class TestAKeyThatFailsWhereAnotherFailureStopsTheRun:
             fails.add("Yards")
             with caplog.at_level("WARNING", logger="petritype.runner.owner"):
                 lines = await wire.woken(started) if on_a_thread else list(started.lines)
-            version = wire.owner.marking_version
-            assert lines[-2:] == [self.told(version), self.stopped(version, "ValueError", "the crane broke")]
+            stamp = wire.owner.marking_stamp
+            assert lines[-2:] == [self.told(stamp), self.stopped(stamp, "ValueError", "the crane broke")]
             assert "nested failed" in self.order(lines[:-2]), "after the change's own lines"
             assert self.order(lines).count("key_failed") == 1, "one telling"
             return caplog.records
@@ -698,7 +698,7 @@ class TestAKeyThatFailsWhereAnotherFailureStopsTheRun:
             lines = await wire.woken(fired)
             assert lines[-2:] == [
                 {"id": "2", "error": {"message": f"KeyFailedError: {self.WORDS}", "code": "key_failed", "data": self.DATA}},
-                self.stopped(wire.owner.marking_version, "ValueError", "the crane broke"),
+                self.stopped(wire.owner.marking_stamp, "ValueError", "the crane broke"),
             ]
             assert "key_failed" not in self.order(lines)
 
@@ -715,8 +715,8 @@ class TestAKeyThatFailsWhereAnotherFailureStopsTheRun:
             await wire.send("load", {"net": "yard-of-bays"})
             fails.add("Yards")
             lines = list((await wire.send("start")).lines)
-            version = wire.owner.marking_version
-            assert lines[-2:] == [self.told(version), self.stopped(version, "LookupError", "the observer broke")]
+            stamp = wire.owner.marking_stamp
+            assert lines[-2:] == [self.told(stamp), self.stopped(stamp, "LookupError", "the observer broke")]
             assert "nested landed" in self.order(lines[:-2])
             assert self.order(lines).count("key_failed") == 1, "one telling"
 
@@ -735,7 +735,7 @@ class TestAKeyThatFailsWhereAnotherFailureStopsTheRun:
             await wake.coroutine  # Load has returned, and nothing has landed it
             fails.add("Yards")
             lines = list((await wire.send("start")).lines)
-            assert self.stopped(wire.owner.marking_version, "LookupError", "the observer broke") in lines
+            assert self.stopped(wire.owner.marking_stamp, "LookupError", "the observer broke") in lines
             [answer] = [line for line in lines if line.get("id") == "2"]
             assert answer["error"] == {
                 "message": f"KeyFailedError: {self.WORDS}", "code": "key_failed", "data": self.DATA,

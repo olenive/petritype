@@ -275,7 +275,7 @@ class TestOverTheWire:
             lines[-1]["error"]["message"]
         )
         after = runner.send("get_state")[-1]["result"]
-        assert after["marking_version"] == before["marking_version"] and after["marking"] == before["marking"]
+        assert after["marking_stamp"] == before["marking_stamp"] and after["marking"] == before["marking"]
         assert after["progress"]["counts"] == {"reserved": 0, "launched": 0, "landed": 0, "failed": 0}
         assert runner.send("get_log")[-1]["result"]["entries"] == []
 

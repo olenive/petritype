@@ -382,7 +382,7 @@ async def test_a_runs_own_advance_looks_at_the_net_which_asks_again_before_the_c
     told = [line["method"] for line in lines if line.get("method") in ("clock", "enabled", "launched")]
     assert told[:3] == ["clock", "enabled", "launched"], told
     assert notes(lines, "clock")[0] == {
-        "now": at(10), "rate": 0, "next_due": at(20), "marking_version": 0, "running": True,
+        "now": at(10), "rate": 0, "next_due": at(20), "marking_stamp": 0, "running": True,
     }, "asked again at ten, so next asked at twenty"
     assert notes(lines, "enabled")[0]["transitions"]["Look"]["firable"] is True, "asked again, and light"
     assert notes(lines, "launched")[0]["transition"] == "Look"
@@ -673,7 +673,7 @@ async def test_a_run_on_a_clock_that_stands_still_that_waits_for_the_clock_stops
     lines = await h.send("start")
     assert methods(lines) == ["result", "execution_stopped"] and not h.pending, "no timer"
     assert notes(lines, "execution_stopped")[0] == {
-        "reason": "waiting", "next_due": at(10), "marking_version": 0, "running": False, "waiting": {
+        "reason": "waiting", "next_due": at(10), "marking_stamp": 0, "running": False, "waiting": {
             "kind": "clock", "at": at(10), "what": "fire", "transition": "Tick", "switched_off": False,
             "words": f"waits for the clock: transition 'Tick' is due to fire at {at(10)}",
         },
@@ -697,7 +697,7 @@ async def test_a_run_waiting_for_a_launch_says_so_before_the_clock_and_one_with_
     assert (stop["reason"], stop["waiting"]["kind"], stop["waiting"]["transition"]) == ("waiting", "launch", "Hold")
     h = await loaded(timed(tokens=()), clock=STILL, net="timed")
     assert notes(await h.send("start"), "execution_stopped")[0] == {
-        "reason": "no_enabled_transitions", "marking_version": 0, "running": False,
+        "reason": "no_enabled_transitions", "marking_stamp": 0, "running": False,
     }
 
 
@@ -822,7 +822,7 @@ async def test_a_24_7_net_that_waits_for_the_clock_that_stands_still_idles_with_
     lines = await h.send("start")
     assert methods(lines) == ["result", "idle"] and not h.pending, "no timer"
     assert notes(lines, "idle")[0] == {
-        "idle_since": AT_NINE, "next_due": at(10), "marking_version": 0, "running": True, "waiting": {
+        "idle_since": AT_NINE, "next_due": at(10), "marking_stamp": 0, "running": True, "waiting": {
             "kind": "clock", "at": at(10), "what": "fire", "transition": "Tick", "switched_off": False,
             "words": f"waits for the clock: transition 'Tick' is due to fire at {at(10)}",
         },

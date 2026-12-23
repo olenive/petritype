@@ -306,7 +306,7 @@ class TestAPress:
         first_id, second_id, third_id = ids(the_net(h))
         lines = await h.send("press", {"control": "take_first"})
         assert methods(lines) == ["removed", "result"] and lines[0]["params"]["id"] == str(first_id)
-        assert result(lines) == {"status": "pressed", "marking_version": 1}
+        assert result(lines) == {"status": "pressed", "marking_stamp": 1}
         lines = await h.send("press", {"control": "double_last"})
         assert methods(lines) == ["mutated", "result"] and lines[0]["params"]["id"] == str(third_id)
         assert marking(the_net(h))["Shelf"] == [(second_id, 2), (third_id, 6)]
@@ -338,7 +338,7 @@ class TestAPress:
         lines = await h.send("press", {"control": control})
         assert lines == [{"id": "3", "error": {"code": code, "message": f"a press of {control!r} is refused: {why}"}}]
         after = result(await h.send("get_state"))
-        assert after["marking"] == before["marking"] and after["marking_version"] == before["marking_version"]
+        assert after["marking"] == before["marking"] and after["marking_stamp"] == before["marking_stamp"]
 
     @pytest.mark.asyncio
     async def test_a_switch_of_no_transition_is_unknown_transition(self):
@@ -352,7 +352,7 @@ class TestAPress:
     async def test_no_command_answers_nothing_and_what_is_no_command_internal(self):
         h = await bench_loaded()
         assert result(await h.send("press", {"control": "idle"})) == {
-            "status": "nothing", "reason": "idle has nothing to do", "marking_version": 0,
+            "status": "nothing", "reason": "idle has nothing to do", "marking_stamp": 0,
         }
         assert await h.send("press", {"control": "no_command"}) == [{"id": "3", "error": {
             "code": "internal",

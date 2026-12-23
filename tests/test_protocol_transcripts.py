@@ -18,7 +18,7 @@ the same to both:
   caused, as a reader over pipes waits for the lines it expects; its return is fed
   back and what it causes belongs to that exchange.
 - Masks in any value position: ``"<label>"``, ``"<time>"`` and ``"<id>"`` match
-  any string; ``"<ms>"`` and ``"<version>"`` any number (a boolean is not a
+  any string; ``"<ms>"`` and ``"<stamp>"`` any number (a boolean is not a
   number). Numbers compare by value (``0`` matches ``0.0``); objects must have
   exactly the expected keys; arrays must have the expected length and match
   element by element; anything else compares equal.
@@ -136,7 +136,7 @@ OVER_PIPES = (
 PROCESS_TIMEOUT = 60.0
 
 STRING_MASKS = frozenset({"<label>", "<time>", "<id>"})
-NUMBER_MASKS = frozenset({"<ms>", "<version>"})
+NUMBER_MASKS = frozenset({"<ms>", "<stamp>"})
 ANY = "<any>"
 CAPTURE_PREFIX, CAPTURE_SUFFIX = "<id:", ">"
 
@@ -394,8 +394,8 @@ def test_the_recorder_waits_in_an_exchange_for_the_returns_it_expected():
 
 # Keys whose value is the runtime's own and so must be masked in a shared transcript.
 MASKED_KEYS = {
-    "marking_version": NUMBER_MASKS,
-    "outer_marking_version": NUMBER_MASKS,
+    "marking_stamp": NUMBER_MASKS,
+    "outer_marking_stamp": NUMBER_MASKS,
     "duration_ms": NUMBER_MASKS,
     "type_name": STRING_MASKS,
     "label": STRING_MASKS,
@@ -499,10 +499,10 @@ def _unsafe(value, path: str, top: bool = False, still: bool = False) -> list[st
                 continue  # what the net declares (§5.1), labels included: the same in both
             if key == "path":
                 problems.extend(_unsafe_path(item, here))
-            elif key == "subnet_marking_versions":
-                # Subnet place names, the net's own, each to a version, the runtime's (§12.7).
-                if not isinstance(item, dict) or any(version not in NUMBER_MASKS for version in item.values()):
-                    problems.append(f"{here}: every version in it must be one of {sorted(NUMBER_MASKS)}")
+            elif key == "subnet_marking_stamps":
+                # Subnet place names, the net's own, each to a stamp, the runtime's (§12.7).
+                if not isinstance(item, dict) or any(stamp not in NUMBER_MASKS for stamp in item.values()):
+                    problems.append(f"{here}: every stamp in it must be one of {sorted(NUMBER_MASKS)}")
             elif key == "fill":
                 if not _hex(item):
                     problems.append(f"{here}: a shared transcript carries a fill only as #rrggbb")
@@ -524,7 +524,7 @@ def _unsafe(value, path: str, top: bool = False, still: bool = False) -> list[st
 
 @pytest.mark.parametrize("path", TRANSCRIPTS, ids=[path.stem for path in TRANSCRIPTS])
 def test_transcript_is_shared_safe(path: Path):
-    """Every token id, version, label, duration, time, type name, failure's
+    """Every token id, stamp, label, duration, time, type name, failure's
     ``error`` and ``error_type`` and ``detail`` masked, and a ``fill`` only as a hex ``#rrggbb`` (§11),
     so the Rust runner can replay it too."""
     transcript = load_transcript(path)
@@ -544,7 +544,7 @@ def test_the_masks():
     b: dict = {}
     assert matches({"a": "<time>", "b": "<ms>"}, {"a": "x", "b": 1.5}, b)
     assert not matches({"a": "<ms>"}, {"a": "1"}, b)
-    assert not matches({"a": "<version>"}, {"a": True}, b), "a boolean is not a number"
+    assert not matches({"a": "<stamp>"}, {"a": True}, b), "a boolean is not a number"
     assert not matches({"a": 1}, {"a": 1, "b": 2}, b), "exact keys"
     assert matches(0, 0.0, b)
     assert not matches(1, True, b) and not matches(True, 1, b)
@@ -616,7 +616,7 @@ def test_the_recorder_keeps_a_hex_fill_the_controls_and_the_styles():
     line = masker.line({"method": "landed", "params": {
         "firing": 3, "transition": "Change",
         "produced": [{"arc": "light", "place": "Light", "id": "2", "label": "'green'", "fill": "#32cd32"}],
-        "duration_ms": 0.1, "marking_version": 2, "running": False,
+        "duration_ms": 0.1, "marking_stamp": 2, "running": False,
     }})
     assert line["params"]["firing"] == 3, "a firing's id is the same in every runtime"
     assert line["params"]["produced"] == [
@@ -645,19 +645,19 @@ def test_the_recorder_masks_a_path_step_by_step_and_keeps_the_names_it_re_record
                             "path": [{"place": "Depot", "token": "<id:bus>", "net": "cabin"}], "count": 0}]
     moved = masker.line({"method": "nested", "params": {
         "path": [{"place": "In Transit", "token": "21", "net": "cabin"}], "nested_id": "3",
-        "event": {"method": "param_changed", "params": {"param": "stopped", "marking_version": 1, "running": False}},
-        "marking_version": 4, "running": False}})
+        "event": {"method": "param_changed", "params": {"param": "stopped", "marking_stamp": 1, "running": False}},
+        "marking_stamp": 4, "running": False}})
     assert moved["params"]["path"] == [{"place": "In Transit", "token": "<id>", "net": "cabin"}], \
         "a token first seen in a path is masked, and named where its label is seen"
     assert moved["params"]["nested_id"] == "<id:bus_cabin>"
 
     keeper = Masker()
     old = {"method": "added", "params": {"place": "Receiving", "id": "<id:new>", "label": "<label>",
-                                         "marking_version": "<version>", "running": False}}
+                                         "marking_stamp": "<stamp>", "running": False}}
     line = keeper.line({"method": "added", "params": {"place": "Receiving", "id": "9", "label": "{}",
-                                                      "marking_version": 3, "running": False}}, old=old)
+                                                      "marking_stamp": 3, "running": False}}, old=old)
     assert line["params"]["id"] == "<id:new>" and keeper.bindings["new"] == "9", "the re-recorded name is kept"
-    plain = keeper.line({"method": "removed", "params": {"place": "Receiving", "id": "9", "marking_version": 4,
+    plain = keeper.line({"method": "removed", "params": {"place": "Receiving", "id": "9", "marking_stamp": 4,
                                                          "running": False}},
                         old={"method": "removed", "params": {"place": "Receiving", "id": "<id>"}})
     assert plain["params"]["id"] == "<id>", "and so is a plain mask"
@@ -697,7 +697,7 @@ def test_a_shared_transcript_masks_a_failures_error():
     assert not _unsafe({"error": {"message": "<label>", "code": "invalid_params"}}, "x", top=True)
     failed = Masker().line({"method": "failed", "params": {
         "firing": 1, "transition": "Glaze", "kind": "transition_function", "error": "Cracked: Cracked bowl broke",
-        "put_back": [{"arc": "cup", "place": "Bench", "id": "1"}], "marking_version": 3, "running": False}})
+        "put_back": [{"arc": "cup", "place": "Bench", "id": "1"}], "marking_stamp": 3, "running": False}})
     assert failed["params"]["error"] == "<label>"
     assert failed["params"]["put_back"] == [{"arc": "cup", "place": "Bench", "id": "<id:bench>"}]
     refused = Masker().line({"id": "4", "error": {"message": "no such place", "code": "unknown_place"}})
@@ -712,7 +712,7 @@ def test_a_shared_transcript_masks_the_time_of_a_reservation_as_it_masks_a_launc
     assert not _unsafe({"reserved_at": "<time>"}, "x")
     reserved = Masker().line({"method": "reserved", "params": {
         "firing": 1, "transition": "Hold", "reserved_at": "2026-12-11T09:00:00.000Z", "tokens": [],
-        "marking_version": 3, "running": False}})
+        "marking_stamp": 3, "running": False}})
     assert reserved["params"]["reserved_at"] == "<time>"
 
 
@@ -726,7 +726,7 @@ def test_a_shared_transcript_masks_the_reading_of_a_clock_that_moves():
     assert not _unsafe({"clock": {"kind": "real", "now": "<time>"}}, "x")
     state = Masker().line({"id": "2", "result": {"running": False, "clock": {"kind": "real", "now": instant}}})
     assert state["result"]["clock"] == {"kind": "real", "now": "<time>"}
-    told = Masker().line({"method": "clock", "params": {"now": instant, "rate": 1, "marking_version": 0,
+    told = Masker().line({"method": "clock", "params": {"now": instant, "rate": 1, "marking_stamp": 0,
                                                          "running": False}})
     assert told["params"]["now"] == "<time>" and told["params"]["rate"] == 1
 
@@ -784,9 +784,9 @@ def test_a_shared_transcript_masks_the_type_of_the_failure_a_run_stopped_on():
     assert _unsafe({"error_type": "TwoLeftFeet"}, "x")
     stopped = Masker().line({"method": "execution_stopped", "params": {
         "reason": "transition_failed", "error_type": "TwoLeftFeet", "message": "Fred treads on Eve's toes",
-        "marking_version": 8, "running": False}})
+        "marking_stamp": 8, "running": False}})
     assert stopped["params"] == {"reason": "transition_failed", "error_type": "<label>", "message": "<label>",
-                                 "marking_version": "<version>", "running": False}
+                                 "marking_stamp": "<stamp>", "running": False}
 
 
 def test_a_shared_transcript_masks_what_a_net_waits_for_but_what_is_due():
@@ -808,7 +808,7 @@ def test_a_shared_transcript_masks_what_a_net_waits_for_but_what_is_due():
         "due"] == "<time>"
     masker = Masker()
     stopped = masker.line({"method": "execution_stopped", "params": {
-        "reason": "waiting", "marking_version": 3, "running": False, "waiting": {
+        "reason": "waiting", "marking_stamp": 3, "running": False, "waiting": {
             "kind": "free_token", "words": "transition 'Change' waits for a free token: ...", "transition": "Change",
             "token": {"place": "Light", "id": "2"}, "use": "take",
             "holder": {"firing": 1, "transition": "Look", "state": "reads"},
@@ -830,7 +830,7 @@ def test_the_recorder_names_a_hidden_inject_after_its_token():
 
     masker = Masker()
     masker.injected = {"name": "Merlot", "years": 0}
-    answer = masker.line({"id": "6", "result": {"status": "injected", "id": "2", "marking_version": 5}})
+    answer = masker.line({"id": "6", "result": {"status": "injected", "id": "2", "marking_stamp": 5}})
     assert answer["result"]["id"] == "<id:merlot>"
 
 
@@ -844,11 +844,11 @@ def test_the_recorder_names_an_object_without_a_name_by_its_first_text():
     assert readable('{"years": 3}') is None
 
 
-def test_a_shared_transcript_masks_the_versions_across_a_port():
-    masked = {"subnet_marking_versions": {"Level 1": "<version>"}, "outer_marking_version": "<version>"}
+def test_a_shared_transcript_masks_the_stamps_across_a_port():
+    masked = {"subnet_marking_stamps": {"Level 1": "<stamp>"}, "outer_marking_stamp": "<stamp>"}
     assert not _unsafe(masked, "x")
-    assert _unsafe({"subnet_marking_versions": {"Level 1": 8}}, "x")
-    assert _unsafe({"outer_marking_version": 8}, "x")
+    assert _unsafe({"subnet_marking_stamps": {"Level 1": 8}}, "x")
+    assert _unsafe({"outer_marking_stamp": 8}, "x")
 
 
 def test_the_recorder_names_a_ports_tokens_in_their_subnet():
@@ -871,7 +871,7 @@ def test_the_recorder_names_a_ports_tokens_in_their_subnet():
     told = masker.line({"method": "launched", "params": {
         "firing": 2, "transition": "Climb",
         "tokens": [{"arc": "climber", "place": "Level 1", "port": "Lobby", "id": "1", "does": "take"}],
-        "subnet_marking_versions": {"Level 1": 3}, "marking_version": 4, "running": False}})
+        "subnet_marking_stamps": {"Level 1": 3}, "marking_stamp": 4, "running": False}})
     assert told["params"]["tokens"] == [
         {"arc": "climber", "place": "Level 1", "port": "Lobby", "id": "<id:level_1_bo>", "does": "take"},
     ]
@@ -881,18 +881,18 @@ def test_the_recorder_names_a_ports_tokens_in_their_subnet():
     assert logged["result"]["entries"][0]["consumed"] == [
         {"arc": "climber", "place": "Level 1", "port": "Lobby", "id": "<id:level_1_bo>"},
     ]
-    assert told["params"]["subnet_marking_versions"] == {"Level 1": "<version>"}
+    assert told["params"]["subnet_marking_stamps"] == {"Level 1": "<stamp>"}
     added = masker.line({"method": "added", "params": {"place": "Level 1", "port": "Lobby", "id": "2",
-                                                       "label": '{"name": "Cy"}', "marking_version": 5,
+                                                       "label": '{"name": "Cy"}', "marking_stamp": 5,
                                                        "running": False}})
     assert added["params"]["id"] == "<id:level_1_cy>"
     inside = masker.line({"method": "nested", "params": {
         "path": [{"place": "Level 1"}], "nested_id": "7",
-        "event": {"method": "added", "params": {"place": "Lobby", "id": "2", "label": "x", "outer_marking_version": 6,
-                                                "marking_version": 3, "running": False}},
-        "marking_version": 6, "running": False}})
+        "event": {"method": "added", "params": {"place": "Lobby", "id": "2", "label": "x", "outer_marking_stamp": 6,
+                                                "marking_stamp": 3, "running": False}},
+        "marking_stamp": 6, "running": False}})
     assert inside["params"]["event"]["params"]["id"] == "<id:level_1_cy>", "the same token, told by the subnet"
-    assert inside["params"]["event"]["params"]["outer_marking_version"] == "<version>"
+    assert inside["params"]["event"]["params"]["outer_marking_stamp"] == "<stamp>"
 
 
 # --- over pipes ----------------------------------------------------------------------------

@@ -192,7 +192,7 @@ class TestInnerInject:
     """A2 (§12.3, §12.5): ``inject`` into an inner net answers with its address. The
     crates are declared exposed: inside an encapsulated net the runner reaches no inner net."""
 
-    async def test_the_result_names_the_inner_net_and_carries_its_version(self):
+    async def test_the_result_names_the_inner_net_and_carries_its_stamp(self):
         encapsulated = Harness(crates)
         await encapsulated.send("load", {"net": "crates", "params": {"seeded": True}})
         tally = await tally_of(encapsulated, "Spare")
@@ -202,12 +202,12 @@ class TestInnerInject:
         await harness.send("load", {"net": "crates", "params": {"seeded": True, "exposed": True}})
         tally = await tally_of(harness, "Spare")
         by_id = result(await harness.send("inject", {"place": "Low", "token": 1, "nested_id": tally["nested_id"]}))
-        assert by_id == {"status": "injected", "id": by_id["id"], "marking_version": 1,
+        assert by_id == {"status": "injected", "id": by_id["id"], "marking_stamp": 1,
                          "path": tally["path"], "nested_id": tally["nested_id"]}
         by_path = result(await harness.send("inject", {"place": "Low", "token": 2, "path": tally["path"]}))
-        assert (by_path["marking_version"], by_path["path"], by_path["nested_id"]) == (2, tally["path"], tally["nested_id"])
+        assert (by_path["marking_stamp"], by_path["path"], by_path["nested_id"]) == (2, tally["path"], tally["nested_id"])
         outer = result(await harness.send("inject", {"place": "Labels", "token": "x"}))
-        assert set(outer) == {"status", "id", "marking_version"}, "the outer net's result names no net"
+        assert set(outer) == {"status", "id", "marking_stamp"}, "the outer net's result names no net"
 
 
 class TestOuterOnly:
@@ -329,7 +329,7 @@ class TestFailedUnderAFilter:
         assert lines[0]["params"]["tokens"] == [] and lines[2]["params"]["put_back"] == [], "sent, though empty"
         assert result(lines) == {"firings": [{"firing": 1, "transition": "Break Red", "status": "failed",
                                               "kind": "transition_function", "error": "RuntimeError: a broke"}],
-                                 "marking_version": 2, "running": False}
+                                 "marking_stamp": 2, "running": False}
         await harness.send("switch_off", {"transition": "Break Red"})
         lines = await harness.send("fire", {"wait": True})  # Break Blue: its job is shown, and comes back
         assert [line.get("method", "result") for line in lines] == ["launched", "enabled", "failed", "enabled", "result"]

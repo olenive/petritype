@@ -98,7 +98,7 @@ async def test_a_fire_tells_reserved_and_answers_under_reserved_at_once_even_wit
     assert reserved["firing"] == 1 and reserved["transition"] == "Approve"
     assert [(token["arc"], token["does"]) for token in reserved["tokens"]] == [("order", "take"), ("rate", "read")]
     assert result(lines) == {
-        "firings": [], "reserved": [{"firing": 1, "transition": "Approve"}], "marking_version": 1, "running": False,
+        "firings": [], "reserved": [{"firing": 1, "transition": "Approve"}], "marking_stamp": 1, "running": False,
     }
     shipped = result(await h.send("fire", {"transition": "Ship"}))
     assert "reserved" not in shipped, "absent when nothing was reserved"
@@ -440,16 +440,16 @@ async def test_a_launch_addressed_to_a_net_inside_launches_there_and_is_answered
     assert (launched["path"], launched["nested_id"], launched["event"]["method"]) == (desk_path, desk_id, "launched")
     assert "tokens" not in launched["event"]["params"] and launched["event"]["params"]["launch_value"] == "go"
     assert landed["event"]["method"] == "landed"
-    version = landed["event"]["params"]["marking_version"]
+    stamp = landed["event"]["params"]["marking_stamp"]
     answer = result(lines)
     assert answer == {
         "firings": [{
             "firing": 1, "transition": "Approve", "path": desk_path, "nested_id": desk_id,
             "status": "landed", "produced": landed["event"]["params"]["produced"],
         }],
-        "marking_version": version, "running": False, "path": desk_path, "nested_id": desk_id,
-    }, "answered as a firing inside is, naming the net as inject's answer does, with its version"
-    assert version == result(await h.send("get_state", {"nested_id": desk_id}))["marking_version"]
+        "marking_stamp": stamp, "running": False, "path": desk_path, "nested_id": desk_id,
+    }, "answered as a firing inside is, naming the net as inject's answer does, with its stamp"
+    assert stamp == result(await h.send("get_state", {"nested_id": desk_id}))["marking_stamp"]
 
     answer = result(await h.send("launch", {"firing": second["firing"], "path": [{"place": "Office"}], "value": 2}))
     assert [entry["status"] for entry in answer["firings"]] == ["landed"]

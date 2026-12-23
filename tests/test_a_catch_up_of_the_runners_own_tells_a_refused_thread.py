@@ -79,7 +79,7 @@ async def test_a_started_net_stops_on_a_try_refused_a_thread_at_a_wake(monkeypat
     found = stopped(lines)
     assert found == {
         "reason": "transition_failed", "error_type": "ThreadUnavailableError", "message": REFUSED,
-        "marking_version": 2, "running": False,
+        "marking_stamp": 2, "running": False,
     }
     await tries_again(h)
 
@@ -170,11 +170,11 @@ async def test_a_request_that_waits_for_another_firing_waits_on(monkeypatch):
     assert [line["result"]["firings"][0]["status"] for line in lines if "result" in line] == ["landed"]
 
 
-def unavailable(version: int, message: str = REFUSED, running: bool = False, **net: Any) -> dict:
+def unavailable(stamp: int, message: str = REFUSED, running: bool = False, **net: Any) -> dict:
     """The ``thread_unavailable`` notification of ``Charge``'s first firing."""
     return {"method": "thread_unavailable", "params": {
         "error_type": "ThreadUnavailableError", "message": message, "firing": 1, "transition": "Charge", **net,
-        "marking_version": version, "running": running,
+        "marking_stamp": stamp, "running": running,
     }}
 
 
@@ -184,9 +184,9 @@ async def test_with_no_request_waiting_and_the_net_not_running_a_notification_te
     await h.send("fire", {"transition": "Charge"}, land=False)
     await h.land(again=False)
     lines = await due_with_no_thread(h, monkeypatch)
-    assert lines == [unavailable(version=2)]
+    assert lines == [unavailable(stamp=2)]
     assert list(lines[0]["params"]) == [
-        "error_type", "message", "firing", "transition", "marking_version", "running",
+        "error_type", "message", "firing", "transition", "marking_stamp", "running",
     ]
     await tries_again(h)
 
@@ -204,7 +204,7 @@ async def test_the_notification_names_the_net_inside_its_firing_is_in(monkeypatc
     subnet = h.owner._loaded.outer.net.subnet("Till")
     assert subnet is not None
     assert told == unavailable(
-        version=told["params"]["marking_version"],
+        stamp=told["params"]["marking_stamp"],
         message=f"transition 'Charge' (in the net of the subnet place 'Till'){TRY_STAYS}",
         path=[{"place": "Till"}], nested_id=str(subnet.net_id),
     )
@@ -233,15 +233,15 @@ async def test_it_comes_after_what_the_catch_up_landed_and_before_the_answers_th
     await asyncio.wait([pouring.task])
     lines = await due_with_no_thread(h, monkeypatch)
     assert methods(lines) == ["landed", "thread_unavailable", "result"]
-    assert lines[1] == unavailable(version=4)
+    assert lines[1] == unavailable(stamp=4)
     await tries_again(h)
 
 
-async def refused_once_stopped(h: Harness, monkeypatch: pytest.MonkeyPatch, version: int) -> None:
+async def refused_once_stopped(h: Harness, monkeypatch: pytest.MonkeyPatch, stamp: int) -> None:
     """The run stopped, the runner wakes at once for ``Charge``'s try, which gets no thread."""
     with monkeypatch.context() as refusing:
         refusing.setattr(threading.Thread, "start", cannot_start)
-        assert await asyncio.wait_for(h.land(again=False), 5) == [unavailable(version=version, running=False)]
+        assert await asyncio.wait_for(h.land(again=False), 5) == [unavailable(stamp=stamp, running=False)]
 
 
 async def test_where_another_failure_stops_the_run_it_is_told_after_the_stop(monkeypatch):

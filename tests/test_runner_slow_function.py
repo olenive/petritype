@@ -52,7 +52,7 @@ def test_a_python_transition_function_is_launched_at_once_and_landed_when_it_ret
         assert launched["params"]["transition"] == "Work"
         assert launched["params"]["firing"] == 1
         assert launched["params"]["tokens"] == [{"arc": "job", "place": "In", "id": first_job, "does": "take"}]
-        assert launched["params"]["marking_version"] == before["marking_version"] + 1
+        assert launched["params"]["marking_stamp"] == before["marking_stamp"] + 1
         lines = runner.until(lambda line: not is_heartbeat(line))
         enabled = lines[-1]
         assert enabled["method"] == "enabled", lines
@@ -60,19 +60,19 @@ def test_a_python_transition_function_is_launched_at_once_and_landed_when_it_ret
             "enabling_degree": 0, "waiting_for_free_token": False, "firable": False, "waiting_for_thread": False,
         }}
         assert enabled["params"]["threads"] == {"limit": 4, "in_use": [[1, 1]]}
-        assert enabled["params"]["marking_version"] == launched["params"]["marking_version"]
+        assert enabled["params"]["marking_stamp"] == launched["params"]["marking_stamp"]
         lines = runner.until(lambda line: line.get("id") == fire_id)
         answered_at = time.monotonic() - sent
         assert all(is_heartbeat(line) for line in lines[:-1]), lines
         assert lines[-1]["result"] == {"firings": [{"firing": 1, "transition": "Work"}],
-                                       "marking_version": launched["params"]["marking_version"], "running": False}
+                                       "marking_stamp": launched["params"]["marking_stamp"], "running": False}
 
         # While the function runs: answered at once, the marking as it stands.
         state_id = runner.send("get_state")
         lines = runner.until(lambda line: line.get("id") == state_id)
         assert all(is_heartbeat(line) for line in lines[:-1]), lines
         state = lines[-1]["result"]
-        assert state["marking_version"] == launched["params"]["marking_version"]
+        assert state["marking_stamp"] == launched["params"]["marking_stamp"]
         assert state["marking"]["places"]["In"]["count"] == 1
         assert state["marking"]["places"]["Out"]["count"] == 0
         assert first_job not in [token["id"] for token in state["marking"]["places"]["In"]["tokens"]]
@@ -88,7 +88,7 @@ def test_a_python_transition_function_is_launched_at_once_and_landed_when_it_ret
         assert landed["params"]["transition"] == "Work"
         assert landed["params"]["firing"] == 1
         assert [(entry["arc"], entry["place"]) for entry in landed["params"]["produced"]] == [("job", "Out")]
-        assert landed["params"]["marking_version"] == launched["params"]["marking_version"] + 1
+        assert landed["params"]["marking_stamp"] == launched["params"]["marking_stamp"] + 1
         assert beats, "no heartbeat while the function ran"
         assert all(line["params"]["in_flight"] == 1 and line["params"]["longest"]["transition"] == "Work"
                    for line in beats), beats
@@ -99,7 +99,7 @@ def test_a_python_transition_function_is_launched_at_once_and_landed_when_it_ret
             "enabling_degree": 1, "waiting_for_free_token": False, "firable": True, "waiting_for_thread": False,
         }}
         assert enabled["params"]["threads"] == {"limit": 4, "in_use": []}
-        assert enabled["params"]["marking_version"] == landed["params"]["marking_version"]
+        assert enabled["params"]["marking_stamp"] == landed["params"]["marking_stamp"]
 
         print(
             f"\nlaunched after {launched_at * 1000:.1f} ms, fire answered after {answered_at * 1000:.1f} ms, "

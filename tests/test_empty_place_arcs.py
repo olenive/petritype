@@ -818,7 +818,7 @@ class TestTheTrafficLightsControls:
         assert [line.get("method") for line in changed] == ["launched", "enabled", None, "landed", "enabled"], \
             "the launch takes the light, so nothing is enabled while Change is in flight"
         assert changed[2] == {"id": "2", "result": {
-            "status": "pressed", "firings": [{"firing": 1, "transition": "Change"}], "marking_version": 1,
+            "status": "pressed", "firings": [{"firing": 1, "transition": "Change"}], "marking_stamp": 1,
         }}, "answered at the launch"
         assert changed[3]["params"]["produced"] == [
             {"arc": "light", "place": "Light", "id": "2", "label": "'green'", "fill": "#32cd32"},

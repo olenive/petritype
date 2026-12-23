@@ -285,7 +285,7 @@ class TestAReaderOfALimit:
         left = {"arc": "items", "left": 2, "place": "Shelf", "limit": "deadline"}
         firing = {"firing": 1, "reserved_at": "2026-12-12T09:00:00.000Z", "tokens": [], "left_behind": [left]}
         assert wire.FiringReserved.model_validate(firing).wire() == firing
-        notice = {"marking_version": 3, "running": False, "transition": "Stack", **firing}
+        notice = {"marking_stamp": 3, "running": False, "transition": "Stack", **firing}
         assert wire.Reserved.model_validate(notice).wire() == notice
         held = {"limit": "deadline", "arc": "shelf", "place": "Shelf", "nested_id": "4"}
         entry = {
@@ -389,15 +389,15 @@ class TestTheState:
         lines = await h.send("fire", {"transition": "Maybe"})
         [reserved] = told(lines, "reserved")
         assert reserved["room_reserved"] == [{"place": "Garage", "port": "Bay", "room": 1}]
-        assert reserved["subnet_marking_versions"] == {"Garage": 1}, "the subnet's version moves too"
+        assert reserved["subnet_marking_stamps"] == {"Garage": 1}, "the subnet's stamp moves too"
         outer = result(await h.send("get_state"))["marking"]["places"]["Garage"]["ports"]["Bay"]
         inner = result(await h.send("get_state", {"path": [{"place": "Garage"}]}))
-        assert inner["marking_version"] == 1 and state["marking_version"] + 1 == reserved["marking_version"]
+        assert inner["marking_stamp"] == 1 and state["marking_stamp"] + 1 == reserved["marking_stamp"]
         assert (outer["out"], outer["coming"]) == (inner["marking"]["places"]["Bay"]["out"],
                                                   inner["marking"]["places"]["Bay"]["coming"]) == (0, 1)
         lines = await h.send("launch", {"transition": "Maybe", "wait": True})
         [landed] = told(lines, "landed")
-        assert landed["produced"] == [] and landed["subnet_marking_versions"] == {"Garage": 2}, (
+        assert landed["produced"] == [] and landed["subnet_marking_stamps"] == {"Garage": 2}, (
             "the room freed, though nothing landed there"
         )
 
@@ -483,7 +483,7 @@ class TestRefusedWrites:
             "firings reserved or in flight, so it has room for 0 and not for 1"
         )
         after = result(await h.send("get_state"))
-        assert after["marking_version"] == before["marking_version"] and after["marking"] == before["marking"]
+        assert after["marking_stamp"] == before["marking_stamp"] and after["marking"] == before["marking"]
 
     @pytest.mark.asyncio
     async def test_an_inject_at_a_port_into_a_full_place_is_place_full(self):
@@ -518,7 +518,7 @@ class TestRefusedWrites:
             "a press of 'clear' is refused: place 'Stock' keeps 2, and it would be left with 0 of the 5 present"
         )
         after = result(await h.send("get_state"))
-        assert after["marking"] == before["marking"] and after["marking_version"] == before["marking_version"]
+        assert after["marking"] == before["marking"] and after["marking_stamp"] == before["marking_stamp"]
 
     @pytest.mark.asyncio
     async def test_a_press_that_would_take_a_place_over_its_capacity_is_place_full(self):
@@ -548,7 +548,7 @@ class TestRefusedWrites:
             "a press of 'break_one' is refused: place 'Shelf' keeps 2, and it would be left with 1 of the 2 present"
         )
         after = result(await h.send("get_state"))
-        assert after["marking"] == before["marking"] and after["marking_version"] == before["marking_version"]
+        assert after["marking"] == before["marking"] and after["marking_stamp"] == before["marking_stamp"]
 
 
 # --- the library's reader ------------------------------------------------------------------------

@@ -308,7 +308,7 @@ async def test_an_inject_into_a_net_a_firing_holds_is_refused_held_by_firing_nam
         ), message
         assert message.endswith(HELD_WHY_END)
         after = result(await h.send("get_state", {"nested_id": nets[net]}))
-        assert (after["marking"], after["marking_version"]) == (before["marking"], before["marking_version"]), (
+        assert (after["marking"], after["marking_stamp"]) == (before["marking"], before["marking_stamp"]), (
             "nothing changes"
         )
     shelf = result(await h.send("get_state", {"nested_id": nets["shelf"]}))["path"]

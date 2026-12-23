@@ -217,7 +217,7 @@ async def test_a_reader_refuses_one_bound_without_the_other_a_least_above_the_mo
 
 
 async def test_a_reader_reads_times_in_a_first_piece_a_state_entry_and_a_log_entry():
-    stamp = {"marking_version": 3, "running": False}
+    stamp = {"marking_stamp": 3, "running": False}
     reserved = {"firing": 1, "transition": "Glaze", "reserved_at": NINE, "times": 2, "tokens": [], **stamp}
     launched = {"firing": 1, "transition": "Throw", "launched_at": NINE, "times": 3, "tokens": [], **stamp}
     entry = {"firing": 1, "launched_at": NINE, "times": 3, "tokens": []}

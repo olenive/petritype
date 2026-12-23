@@ -170,7 +170,7 @@ the response, as it treats any error, and may map the code as it maps
 `ErrorCode::Other` from 0.3.0; a client built on 0.2.x fails to read the
 response.
 
-## 4. Identity over time: generations and versions
+## 4. Identity over time: generations and stamps
 
 - **`generation`** (integer) counts loads and resets of the net in this
   process, starting at 1 on the first `load`. Token ids are unique within a
@@ -179,22 +179,22 @@ response.
   than ask every runtime to offset its ids, the protocol says so out loud. A
   viewer that sees the generation change drops every token it holds and
   refetches state.
-- **`marking_version`** (integer) counts the changes of what a net holds:
+- **`marking_stamp`** (integer) counts the changes of what a net holds:
   its tokens and who holds each, its firings, its switches and parameters,
   and whether a firing holds the net itself (§12.3). Each change is one
   state notification (§7.1) on the net's own stream, which raises it by
-  **exactly one** and is stamped with it, so a viewer holding version *v*
+  **exactly one** and is stamped with it, so a viewer holding stamp *v*
   expects the next at *v + 1*; anything else is a gap, and the viewer
-  refetches `get_state`. Every response that reads state says which version
+  refetches `get_state`. Every response that reads state says which stamp
   it reflects; a request that changes nothing does not move it. It never
   decreases during the life of a net process: `load` and `reset` keep it,
   and `reloaded` (§7.2) carries it and means "refetch". A firing moves it at
   each of its lines (§6.3): its `reserved`, when it waits for its launch,
   its `launched`, and its `landed` or `failed`. A port place is in the
   markings of two nets, its subnet and the net around it, so a change of
-  it raises both versions by one, told by one notification that carries
-  both (§12.7). Nothing compares versions across runtimes.
-- **Readings** move no version. A state shows four kinds: what is worked
+  it raises both stamps by one, told by one notification that carries
+  both (§12.7). Nothing compares stamps across runtimes.
+- **Readings** move no stamp. A state shows four kinds: what is worked
   out from the net and its surroundings, every entry of a transition that
   `enabled` tells (§5.2), told by `enabled`; what belongs to the whole tree
   and every net's state shows, the clock and `next_due`, `threads` and
@@ -221,7 +221,7 @@ response.
   "runtime": "python",
   "net": "parcel-distribution",
   "generation": 1,
-  "marking_version": 42,
+  "marking_stamp": 42,
   "running": false,
   "clock": {"kind": "simulated", "now": "2026-12-08T10:00:02.000Z", "rate": 1},
   "topology": {
@@ -864,27 +864,27 @@ clears `last_landed`; the firing ids go on (§4).
 | method | params | result | notes |
 |---|---|---|---|
 | `describe` | `{}` | Describe (§6.1) | allowed before `load` |
-| `load` | `{net, params?, threads?, clock?}` | `{status: "loaded", generation, marking_version}` | emits `load_progress`; cancels the firings in flight (§6.3); `reloaded` |
+| `load` | `{net, params?, threads?, clock?}` | `{status: "loaded", generation, marking_stamp}` | emits `load_progress`; cancels the firings in flight (§6.3); `reloaded` |
 | `get_state` | `{token_limit?, path?, nested_id?}` | State (§5), plus `path`, `nested_id`, `template?` for an inner net | |
-| `get_place_tokens` | `{place, port?, offset?, limit?, path?, nested_id?}` | `{place, port?, marking_version, count, matching?, offset, limit, tokens, has_more, path?, nested_id?}` | `limit` clamped to 1..1000, default 200 |
+| `get_place_tokens` | `{place, port?, offset?, limit?, path?, nested_id?}` | `{place, port?, marking_stamp, count, matching?, offset, limit, tokens, has_more, path?, nested_id?}` | `limit` clamped to 1..1000, default 200 |
 | `get_token` | `{id, path?, nested_id?}` | `{id, place, type_name, kind: "json", value, path?, nested_id?, nets?}` or `{..., kind: "text", text, ...}` | live tokens only |
-| `fire` | `{transition?, wait?}` | `{firings: [F], reserved?: [F], marking_version, running}` | one firing: the transition named, or the net's choice, one deep step (§6.3, §12.3); answered at launch |
-| `step` | `{wait?}` | `{firings: [F], reserved?: [F], marking_version, running}` | a maximal step of the loaded net's own transitions (§6.3); answered at launch |
-| `launch` | `{transition \| firing, value?, wait?, path?, nested_id?}` | `{firings: [F], marking_version, running, path?, nested_id?}` | launches a firing reserved: the oldest of the transition named, or the one whose id is given (§6.3); answered as a named `fire`, or in a net inside as a firing there (§12.3) |
-| `cancel` | `{transition \| firing, path?, nested_id?}` | `{firings: [F], marking_version, running, path?, nested_id?}` | cancels a firing reserved, named as `launch` names it; F is the firing with its end (§6.3) |
-| `start` | `{until?}` | `{status: "started", marking_version, running}` | `function_still_running` while an abandoned function runs (§6.3) |
-| `stop` | `{}` | `{status: "stopped", marking_version, running}` | answered at once; cancels nothing, and the net launches nothing more on its own (§6.3) |
-| `reset` | `{}` | `{status: "reset", generation, marking_version}` | same factory, params, `threads` and clock, a simulated one back at its start; cancels the firings in flight (§6.3) |
-| `inject` | `{place, port?, token, path?, nested_id?}` | `{status: "injected", id, marking_version, path?, nested_id?}` | emits `added`; `port` for a port place (§12.7); `path` and `nested_id` for an inner net (§12.3); `encapsulated_net` at a place of an encapsulated net that is not one of its ports, and since 2026-11-27 in the Python library and 2026-11-28 in the Rust one at any place of a net inside an encapsulated net (§6.4) |
-| `switch_on` / `switch_off` | `{transition}` | `{marking_version}` | emits `switched` if it changed |
-| `set_param` | `{param, value}` | `{marking_version}` | optional; `unsupported` otherwise; `invalid_params` when it names a `transition` (§6.4) |
-| `press` | `{control, value?}` | `{status: "pressed" \| "nothing", reason?, firings?, reserved?, marking_version}` | runs a control the net declares and applies the one command its function gives (§6.6); one that fires is a `fire` of its transition, one that launches a `launch`, one that cancels a `cancel` |
+| `fire` | `{transition?, wait?}` | `{firings: [F], reserved?: [F], marking_stamp, running}` | one firing: the transition named, or the net's choice, one deep step (§6.3, §12.3); answered at launch |
+| `step` | `{wait?}` | `{firings: [F], reserved?: [F], marking_stamp, running}` | a maximal step of the loaded net's own transitions (§6.3); answered at launch |
+| `launch` | `{transition \| firing, value?, wait?, path?, nested_id?}` | `{firings: [F], marking_stamp, running, path?, nested_id?}` | launches a firing reserved: the oldest of the transition named, or the one whose id is given (§6.3); answered as a named `fire`, or in a net inside as a firing there (§12.3) |
+| `cancel` | `{transition \| firing, path?, nested_id?}` | `{firings: [F], marking_stamp, running, path?, nested_id?}` | cancels a firing reserved, named as `launch` names it; F is the firing with its end (§6.3) |
+| `start` | `{until?}` | `{status: "started", marking_stamp, running}` | `function_still_running` while an abandoned function runs (§6.3) |
+| `stop` | `{}` | `{status: "stopped", marking_stamp, running}` | answered at once; cancels nothing, and the net launches nothing more on its own (§6.3) |
+| `reset` | `{}` | `{status: "reset", generation, marking_stamp}` | same factory, params, `threads` and clock, a simulated one back at its start; cancels the firings in flight (§6.3) |
+| `inject` | `{place, port?, token, path?, nested_id?}` | `{status: "injected", id, marking_stamp, path?, nested_id?}` | emits `added`; `port` for a port place (§12.7); `path` and `nested_id` for an inner net (§12.3); `encapsulated_net` at a place of an encapsulated net that is not one of its ports, and since 2026-11-27 in the Python library and 2026-11-28 in the Rust one at any place of a net inside an encapsulated net (§6.4) |
+| `switch_on` / `switch_off` | `{transition}` | `{marking_stamp}` | emits `switched` if it changed |
+| `set_param` | `{param, value}` | `{marking_stamp}` | optional; `unsupported` otherwise; `invalid_params` when it names a `transition` (§6.4) |
+| `press` | `{control, value?}` | `{status: "pressed" \| "nothing", reason?, firings?, reserved?, marking_stamp}` | runs a control the net declares and applies the one command its function gives (§6.6); one that fires is a `fire` of its transition, one that launches a `launch`, one that cancels a `cancel` |
 | `advance` | `{to? \| by?}` | `{now}` | moves the loaded net's simulated clock; reads the tree, then emits `clock` and `enabled`; fires nothing (§6.3) |
 | `set_clock_rate` | `{rate}` | `{now, rate}` | sets the rate of the loaded net's simulated clock; reads, then emits, as `advance` does (§6.3) |
 | `get_log` | `{after?, limit?, path?, nested_id?}` | `{entries}` (§8) | |
-| `query` | `{filter?, places?, prefix?, token_limit?, path?, nested_id?}` | `{marking_version, count, matches}` (§13.3) | |
-| `distinct` | `{key, places?, path?, nested_id?}` | `{marking_version, key, values}` (§13.3) | |
-| `set_filter` | `{filter?, places?, prefix?, path?, nested_id?}` | `{marking_version}` | the connection's projection (§13.4) |
+| `query` | `{filter?, places?, prefix?, token_limit?, path?, nested_id?}` | `{marking_stamp, count, matches}` (§13.3) | |
+| `distinct` | `{key, places?, path?, nested_id?}` | `{marking_stamp, key, values}` (§13.3) | |
+| `set_filter` | `{filter?, places?, prefix?, path?, nested_id?}` | `{marking_stamp}` | the connection's projection (§13.4) |
 | `shutdown` | `{}` | `{status: "ok"}` | then the process exits, abandoning the transition functions still running |
 
 `path` and `nested_id` name an inner net (§12.1); a method that takes them
@@ -962,7 +962,7 @@ request when it arrives.
   fixed then, chosen in turn by the selector, each as often as its
   auto-concurrency, its tokens and the thread limit allow. Nothing in
   the nets inside launches.
-- **Both answer at launch**: `{"firings": [F, ...], "marking_version",
+- **Both answer at launch**: `{"firings": [F, ...], "marking_stamp",
   "running"}`, F being `{"firing": 7, "transition": "Sort"}` with `path` and
   `nested_id` for a firing in a net inside (§12.3). `firings` is empty when
   nothing could launch and nothing forbids launching. The `launched` and
@@ -1393,7 +1393,7 @@ and carries the value, nothing more.
   `set_param` answers it. No other request removes or replaces a token.
 - A fire is a `fire` of the transition it names, not the selector's choice:
   answered at launch with `{"status": "pressed", "firings": [F],
-  "marking_version"}`, F as for `fire` (§6.3), or, on a transition that waits
+  "marking_stamp"}`, F as for `fire` (§6.3), or, on a transition that waits
   for its launch, `"firings": [], "reserved": [F]`, and refused as `fire` is.
   A launch is a `launch` and a cancel a `cancel`, of a transition's oldest
   reservation or of a firing by its id, answered and refused as a fire is,
@@ -1413,12 +1413,12 @@ and carries the value, nothing more.
 
 ## 7. Notifications
 
-Every notification carries `marking_version` (after the change, if it made
+Every notification carries `marking_stamp` (after the change, if it made
 one) and `running`. A `press` (§6.6) has no notification of its own: its
 effects arrive as the usual notifications, and its answer carries the
-`marking_version` after them.
+`marking_stamp` after them.
 
-### 7.1 State notifications (each raises `marking_version` by one)
+### 7.1 State notifications (each raises `marking_stamp` by one)
 
 | method | params | when |
 |---|---|---|
@@ -1503,12 +1503,12 @@ Where the net names a port place of one of its subnet places (§12.7), an
 entry of `tokens`, `produced` or `put_back`, and an `added`, `removed`,
 `mutated` or `hidden`, carries `port` beside `place`, which names the
 subnet place. A notification that changes a port place carries, besides
-its own net's `marking_version`, the new version of the net on the other
-side of the port: `subnet_marking_versions` or `outer_marking_version`
+its own net's `marking_stamp`, the new stamp of the net on the other
+side of the port: `subnet_marking_stamps` or `outer_marking_stamp`
 (§12.7). Room a firing reserves or frees at a port, and a change of who
 holds a token there, are changes of the port place, told so.
 
-### 7.2 Other notifications (do not move `marking_version`)
+### 7.2 Other notifications (do not move `marking_stamp`)
 
 | method | params | meaning |
 |---|---|---|
@@ -1521,7 +1521,7 @@ holds a token there, are changes of the port place, told so.
 | `thread_unavailable` | `{error_type, message, firing, transition, path?, nested_id?}` | the system refused a thread, no call counting, to a due try of the firing named, which stays between tries, as the runner caught up on its own, and neither an answer nor a stop tells it (§6.3, since 2026-12-22): after the lines of what that landed, before the answers that completes; `error_type` and `message` as a stop on it gives them, `path` and `nested_id` where the firing's net is a net inside, as an F names it |
 | `heartbeat` | `{reserved, in_flight, between_tries, abandoned, longest?: {firing, transition, launched_at, path?, nested_id?}}` | periodic while loaded: `reserved`, the firings reserved in the loaded net and every net inside it, those between tries apart; `in_flight`, the firings in flight in the loaded net and every net inside it, one whose function has returned and that has not landed included; `between_tries`, those between tries; `abandoned`, the abandoned functions that make the tree refuse launches, each until its `function_returned`, so it agrees with the states' `abandoned` lists, and those carried over a `reset` or `load` and not listed until they return (§6.3); `longest`, the firing in flight launched earliest, absent when none is, with `path` and `nested_id` when its net is a net inside, as an F names it (§6.3). An abandoned function and a reservation are never the longest |
 | `load_progress` | `{step, message}` | during `load` |
-| `nested` | `{path, nested_id, event: {method, params}}` | a notification of an inner net, an event in it or a `held`, wrapped (§12.4); moves the inner net's version, carried inside `event`, and moves the loaded net's, carried by the wrapper, only when the event changed one of the loaded net's port places (§12.7) |
+| `nested` | `{path, nested_id, event: {method, params}}` | a notification of an inner net, an event in it or a `held`, wrapped (§12.4); moves the inner net's stamp, carried inside `event`, and moves the loaded net's, carried by the wrapper, only when the event changed one of the loaded net's port places (§12.7) |
 
 A net's first `enabled` is compared with its baseline, its transitions as
 they stood when the runtime first knew of the net: for the outer net at `load` or
@@ -1585,7 +1585,7 @@ A host that serves the net to remote viewers relays the same shapes:
 - Each notification becomes one server-sent event whose `kind` is the
   notification `method` and whose `data` is its `params`. The relay may wrap
   it in an envelope of its own (petritype-server adds `seq`, `ts`, `net_id`,
-  `marking_version`, `running`) and may add events of its own, such as
+  `marking_stamp`, `running`) and may add events of its own, such as
   `subprocess_output {text}` for a stderr line and `stream_gap` when its
   buffer overflowed. A viewer treats `stream_gap` as a gap: refetch state
   (which states, §9.1).
@@ -1594,9 +1594,9 @@ A host that serves the net to remote viewers relays the same shapes:
   are two connections, and either may arrive first. A viewer that depends
   on that order restores it itself, by holding the answer to a
   state-changing request until the stream has reached the answer's
-  `marking_version` (with a time limit, so a dead stream cannot wedge it;
-  §9.1 says which net's version that is) and by treating a state
-  notification at or below the version it holds as already reflected
+  `marking_stamp` (with a time limit, so a dead stream cannot wedge it;
+  §9.1 says which net's stamp that is) and by treating a state
+  notification at or below the stamp it holds as already reflected
   rather than as a gap. petritype-bevy does both.
 
 ### 9.1 A relay's rules
@@ -1613,29 +1613,29 @@ Since 2026-11-22, for version 2. They ask nothing new of a net process.
 2. **Names in a URL.** A name may hold any character (§2), so a host
    carries place, transition and net names in the query string or the
    body, never as a segment of the URL's path.
-3. **Which version an answer is held for.** The hold above waits for the
-   version of the net the answer is about:
-   - an answer about the loaded net: the loaded net's version;
+3. **Which stamp an answer is held for.** The hold above waits for the
+   stamp of the net the answer is about:
+   - an answer about the loaded net: the loaded net's stamp;
    - an answer addressed to an inner net, by `path` or `nested_id`: that
-     net's version, which the stream brings inside the `nested` events for
-     that net, as `event.params.marking_version`, and never on the wrapper
+     net's stamp, which the stream brings inside the `nested` events for
+     that net, as `event.params.marking_stamp`, and never on the wrapper
      or the envelope;
    - an `inject` by the pair of a port place (§12.7): the outer net's
-     version; the one `added` it causes carries the subnet's version too,
-     in `subnet_marking_versions`;
+     stamp; the one `added` it causes carries the subnet's stamp too,
+     in `subnet_marking_stamps`;
    - a `fire` whose answer names a firing in a net inside (`path`): its
-     `marking_version` is the outer net's, which that firing moves only if
+     `marking_stamp` is the outer net's, which that firing moves only if
      it touched a port place, so a viewer that needs the order holds the
      answer until the stream has brought the `nested` event for that inner
      net (the F's `nested_id`) that ends the firing: the `landed` or
      `failed` of the `firing` the F names.
 
    In each case the hold keeps its time limit.
-4. **The envelope.** The `marking_version` a relay puts on its envelope is
+4. **The envelope.** The `marking_stamp` a relay puts on its envelope is
    always the loaded net's, on a `nested` event too. A viewer that follows
-   inner nets reads their versions in `data`: the inner event's own
-   `marking_version`, and `subnet_marking_versions` and
-   `outer_marking_version` (§12.7). A `stream_gap` means refetch the loaded
+   inner nets reads their stamps in `data`: the inner event's own
+   `marking_stamp`, and `subnet_marking_stamps` and
+   `outer_marking_stamp` (§12.7). A `stream_gap` means refetch the loaded
    net and every inner net and subnet the viewer follows.
 5. **Several versions.** A host may speak more than one protocol version and
    choose per net process from that process's `describe` (§10). It passes
@@ -1669,7 +1669,7 @@ enforces that by its own means (§13.4).
   stood on 2026-10-03 (`petritype_server/worker/net_ipc.py` and
   `net_runner.py`); its differences from version 1 are tabulated in the
   server's design doc.
-- Version 4 differs from version 3 in seven points: a topology's transition
+- Version 4 differs from version 3 in these points: a topology's transition
   carries `runs`, `"thread"`, `"inline"` or `"async"`, in place of `inline`,
   so that a reader can tell an async transition function, which runs as a task of the
   runtime's executor and uses no thread (§5.1, §6.3), and no message carries
@@ -1684,8 +1684,11 @@ enforces that by its own means (§13.4).
   net waits for, so that `no_enabled_transitions` means that nothing does;
   `idle` and a state carry `waiting` too (§5, §6.3, §7.2); and a state's and
   `enabled`'s `capacity`, `{threads, in_use}`, is `threads`, `{limit, in_use}`,
-  so that capacity means a place's alone (§5, §7.2). A reader of version 4
-  does not read version 3.
+  so that capacity means a place's alone (§5, §7.2); and a net's
+  `marking_version` is its `marking_stamp`, `subnet_marking_versions`
+  `subnet_marking_stamps` and `outer_marking_version` `outer_marking_stamp`,
+  so that a version is the protocol's or a release's alone (§4, §12.7). A
+  reader of version 4 does not read version 3.
 - Version 3 differs from version 2 in these points. Most are names, each
   now the Petri net literature's term or plain words:
   - `edges` and `edge`, as keys and values, are `arcs` and `arc`
@@ -1952,24 +1955,24 @@ against the runner binary.
      "expect": [
        {"method": "launched", "params": {"firing": 1, "transition": "Sort",
                                          "tokens": [{"arc": "parcel", "place": "Receiving", "id": "<id:r1>", "does": "take"}],
-                                         "marking_version": "<version>", "running": false}},
+                                         "marking_stamp": "<stamp>", "running": false}},
        {"method": "enabled", "params": {"transitions": {"Sort": {"enabling_degree": 0, "waiting_for_free_token": false,
                                                                  "firable": false, "waiting_for_thread": false}},
                                         "threads": {"limit": 4, "in_use": [[1, 1]]},
-                                        "marking_version": "<version>", "running": false}},
+                                        "marking_stamp": "<stamp>", "running": false}},
        {"method": "landed", "params": {"firing": 1, "transition": "Sort",
                                        "produced": [{"arc": "parcel", "place": "Sorting", "id": "<id:r1>", "label": "<label>"}],
-                                       "duration_ms": "<ms>", "marking_version": "<version>", "running": false}},
+                                       "duration_ms": "<ms>", "marking_stamp": "<stamp>", "running": false}},
        {"method": "enabled", "params": {"transitions": {"Sort": {"enabling_degree": 1, "waiting_for_free_token": false,
                                                                  "firable": true, "waiting_for_thread": false},
                                                         "Stage": {"enabling_degree": 1, "waiting_for_free_token": false,
                                                                   "firable": true, "waiting_for_thread": false}},
                                         "threads": {"limit": 4, "in_use": []},
-                                        "marking_version": "<version>", "running": false}},
+                                        "marking_stamp": "<stamp>", "running": false}},
        {"id": "3", "result": {"firings": [{"firing": 1, "transition": "Sort", "status": "landed",
                                            "produced": [{"arc": "parcel", "place": "Sorting", "id": "<id:r1>",
                                                          "label": "<label>"}]}],
-                              "marking_version": "<version>", "running": false}}
+                              "marking_stamp": "<stamp>", "running": false}}
      ]}
   ]
 }
@@ -1980,7 +1983,7 @@ against the runner binary.
   request, responses and notifications alike, in order, and the harness
   compares them line by line, as written.
 - Masks stand in any value position: `"<label>"`, `"<time>"` and `"<id>"`
-  match any string; `"<ms>"` and `"<version>"` any number (a boolean is not
+  match any string; `"<ms>"` and `"<stamp>"` any number (a boolean is not
   a number); `"<any>"` any value. `"<id:NAME>"` matches any string and binds
   it for the rest of the transcript: a later `expect` must show the same
   string, and a later `send` has it substituted whole, which is how a
@@ -1991,8 +1994,8 @@ against the runner binary.
   element by element, a topology's `arcs[]` included (§5.1).
 - A shared transcript masks what the runtimes may word or number
   differently: every token id, in the steps of a path too, every nested id,
-  every `marking_version` and `outer_marking_version` and the values of
-  `subnet_marking_versions` (§2, §4, §12.1, §12.7), every `type_name`,
+  every `marking_stamp` and `outer_marking_stamp` and the values of
+  `subnet_marking_stamps` (§2, §4, §12.1, §12.7), every `type_name`,
   `label` and `message`, `runtime` and `runtime_version`, every `error` that
   is text (a `failed`'s, a `function_returned`'s, a log entry's), the
   `error_type` of an `execution_stopped` (§6.3), the `words` of a `waiting`
@@ -2057,7 +2060,7 @@ in modules of their own.
 | `stepping-rules` | Py `tests/protocol_nets/stepping_rules.py`; Rs `nets.rs` | `10` | the four stepping rules over two levels of nets; registered templates |
 | `groups` | Py `tests/protocol_nets/groups.py`; Rs `nets.rs` | `11` | groups in a net and in its subnet |
 | `workshop` | Py `tests/protocol_nets/workshop.py`; Rs `nets.rs` | `12` | failed firings that put their tokens back, one at a subnet's port; a result that cannot be placed; a firing that runs out of its real-time limit, read from a source of real time of the net's own that the function moves once begun, its function abandoned, a step refused while it runs and its return, and a cracked pot's that raises once abandoned, its return with an `error`; a `per_thread` of 10; an exposed net; an `inject` by path; a `"24/7"` run that a host's `cancel` of its reservation leaves running and the host's `launch` that fails stops; `Ship`, an async transition function (`runs` `"async"`), launched with no change of `threads` and landing, and, for a lost pot, stopped at its real-time limit by the call that notices, its `failed` with no `abandoned` |
-| `cellar` | Py `tests/protocol_nets/cellar.py`; Rs `nets.rs` | `13` | a subnet's port seen from outside, by its pair in firings, reads, `query`, `distinct` and `inject`, through the subnet's connection filter; a reservation reading a port's token, its holder seen from the subnet, whose version moves at each of the reservation's lines |
+| `cellar` | Py `tests/protocol_nets/cellar.py`; Rs `nets.rs` | `13` | a subnet's port seen from outside, by its pair in firings, reads, `query`, `distinct` and `inject`, through the subnet's connection filter; a reservation reading a port's token, its holder seen from the subnet, whose stamp moves at each of the reservation's lines |
 | `harbour` | Py `tests/protocol_nets/harbour.py`; Rs `nets.rs` | `14` | a subnet inside a net a token carries: its path through the token, read and stepped, moving with the token and ending with it; a deep step reserving in the subnet, launched by `nested_id`; after a `reset`, the reservation moving with the ship and cancelled by `Scrap`, which declares `cancels_reserved`, told `failed` before its `landed` |
 | `odd-names` | Py `tests/protocol_nets/odd_names.py`; Rs `nets.rs` | `15` | names holding a slash, a hash, a space and a double quote, wherever a name goes |
 | `couriers` | Py `tests/protocol_nets/couriers.py`; Rs `nets.rs` | `16` | `same_key` on two arcs that take, an order with no match passed over, a failure putting both tokens back, filters a query refuses |
@@ -2190,17 +2193,17 @@ the list counted from 0.
   progress and log. The result of `get_state`, `get_place_tokens`,
   `get_token`, `inject`, `launch` and `cancel` about an inner net carries
   `path` and `nested_id` (absent for the outer net), `inject`'s, `launch`'s
-  and `cancel`'s with the inner net's version, `inject`'s being `{status, id, marking_version, path,
+  and `cancel`'s with the inner net's stamp, `inject`'s being `{status, id, marking_stamp, path,
   nested_id}` (since 2026-10-12); the results
   of `query`, `distinct`, `get_log` and `set_filter` carry neither, as §6's
   table shows, and a log entry carries its own; the `net` of an inner `get_state` is the net's name within
   its token, or for a subnet the name of its subnet place, `template?` the
   template that built it, and `generation` the inner net's own, `1` for as
   long as it exists.
-- **Versions are per net.** Each inner net has its own `marking_version`,
+- **Stamps are per net.** Each inner net has its own `marking_stamp`,
   stamped on its reads and raised by exactly one for each of its state
   notifications, under §4's rules. An event inside an inner net moves the
-  version of the net around it only when it changes a port place, which
+  stamp of the net around it only when it changes a port place, which
   that net sees too (§12.7). A token's `nets[].count` and a subnet's `count`
   are readings (§4).
 - **Stepping rules.** Every place that holds nets, a nested place or a
@@ -2257,7 +2260,7 @@ the list counted from 0.
   which net fires next; within a net the selector, the tie-break included, is
   the net's own. A firing in an inner net ends before the `fire` is answered,
   and the F and the log entry carry its `path` and `nested_id`; the answer's
-  `marking_version` is the outer net's. A net is **quiescent deep** when it and
+  `marking_stamp` is the outer net's. A net is **quiescent deep** when it and
   every net in its places whose rule is not `passive` are at rest, at every
   depth; the outer net's quiescence is that. `execution_stopped {reason:
   "no_enabled_transitions"}` means it and, besides, that the net waits for
@@ -2316,7 +2319,7 @@ the list counted from 0.
   - **Who holds it is told on its own stream** (since 2026-12-13). Each change
     of who holds a net that a token carries directly, and of the room its
     holder reserved in it, is one `held` line (§7.1), `nested`-wrapped, raising
-    that net's version: when a firing takes or reads the token, at its
+    that net's stamp: when a firing takes or reads the token, at its
     `reserved` or `launched`; when its reservation is launched; and when it
     lets the net go, at its `landed` or `failed`, or, for a function
     abandoned, at its `function_returned`, the room alone coming back at its
@@ -2354,22 +2357,22 @@ An event inside an inner net reaches the host as one `nested` notification
   "event": {"method": "launched", "params": {"firing": 1, "transition": "Sit",
                                              "tokens": [{"arc": "passenger", "place": "Door", "id": "1", "does": "take"},
                                                         {"arc": "doors_open", "place": "Doors Open", "id": "2", "does": "read"}],
-                                             "marking_version": 4, "running": false}},
-  "marking_version": 42, "running": false}}
+                                             "marking_stamp": 4, "running": false}},
+  "marking_stamp": 42, "running": false}}
 ```
 
 `event` is the inner notification, any of §7, with the inner net's
-`marking_version` and the process's `running` in its `params`. A firing in
+`marking_stamp` and the process's `running` in its `params`. A firing in
 an inner net is `nested` around its `launched`, then `nested` around its
 `landed` or `failed`, its `firing` counted in that net (§7.1). The wrapper
-carries the outer net's `marking_version` and `running`. The inner event
+carries the outer net's `marking_stamp` and `running`. The inner event
 leaves the outer
-net's version as it was, unless it changed a port place of one of the
+net's stamp as it was, unless it changed a port place of one of the
 outer net's subnet places; then the wrapper carries the outer net's new
-version (§12.7). Whatever the depth
+stamp (§12.7). Whatever the depth
 there is one wrapper, and `path` is the full path. A reader that does not
 know `nested` skips it, and sees a change of one of its port places told by
-a subnet as a gap in its version, which it meets as any gap (§4). Before
+a subnet as a gap in its stamp, which it meets as any gap (§4). Before
 each outer firing that consumes a nested token, the driver drains the inner
 net's events into the outer log, so none are lost when the token is dropped
 (§12.6).
@@ -2418,7 +2421,7 @@ each inner net, that net's state:
   appends the token and emits `added` for it alone: the inner tokens arrived
   with it and are read with it. Its nets are known from then on (§12.3,
   baselines). An `inject` addressed to an inner net, of this form or any
-  other, is answered with that net's `path`, `nested_id` and version
+  other, is answered with that net's `path`, `nested_id` and stamp
   (§12.3).
 - An inner net may hold subnet places of its own (§12.7). In its `marking`,
   a subnet place's entry is a list of one: its subnet in this same form,
@@ -2458,7 +2461,7 @@ told by the subnet.
 
 A **subnet place** holds exactly one **subnet**, a net given when the outer
 net is built, and holds no tokens of its own. The subnet is a separate net,
-with its own marking, token ids, version, progress and log entries, and it
+with its own marking, token ids, stamp, progress and log entries, and it
 lives as long as the outer net (§12.6). The net around it reaches it only
 through its **port places**: places of the subnet that the subnet's
 definition marks as ports, each an ordinary place or a nested place, never a
@@ -2527,7 +2530,7 @@ at whatever depth, and the loaded net is the one the process loaded.
   gives them for a place (§5.3), capped by the same `token_limit`. The entry
   has no `count` or `tokens` of its own, since the place holds no tokens.
   `subnet.count` is a reading, as `nets[].count` is (§4); the ports' counts
-  and tokens are versioned with the outer net, by the rule on versions below.
+  and tokens are stamped with the outer net, by the rule on stamps below.
 
   ```json
   {"places": {
@@ -2542,8 +2545,8 @@ at whatever depth, and the loaded net is the one the process loaded.
   `nested_id`) and name the place alone: `get_place_tokens {place: "Level
   3", port: "Lobby"}` and `get_place_tokens {place: "Lobby", path:
   [{"place": "Level 3"}]}` read the same tokens, and each is answered with
-  the version of the net it addressed. An `inject` by the pair is answered
-  with the outer net's version and the id the subnet minted for the token,
+  the stamp of the net it addressed. An `inject` by the pair is answered
+  with the outer net's stamp and the id the subnet minted for the token,
   which is an id of the subnet: the token is read through the subnet, as
   `get_token` below says, and a `get_token` on the outer net with that id
   answers `unknown_token`, or the outer net's own token of that id when it
@@ -2581,20 +2584,20 @@ at whatever depth, and the loaded net is the one the process loaded.
   change of a port place the runtime compares the
   transitions of both nets with the last it sent for each, and sends an
   `enabled` for each net where one differs, the outer net's first (§12.4).
-- **Versions.** A port place is in the markings of two nets, so a change of
-  it raises the `marking_version` of each by exactly one, and the one
+- **Stamps.** A port place is in the markings of two nets, so a change of
+  it raises the `marking_stamp` of each by exactly one, and the one
   notification that tells it carries both new values:
   - Told by the outer net (its `reserved`, `launched`, `landed`, `failed`,
     `function_returned`, `added`, `removed`, `mutated` or `hidden`, in a
     `nested` wrapper when the outer net is itself an inner net), the notification
-    carries the outer net's new version as `marking_version`, as always, and
-    `subnet_marking_versions`: an object that maps the name of each subnet
-    place whose port places the change touched to its subnet's new version.
+    carries the outer net's new stamp as `marking_stamp`, as always, and
+    `subnet_marking_stamps`: an object that maps the name of each subnet
+    place whose port places the change touched to its subnet's new stamp.
   - Told by the subnet (the same notifications, in a `nested` wrapper), the
-    `event` carries the subnet's new version as `marking_version` and
-    `outer_marking_version`, the outer net's new version. When the outer
-    net is the loaded net, the wrapper's `marking_version` is the same new
-    value; deeper down the wrapper carries the loaded net's version
+    `event` carries the subnet's new stamp as `marking_stamp` and
+    `outer_marking_stamp`, the outer net's new stamp. When the outer
+    net is the loaded net, the wrapper's `marking_stamp` is the same new
+    value; deeper down the wrapper carries the loaded net's stamp
     unchanged, since the loaded net does not see the place.
 
   Each field is present only on a notification that changed a port place
@@ -2617,23 +2620,23 @@ at whatever depth, and the loaded net is the one the process loaded.
   An arc that touched no token there, a survey or reset arc on an empty port,
   changes nothing: what happened counts, not the tokens a notification
   lists, under a filter too. Each net moves by one per notification,
-  however many tokens of its ports the change touched. A version stamped on a read of
-  either net covers every change of the port place told up to that version.
-  A reader that follows both nets moves each version it holds to the value
-  given for that net and sees no version skipped in either. Neither field
+  however many tokens of its ports the change touched. The stamp on a read of
+  either net covers every change of the port place told up to that stamp.
+  A reader that follows both nets moves each stamp it holds to the value
+  given for that net and sees no stamp skipped in either. Neither field
   carries a nested id; both name nets from the net that tells the change. A
-  subnet in `subnet_marking_versions` is named by its subnet place in that
+  subnet in `subnet_marking_stamps` is named by its subnet place in that
   net, so its path is the telling net's path (the `nested` wrapper's, or
   `[]` for the loaded net) with `{"place": name}` added, and its nested id
   is that place's `subnet.nested_id` in the telling net's marking;
-  `outer_marking_version` is the version of the net whose path is the
+  `outer_marking_stamp` is the stamp of the net whose path is the
   wrapper's path without its last step (stated since 2026-11-22). A reader
   that follows one of the two nets and not the other sees a change told by the
-  other as a gap in its own version (§4), the next value it meets being more
+  other as a gap in its own stamp (§4), the next value it meets being more
   than one beyond the one it holds, and refetches, as at any gap.
 
-  For example, the loaded net `world` is at version 42 and holds the subnet
-  place `Level 3`, whose subnet, nested id `"5"`, is at version 7. `Enter`
+  For example, the loaded net `world` is at stamp 42 and holds the subnet
+  place `Level 3`, whose subnet, nested id `"5"`, is at stamp 7. `Enter`
   takes a hero from `Door` and puts it into the port place `Lobby`; then the
   subnet's `Walk In` takes it from `Lobby` into `Arena`. Both runners
   write these four lines, shown here as one array, with the `enabled`
@@ -2643,32 +2646,32 @@ at whatever depth, and the loaded net is the one the process loaded.
   [
     {"method": "launched", "params": {"firing": 3, "transition": "Enter",
                                       "tokens": [{"arc": "hero", "place": "Door", "id": "11", "does": "take"}],
-                                      "marking_version": 43, "running": false}},
+                                      "marking_stamp": 43, "running": false}},
     {"method": "landed", "params": {"firing": 3, "transition": "Enter",
                                     "produced": [{"arc": "hero", "place": "Level 3", "port": "Lobby", "id": "4", "label": "Hero(name='Ada')"}],
-                                    "duration_ms": 0.2, "subnet_marking_versions": {"Level 3": 8},
-                                    "marking_version": 44, "running": false}},
+                                    "duration_ms": 0.2, "subnet_marking_stamps": {"Level 3": 8},
+                                    "marking_stamp": 44, "running": false}},
     {"method": "nested", "params": {
       "path": [{"place": "Level 3"}], "nested_id": "5",
       "event": {"method": "launched", "params": {"firing": 2, "transition": "Walk In",
                                                  "tokens": [{"arc": "hero", "place": "Lobby", "id": "4", "does": "take"}],
-                                                 "outer_marking_version": 45,
-                                                 "marking_version": 9, "running": false}},
-      "marking_version": 45, "running": false}},
+                                                 "outer_marking_stamp": 45,
+                                                 "marking_stamp": 9, "running": false}},
+      "marking_stamp": 45, "running": false}},
     {"method": "nested", "params": {
       "path": [{"place": "Level 3"}], "nested_id": "5",
       "event": {"method": "landed", "params": {"firing": 2, "transition": "Walk In",
                                                "produced": [{"arc": "hero", "place": "Arena", "id": "4", "label": "Hero(name='Ada')"}],
-                                               "duration_ms": 0.1, "marking_version": 10, "running": false}},
-      "marking_version": 45, "running": false}}
+                                               "duration_ms": 0.1, "marking_stamp": 10, "running": false}},
+      "marking_stamp": 45, "running": false}}
   ]
   ```
 
   `world` goes 43, 44, 45 and the subnet 8, 9, 10, each without a skip. The
   `landed` of `Enter` raised both, `world`'s told as its
-  `marking_version` and the subnet's in `subnet_marking_versions`; the
+  `marking_stamp` and the subnet's in `subnet_marking_stamps`; the
   `launched` of `Walk In` raised both, the subnet's told as its
-  `marking_version` and `world`'s as `outer_marking_version` and on the
+  `marking_stamp` and `world`'s as `outer_marking_stamp` and on the
   wrapper; the `landed` of `Walk In` touched no port, so `world` stays
   at 45. A reader that follows `world` alone and skips `nested` next meets
   `world` at 46, sees the gap, and refetches.
@@ -2952,8 +2955,8 @@ The standard filters, which every runner has:
 
 | method | params | result |
 |---|---|---|
-| `query` | `{filter?, places?, prefix?, token_limit?, path?, nested_id?}` | `{marking_version, count, matches: [{place, port?, token, json?}]}` |
-| `distinct` | `{key, places?, path?, nested_id?}` | `{marking_version, key, values: [value]}` |
+| `query` | `{filter?, places?, prefix?, token_limit?, path?, nested_id?}` | `{marking_stamp, count, matches: [{place, port?, token, json?}]}` |
+| `distinct` | `{key, places?, path?, nested_id?}` | `{marking_stamp, key, values: [value]}` |
 
 - `query` returns the tokens `filter` accepts, all of them without one,
   within the places `places` names and those whose name begins with
@@ -2970,7 +2973,7 @@ The standard filters, which every runner has:
   for a match in a port place, which the outer net's `query` covers at its
   subnet place's position (§12.7). `count` is the number of matches and
   `matches` holds the first `token_limit` of them (default 200, clamped to
-  1..1000, as `get_state`). It reflects the marking at `marking_version` and
+  1..1000, as `get_state`). It reflects the marking at `marking_stamp` and
   is answered while a firing is in flight exactly when `get_state` is (§6.3).
 - A place that does not declare a key the filter names contributes nothing,
   whichever standard filter names it, and a key no place declares matches
@@ -2989,7 +2992,7 @@ The standard filters, which every runner has:
 
 | method | params | result |
 |---|---|---|
-| `set_filter` | `{filter?, places?, prefix?, path?, nested_id?}` | `{marking_version}` |
+| `set_filter` | `{filter?, places?, prefix?, path?, nested_id?}` | `{marking_stamp}` |
 
 A client may want to be sent only some of a net's tokens, such as those of
 one character's view. `set_filter` sets, for this connection and the net it
@@ -3017,7 +3020,7 @@ filter:
 - `added`, `removed` and `mutated` are sent for matching tokens only. For a
   token the filter hides the connection receives instead
   `hidden {kind, place}` (§7.1), a state notification that moves the
-  version as the hidden one would have and names the place and what
+  stamp as the hidden one would have and names the place and what
   happened, so counts can be kept while nothing of the token is told. A
   token that comes to match is reported as `added` and one that stops
   matching as `removed`, although the token did not move: by a caller's
@@ -3032,7 +3035,7 @@ filter:
   of an `in_flight` entry (§5.2) list only the tokens the filter keeps (a
   `failed` lists what its `launched` listed of the tokens it put back); a
   notification is sent even when a list comes out empty, since it moves the
-  version.
+  stamp.
 - `get_log` returns the same entries as with no filter set: the log is the
   net's own record, and its entries name every token a firing consumed or
   produced, those the filter hides included, in both runners.
@@ -3040,8 +3043,8 @@ filter:
   (§12.3). A filter on the loaded net leaves the `nested` notifications of
   the nets its hidden tokens carry as they are: both runners send them
   whole, while a change of a hidden token itself comes as `hidden`.
-- Ids and versions are unchanged by a filter: a token has the same id on
-  every connection, and the versions a filtered connection sees are the net's.
+- Ids and stamps are unchanged by a filter: a token has the same id on
+  every connection, and the stamps a filtered connection sees are the net's.
 
 ### 13.5 Keyed arcs, guards and binding functions
 

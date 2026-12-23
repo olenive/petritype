@@ -1,4 +1,4 @@
-"""The wire shapes of the petritype net protocol, version 3 (PROTOCOL.md).
+"""The wire shapes of the petritype net protocol, version 4 (PROTOCOL.md).
 
 Pydantic models for every object the protocol defines, serialised to plain
 dicts ready for ``json.dumps``. Nothing here knows about ``Net``:
@@ -250,8 +250,8 @@ class Lines:
     def notification(notification: "Notification") -> dict:
         params = notification.wire()
         # The stamp every notification carries goes last, as the protocol writes it,
-        # after the versions of the nets across a port (§12.7) when it has them.
-        for key in ("subnet_marking_versions", "outer_marking_version", "marking_version", "running"):
+        # after the stamps of the nets across a port (§12.7) when it has them.
+        for key in ("subnet_marking_stamps", "outer_marking_stamp", "marking_stamp", "running"):
             if key in params:
                 params[key] = params.pop(key)
         return {"method": notification.method, "params": params}
@@ -1116,7 +1116,7 @@ class State(Wire):
     runtime: str
     net: str
     generation: int
-    marking_version: int
+    marking_stamp: int
     running: bool
     clock: ClockReading
     topology: Topology
@@ -1138,7 +1138,7 @@ class State(Wire):
 class PlaceTokens(Wire):
     place: str
     port: Optional[str] = None
-    marking_version: int
+    marking_stamp: int
     count: int
     matching: Optional[int] = None
     offset: int
@@ -1173,13 +1173,13 @@ class QueryResult(Wire):
     entry and ``json`` its JSON value where its place has one (built as plain
     dicts, since ``json`` is a name pydantic reserves)."""
 
-    marking_version: int
+    marking_stamp: int
     count: int
     matches: list[dict[str, Any]]
 
 
 class DistinctResult(Wire):
-    marking_version: int
+    marking_stamp: int
     key: str
     values: list[Union[str, int, bool, float]]
 
@@ -1213,19 +1213,19 @@ class PressResult(Wire):
     reason: Optional[str] = None
     firings: Optional[list[FiringEntry]] = None
     reserved: Optional[list[FiringEntry]] = None
-    marking_version: int
+    marking_stamp: int
 
 
 class LaunchResult(Wire):
     """``fire``, ``step``, ``launch`` and ``cancel`` (§6.3): the firings launched, or
     the one cancelled, empty when nothing could be, and ``reserved``, the firings
     reserved, absent when none was; ``path`` and ``nested_id`` for a ``launch`` or a
-    ``cancel`` addressed to a net inside, whose version ``marking_version`` then is
+    ``cancel`` addressed to a net inside, whose stamp ``marking_stamp`` then is
     (§12.3)."""
 
     firings: list[FiringEntry]
     reserved: Optional[list[FiringEntry]] = None
-    marking_version: int
+    marking_stamp: int
     running: bool
     path: Optional[list[PathStep]] = None
     nested_id: Optional[str] = None
@@ -1268,14 +1268,14 @@ class LogEntry(Wire):
 
 
 class Notification(Wire):
-    """Every notification carries ``marking_version`` and ``running``. ``method``
-    is the notification's name; ``moves_version`` says whether it is a state
-    notification (§7.1), which raises ``marking_version`` by exactly one."""
+    """Every notification carries ``marking_stamp`` and ``running``. ``method``
+    is the notification's name; ``moves_stamp`` says whether it is a state
+    notification (§7.1), which raises ``marking_stamp`` by exactly one."""
 
     method: ClassVar[str]
-    moves_version: ClassVar[bool] = False
+    moves_stamp: ClassVar[bool] = False
 
-    marking_version: int
+    marking_stamp: int
     running: bool
 
     def line(self) -> dict:
@@ -1285,13 +1285,13 @@ class Notification(Wire):
 class PortChange(Notification):
     """A state notification that may change a port place, which is in the
     markings of two nets (§12.7). Told by the net around the port's subnet, it
-    carries ``subnet_marking_versions``, each subnet place whose ports it
-    changed mapped to its subnet's new version; told by the subnet,
-    ``outer_marking_version``, the new version of the net around it. Each is
+    carries ``subnet_marking_stamps``, each subnet place whose ports it
+    changed mapped to its subnet's new stamp; told by the subnet,
+    ``outer_marking_stamp``, the new stamp of the net around it. Each is
     present only when the change touched a port it covers."""
 
-    subnet_marking_versions: Optional[dict[str, int]] = None
-    outer_marking_version: Optional[int] = None
+    subnet_marking_stamps: Optional[dict[str, int]] = None
+    outer_marking_stamp: Optional[int] = None
 
 
 class LaunchedToken(Wire):
@@ -1337,7 +1337,7 @@ class Reserved(PortChange):
     ``room_reserved`` and ``left_behind`` as that entry has them."""
 
     method: ClassVar[str] = "reserved"
-    moves_version: ClassVar[bool] = True
+    moves_stamp: ClassVar[bool] = True
 
     firing: int
     transition: str
@@ -1359,7 +1359,7 @@ class Launched(PortChange):
     value its launch handed it, present when there was one."""
 
     method: ClassVar[str] = "launched"
-    moves_version: ClassVar[bool] = True
+    moves_stamp: ClassVar[bool] = True
 
     firing: int
     transition: str
@@ -1378,7 +1378,7 @@ class Landed(PortChange):
     ``note`` is the note it handed back, absent when it set none (§7.1)."""
 
     method: ClassVar[str] = "landed"
-    moves_version: ClassVar[bool] = True
+    moves_stamp: ClassVar[bool] = True
 
     firing: int
     transition: str
@@ -1399,7 +1399,7 @@ class Failed(PortChange):
     has not returned."""
 
     method: ClassVar[str] = "failed"
-    moves_version: ClassVar[bool] = True
+    moves_stamp: ClassVar[bool] = True
 
     firing: int
     transition: str
@@ -1420,7 +1420,7 @@ class TryFailed(Notification):
     true, while its function runs on. The tokens stay with the firing."""
 
     method: ClassVar[str] = "try_failed"
-    moves_version: ClassVar[bool] = True
+    moves_stamp: ClassVar[bool] = True
 
     firing: int
     transition: str
@@ -1436,7 +1436,7 @@ class TryLaunched(Notification):
     more, and ``launched_at``, when this try launched."""
 
     method: ClassVar[str] = "try_launched"
-    moves_version: ClassVar[bool] = True
+    moves_stamp: ClassVar[bool] = True
 
     firing: int
     transition: str
@@ -1446,14 +1446,14 @@ class TryLaunched(Notification):
 
 class FunctionReturned(PortChange):
     """The function of a failed firing, which the engine abandoned, returned (§7.1):
-    the net launches again once every abandoned function has returned. It moves the version, the net's
+    the net launches again once every abandoned function has returned. It moves the stamp, the net's
     ``abandoned`` having changed, and that of the net across each port where the
     firing still held a token (§12.7). ``generation`` for a firing of an earlier
     generation; ``error``, worded as ``failed`` words one, where the function raised
     after it was abandoned."""
 
     method: ClassVar[str] = "function_returned"
-    moves_version: ClassVar[bool] = True
+    moves_stamp: ClassVar[bool] = True
 
     firing: int
     transition: str
@@ -1467,7 +1467,7 @@ class Added(PortChange):
     it, which lands next."""
 
     method: ClassVar[str] = "added"
-    moves_version: ClassVar[bool] = True
+    moves_stamp: ClassVar[bool] = True
 
     place: str
     port: Optional[str] = None
@@ -1482,7 +1482,7 @@ class Removed(PortChange):
     """A token removed from outside a firing (§7.1); ``firing`` as in ``Added``."""
 
     method: ClassVar[str] = "removed"
-    moves_version: ClassVar[bool] = True
+    moves_stamp: ClassVar[bool] = True
 
     place: str
     port: Optional[str] = None
@@ -1495,7 +1495,7 @@ class Mutated(PortChange):
     ``NestedNets.replace`` on a net this runner hosts. No firing sends it."""
 
     method: ClassVar[str] = "mutated"
-    moves_version: ClassVar[bool] = True
+    moves_stamp: ClassVar[bool] = True
 
     place: str
     port: Optional[str] = None
@@ -1507,11 +1507,11 @@ class Mutated(PortChange):
 
 class Hidden(PortChange):
     """Stands in for an ``added``, ``removed`` or ``mutated`` about a token the
-    connection's filter hides (§13.4): the version moves, the place is named,
+    connection's filter hides (§13.4): the stamp moves, the place is named,
     nothing of the token is told."""
 
     method: ClassVar[str] = "hidden"
-    moves_version: ClassVar[bool] = True
+    moves_stamp: ClassVar[bool] = True
 
     kind: Literal["added", "removed", "mutated"]
     place: str
@@ -1520,7 +1520,7 @@ class Hidden(PortChange):
 
 class Switched(Notification):
     method: ClassVar[str] = "switched"
-    moves_version: ClassVar[bool] = True
+    moves_stamp: ClassVar[bool] = True
 
     transition: str
     switched_on: bool
@@ -1528,7 +1528,7 @@ class Switched(Notification):
 
 class ParamChanged(Notification):
     method: ClassVar[str] = "param_changed"
-    moves_version: ClassVar[bool] = True
+    moves_stamp: ClassVar[bool] = True
 
     param: str
 
@@ -1548,7 +1548,7 @@ class Held(Notification):
     none did."""
 
     method: ClassVar[str] = "held"
-    moves_version: ClassVar[bool] = True
+    moves_stamp: ClassVar[bool] = True
 
     held_by: list[HeldBy]
     places: Optional[list[HeldPlace]] = None
@@ -1703,7 +1703,7 @@ class LoadProgress(Notification):
 class NestedEvent(Notification):
     """An event in an inner net (§12.4): ``event`` is the line that net would
     have written on its own, ``{method, params}``, with the inner net's own
-    ``marking_version`` inside; the wrapper carries the loaded net's, and the inner
+    ``marking_stamp`` inside; the wrapper carries the loaded net's, and the inner
     net's full ``path`` from the loaded net."""
 
     method: ClassVar[str] = "nested"

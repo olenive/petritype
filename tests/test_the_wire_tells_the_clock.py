@@ -334,11 +334,11 @@ async def test_an_instant_before_1970_is_no_instant_the_wire_takes():
 # --- E5: the clock notification ----------------------------------------------------------------------
 
 
-async def test_the_clock_notification_tells_running_and_the_version_as_every_notification_does():
+async def test_the_clock_notification_tells_running_and_the_stamp_as_every_notification_does():
     h = await loaded(watcher, clock=STILL, net="watcher")
     await h.send("start")
     lines = await h.send("advance", {"by": 5})
-    assert lines[0] == note("clock", h.owner.marking_version, True, now=at(5), rate=0)
+    assert lines[0] == note("clock", h.owner.marking_stamp, True, now=at(5), rate=0)
     assert lines[1] == {"id": "3", "result": {"now": at(5)}}
 
 

@@ -195,11 +195,11 @@ def test_a_session_answers_in_order_with_notifications_first(spawn):
     assert launched["transition"] == landed["transition"] == "Greet"
     assert launched["firing"] == landed["firing"] == 1
     assert launched["tokens"] == [{"arc": "x", "place": "In", "id": "1", "does": "take"}]
-    assert landed["marking_version"] == launched["marking_version"] + 1
+    assert landed["marking_stamp"] == launched["marking_stamp"] + 1
     [firing] = fire[-1]["result"]["firings"]
     assert (firing["transition"], firing["firing"], firing["status"]) == ("Greet", 1, "landed")
     assert firing["produced"] == landed["produced"]
-    assert fire[-1]["result"]["marking_version"] == landed["marking_version"]
+    assert fire[-1]["result"]["marking_stamp"] == landed["marking_stamp"]
 
     state = runner.request("get_state")
     assert kinds(state) == ["result"]
@@ -209,7 +209,7 @@ def test_a_session_answers_in_order_with_notifications_first(spawn):
     # A net is loaded, so heartbeats come; nothing is running between requests.
     beat = runner.until(lambda line: line.get("method") == "heartbeat")[-1]
     assert beat["params"] == {
-        "reserved": 0, "between_tries": 0, "in_flight": 0, "abandoned": 0, "marking_version": state[0]["result"]["marking_version"], "running": False,
+        "reserved": 0, "between_tries": 0, "in_flight": 0, "abandoned": 0, "marking_stamp": state[0]["result"]["marking_stamp"], "running": False,
     }
 
     shutdown = runner.request("shutdown")
@@ -230,12 +230,12 @@ def test_a_net_with_subnet_places_is_served_by_the_process(spawn):
     enter = runner.request("fire", {"wait": True})
     landed = next(line for line in enter if line.get("method") == "landed")["params"]
     assert (landed["produced"][0]["place"], landed["produced"][0]["port"]) == ("Level 1", "Lobby")
-    assert set(landed["subnet_marking_versions"]) == {"Level 1"}
+    assert set(landed["subnet_marking_stamps"]) == {"Level 1"}
     walk_in = runner.request("fire")  # the turn falls inside: answered once that firing has landed
     assert walk_in[-1]["result"]["firings"][0]["path"] == [{"place": "Level 1"}]
     assert walk_in[-1]["result"]["firings"][0]["status"] == "landed"
     launched = next(line for line in walk_in if line.get("method") == "nested")["params"]
-    assert launched["event"]["method"] == "launched" and "outer_marking_version" in launched["event"]["params"]
+    assert launched["event"]["method"] == "launched" and "outer_marking_stamp" in launched["event"]["params"]
     state = runner.request("get_state")[-1]["result"]
     level = state["marking"]["places"]["Level 1"]
     assert level["subnet"]["path"] == [{"place": "Level 1"}] and level["subnet"]["count"] == 1
@@ -592,22 +592,22 @@ def test_heartbeats_follow_the_gauges_written_with_the_last_batch():
     assert sink.getvalue() == b""  # nothing loaded: no heartbeat
     started = "2026-10-03T09:15:02.413Z"
     greet = wire.Longest(firing=1, transition="Greet", launched_at=started)
-    stream.write([], Gauges(loaded=True, marking_version=4, running=True, beat=Beat(2, 1, greet, reserved=3)))
+    stream.write([], Gauges(loaded=True, marking_stamp=4, running=True, beat=Beat(2, 1, greet, reserved=3)))
     stream.heartbeat()
-    stream.write([], Gauges(loaded=True, marking_version=5, running=False))
+    stream.write([], Gauges(loaded=True, marking_stamp=5, running=False))
     stream.heartbeat()
     path = [wire.PathStep(place="Quay", token="1", net=""), wire.PathStep(place="Hold")]
     settle = wire.Longest(firing=4, transition="Settle", launched_at=started, path=path, nested_id="3")
-    stream.write([], Gauges(loaded=True, marking_version=5, running=True, beat=Beat(1, 0, settle)))
+    stream.write([], Gauges(loaded=True, marking_stamp=5, running=True, beat=Beat(1, 0, settle)))
     stream.heartbeat()
     first, second, third = (json.loads(raw) for raw in sink.getvalue().splitlines())
     assert first == {"method": "heartbeat", "params": {
         "reserved": 3, "between_tries": 0, "in_flight": 2, "abandoned": 1, "longest": {"firing": 1, "transition": "Greet", "launched_at": started},
-        "marking_version": 4, "running": True,
+        "marking_stamp": 4, "running": True,
     }}
     assert list(first["params"])[:2] == ["reserved", "in_flight"], "reserved directly before in_flight"
     assert second == {"method": "heartbeat", "params": {
-        "reserved": 0, "between_tries": 0, "in_flight": 0, "abandoned": 0, "marking_version": 5, "running": False,
+        "reserved": 0, "between_tries": 0, "in_flight": 0, "abandoned": 0, "marking_stamp": 5, "running": False,
     }}, "nothing in flight: no longest"
     # A firing in an inner net: its path and nested id, as a ``fire`` result names them.
     assert third == {"method": "heartbeat", "params": {
@@ -615,7 +615,7 @@ def test_heartbeats_follow_the_gauges_written_with_the_last_batch():
             "firing": 4, "transition": "Settle", "launched_at": started,
             "path": [{"place": "Quay", "token": "1", "net": ""}, {"place": "Hold"}], "nested_id": "3",
         },
-        "marking_version": 5, "running": True,
+        "marking_stamp": 5, "running": True,
     }}
 
 

@@ -261,13 +261,13 @@ class Gauges:
     """What a heartbeat reports, read off the owner on the loop after each call."""
 
     loaded: bool = False
-    marking_version: int = 0
+    marking_stamp: int = 0
     running: bool = False
     beat: Optional[Beat] = None
 
     @classmethod
     def of(cls, owner: Owner) -> "Gauges":
-        return cls(owner.loaded, owner.marking_version, owner.running, owner.beat)
+        return cls(owner.loaded, owner.marking_stamp, owner.running, owner.beat)
 
     def heartbeat(self) -> Optional[dict]:
         """The ``heartbeat`` line, or ``None`` when no net is loaded: the firings
@@ -279,7 +279,7 @@ class Gauges:
         return wire.Heartbeat(
             reserved=beat.reserved, between_tries=beat.between_tries, in_flight=beat.in_flight,
             abandoned=beat.abandoned, longest=beat.longest,
-            marking_version=self.marking_version, running=self.running,
+            marking_stamp=self.marking_stamp, running=self.running,
         ).line()
 
 
@@ -314,7 +314,7 @@ class ProtocolStream:
         A line that will not encode as JSON (``Frames.encode`` refuses a NaN or an
         infinity, and anything ``json`` cannot write) costs that line and not the
         process: an answer is written as an ``internal`` error to its request, and
-        a notification is left out, which a host meets as a gap in the version
+        a notification is left out, which a host meets as a gap in the stamp
         (PROTOCOL.md §4) if it moved one. Either is reported on stderr. The owner
         keeps such values off its lines; this is for the one it missed."""
         try:

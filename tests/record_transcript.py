@@ -37,9 +37,9 @@ step's token id the capture of that token, or
 ``"<id>"`` where the token has not been named yet (a path is no place to name
 one: the token is named where its label is seen). A token that an ``inject``'s
 answer is the first line to name, one the connection's filter hid, is named after
-the token the ``inject`` sent. Every ``marking_version`` and
-``outer_marking_version``, and every version in ``subnet_marking_versions``, is
-``"<version>"``; every ``label``, ``type_name``, ``message``, ``runtime`` and
+the token the ``inject`` sent. Every ``marking_stamp`` and
+``outer_marking_stamp``, and every stamp in ``subnet_marking_stamps``, is
+``"<stamp>"``; every ``label``, ``type_name``, ``message``, ``runtime`` and
 ``runtime_version``, every ``error`` that is text (a failure's, in ``failed``
 and in a log entry), every ``error_type`` (``execution_stopped``'s) and the
 ``words`` of what a net waits for, ``"<label>"``; every ``duration_ms``
@@ -354,10 +354,10 @@ class Masker:
             return self.path(item, old)
         if key in LABEL_KEYS and isinstance(item, str):
             return "<label>"
-        if key in ("marking_version", "outer_marking_version"):
-            return "<version>"
-        if key == "subnet_marking_versions" and isinstance(item, dict):
-            return {name: "<version>" for name in item}
+        if key in ("marking_stamp", "outer_marking_stamp"):
+            return "<stamp>"
+        if key == "subnet_marking_stamps" and isinstance(item, dict):
+            return {name: "<stamp>" for name in item}
         if key == "duration_ms":
             return "<ms>"
         if (key in TIME_KEYS or key.endswith("_at") or key == "now") and isinstance(item, str):

@@ -1,6 +1,6 @@
 """The protocol runner over subnet places and port places (PROTOCOL.md §12.7),
 driven through ``Owner`` directly: what the shared transcript
-``09_subnet_places.json`` cannot show, chiefly the rule on versions in each of its
+``09_subnet_places.json`` cannot show, chiefly the rule on stamps in each of its
 cases, keys and filters on a port, two depths, a subnet inside a token's net and a
 token's net inside a port, and the reads that wait or are served from a snapshot
 while a firing touches a port.
@@ -163,7 +163,7 @@ async def held_fire(harness):
 
 def names_no_function(beat):
     """Nothing in flight: no ``longest``."""
-    return set(beat) == {"reserved", "between_tries", "in_flight", "abandoned", "marking_version", "running"} \
+    return set(beat) == {"reserved", "between_tries", "in_flight", "abandoned", "marking_stamp", "running"} \
         and beat["in_flight"] == 0
 
 
@@ -651,12 +651,12 @@ class TestAddresses:
         [(wrapper, launched)] = inner(lines, "launched")
         [(_, landed)] = inner(lines, "landed")
         assert (landed["produced"][0]["place"], landed["produced"][0]["port"]) == ("Hold", "Bay")
-        assert set(landed["subnet_marking_versions"]) == {"Hold"}
-        assert wrapper["marking_version"] == result(lines)["marking_version"], "the world sees no port of the hold"
+        assert set(landed["subnet_marking_stamps"]) == {"Hold"}
+        assert wrapper["marking_stamp"] == result(lines)["marking_stamp"], "the world sees no port of the hold"
         lines = await h.send("fire", {"wait": True})  # the hold's Stow, two levels down
         assert fired(lines)["path"] == hold_path
         [(wrapper, launched)] = inner(lines, "launched")
-        assert wrapper["path"] == hold_path and "outer_marking_version" in launched
+        assert wrapper["path"] == hold_path and "outer_marking_stamp" in launched
 
     async def test_a_subnet_dies_with_the_token_whose_net_holds_it(self):
         h = await loaded(harbour, net="harbour")
@@ -779,7 +779,7 @@ class TestReferences:
         assert {key: produced[key] for key in ("arc", "place", "port", "id", "keys")} == {
             "arc": "knight", **lobby, "id": "3", "keys": {"name": "Ada", "role": "Lord"},
         }, "a new token, under a new id"
-        assert set(launched["subnet_marking_versions"]) == set(landed["subnet_marking_versions"]) == {"Level"}
+        assert set(launched["subnet_marking_stamps"]) == set(landed["subnet_marking_stamps"]) == {"Level"}
         now = result(await h.send("get_place_tokens", lobby))["tokens"]
         assert [(t["id"], t["keys"]["name"]) for t in now] == [("2", "Bo"), ("3", "Ada")], "the newest in the lobby"
         lines = await h.send("press", {"control": "clear"})
@@ -796,7 +796,7 @@ class TestReferences:
         lines = await h.send("press", {"control": "admit", "value": "Ada"})
         [hidden] = outer(lines, "hidden")
         assert (hidden["kind"], hidden["place"], hidden["port"]) == ("added", "Level", "Lobby")
-        assert set(hidden["subnet_marking_versions"]) == {"Level"}
+        assert set(hidden["subnet_marking_stamps"]) == {"Level"}
         lines = await h.send("press", {"control": "admit", "value": "Bo"})
         assert outer(lines, "added")[0]["port"] == "Lobby"
 
@@ -849,9 +849,9 @@ class TestRequests:
         inside = result(await h.send("get_place_tokens", {"place": "Lobby", "path": L1}))
         assert outside["tokens"] == inside["tokens"] and [t["id"] for t in inside["tokens"]] == ["1", "2"]
         assert (outside["place"], outside["port"]) == ("Level 1", "Lobby") and "port" not in inside
-        # Each answered with the version of the net it addressed.
-        assert outside["marking_version"] == result(await h.send("get_state"))["marking_version"]
-        assert inside["marking_version"] == result(await h.send("get_state", {"path": L1}))["marking_version"]
+        # Each answered with the stamp of the net it addressed.
+        assert outside["marking_stamp"] == result(await h.send("get_state"))["marking_stamp"]
+        assert inside["marking_stamp"] == result(await h.send("get_state", {"path": L1}))["marking_stamp"]
 
     async def test_a_ports_token_is_read_through_its_subnet(self):
         h = await loaded(levels, net="levels")
@@ -991,29 +991,29 @@ class TestTwoViews:
         assert [wrapper["path"] for wrapper, _ in enabled_lines] == [FLOOR, ROOM]
 
 
-class TestVersions:
-    async def test_told_by_the_outer_net_the_subnets_version_rides_along_and_it_goes_on_from_there(self):
+class TestStamps:
+    async def test_told_by_the_outer_net_the_subnets_stamp_rides_along_and_it_goes_on_from_there(self):
         h = await loaded(levels, net="levels")
-        level_before = result(await h.send("get_state", {"path": L1}))["marking_version"]
+        level_before = result(await h.send("get_state", {"path": L1}))["marking_stamp"]
         lines = await h.send("fire", {"wait": True})  # Enter, into level 1's lobby
         [landed] = outer(lines, "landed")
-        assert landed["subnet_marking_versions"] == {"Level 1": level_before + 1}
+        assert landed["subnet_marking_stamps"] == {"Level 1": level_before + 1}
         [(_, enabled)] = inner(lines, "enabled")
-        assert enabled["marking_version"] == level_before + 1, "the level's own lines carry on from it"
+        assert enabled["marking_stamp"] == level_before + 1, "the level's own lines carry on from it"
         lines = await h.send("fire", {"wait": True})  # Walk In, told by the level
         [(_, launched)] = inner(lines, "launched")
-        assert launched["marking_version"] == level_before + 2, "no version of the level skipped"
+        assert launched["marking_stamp"] == level_before + 2, "no stamp of the level skipped"
 
-    async def test_told_by_the_subnet_the_outer_version_rides_along_and_on_the_wrapper(self):
+    async def test_told_by_the_subnet_the_outer_stamp_rides_along_and_on_the_wrapper(self):
         h = await loaded(levels, net="levels")
         await h.send("fire", {"wait": True})  # Enter
-        world_before = result(await h.send("get_state"))["marking_version"]
+        world_before = result(await h.send("get_state"))["marking_stamp"]
         lines = await h.send("fire", {"wait": True})  # Walk In, out of the lobby
         [(wrapper, launched)] = inner(lines, "launched")
-        assert launched["outer_marking_version"] == world_before + 1 == wrapper["marking_version"]
+        assert launched["outer_marking_stamp"] == world_before + 1 == wrapper["marking_stamp"]
         [(wrapper, landed)] = inner(lines, "landed")
-        assert "outer_marking_version" not in landed and wrapper["marking_version"] == world_before + 1
-        assert result(await h.send("get_state"))["marking_version"] == world_before + 1
+        assert "outer_marking_stamp" not in landed and wrapper["marking_stamp"] == world_before + 1
+        assert result(await h.send("get_state"))["marking_stamp"] == world_before + 1
 
     async def test_one_notification_may_carry_both_fields(self):
         h = await loaded(tower, net="tower")  # the room passive: its den keeps what it is given
@@ -1021,28 +1021,28 @@ class TestVersions:
         lines = await h.send("fire", {"wait": True})  # the floor's Go In: out of its lobby, into the room's den
         [(_, launched)] = inner(lines, "launched")
         [(_, landed)] = inner(lines, "landed")
-        assert set(launched) >= {"outer_marking_version"} and "subnet_marking_versions" not in launched
-        assert set(landed["subnet_marking_versions"]) == {"Room"} and "outer_marking_version" not in landed
+        assert set(launched) >= {"outer_marking_stamp"} and "subnet_marking_stamps" not in launched
+        assert set(landed["subnet_marking_stamps"]) == {"Room"} and "outer_marking_stamp" not in landed
         await h.send("fire", {"wait": True})  # Enter Bo
         lines = await h.send("fire", {"wait": True})  # the floor's Gather: from its lobby and from the room's den at once
         [(wrapper, launched)] = inner(lines, "launched")
         assert launched["transition"] == "Gather"
-        assert set(launched["subnet_marking_versions"]) == {"Room"} and "outer_marking_version" in launched
-        assert wrapper["marking_version"] == launched["outer_marking_version"], "the world is the floor's outer net"
+        assert set(launched["subnet_marking_stamps"]) == {"Room"} and "outer_marking_stamp" in launched
+        assert wrapper["marking_stamp"] == launched["outer_marking_stamp"], "the world is the floor's outer net"
         room_state = result(await h.send("get_state", {"path": ROOM}))
-        assert room_state["marking_version"] == launched["subnet_marking_versions"]["Room"]
+        assert room_state["marking_stamp"] == launched["subnet_marking_stamps"]["Room"]
 
-    async def test_deeper_down_the_wrapper_carries_the_loaded_nets_version_unchanged(self):
+    async def test_deeper_down_the_wrapper_carries_the_loaded_nets_stamp_unchanged(self):
         h = await loaded(tower, net="tower", params={"room": "inner_first"})
         await h.send("fire", {"wait": True})  # Enter
         await h.send("fire", {"wait": True})  # Go In
-        world = result(await h.send("get_state"))["marking_version"]
-        floor_version = result(await h.send("get_state", {"path": FLOOR}))["marking_version"]
+        world = result(await h.send("get_state"))["marking_stamp"]
+        floor_stamp = result(await h.send("get_state", {"path": FLOOR}))["marking_stamp"]
         lines = await h.send("fire", {"wait": True})  # the room's Sit, out of its den, which the floor sees
         [(wrapper, launched)] = inner(lines, "launched")
-        assert launched["outer_marking_version"] == floor_version + 1
-        assert wrapper["marking_version"] == world, "the world does not see the den"
-        assert result(await h.send("get_state", {"path": FLOOR}))["marking_version"] == floor_version + 1
+        assert launched["outer_marking_stamp"] == floor_stamp + 1
+        assert wrapper["marking_stamp"] == world, "the world does not see the den"
+        assert result(await h.send("get_state", {"path": FLOOR}))["marking_stamp"] == floor_stamp + 1
 
     async def test_a_reader_that_follows_one_net_sees_a_change_told_by_the_other_as_a_gap(self):
         h = await loaded(exposed_levels, net="exposed-levels")  # exposed, so that an inject by path reaches a level
@@ -1057,16 +1057,16 @@ class TestVersions:
                 elif "method" in line and line["method"] != "nested":
                     world_lines.append(line["params"])
 
-        def steps(stamps):
-            versions = [params["marking_version"] for params in stamps if "transitions" not in params]
-            return [after - before for before, after in zip(versions, versions[1:])]
+        def steps(told):
+            stamps = [params["marking_stamp"] for params in told if "transitions" not in params]
+            return [after - before for before, after in zip(stamps, stamps[1:])]
 
         # Walk In and Win moved the world, told by the level; each Enter the level,
         # told by the world: each reader meets the next value more than one on.
         assert steps(world_lines) == [1, 3, 1]
         assert max(steps(level_lines)) > 1
 
-    async def test_a_reader_that_follows_both_nets_sees_no_version_skipped_in_either(self):
+    async def test_a_reader_that_follows_both_nets_sees_no_stamp_skipped_in_either(self):
         held = {"world": 0, "level": 0}
         h2 = await loaded(levels, net="levels")
         level_id = await nested_id(h2, L1)
@@ -1075,19 +1075,19 @@ class TestVersions:
                 if line.get("method") == "nested" and line["params"]["nested_id"] == level_id:
                     event = line["params"]["event"]
                     if event["method"] != "enabled":
-                        assert event["params"]["marking_version"] == held["level"] + 1
-                        held["level"] = event["params"]["marking_version"]
-                    if "outer_marking_version" in event["params"]:
-                        assert event["params"]["outer_marking_version"] == held["world"] + 1
-                        held["world"] = event["params"]["outer_marking_version"]
+                        assert event["params"]["marking_stamp"] == held["level"] + 1
+                        held["level"] = event["params"]["marking_stamp"]
+                    if "outer_marking_stamp" in event["params"]:
+                        assert event["params"]["outer_marking_stamp"] == held["world"] + 1
+                        held["world"] = event["params"]["outer_marking_stamp"]
                 elif line.get("method") in ("launched", "landed", "added", "removed", "hidden"):
-                    assert line["params"]["marking_version"] == held["world"] + 1
-                    held["world"] = line["params"]["marking_version"]
-                    if "Level 1" in line["params"].get("subnet_marking_versions", {}):
-                        assert line["params"]["subnet_marking_versions"]["Level 1"] == held["level"] + 1
-                        held["level"] = line["params"]["subnet_marking_versions"]["Level 1"]
-        assert held["world"] == result(await h2.send("get_state"))["marking_version"]
-        assert held["level"] == result(await h2.send("get_state", {"path": L1}))["marking_version"]
+                    assert line["params"]["marking_stamp"] == held["world"] + 1
+                    held["world"] = line["params"]["marking_stamp"]
+                    if "Level 1" in line["params"].get("subnet_marking_stamps", {}):
+                        assert line["params"]["subnet_marking_stamps"]["Level 1"] == held["level"] + 1
+                        held["level"] = line["params"]["subnet_marking_stamps"]["Level 1"]
+        assert held["world"] == result(await h2.send("get_state"))["marking_stamp"]
+        assert held["level"] == result(await h2.send("get_state", {"path": L1}))["marking_stamp"]
 
 
 class TestReadsDuringAFiring:
@@ -1098,7 +1098,7 @@ class TestReadsDuringAFiring:
         lines = await h.send("fire", land=False)
         assert outer(lines, "launched")[0]["tokens"] == [{"arc": "hero", "place": "Door", "id": "1", "does": "take"}]
         assert lines[-1] == {"id": "2", "result": {"firings": [{"firing": 1, "transition": "Enter"}],
-                                                   "marking_version": 1, "running": False}}, "answered at launch"
+                                                   "marking_stamp": 1, "running": False}}, "answered at launch"
         level = result(await h.send("get_state", {"path": [{"place": "Level"}]}))
         assert level["marking"]["places"]["Lobby"]["count"] == 0 and "held_by" not in level, "answered at once"
         state = result(await h.send("get_state"))
@@ -1116,12 +1116,12 @@ class TestReadsDuringAFiring:
         assert sequence(lines) == ["nested:launched", "nested:enabled"], "a firing inside is answered as it ends"
         [(wrapper, launched)] = inner(lines, "launched")
         state = result(await h.send("get_state"))
-        assert state["marking_version"] == launched["outer_marking_version"] == wrapper["marking_version"]
+        assert state["marking_stamp"] == launched["outer_marking_stamp"] == wrapper["marking_stamp"]
         lobby = state["marking"]["places"]["Level"]["ports"]["Lobby"]
         assert lobby["count"] == 1 and [t["id"] for t in lobby["tokens"]] == ["2"], "Ada is out, Bo waits"
         assert state["marking"]["places"]["Level"]["subnet"]["count"] == 1
         page = result(await h.send("get_place_tokens", {"place": "Level", "port": "Lobby"}))
-        assert page["count"] == 1 and page["marking_version"] == state["marking_version"]
+        assert page["count"] == 1 and page["marking_stamp"] == state["marking_stamp"]
         gate.set()
         answer = fired(await h.land())
         assert (answer["transition"], answer["path"], answer["status"]) == ("Walk In", [{"place": "Level"}], "landed")

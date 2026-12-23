@@ -45,7 +45,7 @@ def firing() -> dict:
 
 
 def launch_result() -> dict:
-    return {"firings": [firing()], "marking_version": 4, "running": False}
+    return {"firings": [firing()], "marking_stamp": 4, "running": False}
 
 
 def progress() -> dict:
@@ -57,11 +57,11 @@ def clock() -> dict:
 
 
 def clock_changed() -> dict:
-    return {"now": "2026-12-12T09:00:00.000Z", "rate": 60, "marking_version": 4, "running": False}
+    return {"now": "2026-12-12T09:00:00.000Z", "rate": 60, "marking_stamp": 4, "running": False}
 
 
 def state() -> dict:
-    return {"protocol_version": 4, "runtime": "rust", "net": "parcels", "generation": 1, "marking_version": 4,
+    return {"protocol_version": 4, "runtime": "rust", "net": "parcels", "generation": 1, "marking_stamp": 4,
             "running": False, "clock": clock(), "topology": topology(), "transitions": {"Sort": transition_state()},
             "marking": {"places": {}}, "progress": progress(), "abandoned": [], "threads": thread_limit()}
 
@@ -72,7 +72,7 @@ def describe() -> dict:
 
 
 def enabled() -> dict:
-    return {"marking_version": 4, "running": False, "transitions": {"Sort": entry()}}
+    return {"marking_stamp": 4, "running": False, "transitions": {"Sort": entry()}}
 
 
 def abandoned() -> dict:
@@ -81,13 +81,13 @@ def abandoned() -> dict:
 
 def launched() -> dict:
     return {"firing": 1, "transition": "Sort", "launched_at": "2026-12-08T10:00:00.000Z",
-            "tokens": [{"arc": "parcel", "place": "In", "id": "1", "does": "take"}], "marking_version": 4,
+            "tokens": [{"arc": "parcel", "place": "In", "id": "1", "does": "take"}], "marking_stamp": 4,
             "running": False}
 
 
 def reserved() -> dict:
     return {"firing": 1, "transition": "Sort", "reserved_at": "2026-12-08T10:00:00.000Z",
-            "tokens": [{"arc": "parcel", "place": "In", "id": "1", "does": "take"}], "marking_version": 4,
+            "tokens": [{"arc": "parcel", "place": "In", "id": "1", "does": "take"}], "marking_stamp": 4,
             "running": False}
 
 
@@ -108,7 +108,7 @@ def held_by() -> dict:
 
 
 def held() -> dict:
-    return {"held_by": [held_by()], "places": [{"place": "In", "coming": 1}], "marking_version": 4, "running": False}
+    return {"held_by": [held_by()], "places": [{"place": "In", "coming": 1}], "marking_stamp": 4, "running": False}
 
 
 def outranked_by() -> dict:
@@ -116,12 +116,12 @@ def outranked_by() -> dict:
 
 
 def heartbeat() -> dict:
-    return {"marking_version": 4, "running": True, "reserved": 0, "in_flight": 0, "between_tries": 0, "abandoned": 0}
+    return {"marking_stamp": 4, "running": True, "reserved": 0, "in_flight": 0, "between_tries": 0, "abandoned": 0}
 
 
 def thread_unavailable() -> dict:
     return {"error_type": "ThreadUnavailableError", "message": "no thread could be had", "firing": 7,
-            "transition": "Sort", "marking_version": 4, "running": False}
+            "transition": "Sort", "marking_stamp": 4, "running": False}
 
 
 def longest() -> dict:
@@ -146,36 +146,36 @@ ALWAYS_SENT = {
                                                      "waiting_for_thread"]),
     "a thread limit": (wire.ThreadLimit, thread_limit, ["limit", "in_use"]),
     "a firing in an answer": (wire.FiringEntry, firing, ["firing", "transition"]),
-    "a fire's answer": (wire.LaunchResult, launch_result, ["firings", "marking_version", "running"]),
-    "an enabled message": (wire.Enabled, enabled, ["marking_version", "running", "transitions"]),
+    "a fire's answer": (wire.LaunchResult, launch_result, ["firings", "marking_stamp", "running"]),
+    "an enabled message": (wire.Enabled, enabled, ["marking_stamp", "running", "transitions"]),
     "a progress": (wire.Progress, progress, ["counts", "last_landed", "last_progress_at"]),
     "a state": (
-        wire.State, state, ["protocol_version", "runtime", "net", "generation", "marking_version", "running",
+        wire.State, state, ["protocol_version", "runtime", "net", "generation", "marking_stamp", "running",
                             "clock", "topology", "transitions", "marking", "progress", "abandoned", "threads"],
     ),
     "a state's clock": (wire.ClockReading, clock, ["kind", "now"]),
-    "a clock message": (wire.ClockChanged, clock_changed, ["now", "rate", "marking_version", "running"]),
+    "a clock message": (wire.ClockChanged, clock_changed, ["now", "rate", "marking_stamp", "running"]),
     "a describe": (wire.Describe, describe, ["protocol_version", "runtime", "runtime_version", "nets"]),
     "an abandoned function": (wire.AbandonedFiring, abandoned, ["firing", "transition", "kind", "launched_at"]),
     "a firing in flight": (wire.FiringInFlight, in_flight, ["firing", "launched_at", "tokens"]),
     "a firing reserved": (wire.FiringReserved, firing_reserved, ["firing", "reserved_at", "tokens"]),
     "a reserved message": (
-        wire.Reserved, reserved, ["firing", "transition", "reserved_at", "tokens", "marking_version", "running"],
+        wire.Reserved, reserved, ["firing", "transition", "reserved_at", "tokens", "marking_stamp", "running"],
     ),
     "a launched message": (
-        wire.Launched, launched, ["firing", "transition", "launched_at", "marking_version", "running"],
+        wire.Launched, launched, ["firing", "transition", "launched_at", "marking_stamp", "running"],
     ),
     "a token a firing holds": (wire.FiringToken, firing_token, ["arc", "place", "does", "id", "label"]),
     "a firing that holds a token or a net": (wire.HeldBy, held_by, ["firing", "transition"]),
-    "a held message": (wire.Held, held, ["held_by", "marking_version", "running"]),
+    "a held message": (wire.Held, held, ["held_by", "marking_stamp", "running"]),
     "a place of a held message": (wire.HeldPlace, lambda: {"place": "In", "coming": 1}, ["place", "coming"]),
     "what outranks": (wire.OutrankedBy, outranked_by, ["transition", "priority"]),
     "a heartbeat": (
-        wire.Heartbeat, heartbeat, ["marking_version", "running", "reserved", "in_flight", "between_tries", "abandoned"],
+        wire.Heartbeat, heartbeat, ["marking_stamp", "running", "reserved", "in_flight", "between_tries", "abandoned"],
     ),
     "a due try that got no thread": (
         wire.ThreadUnavailable, thread_unavailable, ["error_type", "message", "firing", "transition",
-                                                     "marking_version", "running"],
+                                                     "marking_stamp", "running"],
     ),
     "the firing a heartbeat names": (wire.Longest, longest, ["firing", "transition", "launched_at"]),
 }
@@ -280,20 +280,20 @@ OPTIONAL = [
     (wire.HeldBy, lambda: {**held_by(), "nested_id": "3"}, "nested_id"),
     (wire.State, lambda: {**state(), "held_by": [held_by()]}, "held_by"),
     (wire.Failed, lambda: {"firing": 1, "transition": "Sort", "kind": "timed_out", "error": "late", "put_back": [],
-                           "abandoned": True, "marking_version": 4, "running": False}, "abandoned"),
-    (wire.Added, lambda: {"place": "Hold", "id": "2", "label": "8", "firing": 1, "marking_version": 4,
+                           "abandoned": True, "marking_stamp": 4, "running": False}, "abandoned"),
+    (wire.Added, lambda: {"place": "Hold", "id": "2", "label": "8", "firing": 1, "marking_stamp": 4,
                           "running": False}, "firing"),
-    (wire.Removed, lambda: {"place": "Hold", "id": "1", "firing": 1, "marking_version": 4, "running": False},
+    (wire.Removed, lambda: {"place": "Hold", "id": "1", "firing": 1, "marking_stamp": 4, "running": False},
      "firing"),
-    (wire.FunctionReturned, lambda: {"firing": 1, "transition": "Sort", "generation": 1, "marking_version": 4,
+    (wire.FunctionReturned, lambda: {"firing": 1, "transition": "Sort", "generation": 1, "marking_stamp": 4,
                                      "running": False}, "generation"),
-    (wire.FunctionReturned, lambda: {"firing": 1, "transition": "Sort", "subnet_marking_versions": {"Cellar": 3},
-                                     "marking_version": 4, "running": False}, "subnet_marking_versions"),
+    (wire.FunctionReturned, lambda: {"firing": 1, "transition": "Sort", "subnet_marking_stamps": {"Cellar": 3},
+                                     "marking_stamp": 4, "running": False}, "subnet_marking_stamps"),
     (wire.FunctionReturned, lambda: {"firing": 1, "transition": "Sort", "error": "ValueError: cracked",
-                                     "marking_version": 4, "running": False}, "error"),
+                                     "marking_stamp": 4, "running": False}, "error"),
     (wire.Held, held, "places"),
-    (wire.PressResult, lambda: {"status": "pressed", "firings": [firing()], "marking_version": 4}, "firings"),
-    (wire.PressResult, lambda: {"status": "pressed", "firings": [], "reserved": [firing()], "marking_version": 4},
+    (wire.PressResult, lambda: {"status": "pressed", "firings": [firing()], "marking_stamp": 4}, "firings"),
+    (wire.PressResult, lambda: {"status": "pressed", "firings": [], "reserved": [firing()], "marking_stamp": 4},
      "reserved"),
     (wire.LaunchResult, lambda: {**launch_result(), "reserved": [firing()]}, "reserved"),
     (wire.Launched, launched, "tokens"),

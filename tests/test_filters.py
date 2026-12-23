@@ -530,7 +530,7 @@ class TestOverTheWire:
             "code": "net_function_failed", "message": f"{act} met an error before any launch: {RAISED[which]}",
         }}], "nothing launched or told"
         after = (await self.ask(owner, "get_state"))[-1]["result"]
-        assert after["marking_version"] == before["marking_version"]
+        assert after["marking_stamp"] == before["marking_stamp"]
         assert after["marking"]["places"]["Dock"]["count"] == 1
         assert after["progress"]["counts"] == {"reserved": 0, "launched": 0, "landed": 0, "failed": 0}
 
@@ -554,7 +554,7 @@ class TestOverTheWire:
             "message": f"a press of 'move' met an error before any launch: {RAISED[which]}",
         }}]
         after = (await self.ask(owner, "get_state"))[-1]["result"]
-        assert after["marking_version"] == 0 and after["marking"]["places"]["Dock"]["count"] == 1
+        assert after["marking_stamp"] == 0 and after["marking"]["places"]["Dock"]["count"] == 1
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("where", ["a token", "a subnet"])
@@ -566,7 +566,7 @@ class TestOverTheWire:
             "code": "net_function_failed", "message": f"a firing met an error before any launch: {RAISED['guard']}",
         }}]
         assert await self.ask(owner, "step") == [
-            {"id": "9", "result": {"firings": [], "marking_version": 0, "running": False}},
+            {"id": "9", "result": {"firings": [], "marking_stamp": 0, "running": False}},
         ]
         [stopped] = [line["params"] for line in await self.ask(owner, "start") if line.get("method") == "execution_stopped"]
         assert stopped["reason"] == "transition_failed"
