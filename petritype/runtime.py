@@ -1847,7 +1847,7 @@ async def _fire_inner(
     thread_limit = ctx.thread_limit
     assert thread_limit is not None
     return await Launching.turn(
-        net, part, thread_limit, land=False, later=later, before_launch=fuse, begun=begun, due_by=due_by,
+        net, part, thread_limit, land=False, later=later, before_launch=fuse, begun=begun, due_by=due_by, in_a_run=True,
     ) is not None
 
 
@@ -2657,6 +2657,7 @@ class Runner:
                     chose = True
                     found = await Launching.choice(
                         net, ctx.thread_limit, land=True, before_launch=fuse, begun=begun, goes_on=not_past, due_by=due_by,
+                        in_a_run=True,
                     )
                     if found is not None:
                         fired = True

@@ -15208,12 +15208,19 @@ class NestedNets:
         ring's cursor moves as ``took_turn`` says, and the firing is returned as an
         ``InnerFiring``; it is counted, and named in ``last_landed``, by the net it
         happened in alone (``FiringCounts``). A failed firing raises its
-        ``TransitionFailedError``. ``None`` when no member of that part has
+        ``TransitionFailedError``. What an observer attached with
+        ``stop_on_failure`` raised goes on out of the call, as out of
+        ``NetOperations.fire``. ``None`` when no member of that part has
         anything to fire. Refused as a ``step`` is
         (``EncapsulatedNets.ensure_not_driven``)."""
         from petritype.core.firings import Launching, inner_firing
         EncapsulatedNets.ensure_not_driven(net, "a turn")
-        handle = await Launching.turn(net, part, ThreadLimits.of_net(net), land=True)
+        launched: list[Any] = []
+        try:
+            handle = await Launching.turn(net, part, ThreadLimits.of_net(net), land=True, into=launched)
+        except Exception as error:
+            Launching._land_launched(net, launched, error)
+            raise
         if handle is None:
             return None
         outcome = handle.outcome

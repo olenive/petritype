@@ -2713,6 +2713,7 @@ class Launching:
         into: Optional[list[_Flight]] = None,
         goes_on: Optional[Callable[[int], bool]] = None,
         due_by: Optional[int] = None,
+        in_a_run: bool = False,
     ) -> Optional[_Flight | Firing]:
         """One deep step of ``net``, the old one-at-a-time step: the turns ahead of its
         own (its inner-first places, then the ring after its cursor), its own selector's
@@ -2737,14 +2738,21 @@ class Launching:
         ``goes_on``, given, is asked before a try due at once after an inline firing
         inside failed launches (``Flights.launch_due_in``). With ``due_by``, the instant
         of a run whose last round this is, a timed transition due after it is not
-        offered, in any net, though the clock reads later (``Firable._offer``)."""
+        offered, in any net, though the clock reads later (``Firable._offer``).
+
+        What an observer attached with ``stop_on_failure`` raised as it was told of a
+        launch or a reservation inside goes on out of the call once that is whole, the
+        firing's function started and not waited for; one landed within the call whatever
+        it is told, an inline one, lands first, and its tries due at once run, but for a
+        choice ``in_a_run``, which lands what is in flight as it ends. One raised for the
+        net's own choice is on the flight handed back (``observer_error``)."""
         NestedNets.drain(net)
         since = net._gen
         deep = NestedNets.any_nested(net)
         if deep:
             found = await Launching.turn(net, "ahead", thread_limit, land=land, later=later,
                                          before_launch=before_launch, run_inside=run_inside, begun=begun, into=into,
-                                         goes_on=goes_on, due_by=due_by)
+                                         goes_on=goes_on, due_by=due_by, in_a_run=in_a_run)
             if found is not None:
                 return found
         own = Launching.own_choice(net, thread_limit, before_launch=before_launch, begun=begun, due_by=due_by)
@@ -2753,7 +2761,7 @@ class Launching:
         if deep:
             found = await Launching.turn(net, "behind", thread_limit, land=land, later=later,
                                          before_launch=before_launch, run_inside=run_inside, begun=begun, into=into,
-                                         goes_on=goes_on, due_by=due_by)
+                                         goes_on=goes_on, due_by=due_by, in_a_run=in_a_run)
             if found is not None:
                 return found
         KeptAnswers.settle(net, since)
@@ -2817,6 +2825,7 @@ class Launching:
         into: Optional[list[_Flight]] = None,
         goes_on: Optional[Callable[[int], bool]] = None,
         due_by: Optional[int] = None,
+        in_a_run: bool = False,
     ) -> Optional[Firing]:
         """One firing among the turns of one part of ``net``'s round
         (``NestedNets.turns``): the first member whose deep step launches. Its
@@ -2827,21 +2836,24 @@ class Launching:
         ``net``. A cancellation while the function runs drops the firing as cancelled and
         goes on. So does what no firing catches, which an inline function raises once its
         firing has failed (``Flights._end_and_raise``): the cursor moves and the events
-        are gathered as for a function on a thread that raised the same. Each net whose
-        choice it begins is noted in ``begun`` where given, and ``into``, ``goes_on``
-        and ``due_by`` are as for ``choice``."""
+        are gathered as for a function on a thread that raised the same; and so does what
+        an observer raised as it was told of the firing (``choice``). Each net whose
+        choice it begins is noted in ``begun`` where given, and ``into``, ``goes_on``,
+        ``due_by`` and ``in_a_run`` are as for ``choice``."""
+        launched: list[_Flight] = [] if into is None else into
         for member in NestedNets.turns(net, part):
             if KeptAnswers.quiet(member.net):
                 continue
+            before = len(launched)
             try:
                 found = await Launching._member(member, thread_limit, land=land, later=later,
                                                 before_launch=before_launch, run_inside=run_inside, begun=begun,
-                                                into=into, goes_on=goes_on, due_by=due_by)
+                                                into=launched, goes_on=goes_on, due_by=due_by, in_a_run=in_a_run)
             except BaseException as error:
-                if isinstance(error, Exception):
+                if isinstance(error, Exception) and len(launched) == before:
                     raise
-                # A firing cancelled while its transition function ran, or ended by what no
-                # firing catches, failed: it was the member's turn.
+                # It launched a firing, as whose telling an observer raised, or whose function was
+                # cancelled as it ran or raised what no firing catches: it was the member's turn.
                 NestedNets.took_turn(net, member)
                 NestedNets.drain(net)
                 raise
@@ -2860,22 +2872,30 @@ class Launching:
         land: bool,
         later: Optional[list[_Flight]],
         before_launch: Optional[Callable[[Net, Transition], None]],
-        run_inside: bool = True,
-        begun: Optional[list[Net]] = None,
-        into: Optional[list[_Flight]] = None,
-        goes_on: Optional[Callable[[int], bool]] = None,
-        due_by: Optional[int] = None,
+        run_inside: bool,
+        begun: Optional[list[Net]],
+        into: list[_Flight],
+        goes_on: Optional[Callable[[int], bool]],
+        due_by: Optional[int],
+        in_a_run: bool,
     ) -> Optional[Firing]:
         inner = member.net
         found = await Launching.choice(
             inner, thread_limit, land=land, later=later, before_launch=before_launch, run_inside=run_inside,
-            begun=begun, into=into, goes_on=goes_on, due_by=due_by,
+            begun=begun, into=into, goes_on=goes_on, due_by=due_by, in_a_run=in_a_run,
         )
         if found is None or isinstance(found, Firing):
             return found
         flight = found
-        if into is not None:
-            into.append(flight)
+        into.append(flight)
+        observer_error = flight.observer_error
+        if observer_error is not None:
+            # As for the net's own choice: a call lands first what it lands before it returns, a run as it ends.
+            if Flights._at_once(flight) and not flight.reserved and not in_a_run:
+                with NetEvents.after_launch(observer_error):
+                    Flights.land(flight)
+                    Flights.try_again(flight, thread_limit, into, goes_on)
+            raise observer_error
         if flight.reserved:
             return flight.handle
         if not run_inside:
