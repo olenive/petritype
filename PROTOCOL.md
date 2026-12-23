@@ -551,8 +551,8 @@ once per generation and lays it out.
 
   The literature's names follow from `does` and `list_of`: an arc that takes
   a number is a plain arc, one that takes all a **reset arc**, one that
-  reads a number a **read arc**, one that reads all a **survey arc**, and
-  one that inhibits an **inhibitor arc**. An arc of `list_of` `"all"` and
+  reads a number a **read arc**, and one that inhibits an **inhibitor arc**.
+  One that reads all is a **survey arc**, Petritype's own name. An arc of `list_of` `"all"` and
   `at_least` 0 may be given no token, so `launched.tokens` may list nothing
   from it. A read arc and a survey arc take no token and make none: no id
   changes, so a token that carries a net keeps its net and that net its

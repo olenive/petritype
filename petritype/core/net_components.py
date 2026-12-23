@@ -2810,11 +2810,11 @@ class InputArc(BaseModel):
       (``NetCheck.ensure_cancels_reserved_is_sound``).
 
     The names the literature gives follow from ``does`` and ``list_of``: an **arc**
-    takes a number, a **reset arc** takes all, a **read arc** reads a number, a
-    **survey arc** reads all, and an **inhibitor arc** inhibits. A reset or survey
-    arc with ``at_least=n`` holds its transition back while fewer than n tokens
-    its filter accepts are in its place; one with ``at_least=0`` never does, and
-    may hand the transition function an empty list.
+    takes a number, a **reset arc** takes all, a **read arc** reads a number, and an
+    **inhibitor arc** inhibits. A **survey arc**, Petritype's own name, reads all. A
+    reset or survey arc with ``at_least=n`` holds its transition back while fewer than
+    n tokens its filter accepts are in its place; one with ``at_least=0`` never does,
+    and may hand the transition function an empty list.
 
     A take or a read hands the transition function copies of the tokens unless they
     are frozen, a copy sharing the nets a token carries (``Copies``), so a change the
