@@ -21441,8 +21441,8 @@ class NetOperations:
         where the next step of the net around would let it go, or a try due in any net
         of its tree no firing holds still, a passive place's included; or where none of
         the kinds holds: nothing enabled, reserved or due, or only firings in flight.
-        The first of the kinds that holds, in this order: a firing reserved waits for
-        its launch; in a net inside another, all that would launch waits for a thread
+        The first of the kinds that holds, in this order: a firing reserved whose
+        cancel was not asked waits for its launch; in a net inside another, all that would launch waits for a thread
         that a firing of a net around it has; the clock, nothing being in flight, or
         something due in a net a firing holds, ``net`` itself included, which goes before
         the thread and waits until that firing, which it names (``ClockWaiting.holder``),

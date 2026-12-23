@@ -92,8 +92,9 @@ class ClockWaiting(BaseModel):
 class LaunchWaiting(BaseModel):
     """A firing reserved waits for its launch from outside (``kind`` ``"launch"``):
     ``firing``, its id, ``transition`` and ``path``, the way from the net asked down to
-    its net, the first reserved in the order the tree is walked; ``clock``, what the
-    net waits for on the clock beside it, where it does (``ClockWaiting``), which a
+    its net, the first reserved in the order the tree is walked whose cancel was not
+    asked, since one asked to end never launches; ``clock``, what the net
+    waits for on the clock beside it, where it does (``ClockWaiting``), which a
     run on a clock that moves sleeps for though the firing stays reserved. ``words``
     says it for people."""
 
@@ -196,8 +197,8 @@ class Waits:
     """Functions that work out what a net waits for (``Waiting``), the first of these
     that holds:
 
-    1. ``launch``: a firing reserved, here or in a net inside, the first in the order
-       the tree is walked, waits for its launch;
+    1. ``launch``: a firing reserved whose cancel was not asked, here or in a net
+       inside, the first in the order the tree is walked, waits for its launch;
     2. ``thread``: nothing is in flight in the tree and all that would launch waits for
        a thread that a firing outside it, in a net around, has; but what was due by a
        run's instant or waits in a net held, ``clock``, goes before it;
@@ -482,13 +483,13 @@ class Waits:
         """The first firing reserved in ``net``, or else in a net inside it, one whose
         token a firing took among them (``KeptAnswers.with_firings``), in the order
         the tree is walked, each net's in the order reserved, a firing between tries
-        not among them; ``clock`` beside it."""
+        not among them, nor one whose cancel was asked, which never launches; ``clock``
+        beside it."""
         from petritype.core.firings import Flights
         for each in KeptAnswers.with_firings(net):
-            reserved = Flights.reserved(each)
-            if not reserved:
+            first = next((flight for flight in Flights.reserved(each) if not flight.cancel_asked), None)
+            if first is None:
                 continue
-            first = reserved[0]
             path = Waits.path(net, each)
             firing, transition = first.handle.id, first.transition.name
             return LaunchWaiting(

@@ -15,7 +15,7 @@ import pytest
 
 from petritype import (
     AbandonedFunctions, Arcs, Clock, ExecutionMode, Failed, Firing, HeldByFiringError, Launch,
-    LaunchWaiting, Nested, Net, NetOperations, NotReservedError, PassOn, Place, RunContext, Runner, SubnetPlace,
+    Nested, Net, NetOperations, NotReservedError, PassOn, Place, RunContext, Runner, SubnetPlace,
     Timings, Transition, TryLaunched, petri_net,
 )
 from tests.test_the_wire_tells_the_clock import STILL, loaded
@@ -426,8 +426,8 @@ def test_a_firing_past_its_deadline_as_the_cancel_asks_fails_by_it():
 
 @pytest.mark.parametrize("waits", WAITS)
 def test_the_kept_net_says_what_waits_there_and_the_firing_whose_function_keeps_it(waits: str):
-    """``Charge`` is listed there, its cancel asked; its next try, which will not come, is
-    waited for by none."""
+    """``Charge`` is listed there, its cancel asked; its launch or its next try, which
+    will not come, is waited for by none."""
     async def go() -> None:
         city = City(MOVES[0], waits)
         NetOperations.switch_off(city.depot, "Ring")  # so that nothing would launch there
@@ -436,15 +436,11 @@ def test_the_kept_net_says_what_waits_there_and_the_firing_whose_function_keeps_
             await NetOperations.cancel_in_flight(city.net)
             [holder] = NetOperations.net_held_by(city.depot)
             assert (holder.firing, holder.transition) == (move.id, "Move")
-            waiting = NetOperations.waiting(city.depot)
-            if waits == "reserved":
-                assert isinstance(waiting, LaunchWaiting) and waiting.firing == charge.id
-                assert [(each.firing, each.cancel_asked) for each in NetOperations.firings_reserved(city.depot)] == [
-                    (charge.id, True),
-                ]
-                return
-            [listed] = NetOperations.firings_between_tries(city.depot)
-            assert (listed.firing, listed.cancel_asked) == (charge.id, True) and waiting is None
+            [listed] = (
+                NetOperations.firings_reserved if waits == "reserved" else NetOperations.firings_between_tries
+            )(city.depot)
+            assert (listed.firing, listed.cancel_asked) == (charge.id, True)
+            assert NetOperations.waiting(city.depot) is None
             NetOperations.advance(city.net, by=MINUTE)
             assert NetOperations.waiting(city.depot) is None
         finally:
