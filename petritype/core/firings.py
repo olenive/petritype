@@ -219,6 +219,15 @@ class Firing:
         return flight is not None and flight.firing_ids.next_try_ms is not None
 
     @property
+    def cancel_asked(self) -> bool:
+        """Whether the firing's cancel was asked and it has not ended yet: it ends as
+        cancelled, whichever call lands it, and launches no further try. One reserved or
+        between tries in a net a firing holds waits so until the first call that lands once
+        the net is let go (``cancel_in_flight``)."""
+        flight = self._flight
+        return flight is not None and flight.cancel_asked
+
+    @property
     def try_number(self) -> int:
         """The number of the firing's try, 1 for its first: the one in flight, the
         last made while it is between tries, and its last once it has ended."""
@@ -330,6 +339,11 @@ class _Flight:
     cancel: Optional[bool] = None
     left: bool = False
     stopped: bool = False
+
+    @property
+    def cancel_asked(self) -> bool:
+        """Whether its cancel was asked (``Flights.ask_cancel``) and it has not ended."""
+        return self.cancel is not None
 
     @property
     def cancelling(self) -> bool:
@@ -1603,7 +1617,7 @@ class Flights:
     def _waiting_for_a_try(net: Net) -> list[_Flight]:
         """The firings of ``net`` between tries that wait for their next try: one whose
         cancel was asked launches none, and ends as that cancel ends it (``ask_cancel``)."""
-        return [flight for flight in Flights.between_tries(net) if flight.cancel is None]
+        return [flight for flight in Flights.between_tries(net) if not flight.cancel_asked]
 
     @staticmethod
     def end_left(net: Net) -> None:

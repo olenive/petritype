@@ -47,7 +47,9 @@ class WaitingHolder(BaseModel):
     which something is due (``ClockWaiting``), the firing that holds it: ``"reads"`` and
     ``"keeps"`` its token, or ``"in_flight"`` or ``"reserved"``, between tries included,
     having taken the token or having an arc on a port of its subnet; its ``path`` ``None``
-    where its net is around the net asked. A frozen value."""
+    where its net is around the net asked. ``cancel_asked``, whether the firing's cancel
+    was asked, so that it ends as cancelled; false for ``"keeps"``, a firing that has ended.
+    A frozen value."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -55,6 +57,7 @@ class WaitingHolder(BaseModel):
     transition: str
     path: Optional[tuple[PathStep, ...]]
     state: Literal["reads", "keeps", "in_flight", "reserved"]
+    cancel_asked: bool = False
 
 
 class ClockWaiting(BaseModel):
@@ -452,7 +455,10 @@ class Waits:
         return ThreadWaiting(
             words=f"{what} waits for a thread: {who}{Containment.where(path)}", transition=transition.name, path=path,
             firing=firing,
-            holder=WaitingHolder(firing=has.handle.id, transition=has.transition.name, path=None, state="in_flight"),
+            holder=WaitingHolder(
+                firing=has.handle.id, transition=has.transition.name, path=None, state="in_flight",
+                cancel_asked=has.cancel_asked,
+            ),
         )
 
     @staticmethod
@@ -600,6 +606,7 @@ class Waits:
         return (
             WaitingHolder(
                 firing=firing, transition=transition, path=path, state=state or ("reserved" if waits else "in_flight"),
+                cancel_asked=flight is not None and flight.cancel_asked,
             ),
             f"the function of {who}, abandoned when {how}, until it returns" if state == "keeps"
             else f"{who}, until it lands{' or is cancelled' if waits else ''}",
@@ -609,11 +616,12 @@ class Waits:
     def switch(net: Net) -> Optional[SwitchWaiting]:
         """The first firing between tries in ``net``, or else in a net inside it, in the
         order the tree is walked, each net's in the order first launched, whose
-        transition is switched off, so that its next try waits for its switch."""
+        transition is switched off, so that its next try waits for its switch; one whose
+        cancel was asked has none."""
         from petritype.core.firings import Flights
         for each in Flights.tree(net):
             for flight in Flights.between_tries(each):
-                if flight.transition.name in each.switched_off:
+                if flight.transition.name in each.switched_off and not flight.cancel_asked:
                     path = Waits.path(net, each)
                     firing, transition = flight.handle.id, flight.transition.name
                     return SwitchWaiting(
@@ -668,6 +676,7 @@ class Waits:
             holder=WaitingHolder(
                 firing=found.busy if found.carrier else found.firing, transition=found.holder,
                 path=None if found.way is None else (*path, *found.way), state=found.state,
+                cancel_asked=found.cancel_asked,
             ),
         )
 
@@ -711,7 +720,10 @@ class Waits:
                     f"{who}{Containment.where(path)}"
                 ),
                 path=path, token=WaitingToken(place=step.place, id=step.token),
-                holder=WaitingHolder(firing=firing, transition=transition, path=path, state="keeps" if keeps else "reads"),
+                holder=WaitingHolder(
+                    firing=firing, transition=transition, path=path, state="keeps" if keeps else "reads",
+                    cancel_asked=HeldTokens.holder(net, transition, firing_ids).cancel_asked,
+                ),
             )
         return None
 

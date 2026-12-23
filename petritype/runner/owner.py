@@ -743,7 +743,7 @@ class Owner:
         return Beat(summary.in_flight, summary.abandoned, wire.Longest(
             firing=found.firing, transition=found.transition, launched_at=_iso(found.launched_at),
             path=list(Paths.of_steps(found.path)) if inner else None,
-            nested_id=str(found.net.net_id) if inner else None,
+            nested_id=str(found.net.net_id) if inner else None, cancel_asked=found.cancel_asked or None,
         ), reserved=summary.reserved, between_tries=summary.between_tries)
 
     def describe(self) -> dict:
@@ -1949,6 +1949,7 @@ class Owner:
             nested_id = str(whose.net_id) if inner else None
         return wire.WaitingHolder(
             firing=holder.firing, transition=holder.transition, path=path, nested_id=nested_id, state=holder.state,
+            cancel_asked=holder.cancel_asked or None,
         )
 
     def _held_by(self, record: _NetRecord) -> Optional[list[wire.HeldBy]]:
@@ -2222,7 +2223,7 @@ class Owner:
                 firing=reservation.firing, reserved_at=_iso(reservation.reserved_at),
                 due_at=_maybe_iso(reservation.due_at), times=reservation.times,
                 tokens=self._firing_tokens(record, reservation.tokens, reservation.values, reservation.keys, views),
-                room_reserved=room, left_behind=left,
+                room_reserved=room, left_behind=left, cancel_asked=reservation.cancel_asked or None,
             ))
         for firing in NetOperations.firings_in_flight(net):
             flying.setdefault(firing.transition, []).append(self._in_flight(record, firing, views))
@@ -2273,6 +2274,7 @@ class Owner:
             due_at=_maybe_iso(firing.due_at), deadline_at=_maybe_iso(firing.deadline_at), times=firing.times,
             tokens=self._firing_tokens(record, firing.tokens, firing.values, firing.keys, views),
             room_reserved=room, left_behind=left, try_number=firing.try_number if firing.try_number > 1 else None,
+            cancel_asked=firing.cancel_asked or None,
         )
 
     # --- what places' limits hold ---
@@ -2592,9 +2594,16 @@ class Owner:
 
     def _ended_entry(self, key: tuple[Optional[int], int], entry: wire.FiringEntry) -> wire.FiringEntry:
         """``entry`` with its firing's end, as its ``landed`` or ``failed`` told it,
-        once one has."""
+        once one has, else as ``_asked_entry`` gives it."""
         ended = self._loaded.ends.get(key)
-        return entry if ended is None else entry.model_copy(update=ended)
+        return entry.model_copy(update=ended) if ended else self._asked_entry(entry)
+
+    def _asked_entry(self, entry: wire.FiringEntry) -> wire.FiringEntry:
+        """``entry``, saying ``cancel_asked`` where its firing is under way as the answer is
+        written and its cancel was asked, by the program say."""
+        record = self._net_by_id(None if entry.nested_id is None else int(entry.nested_id))
+        flight = None if record is None else record.net._live.get(entry.firing)
+        return entry.model_copy(update={"cancel_asked": True}) if flight is not None and flight.cancel_asked else entry
 
     def _launch_result(
         self, entries: list[tuple[tuple[Optional[int], int], wire.FiringEntry]],
@@ -2604,7 +2613,8 @@ class Owner:
         a ``launch`` addressed, as ``inject``'s is, its stamp that net's own, with
         its ``path`` and ``nested_id`` (§12.3)."""
         result = wire.LaunchResult(
-            firings=[self._ended_entry(key, entry) for key, entry in entries], reserved=reserved or None,
+            firings=[self._ended_entry(key, entry) for key, entry in entries],
+            reserved=[self._asked_entry(entry) for entry in reserved or ()] or None,
             marking_stamp=self.marking_stamp if record is None else record.marking_stamp,
             **self._run_told(),
         )
@@ -3260,7 +3270,7 @@ class Owner:
             key, entry = self._firing_entry(handle)
             if handle.reserved:
                 result = wire.PressResult(
-                    status="pressed", firings=[], reserved=[entry], marking_stamp=self.marking_stamp,
+                    status="pressed", firings=[], reserved=[self._asked_entry(entry)], marking_stamp=self.marking_stamp,
                     **self._run_told(),
                 )
             else:
@@ -4355,13 +4365,15 @@ def _holders(holders: tuple[Holder, ...], loaded: Optional[Net]) -> Optional[lis
     """The firings that hold a token or a net as the wire names them (§5.3, §12.3),
     the library's reading (``NetOperations.token_held_by``, ``net_held_by``): each with
     the nested id of the net it is a firing of unless that is the loaded net
-    ``loaded``, and ``reserved`` while it is reserved; ``None`` for none."""
+    ``loaded``, ``reserved`` while it is reserved, ``between_tries`` while it is between
+    tries, and ``cancel_asked`` once its cancel was asked; ``None`` for none."""
     return [
         wire.HeldBy(
             firing=holder.firing, transition=holder.transition,
             nested_id=None if holder.net is loaded else str(holder.net.net_id),
             reserved=True if holder.reserved else None,
             between_tries=True if holder.between_tries else None,
+            cancel_asked=True if holder.cancel_asked else None,
         )
         for holder in holders
     ] or None

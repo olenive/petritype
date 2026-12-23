@@ -14,7 +14,7 @@ from typing import Any, Awaitable, Callable, Optional
 import pytest
 
 from petritype import (
-    AbandonedFunctions, Arcs, Clock, ClockWaiting, ExecutionMode, Failed, Firing, HeldByFiringError, Launch,
+    AbandonedFunctions, Arcs, Clock, ExecutionMode, Failed, Firing, HeldByFiringError, Launch,
     LaunchWaiting, Nested, Net, NetOperations, NotReservedError, PassOn, Place, RunContext, Runner, SubnetPlace,
     Timings, Transition, TryLaunched, petri_net,
 )
@@ -426,8 +426,8 @@ def test_a_firing_past_its_deadline_as_the_cancel_asks_fails_by_it():
 
 @pytest.mark.parametrize("waits", WAITS)
 def test_the_kept_net_says_what_waits_there_and_the_firing_whose_function_keeps_it(waits: str):
-    """In the words and values it has for any firing that waits there: none says that its
-    cancel was asked."""
+    """``Charge`` is listed there, its cancel asked; its next try, which will not come, is
+    waited for by none."""
     async def go() -> None:
         city = City(MOVES[0], waits)
         NetOperations.switch_off(city.depot, "Ring")  # so that nothing would launch there
@@ -439,13 +439,14 @@ def test_the_kept_net_says_what_waits_there_and_the_firing_whose_function_keeps_
             waiting = NetOperations.waiting(city.depot)
             if waits == "reserved":
                 assert isinstance(waiting, LaunchWaiting) and waiting.firing == charge.id
-                assert [each.firing for each in NetOperations.firings_reserved(city.depot)] == [charge.id]
+                assert [(each.firing, each.cancel_asked) for each in NetOperations.firings_reserved(city.depot)] == [
+                    (charge.id, True),
+                ]
                 return
-            assert [each.firing for each in NetOperations.firings_between_tries(city.depot)] == [charge.id]
+            [listed] = NetOperations.firings_between_tries(city.depot)
+            assert (listed.firing, listed.cancel_asked) == (charge.id, True) and waiting is None
             NetOperations.advance(city.net, by=MINUTE)
-            waiting = NetOperations.waiting(city.depot)
-            assert isinstance(waiting, ClockWaiting) and waiting.holder is not None
-            assert (waiting.firing, waiting.holder.firing, waiting.holder.state) == (charge.id, move.id, "keeps")
+            assert NetOperations.waiting(city.depot) is None
         finally:
             city.gate.set()
 

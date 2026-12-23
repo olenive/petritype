@@ -789,14 +789,16 @@ class OutrankedBy(Wire):
 class HeldBy(Wire):
     """A firing that holds a token (§5.3) or a net (§12.3): its id and transition,
     ``nested_id`` of the net it is a firing of when that is not the loaded net,
-    ``reserved``, present only as true, while the firing is reserved (§6.3), and
-    ``between_tries``, present only as true, while it is between tries."""
+    ``reserved``, present only as true, while the firing is reserved (§6.3),
+    ``between_tries``, present only as true, while it is between tries, and
+    ``cancel_asked``, present only as true, once its cancel was asked."""
 
     firing: int
     transition: str
     nested_id: Optional[str] = None
     reserved: Optional[bool] = None
     between_tries: Optional[bool] = None
+    cancel_asked: Optional[bool] = None
 
 
 class FiringToken(Wire):
@@ -867,7 +869,7 @@ class FiringReserved(Wire):
     (§5.2). One firing of a transition reserved and not launched (§5.2): its id, when it
     was reserved, every token it took or reads, and, each when not empty, the room it
     reserved (``room_reserved``) and what its arcs that take all left behind
-    (``left_behind``)."""
+    (``left_behind``); and ``cancel_asked``, present only as true, once its cancel was asked."""
 
     firing: int
     reserved_at: str
@@ -876,12 +878,13 @@ class FiringReserved(Wire):
     room_reserved: Optional[list[RoomReserved]] = None
     left_behind: Optional[list[LeftBehind]] = None
     times: Optional[int] = None
+    cancel_asked: Optional[bool] = None
 
 
 class FiringInFlight(Wire):
     """``due_at`` and ``times`` as in ``FiringReserved``, and ``deadline_at``, its net-time deadline,
     where its transition declares one (§5.2). One firing of a transition in flight (§5.2): its id, when it launched,
-    every token it took or reads, and ``room_reserved`` and ``left_behind`` as in ``FiringReserved``;
+    every token it took or reads, and ``room_reserved``, ``left_behind`` and ``cancel_asked`` as in ``FiringReserved``;
     ``try_number``, the number of its try in flight, where it is above 1."""
 
     firing: int
@@ -893,6 +896,7 @@ class FiringInFlight(Wire):
     left_behind: Optional[list[LeftBehind]] = None
     times: Optional[int] = None
     try_number: Optional[int] = None
+    cancel_asked: Optional[bool] = None
 
 
 class FiringBetweenTries(Wire):
@@ -908,6 +912,7 @@ class FiringBetweenTries(Wire):
     room_reserved: Optional[list[RoomReserved]] = None
     left_behind: Optional[list[LeftBehind]] = None
     times: Optional[int] = None
+    cancel_asked: Optional[bool] = None
     try_number: int
     next_try_at: str
 
@@ -1084,13 +1089,15 @@ class WaitingHolder(Wire):
     (§5): its id where one is listed, its transition, ``path`` and ``nested_id`` of its
     net when that is not the loaded net, and ``state``: ``"reads"``, ``"keeps"`` (its function abandoned),
     ``"in_flight"`` or ``"reserved"`` (in a net the token carries, or holding the net),
-    ``"in_flight"`` for a thread."""
+    ``"in_flight"`` for a thread; and ``cancel_asked``, present only as true, once its
+    cancel was asked."""
 
     firing: Optional[int] = None
     transition: str
     path: Optional[list[PathStep]] = None
     nested_id: Optional[str] = None
     state: Literal["reads", "keeps", "in_flight", "reserved"]
+    cancel_asked: Optional[bool] = None
 
 
 class Waiting(Wire):
@@ -1209,7 +1216,8 @@ class FiringEntry(Wire):
     """One firing in the answer to ``fire``, ``step`` or a ``press`` (§6.3): its id and
     transition, ``path`` and ``nested_id`` for a firing in a net inside, and, once it
     has ended as the answer is written, ``status`` with ``produced`` and ``note`` as its
-    ``landed`` told them, or with ``kind`` and ``error`` as its ``failed`` did."""
+    ``landed`` told them, or with ``kind`` and ``error`` as its ``failed`` did; and
+    ``cancel_asked``, present only as true, for one under way whose cancel was asked."""
 
     firing: int
     transition: str
@@ -1223,6 +1231,7 @@ class FiringEntry(Wire):
         "timed_out", "deadline_passed", "cancelled",
     ]] = None
     error: Optional[str] = None
+    cancel_asked: Optional[bool] = None
 
 
 class PressResult(Wire):
@@ -1694,13 +1703,15 @@ class ThreadUnavailable(Notification):
 class Longest(Wire):
     """The firing in flight launched earliest, in a ``heartbeat`` (§7.2): its id,
     transition and launch time, and ``path`` and ``nested_id`` of its net when that
-    is not the loaded net, as a firing in the answer to ``fire`` names it."""
+    is not the loaded net, as a firing in the answer to ``fire`` names it, and
+    ``cancel_asked``, present only as true, once its cancel was asked."""
 
     firing: int
     transition: str
     launched_at: str
     path: Optional[list[PathStep]] = None
     nested_id: Optional[str] = None
+    cancel_asked: Optional[bool] = None
 
 
 class Heartbeat(Notification):

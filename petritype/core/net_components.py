@@ -6118,10 +6118,11 @@ class Retries:
     @staticmethod
     def due_at(net: "Net", flight: Any) -> Optional[int]:
         """The instant the next try of ``flight``, a firing of ``net``, is due, or
-        ``None`` where it is not between tries or its transition is switched off, which
-        it waits for: a try so held is due nowhere."""
+        ``None`` where it is not between tries, where its transition is switched off, which
+        it waits for, a try so held being due nowhere, and where its cancel was asked,
+        after which it launches none."""
         at = flight.firing_ids.next_try_ms
-        if at is None or flight.transition.name in net.switched_off:
+        if at is None or flight.cancel_asked or flight.transition.name in net.switched_off:
             return None
         return at
 
@@ -7246,7 +7247,9 @@ class FiringInFlight:
     its arcs that take all left behind for a place's limit (``LeftBehind``).
     ``try_number`` is the number of its try in flight, 1 for its first
     (``Retries``); ``launched_at`` is the launch of its first. ``times`` is how many
-    times a batch firing does its transition (``Batches``), ``None`` for any other."""
+    times a batch firing does its transition (``Batches``), ``None`` for any other.
+    ``cancel_asked``, whether its cancel was asked (``NetOperations.cancel_in_flight``): it
+    ends as cancelled, whichever call lands it."""
 
     firing: int
     transition: str
@@ -7260,13 +7263,16 @@ class FiringInFlight:
     keys: tuple[Optional[dict[str, KeyValue]], ...] = field(default=(), compare=False, repr=False)
     try_number: int = 1
     times: Optional[int] = None
+    cancel_asked: bool = False
 
 
 @dataclass(frozen=True)
 class FiringBetweenTries(FiringInFlight):
     """A firing between tries (``NetOperations.firings_between_tries``, ``Retries``):
     as a ``FiringInFlight``, with ``try_number`` the tries made so far and
-    ``next_try_at`` the instant, on its net's clock, its next try is due."""
+    ``next_try_at`` the instant, on its net's clock, its next try is due. One whose
+    cancel was asked (``cancel_asked``), its net held by a firing, launches no try: it
+    ends as cancelled at the first call that lands once the net is let go."""
 
     next_try_at: Optional[datetime.datetime] = None
 
@@ -7277,7 +7283,9 @@ class FiringReserved:
     id, its transition, when it was reserved, on its net's clock, and every token
     it took or reads, as its ``Reserved`` lists them (``LaunchedToken``); ``values``,
     ``due_at``, ``room_reserved``, ``left_behind``, ``keys`` and ``times`` as for
-    ``FiringInFlight``: a reservation holds its room from the moment it is made."""
+    ``FiringInFlight``: a reservation holds its room from the moment it is made; and
+    ``cancel_asked``, whether its cancel was asked, its net held by a firing: it is never
+    launched, and ends as cancelled at the first call that lands once the net is let go."""
 
     firing: int
     transition: str
@@ -7289,20 +7297,22 @@ class FiringReserved:
     left_behind: tuple[LeftBehind, ...] = ()
     keys: tuple[Optional[dict[str, KeyValue]], ...] = field(default=(), compare=False, repr=False)
     times: Optional[int] = None
+    cancel_asked: bool = False
 
 
 @dataclass(frozen=True)
 class LongestFiring:
     """A firing in flight somewhere in a tree of nets (``InFlightSummary``): its id,
     its transition, when it launched, on the net's clock, ``path``, the way down
-    to the net it is a firing of from the net asked, ``()`` for that net's own, and
-    ``net``, that net."""
+    to the net it is a firing of from the net asked, ``()`` for that net's own,
+    ``net``, that net, and ``cancel_asked``, whether its cancel was asked."""
 
     firing: int
     transition: str
     launched_at: datetime.datetime
     path: tuple[PathStep, ...]
     net: "Net" = field(compare=False, repr=False)
+    cancel_asked: bool = False
 
 
 @dataclass(frozen=True)
@@ -7329,14 +7339,16 @@ class Holder:
     """A firing that holds a token or a net (``NetOperations.token_held_by``,
     ``NetOperations.net_held_by``): its id, its transition, ``net``, the net it is
     a firing of, ``reserved``, whether it is reserved and waits for its launch
-    (``Transition.waits_for_launch``) rather than launched, and ``between_tries``,
-    whether it waits between tries (``Retries``)."""
+    (``Transition.waits_for_launch``) rather than launched, ``between_tries``,
+    whether it waits between tries (``Retries``), and ``cancel_asked``, whether its cancel
+    was asked; false for a firing that has ended and whose abandoned function holds."""
 
     firing: int
     transition: str
     net: "Net" = field(compare=False, repr=False)
     reserved: bool = False
     between_tries: bool = False
+    cancel_asked: bool = False
 
 
 class _InUse(NamedTuple):
@@ -7351,8 +7363,9 @@ class _InUse(NamedTuple):
     a firing in flight or reserved in the net it carries; ``way``, the way from the
     transition's net down to the net of the firing that holds it, ``None`` for the
     net around it, across a port; ``busy``, the id of a carrier's firing in
-    flight or reserved, where one is found; and ``who_of``, who as a function of how a
-    net is named (``_Refusals.naming``), ``who`` being it as the library names one."""
+    flight or reserved, where one is found; ``who_of``, who as a function of how a
+    net is named (``_Refusals.naming``), ``who`` being it as the library names one; and
+    ``cancel_asked``, whether the holder's cancel was asked."""
 
     who: str
     why: str
@@ -7366,6 +7379,7 @@ class _InUse(NamedTuple):
     way: Optional[tuple[PathStep, ...]] = ()
     busy: Optional[int] = None
     who_of: Optional[Callable[[Callable[["Net"], str]], str]] = None
+    cancel_asked: bool = False
 
 
 class HeldTokens:
@@ -7538,11 +7552,16 @@ class HeldTokens:
     @staticmethod
     def holder(net: "Net", transition: str, firing_ids: FiringTokenIds) -> Holder:
         """The firing ``firing_ids`` of ``transition`` in ``net`` as a ``Holder``,
-        saying whether it is reserved: still waiting for its launch."""
+        saying whether it is reserved, still waiting for its launch, or between tries, and
+        whether its cancel was asked."""
         flight = net._live.get(firing_ids.firing)
-        reserved = flight is not None and flight.firing_ids is firing_ids and flight.reserved
-        between = reserved and firing_ids.next_try_ms is not None
-        return Holder(typing.cast(int, firing_ids.firing), transition, net, reserved and not between, between)
+        if flight is None or flight.firing_ids is not firing_ids:
+            return Holder(typing.cast(int, firing_ids.firing), transition, net)
+        between = flight.reserved and firing_ids.next_try_ms is not None
+        return Holder(
+            typing.cast(int, firing_ids.firing), transition, net, flight.reserved and not between, between,
+            flight.cancel_asked,
+        )
 
     @staticmethod
     def net_holds(net: "Net") -> list[tuple[FiringTokenIds, str, "Net", bool, bool]]:
@@ -7779,6 +7798,7 @@ class HeldTokens:
                     reader(_Refusals.library_name), why, holder, firing_ids.firing, carrier=False,
                     place=item.arc.place, token=ids[index], use=use, state="keeps" if keeps else "reads",
                     way=HeldTokens.way_to(net, item.arc.place, side), who_of=reader,
+                    cancel_asked=HeldTokens.holder(side, holder, firing_ids).cancel_asked,
                 )
             found = Containment.busy_firing(place.tokens[index], reserved) if place.nested else None
             if found is None:
@@ -7803,11 +7823,12 @@ class HeldTokens:
                     f"{_place_words(item.arc.place)} carries, {until}"
                 )
 
+            busy = Containment.busy_id(inner, firing, is_reserved)
             return _InUse(
                 carrying(_Refusals.library_name), why, firing, None, carrier=True, place=item.arc.place,
                 token=token_id, use=use, state="reserved" if is_reserved else "in_flight",
-                way=None if below is None else (*into, *below), busy=Containment.busy_id(inner, firing, is_reserved),
-                who_of=carrying,
+                way=None if below is None else (*into, *below), busy=busy, who_of=carrying,
+                cancel_asked=busy is not None and inner._live[busy].cancel_asked,
             )
         return None
 
@@ -10997,7 +11018,7 @@ class KeptAnswers:
         a time, and the earliest net-time deadline of a firing in flight
         (``NetTimeDeadlines``), which has not ended, in ``net`` or any net inside it, at
         any depth, and the next try of a firing between tries, unless its transition is
-        switched off, and its deadline (``Retries``), on the clock of the tree in whole
+        switched off or its cancel was asked, and its deadline (``Retries``), on the clock of the tree in whole
         milliseconds since the Unix epoch; ``None`` when there is none. Every net inside is looked in, whether or not a
         step of the net around enters it: one in a passive place, one a firing holds
         still, and one a token taken by a firing reserved or in flight carries. Among
@@ -20965,7 +20986,7 @@ class NetOperations:
             found.append(FiringInFlight(
                 firing_ids.firing, flight.transition.name, firing_ids.launched_at, firing_ids.tokens,
                 values, firing_ids.due_at, firing_ids.deadline_at, firing_ids.room_reserved, firing_ids.left_behind,
-                keys, firing_ids.try_number, firing_ids.times,
+                keys, firing_ids.try_number, firing_ids.times, flight.cancel_asked,
             ))
         return tuple(found)
 
@@ -20986,7 +21007,8 @@ class NetOperations:
             found.append(FiringBetweenTries(
                 firing_ids.firing, flight.transition.name, firing_ids.launched_at, firing_ids.tokens,
                 values, firing_ids.due_at, firing_ids.deadline_at, firing_ids.room_reserved, firing_ids.left_behind,
-                keys, firing_ids.try_number, firing_ids.times, next_try_at=firing_ids.next_try_at,
+                keys, firing_ids.try_number, firing_ids.times, flight.cancel_asked,
+                next_try_at=firing_ids.next_try_at,
             ))
         return tuple(found)
 
@@ -21009,6 +21031,7 @@ class NetOperations:
             found.append(FiringReserved(
                 firing_ids.firing, flight.transition.name, firing_ids.reserved_at, firing_ids.tokens,
                 values, firing_ids.due_at, firing_ids.room_reserved, firing_ids.left_behind, keys, firing_ids.times,
+                flight.cancel_asked,
             ))
         return tuple(found)
 
@@ -21148,6 +21171,7 @@ class NetOperations:
                 if longest is None or firing_ids.launched_at < longest.launched_at:
                     longest = LongestFiring(
                         firing_ids.firing, flight.transition.name, firing_ids.launched_at, path, current,
+                        flight.cancel_asked,
                     )
             below = []
             for step, inner in KeptAnswers.inside(current):
@@ -21199,7 +21223,7 @@ class NetOperations:
         (``TransitionStatus.due``), the instant a transition that reads external state is asked again
         (``recheck_in``), the net-time deadline of a firing in flight or between
         tries, and the next try of a firing between tries whose transition is
-        switched on (``KeptAnswers.due``). Every net inside counts, a passive place's
+        switched on and whose cancel was not asked (``KeptAnswers.due``). Every net inside counts, a passive place's
         and one a firing holds still among them, so it may come before what a run
         waits for (``waiting``); and it may be before the clock's reading: that thing
         is late, or held up. It never blocks and starts nothing; a program that draws
@@ -21331,7 +21355,7 @@ class NetOperations:
         transition that reads external state (``ExternalState.recheck_every``), which
         has happened once the transition has been asked again; a firing's net-time
         deadline, until it ends; and a firing's next try while its transition is
-        switched on, until it launches. On a clock that moves, never refused for what
+        switched on and its cancel not asked, until it launches. On a clock that moves, never refused for what
         is due: what it passes is late."""
         act = "advancing the clock"
         if to is not None and by is not None:

@@ -198,7 +198,7 @@ response.
   markings of two nets, its subnet and the net around it, so a change of
   it raises both stamps by one, told by one notification that carries
   both (§12.7). Nothing compares stamps across runtimes.
-- **Readings** move no stamp. A state shows four kinds: what is worked
+- **Readings** move no stamp. A state shows five kinds: what is worked
   out from the net and its surroundings, every entry of a transition that
   `enabled` tells (§5.2), told by `enabled`; what belongs to the whole tree
   and every net's state shows, the clock and `next_due`, `threads` and
@@ -206,9 +206,11 @@ response.
   `running` every line carries; what a token that carries nets
   shows of them, its `label`, its `keys` and the `count` and `marking_stamp`
   of `nets[]` and `subnet`, right as of the token's own last line, which a reader that wants
-  fresh reads again; and what the net waits for, `waiting` (§5), worked out
-  from the net and the nets inside it as the state is read, and told
-  otherwise only by an `execution_stopped` or an `idle` (§7.2). In a net inside, `waiting_for_thread` is
+  fresh reads again; that a firing's cancel was asked, `cancel_asked` (§5.2),
+  which no notification tells as it is asked; and what the net waits for,
+  `waiting` (§5), worked out from the net and the nets inside it as the state
+  is read, and told otherwise only by an `execution_stopped` or an `idle`
+  (§7.2). In a net inside, `waiting_for_thread` is
   right as of that net's last `enabled`; the loaded net's `threads` always
   tells what is in use and whether the system refuses a thread, from which a
   reader works out which firable transitions wait (§5.2).
@@ -304,7 +306,8 @@ it (§6.2): `{"kind": "real", "now", "next_due"?}` or `{"kind": "simulated", "no
 "rate", "next_due"?}`, `now` its reading, `rate` a number, a whole one written without
 a fraction (`0`, `60`), and `next_due` the earliest instant anything is due in the
 loaded net's tree (§6.3), absent when nothing is; it may be the reading or before it,
-for something due that has not happened. Every instant a state or a notification
+for something due that has not happened. The next try of a firing whose cancel was
+asked is due nowhere (§6.3). Every instant a state or a notification
 tells of a net (`reserved_at`, `launched_at`, `due_at`, `deadline_at`,
 `enabled_since`, `due`, `next_due`, `last_progress_at`, `idle_since`, a log entry's
 `started_at`) is on that clock; a `duration_ms` is real time.
@@ -322,10 +325,10 @@ else it is the first that holds, in this order:
 | `kind` | the net waits for | fields beside `kind` and `words` |
 |---|---|---|
 | `launch` | a firing reserved, here or in a net inside, the first in walk order, to be launched (§6.3) | `firing`, `transition`, `path?`, `nested_id?`; `clock?`, a `clock` object of what it waits for on the clock beside the reservation |
-| `thread` | in a net inside only, nothing in flight in it or a net inside it: all it would launch, a try due among it, waits for a thread that a firing outside it has (since 2026-12-22). A `clock` object that names what was due by a run's `until`, or what is due in a net held, goes before it | `transition`; `firing?`, for a try; `path?`, `nested_id?`; `holder`, `{firing, transition, path?, nested_id?, state}`, the first firing in walk order that has a thread, `state` `"in_flight"` |
-| `clock` | nothing in flight in the tree, and something a run wakes for due later: a timed transition here or in a net a deep step enters, enabled and not yet due; the next try, or the deadline, of a firing between tries in any net of the tree no firing holds still, a passive place's included; or, where it comes sooner, a transition that reads external state asked again in a net a deep step enters. The first due; of things due at one instant, the one a run does first. Before any of these, whatever is in flight, something due by `now` in a net a firing holds (§12.3), or a subnet one holds at a port, which waits until that firing lets go: the first timed transition, try or deadline of a firing between tries, but no deadline in a net held at a port alone, which fails its firing at the next call (since 2026-12-22) | `at`; `what`, what is due: `"fire"`, `"recheck"`, `"try"` or `"deadline"`; `transition`; `firing?`, for a try or a deadline; `path?`, `nested_id?`; `switched_off`, true for the deadline of a firing between tries whose transition is switched off; `holder?`, present exactly where the net at `path` is held so, the first firing that holds it, `{firing, transition, path?, nested_id?, state}`, `state` `"reads"` or `"keeps"` its token, or `"in_flight"` or `"reserved"`, having taken the token or having an arc on the port |
+| `thread` | in a net inside only, nothing in flight in it or a net inside it: all it would launch, a try due among it, waits for a thread that a firing outside it has (since 2026-12-22). A `clock` object that names what was due by a run's `until`, or what is due in a net held, goes before it | `transition`; `firing?`, for a try; `path?`, `nested_id?`; `holder`, `{firing, transition, path?, nested_id?, state, cancel_asked?}`, the first firing in walk order that has a thread, `state` `"in_flight"` |
+| `clock` | nothing in flight in the tree, and something a run wakes for due later: a timed transition here or in a net a deep step enters, enabled and not yet due; the next try, or the deadline, of a firing between tries in any net of the tree no firing holds still, a passive place's included; or, where it comes sooner, a transition that reads external state asked again in a net a deep step enters. The first due; of things due at one instant, the one a run does first. Before any of these, whatever is in flight, something due by `now` in a net a firing holds (§12.3), or a subnet one holds at a port, which waits until that firing lets go: the first timed transition, try or deadline of a firing between tries, but no deadline in a net held at a port alone, which fails its firing at the next call (since 2026-12-22) | `at`; `what`, what is due: `"fire"`, `"recheck"`, `"try"` or `"deadline"`; `transition`; `firing?`, for a try or a deadline; `path?`, `nested_id?`; `switched_off`, true for the deadline of a firing between tries whose transition is switched off; `holder?`, present exactly where the net at `path` is held so, the first firing that holds it, `{firing, transition, path?, nested_id?, state, cancel_asked?}`, `state` `"reads"` or `"keeps"` its token, or `"in_flight"` or `"reserved"`, having taken the token or having an arc on the port |
 | `switch` | a firing between tries whose transition is switched off, with no deadline (§6.3) | `firing`, `transition`, `path?`, `nested_id?` |
-| `free_token` | a transition kept enabled, here or in a net a deep step enters, every binding of which fits a token in use (§5.2) | `transition`, `path?`, `nested_id?`; `token`, `{place, port?, id}`, the first token in use, at a place of that net; `use`, what the transition would do with it: `"take"`, `"read"`, `"handed"`, its reset arc's filter over all would be handed it, or `"at_place"`, another token at one of its places; `holder`, `{firing?, transition, path?, nested_id?, state}`, the firing that holds it, `state` `"reads"`, `"keeps"` (its function abandoned, §6.3), `"in_flight"` or `"reserved"` (in a net the token carries, at any depth) |
+| `free_token` | a transition kept enabled, here or in a net a deep step enters, every binding of which fits a token in use (§5.2) | `transition`, `path?`, `nested_id?`; `token`, `{place, port?, id}`, the first token in use, at a place of that net; `use`, what the transition would do with it: `"take"`, `"read"`, `"handed"`, its reset arc's filter over all would be handed it, or `"at_place"`, another token at one of its places; `holder`, `{firing?, transition, path?, nested_id?, state, cancel_asked?}`, the firing that holds it, `state` `"reads"`, `"keeps"` (its function abandoned, §6.3), `"in_flight"` or `"reserved"` (in a net the token carries, at any depth) |
 | `held` | a net a token carries has something enabled, at any depth, and is held still by a firing that reads the token or whose abandoned function keeps it (§12.3) | `path?`, `nested_id?` of the net the token is in; `token`, `{place, id}`; `holder` as above, `state` `"reads"` or `"keeps"` |
 
 A `path` and `nested_id` (§12.1) name the net they are about, from the loaded
@@ -335,7 +338,8 @@ where a run given `until` stopped with something due that it had not brought
 about (§6.3), and where `holder` says who holds its net. There the `clock`
 kind may stand beside a firing in flight, and the `path` of a net whose token
 that firing took says where it was taken from. A token's `id` is a string (§2), and a holder's `firing` is absent
-where none is listed. `words` says it for people, in the runtime's own words,
+where none is listed; its `cancel_asked` is `true` once that firing's cancel was
+asked (§5.2). `words` says it for people, in the runtime's own words,
 which end where it is, innermost first, and name nothing the fields do not.
 
 `abandoned` lists the net's own firings whose functions the engine abandoned
@@ -749,15 +753,18 @@ once per generation and lays it out.
   when only the threads in use, or the refusal, do.
 - `reserved`: its firings reserved and not launched (§6.3), in the order
   reserved, `[]` when none: each `{firing, reserved_at, due_at?, tokens,
-  room_reserved?, left_behind?, times?}`, shaped as an `in_flight` entry. A
-  reservation holds its room from the moment it is made.
+  room_reserved?, left_behind?, times?, cancel_asked?}`, shaped as an
+  `in_flight` entry. A reservation holds its room from the moment it is made.
 - `between_tries`: its firings between tries (§6.3), in the order first
   launched, `[]` when none: each an `in_flight` entry plus `try_number`, the
-  tries made so far, and `next_try_at`, when the next is due.
+  tries made so far, and `next_try_at`, when the next is due, or would have
+  been, where its `cancel_asked` is `true`.
 - `in_flight`: its firings in flight, launched, oldest first, `[]` when none: each
   `{firing, launched_at, due_at?, deadline_at?, tokens, room_reserved?,
-  left_behind?, times?, try_number?}`,
-  `try_number` the number of its try where above 1, `launched_at` that of its
+  left_behind?, times?, try_number?, cancel_asked?}`,
+  `try_number` the number of its try where above 1, `cancel_asked` `true` once
+  its cancel was asked and it has not ended, absent otherwise (§6.3),
+  `launched_at` that of its
   first, `due_at` the due instant a
   firing of a timed transition was chosen for, `deadline_at` its net-time deadline
   where its transition declares one, `times`, on a batch firing, how many times
@@ -862,9 +869,10 @@ A token is `{id, label, fill?, type_name?, keys?, nets?, held_by?}`:
 - `nets?`: `[{name, nested_id, path, template?, marking_stamp, count}]`, the nets the token
   holds, only when it holds some (§12.2).
 - `held_by?`: the firings that hold it, so a viewer never draws it as free,
-  each `{firing, transition, nested_id?, reserved?, between_tries?}` as a held
-  net's `held_by` names it (§12.3), `between_tries: true` for a firing between
-  tries (§6.3), in the order of holders there: each firing
+  each `{firing, transition, nested_id?, reserved?, between_tries?,
+  cancel_asked?}` as a held net's `held_by` names it (§12.3), `between_tries:
+  true` for a firing between tries and `cancel_asked: true` for one whose cancel
+  was asked (§6.3), in the order of holders there: each firing
   reserved, between tries or in flight that reads it, and each whose abandoned function was
   handed it, read or taken and put back, until its `function_returned`
   (§6.3), of both nets at a port, whichever net lists it. Absent when it is
@@ -1012,7 +1020,9 @@ request when it arrives.
   it. An F carries the firing's end when it has ended as the answer is
   written: `"status": "landed"` with `produced`, and `note` when there is
   one, as its `landed` gave them, or `"status": "failed"` with its `kind`
-  and `error`. So it is for an inline firing and for a firing in a net
+  and `error`; an F of a firing under way whose cancel was asked carries
+  `"cancel_asked": true` (below). So it is for an inline firing and for a firing
+  in a net
   inside, which end before the answer, their `landed` or `failed` told
   first; a firing on a thread or a task has no status, and its landing is
   told after the answer. With `"wait": true` the answer is written once every
@@ -1054,6 +1064,16 @@ request when it arrives.
   `not_reserved`, a firing in flight or ended among those not reserved; what
   keeps a reservation from launching refuses no cancel. A `reset` or `load` cancels
   every reservation as any firing in flight.
+- **A cancel asked** (since 2026-12-23). A program that hosts the runner may cancel everything
+  under way in a net at once. A firing whose cancel was so asked and that has
+  not ended carries `cancel_asked: true` wherever a firing is listed: under
+  `reserved`, `in_flight` and `between_tries` (§5.2), in `held_by` (§5.3,
+  §12.3), as the `holder` of a `waiting` (§5), in an answer's F and as a
+  heartbeat's `longest` (§7.2). A firing reserved or between tries in a net
+  another firing or an abandoned function holds waits so: it never launches, a
+  next try included, and is told `failed`, `kind` `"cancelled"`, at the first
+  call that lands once the net is let go. No request asks a cancel that leaves a
+  firing so, and nothing tells the moment it was asked (§4).
 - **Refusals** are errors, in this order where several apply (§3):
   `unknown_transition`; `function_still_running`; `net_held`;
   `not_enabled`, whose `message` says why where one reason is plain
@@ -1271,7 +1291,8 @@ request when it arrives.
   it is due (`fire`, `step`, `launch`, `cancel`, a wake, a run's turn) launches
   it, whatever net of the tree the call is on: the earliest due in the tree
   first, then from the loaded net down, then the lower id, before anything
-  new, told `try_launched`; it waits, due, while its transition is switched
+  new, told `try_launched`; one whose cancel was asked launches none, and its try
+  is due nowhere; it waits, due, while its transition is switched
   off, while it does not fit the thread limit, while its net is held still,
   and while an abandoned function runs in the tree, launching as the runner
   tells that function's `function_returned`, and, held back by a run past its
@@ -1534,7 +1555,7 @@ notifications, and its answer carries the `marking_stamp` after them.
 | `try_failed` | `{firing, transition, try_number, kind, error, next_try_at, abandoned?}` | a try failed and another follows (§6.3): `kind` `"transition_function"`, `"placement_function"` or `"timed_out"` and `error` as `failed` gives them, `abandoned: true` while its function has not returned; the firing keeps its tokens and room. The last try's failure is told as `failed` alone |
 | `try_launched` | `{firing, transition, try_number, launched_at}` | a try after the first was launched: `try_number` 2 or more, `launched_at` this try's launch |
 | `function_returned` | `{firing, transition, generation?, error?}` | the function of a failed firing, which the engine abandoned, returned (§6.3); the net's `abandoned` no longer lists it; `generation` for a firing of an earlier generation; `error`, worded as `failed`'s, only when the function raised or panicked once abandoned |
-| `held` | `{held_by: [{firing, transition, nested_id?, reserved?, between_tries?}], places?: [{place, coming}]}` | who holds a net that a token carries directly changed, or the room its holder reserved in it, told on that net's own stream (§12.3): `held_by` as its state now gives it, `[]` once nothing holds it; `places`, each place whose `coming` changed with it, in the order of the firing's `room_reserved`, with the new value |
+| `held` | `{held_by: [{firing, transition, nested_id?, reserved?, between_tries?, cancel_asked?}], places?: [{place, coming}]}` | who holds a net that a token carries directly changed, or the room its holder reserved in it, told on that net's own stream (§12.3): `held_by` as its state now gives it, `[]` once nothing holds it; `places`, each place whose `coming` changed with it, in the order of the firing's `room_reserved`, with the new value |
 | `added` | `{place, port?, id, label, fill?, keys?, firing?}` | a token arrived from outside (`inject`, a command, a transition function's write, §12.4) |
 | `removed` | `{place, port?, id, firing?}` | a token was removed from outside (replacing a place's tokens, a transition function's write) |
 | `mutated` | `{place, port?, id, label?, keys?, firing?}` | a caller replaced a token in place, keeping its id; no firing sends it |
@@ -1629,7 +1650,7 @@ holds a token there, are changes of the port place, told so.
 | `key_failed` | `{data: {key, place, token, path?, nested_id?}, error_type, message}` | a key of a token could not be worked out again as a net it carries changed, and neither an answer nor a stop tells it: after the change's own lines, as §13.1 says, with `data` as the error `key_failed` carries it |
 | `thread_unavailable` | `{error_type, message, firing, transition, path?, nested_id?}` | the system refused a thread, no call counting, to a due try of the firing named, which stays between tries, as the runner caught up on its own, and neither an answer nor a stop tells it (§6.3, since 2026-12-22): after the lines of what that landed, before the answers that completes; `error_type` and `message` as a stop on it gives them, `path` and `nested_id` where the firing's net is a net inside, as an F names it |
 | `no_spawner` | `{error_type, message, firing, transition, path?, nested_id?}` | as `thread_unavailable`, for a due try of an async transition function that no executor takes; the Rust runner's alone (§6.3) |
-| `heartbeat` | `{reserved, in_flight, between_tries, abandoned, longest?: {firing, transition, launched_at, path?, nested_id?}}` | periodic while loaded: `reserved`, the firings reserved in the loaded net and every net inside it, those between tries apart; `in_flight`, the firings in flight in the loaded net and every net inside it, one whose function has returned and that has not landed included; `between_tries`, those between tries; `abandoned`, the abandoned functions that make the tree refuse launches, each until its `function_returned`, so it agrees with the states' `abandoned` lists, and those carried over a `reset` or `load` and not listed until they return (§6.3); `longest`, the firing in flight launched earliest, absent when none is, with `path` and `nested_id` when its net is a net inside, as an F names it (§6.3). An abandoned function and a reservation are never the longest |
+| `heartbeat` | `{reserved, in_flight, between_tries, abandoned, longest?: {firing, transition, launched_at, path?, nested_id?, cancel_asked?}}` | periodic while loaded: `reserved`, the firings reserved in the loaded net and every net inside it, those between tries apart; `in_flight`, the firings in flight in the loaded net and every net inside it, one whose function has returned and that has not landed included; `between_tries`, those between tries; `abandoned`, the abandoned functions that make the tree refuse launches, each until its `function_returned`, so it agrees with the states' `abandoned` lists, and those carried over a `reset` or `load` and not listed until they return (§6.3); `longest`, the firing in flight launched earliest, absent when none is, with `path` and `nested_id` when its net is a net inside, as an F names it (§6.3). An abandoned function and a reservation are never the longest |
 | `load_progress` | `{step, message}` | during `load` |
 | `nested` | `{path, nested_id, event: {method, params}}` | a notification of an inner net, an event in it or a `held`, wrapped (§12.4); moves the inner net's stamp, carried inside `event`, and moves the loaded net's, carried by the wrapper, only when the event changed one of the loaded net's port places (§12.7) |
 
@@ -2436,8 +2457,10 @@ the list counted from 0.
     writes land with it (§12.4). The state of a net that the token carries
     directly says who holds it: `"held_by": [{"firing": 7, "transition":
     "Sort"}]`, each with the `nested_id` of the net whose firing it is when
-    that is not the loaded net, and `"reserved": true` while that firing is
-    reserved (§6.3); `held_by` is absent when nothing holds it. A net deeper
+    that is not the loaded net, `"reserved": true` while that firing is
+    reserved, `"between_tries": true` while it is between tries, and
+    `"cancel_asked": true` once its cancel was asked (§6.3); `held_by` is absent
+    when nothing holds it. A net deeper
     inside, a subnet of one included, carries none (since 2026-12-13): it is
     held because a net around it is, which a reader finds along its path.
     Holders are listed by when they took their tokens, `reserved_at` for a
