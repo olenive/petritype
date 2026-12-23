@@ -322,10 +322,10 @@ def patched(yard: Yard, monkeypatch: pytest.MonkeyPatch) -> None:
         if flight.transition.name == "Park" and flight.done is not None:
             yard.returned.set()
 
-    async def noticed(net: Net, handed: Optional[list[Any]] = None) -> list[Any]:
+    async def noticed(net: Net, *args: Any, **kwargs: Any) -> list[Any]:
         if yard.case.gated and yard.past.is_set() and not yard.returned.is_set():
             await yard.until_returned()
-        return await notice(net, handed)
+        return await notice(net, *args, **kwargs)
 
     monkeypatch.setattr(Flights, "_returned", staticmethod(watched))
     monkeypatch.setattr(Flights, "notice", staticmethod(noticed))

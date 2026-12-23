@@ -1396,7 +1396,7 @@ def _started_in_tree(net: Net, besides: Sequence[_Flight] = ()) -> list[_Flight]
 
 async def _land_returned(
     ctx: RunContext, later: Optional[list[_Flight]] = None, raised: Optional[Callable[[str, Exception], None]] = None,
-    *, first: bool = False,
+    *, first: bool = False, begins: bool = False,
 ) -> int:
     """Land every firing in flight in the net and every net inside it, at any depth,
     whoever launched it, whose transition function has returned, those out of time
@@ -1412,7 +1412,9 @@ async def _land_returned(
     to it with the transition's name, and the landing goes on. ``first``, what a
     round does before it reads its thread limit: from the outermost net of the tree
     the run's net is in, every net around the run's net included, and no try launched
-    yet. Returns how many ended or launched. Where there is nothing to land
+    yet; ``begins``, in the run's first round, where that landing gave another call a turn,
+    the run is refused if a firing holds its net by then, as it is as it starts
+    (``_prepare``). Returns how many ended or launched. Where there is nothing to land
     (``Flights.nothing_to_land``) the tree is not walked."""
     net = ctx.net
     later = [] if later is None else later
@@ -1420,23 +1422,27 @@ async def _land_returned(
         if net._check:
             KeptAnswers.agrees(net, "what lands in its tree", 0, await _land_walked(ctx, later, raised, first))
         return 0
-    return await _land_walked(ctx, later, raised, first)
+    return await _land_walked(ctx, later, raised, first, begins)
 
 
 async def _land_walked(
     ctx: RunContext, later: list[_Flight], raised: Optional[Callable[[str, Exception], None]], first: bool,
+    begins: bool = False,
 ) -> int:
     """``_land_returned``, walking the tree."""
     count = 0
     landed: list[_Flight] = []
+    turns: list[_Flight] = []
     for each in Flights.tree(Containment.outermost(ctx.net) if first else ctx.net):
-        await Flights.notice(each)
+        await Flights.notice(each, turns=turns)
         for flight in _started(each):
             if flight.done is None or flight in later:
                 continue
             count += 1
             landed.append(flight)
             _land_one(ctx, flight, raised)
+    if begins and turns:
+        EncapsulatedNets.ensure_not_driven(ctx.net, "a run")
     if raised is None and not first:
         if later:
             landed += later
@@ -2532,6 +2538,7 @@ class Runner:
         watch = _watching(ctx, until)
         not_past = None if until is None else _goes_on(ctx)
         went_on = False  # the round before went on for what a round more would launch (``_a_round_more``)
+        begins = True
         try:
             while True:
                 _ends_on_a_failure(ctx)
@@ -2549,7 +2556,8 @@ class Runner:
                 ctx._looked_at = ClockStates.reading(net._clock)
                 begun: list[Net] = []  # the nets whose choice the round begins, whose answers its end reads
                 ctx._over = last and until is not None and Flights.returned_after(net, until)
-                landed = await _land_returned(ctx, first=True)
+                landed = await _land_returned(ctx, first=True, begins=begins)
+                begins = False
                 if ctx._over:
                     return await _at_until(
                         ctx, maps, later, _launches_left(ctx, stop_after_n_firings, at_start) == 0, [],
@@ -2687,6 +2695,7 @@ class Runner:
         watch = _watching(ctx, until)
         not_past = None if until is None else _goes_on(ctx)
         went_on = False  # the round before went on for what a round more would launch (``_a_round_more``)
+        begins = True
         try:
             while True:
                 _ends_on_a_failure(ctx)
@@ -2697,7 +2706,8 @@ class Runner:
                 ctx._looked_at = ClockStates.reading(net._clock)
                 begun: list[Net] = []  # the nets whose choice the round begins, whose answers its end reads
                 ctx._over = last and until is not None and Flights.returned_after(net, until)
-                first = await _land_returned(ctx, first=True)
+                first = await _land_returned(ctx, first=True, begins=begins)
+                begins = False
                 if ctx._over:
                     return await _at_until(
                         ctx, maps, later, _launches_left(ctx, stop_after_n_firings, at_start) == 0, [],
