@@ -9424,11 +9424,15 @@ class Firable:
         return repr(priority)
 
     @staticmethod
-    def priority(net: Net, transition: Transition, binding: "Stage1Binding") -> float:
+    def priority(
+        net: Net, transition: Transition, binding: "Stage1Binding", answers: Optional[dict] = None,
+    ) -> float:
         """The priority of a firing of ``transition`` with ``binding``: its declared
         number, or its function's answer, handed the tokens of the arcs, of the first
         time of a batch firing (``Batches.first_time``), and the parameters it asks
-        for, as a question (``Questions``). ``ValueError`` naming
+        for, as a question (``Questions``), once for every transition that is given the
+        function and asks the same where ``answers``, the working notes of the
+        transition's answer, are given (``_Asks.shared``). ``ValueError`` naming
         the transition for an answer that is no finite number; whatever the function
         raises goes on."""
         EncapsulatedNets.ensure_may_read(net, "reading a priority")
@@ -9437,18 +9441,24 @@ class Firable:
             return declared
         handed: dict[str, Any] = {}
         asks = set(declared.asks)
+        parts: list[_Part] = []
         binding = Batches.first_time(binding)
         for item in (*binding.incoming, *binding.reads):
             if item.arc.name in asks:
                 tokens = item.place.tokens
+                listed = NetCheck.hands_a_list(item.arc)
                 handed[item.arc.name] = (
-                    [tokens[index] for index in item.indices] if NetCheck.hands_a_list(item.arc)
-                    else tokens[item.indices[0]]
+                    [tokens[index] for index in item.indices] if listed else tokens[item.indices[0]]
                 )
+                parts.append(_Part(item.arc.name, "list" if listed else "token", item.place, item.indices))
         for name in declared.asks:
             if name not in handed:
                 handed[name] = net.params[name]
-        answer = Questions.ask("priority", transition.name, declared.call, **handed)
+                parts.append(_Part(name, "parameter"))
+        answer = _Asks.shared(
+            answers, declared.call, lambda: parts,
+            lambda: Questions.ask("priority", transition.name, declared.call, **handed),
+        )
         number = Firable.number(answer)
         if number is None:
             raise ValueError(
@@ -10006,7 +10016,11 @@ class _Index:
     nothing else there: ``ends`` is, by transition, each such place it takes from
     whose level a binding function reads, in this net or, through a port, in the
     net inside or around, whose readers its landing marks
-    (``KeptAnswers.levels_changed``)."""
+    (``KeptAnswers.levels_changed``).
+
+    ``shared`` is the designers' guards, priority functions and binding functions,
+    each function by its ``id``, that two transitions or more are given: what one of
+    them answers stands for every transition that asks the same (``_Asks.shared``)."""
 
     by_place: dict[int, tuple[str, ...]]
     by_param: dict[str, tuple[str, ...]]
@@ -10018,6 +10032,7 @@ class _Index:
     tries_again: bool = True
     by_level: dict[int, tuple[str, ...]] = field(default_factory=dict)
     ends: dict[str, tuple["Place", ...]] = field(default_factory=dict)
+    shared: frozenset[int] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -10077,7 +10092,9 @@ class KeptAnswers:
     each function is asked once of the same tokens, and its one answer stands: a
     guard that said no is not asked again to see whether it now says yes. The notes
     are dropped with the answer. What a designer's filter answers of a token stands
-    for every transition of the net, until the next choice or reading (``_Asks.once``).
+    for every transition of the net, until the next choice or reading (``_Asks.once``),
+    and so does what a guard, a priority or a binding function given to several
+    transitions answers of the same tokens, levels and parameters (``_Asks.shared``).
 
     **The designer's rule.** A guard, a filter, a priority and a binding function
     depend only on what they are handed, tokens, levels and the parameters they name,
@@ -10105,6 +10122,9 @@ class KeptAnswers:
             by_place: dict[int, dict[str, None]] = {}
             by_param: dict[str, dict[str, None]] = {}
             by_level: dict[int, dict[str, None]] = {}
+            # The transitions each designer's function is given to, by the ``id`` of the
+            # function, the object its transition keeps: two that share their code are two.
+            given: dict[int, set[str]] = {}
             for transition in net.transitions:
                 named: set[str] = set()
                 for arc in transition.inputs:
@@ -10120,10 +10140,15 @@ class KeptAnswers:
                 if transition.guard is not None:
                     for part in GuardParts.of(transition.guard):
                         named.update(part.asks)
+                        if part.call is not None:
+                            given.setdefault(id(part.call), set()).add(transition.name)
                 if isinstance(transition.priority, Priority):
                     named.update(transition.priority.asks)
+                    given.setdefault(id(transition.priority.call), set()).add(transition.name)
                 if transition.binding_function is not None:
                     named.update(transition.binding_function.asks)
+                    if transition.binding_function.call is not None:
+                        given.setdefault(id(transition.binding_function.call), set()).add(transition.name)
                     for node in KeptAnswers._levels_read(transition, place_nodes):
                         by_place.setdefault(id(node), {})[transition.name] = None
                         by_level.setdefault(id(node), {})[transition.name] = None
@@ -10155,6 +10180,7 @@ class KeptAnswers:
                 tries_again=any([Retries.tries_of(net, t) > 1 for t in net.transitions]),
                 by_level={key: tuple(names) for key, names in by_level.items()},
                 ends=ends,
+                shared=frozenset([call for call, names in given.items() if len(names) > 1]),
             )
             net._index = index
         return index
@@ -10328,6 +10354,7 @@ class KeptAnswers:
         if index.timings:
             TimedTransitions.reached(net, names)
             TimedTransitions.reasked(net, index.timing_by_param.get(name, ()))
+        _Asks.drop(net._asked, name)
         KeptAnswers.changed(net)
 
     @staticmethod
@@ -10343,8 +10370,8 @@ class KeptAnswers:
         out again, and so is, in each net around it at any depth, what it keeps of
         them, and the answers of the transitions on the place of the token that
         carries it, those of the net around a port included, since a guard, a filter or
-        a key may read into the net it carries; what a filter answered of the tokens of
-        that place is dropped too. Each net's count of changes (``_gen``) moves, which
+        a key may read into the net it carries; what a function answered of the tokens of
+        that place is dropped too (``_Asks.drop``). Each net's count of changes (``_gen``) moves, which
         marks stale the keys kept for a token that carries it (``_KeptKeys``), and the change being made notes
         that token, to work its keys out again once it is whole (``_KeptKeys``).
         Follows the nets' notes outward (``Containment.noted_around``): a stale note
@@ -10372,7 +10399,7 @@ class KeptAnswers:
                 if place.keys:
                     _KeptKeys.noted(place, inner)
             for carrier in carriers:
-                outer._asked.pop(id(carrier), None)
+                _Asks.drop(outer._asked, id(carrier))
             outer._gen += 1
             outer._tree = None
             outer._quiet = None
@@ -10405,8 +10432,8 @@ class KeptAnswers:
     @staticmethod
     def begin(net: Net, begun: Optional[list[Net]] = None) -> None:
         """A choice or a reading of ``net`` begins: a transition that reads external
-        state is asked again from here on, and what the filters of ``net`` answered in the
-        last is dropped (``_Asks.once``). ``net`` is noted in ``begun`` where given,
+        state is asked again from here on, and what the functions of ``net`` answered in
+        the last for every transition is dropped (``_Asks``). ``net`` is noted in ``begun`` where given,
         the nets a run's round began, whose answers its end reads (``Waits.begin``)."""
         private = net.__pydantic_private__  # read once, since each choice begins here
         assert private is not None
@@ -10445,7 +10472,13 @@ class KeptAnswers:
                 if net._check and kept.epoch is None and kept.failure is None:
                     KeptAnswers._compare(net, transition, kept, maps)
                 return kept
-        notes: dict = kept.notes if again and kept is not None else {"asked": net._asked}
+        if again and kept is not None:
+            notes: dict = kept.notes
+        else:
+            private = net.__pydantic_private__  # read once, since most choices come here
+            assert private is not None
+            index = private["_index"]
+            notes = {"asked": private["_asked"], "shared": (KeptAnswers.index(net) if index is None else index).shared}
         before = net._gen
         try:
             found = KeptAnswers._work_out(net, transition, maps, held, notes)
@@ -10475,7 +10508,7 @@ class KeptAnswers:
         assert kept.binding is not None
         before = net._gen
         try:
-            priority = Firable.priority(net, transition, kept.binding)
+            priority = Firable.priority(net, transition, kept.binding, kept.notes)
         except Exception as error:
             found = dataclasses.replace(kept, failure=error, failed_in=net._epoch)
         else:
@@ -10521,7 +10554,7 @@ class KeptAnswers:
         failure: Optional[BaseException] = None
         if binding is not None:
             try:
-                priority = Firable.priority(net, transition, binding)
+                priority = Firable.priority(net, transition, binding, notes)
             except Exception as error:
                 failure = error
         failed_in = None if failure is None else net._epoch
@@ -18170,6 +18203,30 @@ class Stage1Binding:
     times: int = 1
 
 
+class _Part(NamedTuple):
+    """One argument a designer's guard, priority or binding function is handed, as
+    ``_Asks.shared`` compares it: its name; how it is handed, ``"token"``, ``"list"``,
+    ``"candidates"``, ``"level"`` or ``"parameter"``; the place and the indices of its
+    tokens; and the figures of a level."""
+
+    name: str
+    handed: str
+    place: Optional[Place] = None
+    indices: Sequence[int] = ()
+    figures: tuple = ()
+
+
+class _Shared(NamedTuple):
+    """What a function given to several transitions answered in the piece of work under
+    way (``_Asks.shared``): the tokens it was handed, the places, by ``id``, and the
+    names of what else it read, its answer, and what it raised."""
+
+    tokens: list[Any]
+    reads: frozenset[Union[int, str]]
+    answer: Any
+    error: Optional[Exception] = None
+
+
 class _Asks:
     """A guard and a filter asked in a search for a binding (``Bindings``), each
     answer kept in ``answers`` where given: the working notes of one transition's
@@ -18181,10 +18238,11 @@ class _Asks:
     Within one piece of work a designer's filter gives one answer about a token to
     every arc of the net that carries it (``once``), since one name stands for one
     function in a net. The answers are the net's (``Net._asked``), which notes hold
-    under ``"asked"``, by the ``id`` of the place: dropped as the next piece of work
+    under ``"asked"``, a filter's by the ``id`` of the place: dropped as the next piece of work
     begins (``KeptAnswers.begin``), and a place's as a net a token there carries changes
-    (``KeptAnswers.changed``). A guard, a priority and a binding function are handed a
-    binding, so each is asked for its own transition."""
+    (``KeptAnswers.changed``). So does one guard, priority or binding function given to
+    several transitions, of the same tokens, levels and parameters (``shared``); one
+    given to a single transition is asked for it alone."""
 
     @staticmethod
     def once(asked: Optional[dict], place: Place, indices: Sequence[int]) -> Optional[Callable[[Filter, Any], Any]]:
@@ -18218,6 +18276,56 @@ class _Asks:
             return found[1]
 
         return ask
+
+    @staticmethod
+    def shared(
+        answers: Optional[dict], call: Callable[..., Any], handed: Callable[[], Sequence["_Part"]], ask: Callable[[], Any],
+    ) -> Any:
+        """What ``ask`` answers, ``call`` being handed the parts ``handed`` gives. Where ``call`` is given to
+        several transitions (``_Index.shared``, under ``"shared"`` in the notes
+        ``answers``), the net's answers have what it answered in this piece of work
+        whichever of them asked, handed the same: under each name the same tokens, known
+        by place and id as a filter's are, handed alike, the same figures of a level, and
+        the parameters, whose answers a change of one drops (``drop``). What it raised is
+        raised again without asking. Each transition judges the answer for itself."""
+        asked = _Asks.of_the_net(answers)
+        if answers is None or asked is None or id(call) not in answers["shared"]:
+            return ask()
+        parts = handed()
+        places = [part.place for part in parts if part.place is not None]
+        if any([len(place._token_ids) != len(place._tokens) for place in places]):
+            return ask()
+        key = (id(call), *[
+            (part.name, part.handed, part.figures) if part.place is None else (
+                part.name, part.handed, part.figures, id(part.place),
+                *[part.place._token_ids[index] for index in part.indices],
+            )
+            for part in parts
+        ])
+        tokens = [part.place._tokens[index] for part in parts if part.place is not None for index in part.indices]
+        there: dict[tuple, _Shared] = asked.setdefault(_Shared, {})
+        found = there.get(key)
+        if found is None or any([kept is not token for kept, token in zip(found.tokens, tokens)]):
+            reads = frozenset([part.name if part.place is None else id(part.place) for part in parts])
+            try:
+                found = _Shared(tokens, reads, ask())
+            except Exception as error:
+                found = _Shared(tokens, reads, None, error)
+            there[key] = found
+        if found.error is not None:
+            raise found.error
+        return found.answer
+
+    @staticmethod
+    def drop(asked: dict, changed: Union[int, str]) -> None:
+        """Drop from a net's answers of this piece of work, ``asked``, those that read
+        ``changed``: a place, by its ``id``, a net one of whose tokens carries changed,
+        or a parameter, by its name, that was set."""
+        asked.pop(changed, None)
+        there: dict[tuple, _Shared] = asked.get(_Shared, {})
+        for key, found in list(there.items()):
+            if changed in found.reads:
+                there.pop(key, None)
 
     @staticmethod
     def of_the_net(answers: Optional[dict]) -> Optional[dict]:
@@ -19366,10 +19474,12 @@ class Bindings:
         each output arc's place it names, and each parameter it names
         (``BindingFunctions.function``). Asked as a question (``Questions``), once for
         what it is handed in a working out: the answer is kept in ``answers`` by that
-        (``_Asks``). Whatever it raises, and an answer that is no lawful one
-        (``_judged``), is a binding function's failure (``_Refusals.of_binding``)."""
+        (``_Asks``), and its answer to another transition is used where it is handed the
+        same for that one (``_Asks.shared``). Whatever it raises, and an answer that is
+        no lawful one (``_judged``), is a binding function's failure (``_Refusals.of_binding``)."""
         binding_function = transition.binding_function
-        assert binding_function is not None
+        assert binding_function is not None and binding_function.call is not None
+        call = binding_function.call
         inputs = {arc.name: arc for arc in transition.inputs}
         outputs = {arc.name: arc for arc in transition.outputs}
         by_name = {node.arc.name: node for node in (*group, *deciding, *following)}
@@ -19385,23 +19495,28 @@ class Bindings:
 
         given: dict[str, Any] = {}
         said: list[tuple] = []
+        parts: list[_Part] = []
         for name in binding_function.asks:
             arc = inputs.get(name)
             if arc is None and name in outputs:
                 level = level_of(place_names_to_nodes[outputs[name].place])
                 given[name] = level
                 said.append((name, tuple(level.model_dump().values())))
+                parts.append(_Part(name, "level", figures=said[-1][1]))
             elif arc is None:
                 given[name] = params[name]
+                parts.append(_Part(name, "parameter"))
             elif name in handed:
                 node = by_name[name]
                 level = level_of(node.place)
                 given[name] = Candidates([node.place._tokens[index] for index in handed[name]], level)
                 said.append((name, tuple(handed[name]), tuple(level.model_dump().values())))
+                parts.append(_Part(name, "candidates", node.place, handed[name], said[-1][2]))
             elif name in engine:
                 node = by_name[name]
                 given[name] = node.handed(engine[name])
                 said.append((name, tuple(engine[name])))
+                parts.append(_Part(name, "list" if NetCheck.hands_a_list(node.arc) else "token", node.place, engine[name]))
             else:
                 # A survey on a place no arc of all of the transition takes from reads
                 # what the engine's picks leave (``NetCheck._ensure_binding_asks``).
@@ -19411,11 +19526,20 @@ class Bindings:
                     return None
                 given[name] = node.handed(read)
                 said.append((name, tuple(read)))
+                parts.append(_Part(name, "list", node.place, read))
         key = ("binding", id(binding_function), tuple(said))
         if answers is not None and key in answers:
             return answers[key]
+
+        def ask() -> Any:
+            answer = Questions.ask("binding", transition.name, call, **given)
+            if not isinstance(answer, Mapping):
+                return answer
+            # What can be read only once is read here, for every transition that asks.
+            return {name: list(tokens) if isinstance(tokens, Iterator) else tokens for name, tokens in answer.items()}
+
         try:
-            answer = Questions.ask("binding", transition.name, binding_function.call, **given)
+            answer = _Asks.shared(answers, call, lambda: parts, ask)
             judged = Bindings._judged(transition, answer, deciding, handed)
         except Exception as error:
             _Refusals.of_binding(error)
@@ -19635,7 +19759,18 @@ class Bindings:
             for name in part.asks:
                 at = by_name.get(name)
                 handed[name] = group[at].handed(chosen[at]) if at is not None else params[name]
-            return bool(Questions.ask("guard", transition.name, call, **handed))
+            return bool(_Asks.shared(
+                answers, call, parts, lambda: Questions.ask("guard", transition.name, call, **handed),
+            ))
+
+        def parts() -> list[_Part]:
+            return [
+                _Part(name, "parameter") if name not in by_name else _Part(
+                    name, "list" if NetCheck.hands_a_list(group[by_name[name]].arc) else "token",
+                    group[by_name[name]].place, chosen[by_name[name]],
+                )
+                for name in part.asks
+            ]
 
         if answers is None:
             return ask()

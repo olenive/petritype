@@ -191,6 +191,7 @@ No status raises for a designer's function that fails. A guard or a filter that 
 - A designer's wait between tries has a name of its own, as every other function of a net has: one named as another wait, a filter or any other function that is a different function is refused when the net is built; it was taken (`rules/nets-and-tokens.md` 15).
 - A filter is asked once of a token in one piece of work, whatever arcs of the net carry it: arcs of two transitions, or an inhibitor arc, each asked it again. Its one answer stands for them all, a failure too, until the next piece of work or a change in a net the token carries (`rules/nets-and-tokens.md` 14, 15).
 - A net around a subnet asks its functions again about a port that holds nets once one of those nets changes, at any depth. It kept its earlier answer, so a transition that reads the port could stay enabled, or not, though the net it reads had changed (`rules/nets-and-tokens.md` 14).
+- A guard, a priority function or a binding function given to several transitions of a net is asked once, in one piece of work, of the same tokens, levels and parameters, and its one answer, or its one failure, stands for every transition that asks. Each asked for itself, so one that reads external state could enable one of two transitions alike and not the other, and one that failed was asked again (`rules/nets-and-tokens.md` 14).
 
 ## 0.7.0, 2026-12-15
 
