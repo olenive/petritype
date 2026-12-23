@@ -281,9 +281,9 @@ class BindingFunctions:
         arc takes, some of those it was handed, each once, or ``None`` where nothing can
         move. It goes by its own name, or by ``name`` for one without a name of its own,
         which names one function in its net, among its filters, guards, priorities,
-        selector, timings, deadlines, placement functions and binding functions; a
-        lambda, a partial or a callable object carries no type hint the library reads,
-        so it is wrapped in a function defined with ``def``. It is asked as a question,
+        selector, timings, deadlines, waits between tries, placement functions and
+        binding functions; a lambda, a partial or a callable object carries no type
+        hint the library reads, so it is wrapped in a function defined with ``def``. It is asked as a question,
         which changes no net, answers at once, and gives the same answer for the same
         inputs."""
         return BindingFunction(function=_named(call, name, "BindingFunctions.function", binding=True), call=call)

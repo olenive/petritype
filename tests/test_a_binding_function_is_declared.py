@@ -299,8 +299,8 @@ class TestLevel:
 
 class TestOneNameOneFunction:
     """Within one net one name stands for one function among its filters, guards,
-    priorities, selector, timings, deadlines, placement functions and binding
-    functions (``rules/nets-and-tokens.md`` 15)."""
+    priorities, selector, timings, deadlines, waits between tries, placement functions
+    and binding functions (``rules/nets-and-tokens.md`` 15)."""
 
     @staticmethod
     def made(least: int) -> Any:
@@ -321,8 +321,8 @@ class TestOneNameOneFunction:
         with pytest.raises(ValueError, match=re.escape(
             "the binding function of transition 'Other' is named 'share', as a function of the binding function of "
             "transition 'Merge' is, but is another function; a name names one function in a net, among its filters, "
-            "guards, priorities, selector, timings, deadlines, placement functions and binding functions: name the "
-            "two apart"
+            "guards, priorities, selector, timings, deadlines, waits between tries, placement functions and binding "
+            "functions: name the two apart"
         )):
             self.two(BindingFunctions.function(self.made(1)), BindingFunctions.function(self.made(2)))
 

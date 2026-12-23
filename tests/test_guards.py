@@ -262,7 +262,7 @@ class TestWhatIsRefusedWhenTheNetIsBuilt:
 
         with pytest.raises(ValueError, match=(
             "a name names one function in a net, among its filters, guards, priorities, selector, timings, deadlines, "
-            "placement functions and binding functions"
+            "waits between tries, placement functions and binding functions"
         )):
             NetOperations.build([
                 Place("Parcels", Parcel), Place("Loaded", str),

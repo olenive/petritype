@@ -437,8 +437,8 @@ def test_a_name_given_to_another_function_of_the_net_is_refused_when_the_net_is_
     with pytest.raises(ValueError, match=re.escape(
         "the guard of transition 'Alternate' is named 'soups_are_hot', as a function of the placement function of "
         "transition 'Alternate' is, but is another function; a name names one function in a net, among its filters, "
-        "guards, priorities, selector, timings, deadlines, placement functions and binding functions: name the two "
-        "apart"
+        "guards, priorities, selector, timings, deadlines, waits between tries, placement functions and binding "
+        "functions: name the two apart"
     )):
         NetOperations.build([
             Place("Soups", str, ["leek", "pea"]), Place("Salads", str, ["green"]), Place("Counter", str),

@@ -15758,8 +15758,8 @@ class MapTransitionNames:
 
 # What one name stands for one function among, in a net (``rules/nets-and-tokens.md`` 15).
 _ONE_NAME = (
-    "among its filters, guards, priorities, selector, timings, deadlines, placement functions and binding functions: "
-    "name the two apart"
+    "among its filters, guards, priorities, selector, timings, deadlines, waits between tries, placement functions and "
+    "binding functions: name the two apart"
 )
 
 
@@ -15776,9 +15776,9 @@ class NetCheck:
         value as the net is built with it, not of its key's kind; a parameter the
         net does not have. A designer's filter needs no key, and its name names
         one function in the net, among its filters, guards, priorities, selector,
-        timings, net-time deadlines, placement functions and binding functions: two
-        functions by one name, which the wire and a definition could not tell apart,
-        are refused."""
+        timings, net-time deadlines, waits between tries, placement functions and
+        binding functions: two functions by one name, which the wire and a definition
+        could not tell apart, are refused."""
         from petritype.core.keys import Filtering  # the module imports this one
 
         places = MapPlaceNames.to_places(net)
@@ -15798,6 +15798,13 @@ class NetCheck:
             (transition.net_time_deadline, f"the net-time deadline of transition {transition.name!r}")
             for transition in net.transitions
             if transition.net_time_deadline is not None and transition.net_time_deadline.call is not None
+        )
+        if net.wait_between_tries is not None and net.wait_between_tries.call is not None:
+            named.append((net.wait_between_tries, "the net's wait between tries"))
+        named.extend(
+            (transition.wait_between_tries, f"the wait between tries of transition {transition.name!r}")
+            for transition in net.transitions
+            if transition.wait_between_tries is not None and transition.wait_between_tries.call is not None
         )
         named.extend(
             (transition.placement_function, f"the placement function of transition {transition.name!r}")
