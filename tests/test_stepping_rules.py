@@ -15,14 +15,15 @@ replaced did, and that outer first steps as the old default did.
 
 import asyncio
 import copy
+import datetime
 import re
 import threading
 from typing import Optional
 
 import pytest
 
-from petritype import Counts, FiringCounts, PassOn, Results
-from petritype.core.events import Failed, InnerFiring, Landed, Launched, Nested, PathStep
+from petritype import Clock, ClockWaiting, Counts, FiringCounts, PassOn, Results, RunSummary, Timings
+from petritype.core.events import Failed, InnerFiring, Landed, Launched, Nested, PathStep, TryFailed, TryLaunched
 from petritype.core.net_components import (
     Arcs,
     Net,
@@ -610,6 +611,76 @@ class TestTheRuntime:
         ctx = RunContext(net=net, mode=mode, error_after_n_firings=1)
         with pytest.raises(TooManyFiringsError, match=re.escape(f"transition {blamed} was about to launch")):
             run(Runner.run(ctx))
+
+
+# --- how long a firing a run launched inside holds the net around back ------------------------
+
+
+@pytest.mark.parametrize("mode", list(ExecutionMode))
+class TestAFiringTheRunLaunchedInside:
+    """The net around an inner-first place fires once each firing the run launched there has
+    ended its first try (rules/nets-inside-nets.md 23): by landing or, where another try
+    follows, by failing. A later try holds it back no more."""
+
+    @staticmethod
+    def office(declines: int, wait: int = 0) -> tuple[Net, list[tuple[str, str]]]:
+        """``Work``, in the box, ends a try only some turns after its launch, the first
+        ``declines`` of its tries failing, the next ``wait`` seconds after; a later one ends
+        once ``Release``, in the net around, has fired. And what the net tells, in order."""
+        tried, released, told = [], asyncio.Event(), []
+
+        async def work(job: int) -> None:
+            tried.append(job)
+            for _turn in range(5):
+                await asyncio.sleep(0)
+            if len(tried) <= declines:
+                raise ValueError("declined")
+            if len(tried) > 1:
+                await released.wait()
+
+        box = NetOperations.build([
+            Place("Jobs", int, [1]),
+            Transition("Work", work, inputs=[Arcs.take("job", "Jobs")], tries=declines + 1,
+                       **({"wait_between_tries": Timings.after(datetime.timedelta(seconds=wait))} if declines else {})),
+        ], exposed=True)
+        net = NetOperations.build([
+            Place("Boxes", Net, [box], nested=True, stepping="inner_first"), Place("Asks", int, [1]),
+            Transition("Release", lambda x: released.set(), inputs=[Arcs.take("x", "Asks")], inline=True),
+        ], exposed=True, clock=Clock.simulated(datetime.datetime(2026, 12, 23, 9, tzinfo=datetime.timezone.utc)))
+
+        def hears(event, _path, _net) -> None:
+            inner = event.event if isinstance(event, Nested) else event
+            if isinstance(inner, (Launched, TryFailed, TryLaunched, Landed)):
+                told.append((type(inner).__name__, inner.transition))
+
+        NetOperations.observe(net, hears)
+        return net, told
+
+    @staticmethod
+    def ran(net: Net, mode: ExecutionMode) -> RunSummary:
+        """A run that held ``Release`` back until ``Work`` landed would never end."""
+        return run(asyncio.wait_for(Runner.run(RunContext(net=net, mode=mode)), 5))
+
+    def test_one_with_no_other_try_holds_it_back_until_it_lands(self, mode):
+        net, told = self.office(declines=0)
+        assert self.ran(net, mode).quiesced
+        assert told == [("Launched", "Work"), ("Landed", "Work"), ("Launched", "Release"), ("Landed", "Release")]
+
+    def test_one_whose_next_try_is_due_at_once_holds_it_back_for_its_first(self, mode):
+        net, told = self.office(declines=1)
+        assert self.ran(net, mode).quiesced
+        assert told == [
+            ("Launched", "Work"), ("TryFailed", "Work"), ("TryLaunched", "Work"),
+            ("Launched", "Release"), ("Landed", "Release"), ("Landed", "Work"),
+        ]
+
+    def test_one_that_waits_for_its_next_try_holds_it_back_no_more(self, mode):
+        net, told = self.office(declines=1, wait=5)
+        summary = self.ran(net, mode)
+        assert not summary.quiesced and isinstance(summary.waiting, ClockWaiting) and summary.waiting.what == "try"
+        assert told == [
+            ("Launched", "Work"), ("TryFailed", "Work"), ("Launched", "Release"), ("Landed", "Release"),
+        ]
 
 
 # --- the build error -------------------------------------------------------------------------
