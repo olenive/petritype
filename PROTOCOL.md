@@ -306,8 +306,8 @@ it (§6.2): `{"kind": "real", "now", "next_due"?}` or `{"kind": "simulated", "no
 "rate", "next_due"?}`, `now` its reading, `rate` a number, a whole one written without
 a fraction (`0`, `60`), and `next_due` the earliest instant anything is due in the
 loaded net's tree (§6.3), absent when nothing is; it may be the reading or before it,
-for something due that has not happened. The next try of a firing whose cancel was
-asked is due nowhere (§6.3). Every instant a state or a notification
+for something due that has not happened. The next try and the deadline of a firing
+whose cancel was asked are due nowhere (§6.3). Every instant a state or a notification
 tells of a net (`reserved_at`, `launched_at`, `due_at`, `deadline_at`,
 `enabled_since`, `due`, `next_due`, `last_progress_at`, `idle_since`, a log entry's
 `started_at`) is on that clock; a `duration_ms` is real time.
@@ -1165,7 +1165,8 @@ request when it arrives.
   nothing due is `invalid_params`. What is due, in any net of the tree: a timed
   transition's due instant, until it is chosen or stops being enabled; a
   firing's net-time deadline, until the firing ends; a firing's next try,
-  while its transition is switched on (Tries, below); and the instant a
+  while its transition is switched on (Tries, below), neither once its cancel
+  is asked; and the instant a
   transition that reads external state is asked again, which happens at its
   net's next choice or reading (a `fire`, a `step`, a state, an `advance`, a
   `set_clock_rate`). On a clock that moves, `advance` passes what is due.
@@ -1294,8 +1295,8 @@ request when it arrives.
   it is due (`fire`, `step`, `launch`, `cancel`, a wake, a run's turn) launches
   it, whatever net of the tree the call is on: the earliest due in the tree
   first, then from the loaded net down, then the lower id, before anything
-  new, told `try_launched`; one whose cancel was asked launches none, and its try
-  is due nowhere; it waits, due, while its transition is switched
+  new, told `try_launched`; one whose cancel was asked launches none, and ends as
+  cancelled, so its try and its deadline are due nowhere; it waits, due, while its transition is switched
   off, while it does not fit the thread limit, while its net is held still,
   and while an abandoned function runs in the tree, launching as the runner
   tells that function's `function_returned`, and, held back by a run past its

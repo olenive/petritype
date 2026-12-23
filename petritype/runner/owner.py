@@ -169,6 +169,7 @@ from petritype.core.net_components import (
     SubnetPlace,
     TimedTransitions,
     ThreadLimit,
+    NetTimeDeadlines,
     Retries,
     TokenIds,
     TokensBeingReadError,
@@ -1018,7 +1019,7 @@ class Owner:
                     if HeldTokens.held_still(flying.net) is None:
                         wakes.append(looked)
                     continue
-                due, deadline = Retries.due_at(flying.net, flight), flight.firing_ids.deadline_ms
+                due, deadline = Retries.due_at(flying.net, flight), NetTimeDeadlines.due_at(flight)
                 wakes += [at for at in (due, deadline) if at is not None and at > looked]
                 if loaded.let_go and due is not None and due <= looked \
                         and not AbandonedFunctions.in_tree(flying.net, sweep=False) and not Flights._held(flying.net) \

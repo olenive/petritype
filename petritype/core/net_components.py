@@ -5907,6 +5907,13 @@ class NetTimeDeadlines:
         return ms is not None and net is not None and ClockStates.reading(net._clock) >= ms
 
     @staticmethod
+    def due_at(flight: Any) -> Optional[int]:
+        """The instant the deadline of ``flight``, reserved, in flight or between tries, is
+        due, in whole milliseconds, or ``None`` where it has none, and where its cancel was
+        asked: it then ends as cancelled, never by its deadline (``rules/firing.md`` 23)."""
+        return None if flight.cancel_asked else flight.firing_ids.deadline_ms
+
+    @staticmethod
     def let_go(net: "Net", transition: str, firing_ids: FiringTokenIds) -> None:
         """The firing ``firing_ids`` of ``transition`` in ``net`` ends, or its abandoned
         function has returned: it lets go of the nets its tokens carry. A firing between
@@ -11061,7 +11068,8 @@ class KeptAnswers:
         a time, and the earliest net-time deadline of a firing in flight
         (``NetTimeDeadlines``), which has not ended, in ``net`` or any net inside it, at
         any depth, and the next try of a firing between tries, unless its transition is
-        switched off or its cancel was asked, and its deadline (``Retries``), on the clock of the tree in whole
+        switched off, and its deadline (``Retries``), neither for a firing whose cancel was
+        asked, on the clock of the tree in whole
         milliseconds since the Unix epoch; ``None`` when there is none. Every net inside is looked in, whether or not a
         step of the net around enters it: one in a passive place, one a firing holds
         still, and one a token taken by a firing reserved or in flight carries. Among
@@ -11099,7 +11107,7 @@ class KeptAnswers:
             for firing, flight in sorted(current._live.items(), key=lambda item: item[0]):
                 firing_ids = flight.firing_ids
                 between = firing_ids.next_try_ms is not None
-                at = firing_ids.deadline_ms if wanted is None or "deadline" in wanted else None
+                at = NetTimeDeadlines.due_at(flight) if wanted is None or "deadline" in wanted else None
                 if at is not None and (between or in_flight and not flight.reserved) and (found is None or at < found.at):
                     found = _Next(at, current, flight.transition.name, "deadline", firing)
                 at = Retries.due_at(current, flight) if wanted is None or "try" in wanted else None
@@ -11489,7 +11497,7 @@ class TimedTransitions:
                         fired.append(_Next(state.due, current, transition.name, "due"))
             for launched, flight in enumerate(Retries.between(current)):
                 firing, name = flight.handle.id, flight.transition.name
-                at = flight.firing_ids.deadline_ms
+                at = NetTimeDeadlines.due_at(flight)
                 if at is not None and at > after:
                     swept.append(((at, 0, walked, launched), _Next(at, current, name, "deadline", firing)))
                 at = Retries.due_at(current, flight)
@@ -21422,7 +21430,7 @@ class NetOperations:
         (``TransitionStatus.due``), the instant a transition that reads external state is asked again
         (``recheck_in``), the net-time deadline of a firing in flight or between
         tries, and the next try of a firing between tries whose transition is
-        switched on and whose cancel was not asked (``KeptAnswers.due``). Every net inside counts, a passive place's
+        switched on, neither for a firing whose cancel was asked (``KeptAnswers.due``). Every net inside counts, a passive place's
         and one a firing holds still among them, so it may come before what a run
         waits for (``waiting``); and it may be before the clock's reading: that thing
         is late, or held up. It never blocks and starts nothing; a program that draws
@@ -21556,7 +21564,7 @@ class NetOperations:
         transition that reads external state (``ExternalState.recheck_every``), which
         has happened once the transition has been asked again; a firing's net-time
         deadline, until it ends; and a firing's next try while its transition is
-        switched on and its cancel not asked, until it launches. On a clock that moves, never refused for what
+        switched on, until it launches; the last two not once its cancel is asked. On a clock that moves, never refused for what
         is due: what it passes is late."""
         act = "advancing the clock"
         if to is not None and by is not None:

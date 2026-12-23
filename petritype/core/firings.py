@@ -2162,7 +2162,7 @@ class Flights:
             if not ClockStates.stands_still(net._clock):
                 ahead = [
                     at for flight in pending if flight.reserved
-                    for at in (Retries.due_at(net, flight), flight.firing_ids.deadline_ms)
+                    for at in (Retries.due_at(net, flight), NetTimeDeadlines.due_at(flight))
                     if at is not None and at > reading
                 ]
                 if ahead:

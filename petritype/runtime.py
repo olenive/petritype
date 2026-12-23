@@ -126,6 +126,7 @@ from petritype.core.net_components import (
     HeldTokens,
     Net,
     NetCheck,
+    NetTimeDeadlines,
     Retries,
     NetHeldError,
     KeptAnswers,
@@ -2305,7 +2306,7 @@ async def _wait_for_a_change(
             holding = Flights.holding(watched)
             ends = [
                 at for flight in holding if flight.reserved
-                for at in (flight.firing_ids.deadline_ms, Retries.due_at(flight.net, flight))
+                for at in (NetTimeDeadlines.due_at(flight), Retries.due_at(flight.net, flight))
                 if at is not None and at > ctx._looked_at
             ]
             flying += holding
