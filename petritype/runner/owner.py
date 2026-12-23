@@ -1032,7 +1032,8 @@ class Owner:
         net is one change (``_KeptKeys.collected``): where a key of a token whose net it
         changed fails, the change stands, its lines are written as usual, and it is
         answered ``key_failed`` (``_key_failed``), or, answered with an error of its
-        own, the key is told by a notification (``_unanswered``). A ``load`` and a
+        own, the key is told by a notification (``_unanswered``); so is an answer that
+        waits for a firing the request landed, whose end failed the key (``_to_answers``). A ``load`` and a
         ``reset`` run a factory, whose calls are a program's own, each raising what
         fails in it. A driving request with a number is judged by it before anything
         else it asks (``_judge_number``), and takes it once it is applied: answered with a
@@ -1072,6 +1073,7 @@ class Owner:
                     if inspect.isawaitable(done):
                         await done
                 if change.failures:
+                    self._to_answers(change.failures, self._ended())
                     self._key_failed(request_id, change.failures, out)
         except ProtocolError as error:
             self._unanswered(change, out)
@@ -1204,7 +1206,7 @@ class Owner:
         if not failures:
             return
         loaded = self._loaded
-        self._to_answers(failures, events)
+        self._to_answers(failures, _ended_in(events))
         if loaded.running:
             loaded.keys_failed.extend(failures)
             return
@@ -1212,23 +1214,27 @@ class Owner:
 
     def _unstopped(self, failures: list[_KeyFailure], out: Outgoing) -> None:
         """Keys that failed in a change no request made and that stop nothing, the net
-        not running or its run stopped by another failure: logged (``_log_keys``), and
+        not running or its run stopped by another failure, or in that of a request
+        answered with an error of its own (``_unanswered``): logged (``_log_keys``), and
         those no answer that waits tells (``_to_answers``) told by a ``key_failed``
         notification after the change's own lines (``_tell_keys``)."""
         answered = [failure for pending in self._loaded.pending for failure in pending.keys_failed]
         self._log_keys(failures)
         self._tell_keys([failure for failure in failures if all(failure is not each for each in answered)], out)
 
-    def _to_answers(self, failures: list[_KeyFailure], events: list) -> None:
+    def _ended(self) -> set[tuple[Optional[int], int]]:
+        """The firings the request going on ended, as its lines told them
+        (``_Loaded.ends``), and those of a ``step`` an answer waits for that ended before
+        it, which are the loaded net's own, carried by no token."""
+        return {key for key, end in self._loaded.ends.items() if end}
+
+    def _to_answers(self, failures: list[_KeyFailure], ended: set[tuple[Optional[int], int]]) -> None:
         """Keep each of ``failures`` that an answer that waits tells on that answer: the
-        first, in the order asked, that waits for a firing whose end ``events`` tell
-        (``_ended_in``) in a net the failing key's token carries, at any depth
-        (``_carries``), since that end changed the net. Such an answer is
+        first, in the order asked, that waits for one of the firings ``ended``, those the
+        change ended (``_ended_in``), in a net the failing key's token carries, at any
+        depth (``_carries``), since that end changed the net. Such an answer is
         ``key_failed`` once each of its firings has ended (``_settle``)."""
         loaded = self._loaded
-        ended = _ended_in(events) if loaded.pending else set()
-        if not ended:
-            return
         for failure in failures:
             for pending in loaded.pending:
                 if any(
@@ -1254,13 +1260,14 @@ class Owner:
 
     def _unanswered(self, change: Optional[_Change], out: Outgoing) -> None:
         """Keys that failed in the change of a request answered with an error of its
-        own: logged (``_log_keys``), and told by a ``key_failed`` notification after
-        the change's own lines (``_flush``) and before the answer (``_tell_keys``)."""
+        own, told after the change's own lines (``_flush``): by the answer that waits for a
+        firing the request landed (``_to_answers``), else by a ``key_failed`` notification
+        before the request's answer (``_unstopped``)."""
         if change is None or not change.failures:
             return
-        self._log_keys(change.failures)
         self._flush(out)
-        self._tell_keys(change.failures, out)
+        self._to_answers(change.failures, self._ended())
+        self._unstopped(change.failures, out)
 
     def _log_keys(self, failures: list[_KeyFailure]) -> None:
         """Keys that failed where nothing answers for them, at warning level."""
@@ -2869,7 +2876,7 @@ class Owner:
             events = self._flush(out)
             keys = [failure for change in changes for failure in change.failures]
             if keys:
-                self._to_answers(keys, events)
+                self._to_answers(keys, _ended_in(events))
                 self._unstopped(keys, out)
             if isinstance(error, ThreadUnavailableError) and error._firing is not None:
                 loaded.no_thread = error  # a try's: the answer that waits for its firing comes before the stop

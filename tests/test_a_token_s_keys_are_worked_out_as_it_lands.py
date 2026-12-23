@@ -26,7 +26,7 @@ from petritype import petri_net  # noqa: E402
 from petritype.core.filters import Filters  # noqa: E402
 from petritype.core.keys import Key, Query  # noqa: E402
 from petritype.core.net_components import Arcs, NestedNets, Net, NetOperations, Place, Transition  # noqa: E402
-from petritype import Clock, ExecutionMode, KeyFailedError, ManualTime, RunContext, Runner  # noqa: E402
+from petritype import Clock, ControlSpec, ExecutionMode, KeyFailedError, ManualTime, RunContext, Runner  # noqa: E402
 from petritype.core.serialisation import Templates  # noqa: E402
 from petritype.runner.owner import Owner  # noqa: E402
 from petritype.runner.translate import Paths  # noqa: E402
@@ -546,13 +546,14 @@ class TestTheProtocolRunner:
 
         run(go())
 
-    def test_a_request_answered_with_an_error_of_its_own_tells_its_key_by_a_notification(self, caplog):
+    @pytest.mark.parametrize("waited_for", [True, False], ids=["an answer waits", "none waits"])
+    def test_a_request_answered_with_an_error_of_its_own_leaves_its_key_to_be_told(self, waited_for, caplog):
         """A ``fire`` lands what has returned before it looks at the name it is given:
         the bay's ``Load`` lands, which fails the bay's key, and the fire is then
-        refused ``unknown_transition``. The key is told by a ``key_failed``
-        notification after the landing's lines and before the refusal; the runner
-        logs it too. The earlier ``fire``, whose firing landed there, is answered as
-        it ended."""
+        refused ``unknown_transition``. The earlier ``fire``, whose firing landed there,
+        is answered ``key_failed``. Where the program launched it, no answer waits, and a
+        ``key_failed`` notification tells the key, after the landing's lines and before
+        the refusal. The runner logs it either way."""
         asked: list = []
         fails: set[str] = set()
         wire = Wire(recorded_port(asked, fails, on_a_thread=True))
@@ -560,31 +561,101 @@ class TestTheProtocolRunner:
         async def go():
             await wire.send("load", {"net": "port"})
             del asked[:]
-            fired = await wire.send("fire")
-            [wake] = fired.launches
-            await wake.coroutine  # the bay's Load has returned, and nothing has landed it
+            net = wire.owner._loaded.outer.net
+            yard = net.place_named("Yards").tokens[0]
+            if waited_for:
+                [wake] = (await wire.send("fire")).launches
+                await wake.coroutine  # the bay's Load has returned, and nothing has landed it
+            else:
+                await NetOperations.fire(yard.place_named("Bays").tokens[0], "Load")
+                await NetOperations.until_returned(net)
+                await wire.send("get_state")
             fails.add("Bays")
             with caplog.at_level("WARNING", logger="petritype.runner.owner"):
                 lines = list((await wire.send("fire", {"transition": "Nope"})).lines)
-            yard = wire.owner._loaded.outer.net.place_named("Yards").tokens[0]
+            words = "key 'crates' of token 1 in 'Bays' cannot be read: its function raised RuntimeError: the Bays key broke"
+            data = {"key": "crates", "place": "Bays", "token": "1", **where(wire.owner, yard)}
             [refusal] = [line for line in lines if line.get("id") == "3"]
-            [told] = [line for line in lines if line.get("method") == "key_failed"]
+            assert refusal["error"]["code"] == "unknown_transition"
             landed = [index for index, line in enumerate(lines)
                       if line.get("method") == "nested" and line["params"]["event"]["method"] == "landed"]
-            assert landed and landed[-1] < lines.index(told) < lines.index(refusal)
-            assert refusal["error"]["code"] == "unknown_transition"
-            assert told == {"method": "key_failed", "params": {
-                "data": {"key": "crates", "place": "Bays", "token": "1", **where(wire.owner, yard)},
-                "error_type": "KeyFailedError",
-                "message": "key 'crates' of token 1 in 'Bays' cannot be read: its function raised RuntimeError: the "
-                           "Bays key broke",
-                "marking_stamp": wire.owner.marking_stamp, "running": False, "running_stamp": 0,
-            }}
-            [earlier] = [line for line in lines if line.get("id") == "2"]
-            assert earlier["result"]["firings"][0]["status"] == "landed"
+            told = [line for line in lines if line.get("method") == "key_failed"]
+            earlier = [line for line in lines if line.get("id") == "2"]
+            if waited_for:
+                assert not told, "one telling"
+                assert landed[-1] < lines.index(refusal) < lines.index(earlier[0])
+                assert earlier == [{"id": "2", "error": {
+                    "message": f"KeyFailedError: {words}", "code": "key_failed", "data": data,
+                }}]
+            else:
+                assert not earlier
+                assert landed[-1] < lines.index(told[0]) < lines.index(refusal)
+                assert told == [{"method": "key_failed", "params": {
+                    "data": data, "error_type": "KeyFailedError", "message": words,
+                    "marking_stamp": wire.owner.marking_stamp, "running": False, "running_stamp": 0,
+                }}]
             assert asked == ["Bays(1)", "Yards(1)"] * 2
             [record] = [each for each in caplog.records if "could not be worked out" in each.getMessage()]
             assert "key 'crates' of token 1 in 'Bays' cannot be read" in record.getMessage()
+
+        run(go())
+
+    @pytest.mark.parametrize("method, params", [
+        ("fire", {"transition": "Ring"}), ("step", {}), ("fire", {"wait": True}), ("press", {"control": "ring"}),
+        ("launch", {"transition": "Wrap"}), ("cancel", {"transition": "Wrap"}),
+    ], ids=["a named fire", "a step", "a fire that waits", "a press", "a launch", "a cancel"])
+    def test_a_request_that_lands_a_firing_another_answer_waits_for_fails_that_answer(self, method, params):
+        """The bay's ``Load`` has returned as the request comes, whose own call lands it,
+        which fails the bay's key. The answer that waits for ``Load`` is ``key_failed``, as
+        where a wake lands it, and so is the request, whose call made the change. ``Ring``
+        and ``Wrap`` change no net a token carries."""
+        fails: set[str] = set()
+
+        def crates(bay: Net) -> int:
+            if fails:
+                raise RuntimeError("the Bays key broke")
+            return len(bay.place_named("Crates").tokens)
+
+        async def load(crate: int) -> int:
+            return crate
+
+        def bell(name: str, **more) -> Transition:
+            return Transition(name, lambda bell: None, inputs=[Arcs.take("bell", "Bells")], inline=True, **more)
+
+        @petri_net(name="bays", controls={"ring": ControlSpec.fire("Ring", "Ring")})
+        def bays() -> Net:
+            bay = NetOperations.build([
+                Place("Crates", int, [1]), Place("Loaded", int),
+                Transition("Load", load, inputs=[Arcs.take("crate", "Crates")], outputs=[Arcs.output("out", "Loaded")],
+                           waits_for_launch=True),
+            ])
+            return NetOperations.build([
+                Place("Bays", Net, [bay], nested=True, stepping="passive", keys={"crates": Key(crates, kind=int)}),
+                Place("Bells", int, [1, 2, 3]), bell("Ring"), bell("Wrap", waits_for_launch=True),
+            ])
+
+        async def go():
+            wire = Wire(bays)
+            await wire.send("load", {"net": "bays"})
+            net = wire.owner._loaded.outer.net
+            [bay] = net.place_named("Bays").tokens
+            await NetOperations.fire(net, "Wrap")
+            await NetOperations.fire(bay, "Load")
+            waiting = await wire.send("launch", {"transition": "Load", "nested_id": str(bay.net_id)})
+            assert not [line for line in waiting.lines if "id" in line], "it waits for its firing"
+            for _ in range(3):
+                await asyncio.sleep(0)  # Load, a task, begins and returns
+            fails.add("Bays")
+            lines = list((await wire.send(method, params)).lines)
+            error = {
+                "message": "KeyFailedError: key 'crates' of token 1 in 'Bays' cannot be read: its function raised "
+                           "RuntimeError: the Bays key broke",
+                "code": "key_failed", "data": {"key": "crates", "place": "Bays", "token": "1"},
+            }
+            assert [line for line in lines if "id" in line] == [{"id": "3", "error": error}, {"id": "2", "error": error}]
+            assert not [line for line in lines if line.get("method") == "key_failed"]
+            for launch in waiting.launches:
+                launch.coroutine.close()
 
         run(go())
 

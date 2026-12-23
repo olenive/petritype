@@ -2993,19 +2993,19 @@ implement this section.
   id and, for a place of a net inside, that net (§12.1), of the innermost
   key that failed; `message` names it and each other that failed. So is an
   answer that waits for its firings, once each has ended, where a key failed
-  as one of them ended in a net the key's token carries. A running net stops
-  on a key that fails as its turn or a landing changes such a net, launching
-  nothing more, after the answers that landing completes: `execution_stopped
-  {reason: "key_failed", error_type, message, data}`, `data` the same
-  object, `error_type` and `message` the key's error's, each other that
-  failed named in `message` (§6.3). Where neither an answer nor a stop tells
-  a key that failed, the notification `key_failed {data, error_type,
-  message}` does, these three as the stop's, after the change's own lines: a
-  landing in a net not running that no request waits for; a `reset` or a
-  `load` that ends what is in flight, before its `reloaded`; a request
-  answered with an error of its own; and a run stopped, reason
-  `transition_failed`, by a firing that failed in the same call or by its
-  turn's choice, before the `execution_stopped`.
+  as one of them ended, whatever call landed it, in a net the key's token
+  carries. A running net stops on a key that fails as its turn or a landing
+  changes such a net, launching nothing more, after the answers that landing
+  completes: `execution_stopped {reason: "key_failed", error_type, message,
+  data}`, `data` the same object, `error_type` and `message` the key's
+  error's, each other that failed named in `message` (§6.3). Where neither an
+  answer nor a stop tells a key that failed, the notification `key_failed
+  {data, error_type, message}` does, these three as the stop's, after the
+  change's own lines: a landing in a net not running that no request waits
+  for; a `reset` or a `load` that ends what is in flight, before its
+  `reloaded`; a request answered with an error of its own; and a run stopped,
+  reason `transition_failed`, by a firing that failed in the same call or by
+  its turn's choice, before the `execution_stopped`.
 
 ### 13.2 Filters
 
