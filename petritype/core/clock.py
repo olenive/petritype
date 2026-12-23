@@ -367,8 +367,10 @@ class ClockStates:
 
     @staticmethod
     def exact_ms(instant: datetime.datetime) -> float:
-        """An aware datetime as exact milliseconds since the Unix epoch."""
-        return ((instant - EPOCH) // _MICROSECOND) / 1000.0
+        """An aware datetime as exact milliseconds since the Unix epoch: a whole
+        millisecond exactly, whatever the year."""
+        # Divided as whole numbers: past the year 2255 the microseconds are more than a float holds exactly.
+        return ((instant - EPOCH) // _MICROSECOND) / 1000
 
     @staticmethod
     def ceil_ms(seconds: float) -> int:

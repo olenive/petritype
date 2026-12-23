@@ -193,6 +193,7 @@ No status raises for a designer's function that fails. A guard or a filter that 
 - A net around a subnet asks its functions again about a port that holds nets once one of those nets changes, at any depth. It kept its earlier answer, so a transition that reads the port could stay enabled, or not, though the net it reads had changed (`rules/nets-and-tokens.md` 14).
 - A guard, a priority function or a binding function given to several transitions of a net is asked once, in one piece of work, of the same tokens, levels and parameters, and its one answer, or its one failure, stands for every transition that asks. Each asked for itself, so one that reads external state could enable one of two transitions alike and not the other, and one that failed was asked again (`rules/nets-and-tokens.md` 14).
 - Working out how many times a batch firing does its transition, and an enabling degree, takes time that grows with the tokens, where it grew with their square: a search goes through what the firings counted before set aside once, and pairs by a key from one look through the place. With 4000 tokens a batch firing took 2 s to work out and takes 20 ms; one that pairs by a key took 22 s and takes 80 ms.
+- A clock moved to an instant past the year 2255, or started at one, reads that very millisecond. It could stand a few hundredths of a millisecond beside it, so `NetOperations.advance` could refuse the instant a net itself said something is due at, as past that instant, and a reading could be a millisecond early (`rules/time.md` 3, 5).
 
 ## 0.7.0, 2026-12-15
 
