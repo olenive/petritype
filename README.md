@@ -25,7 +25,7 @@ Each place declares the Python type it accepts, and every token is checked again
 
 ## Quickstart
 
-```python
+```python whole
 import asyncio
 from petritype import Arcs, NetOperations, Place, Transition
 
@@ -66,8 +66,8 @@ For pipeline-shaped nets, `build(..., expect_acyclic=True)` (or `NetCheck.assert
 
 A transition declares its arcs, `inputs` and `outputs`, in order, each named: an input by the transition function's argument it fills, an output by the result it carries. `Arcs` makes them:
 
-```python
-from petritype import Arcs, Filters
+```python whole
+from petritype import Arcs, Filters, Transition
 
 Transition("Cook", cook,
            inputs=[Arcs.take("eggs", "Eggs", list_of=3),                   # the three oldest eggs, as a list
@@ -107,8 +107,8 @@ Output arcs of one transition may share a place where each carries something els
 
 A transition function gives its results by output arc name with `Results`, or returns a value that goes by type along the one output arc whose place it fits; an arc left out gets no token, which its arc must allow. For routing of its own, a transition declares a **placement function**, handed what the transition function returned, which answers a `Placement`: output arc names and tokens, in the order they land.
 
-```python
-from petritype import Placement, Results
+```python whole
+from petritype import Arcs, Placement, Results, Transition
 
 def price(order: Order, promotions: list[Promotion]) -> Results:
     savings = [saving(p, order) for p in promotions if applies(p, order)]
@@ -136,7 +136,7 @@ The engine searches for a binding with the arcs in declaration order and each ar
 - **`timing`** — when a transition is due on its net's clock, made by `Timings`: `after`, `every`, `daily_at` or `Timings.function(f)`. **`net_time_deadline`** is by when each firing must have landed.
 - **`transition_selector`** — the net's one selector, `Selectors.function(f)`, handed the names of the firable transitions that can launch now; without one, `tie_break` chooses: `"first_declared"` (the default), `"last_declared"` or `"round_robin"`.
 
-```python
+```python fragment: ... stands for arcs and nets left out
 from petritype import Guards, Priorities, Selectors, Timings
 
 def fits(parcel: Parcel, van: Van, margin: float) -> bool:   # two arcs and a net parameter
@@ -168,7 +168,7 @@ Transition("Ship", ship, net_time_deadline=Timings.after(timedelta(minutes=5)), 
 
 A transition's **binding function** says what a firing takes, before it starts: the arcs declare the limits, and it chooses within them. Each argument names an input arc, an output arc or a net parameter, and carries a type hint; an arc that takes annotated `Candidates[T]` is one it decides, handed its free tokens, oldest first, with its place's `Level`, and the engine picks every other arc's tokens as before. It answers the tokens each arc it decides takes, or `None` where nothing can move, and the answer is judged against every limit, never cut:
 
-```python
+```python fragment: ... stands for arcs left out
 from petritype import BindingFunctions, Candidates
 
 def heaviest_two(parcels: Candidates[Parcel], pallet: Pallet) -> Optional[dict[str, list[Parcel]]]:
@@ -184,7 +184,9 @@ Three standard ones decide arcs of all, oldest token first: `BindingFunctions.as
 
 A firing has two moments, its launch and its landing. `fire` and `step` return at launch with a `Firing` for each (its `id`, `transition`, `path` and, once it has ended, its `outcome`); a net changes only inside a call on a net of its tree, so a transition function's result waits until a call lands it.
 
-```python
+```python whole
+from petritype import NetOperations
+
 firing = await NetOperations.fire(net, 'Double')     # by name, or the net's choice with none
 firings = await NetOperations.step(net)              # a maximal step of the net's own transitions
 await NetOperations.until_returned(net)              # woken, landing nothing, once there is something to land
@@ -203,7 +205,9 @@ A transition's `real_time_limit`, else its net's, else five minutes, is the real
 
 If a transition function raises, the firing fails, its outcome's error a `TransitionFailedError` (a run raises it), and every token it took is back in its place with its id. Landing is all or nothing: every output is checked before any lands. The function is handed copies of what it takes or reads unless their type is frozen, so a change it made before failing is not in the place; what it writes into a net its token carries lands only with the firing, and what it did outside the nets stays done.
 
-```python
+```python whole
+from petritype import NetOperations
+
 firing = await NetOperations.fire(net, 'Charge Card', wait=True)
 e = firing.outcome.error   # a TransitionFailedError, or None when it landed
 e.transition_name          # 'Charge Card'
@@ -216,7 +220,7 @@ e.later                    # None, or a LaterFailure: a second failure of the sa
 
 A transition, or its net for each transition that does not, may declare `tries`, how many times a firing's function may be started, and `wait_between_tries`, made by `Timings` (doubling from one second unless given); the firing keeps its tokens between tries. `switched_off_when_failed=True` switches the transition off when a firing of it fails, a cancel excepted, until `NetOperations.switch_on(net, "Charge")`; that failure ends no run:
 
-```python
+```python fragment: ... stands for arcs left out
 Transition("Charge", charge, tries=3, switched_off_when_failed=True, inputs=[...], outputs=[...])
 ```
 
@@ -243,8 +247,10 @@ A firing that has taken or reads a token holds the nets the token carries, as do
 
 A field annotated `Shared[...]` holds one value that is never copied: it counts as frozen, so a frozen token is handed over as itself, and a token that is copied shares the field with the original. It suits a data frame, an array or a trained model, and a lock or a client, which cannot be copied at all:
 
-```python
+```python whole
+import pandas as pd
 from petritype import Shared
+from pydantic import BaseModel
 
 class Batch(BaseModel, frozen=True):
     name: str
@@ -261,7 +267,7 @@ A place may declare a `capacity`, the most tokens it may hold, and a `minimum`, 
 
 A transition may declare that it fires in batches, `batch=True` or a bound, `batch_at_least` or `batch_at_most`: one firing does its transition as many times as the search finds a binding, up to the most, with one call of its transition function. Each arc that takes declares `list_of` and hands that many for each time, and the function gives a list along each output arc:
 
-```python
+```python whole
 import asyncio
 from petritype import Arcs, NetOperations, Place, Transition
 
@@ -284,8 +290,9 @@ print(len(net.place("Greenware").tokens))   # 3: one firing, three times; the lu
 
 A token can hold nets of its own: declare the place `nested=True`, and each token is a `Net` or an object whose `__petritype_nets__()` names the nets it holds. A **subnet place**, `SubnetPlace("Level 1", level_net)`, holds one net for the whole life of the net around it, reached through the subnet's [ports](#ports-and-encapsulated-nets). The net around runs the nets inside it as part of running itself, in the order each place's **stepping rule** gives: `"inner_first"` (the default), `"take_turns"`, `"outer_first"` or `"passive"`, which leaves them to the program. An arc that takes a token which carries a net names in its `reaches` the places of that net its transition function writes, and the function passes the token on back to its place:
 
-```python
-from petritype import NestedNets, PassOn, Port, SubnetPlace
+```python whole
+from petritype import Arcs, NestedNets, Net, PassOn, Place, Port, SubnetPlace, Transition
+from pydantic import BaseModel
 
 class Vehicle(BaseModel):
     name: str
@@ -297,7 +304,7 @@ def board(passenger: str, vehicle: Vehicle) -> PassOn[Vehicle]:
     NestedNets.put(vehicle.cabin, "Door", [passenger])   # the only way in: through the token, at a port
     return PassOn(vehicle)                               # back where it stood, with its id
 
-Place("Depot", Vehicle, [bus], nested=True, stepping="outer_first")
+Place("Depot", Vehicle, [Vehicle(name="Bus 7", cabin=cabin)], nested=True, stepping="outer_first")
 Transition("Board Depot", board,
            inputs=[Arcs.take("passenger", "Platform"),
                    Arcs.take("vehicle", "Depot", reaches=("Door",))],   # the cabin marks "Door" port=True
@@ -314,7 +321,9 @@ A transition function changes no net of its own tree but the nets carried by the
 
 A net marks its **port** places, `Place("Orders In", str, port=True)`, where tokens may come in from outside. Every net is **encapsulated** unless it is built with `exposed=True`: from outside, tokens are put, taken and replaced only at its ports, and the program and the runner write no place of a net inside an encapsulated net. So the drawing of a net shows every way a token comes into it, and a write from outside at a place that is not a port is refused with `EncapsulatedNetError`:
 
-```python
+```python whole
+from petritype import NestedNets, NetOperations, Place
+
 post = NetOperations.build([
     Place("Inbox", str, port=True),   # written from outside
     Place("Ledger", str),             # the post's own
@@ -333,7 +342,7 @@ A **group** is a named set of places and transitions of one net, set with `group
 
 A place can declare **keys**, named values worked out from each token as it lands, and a net can then be asked for the tokens a filter accepts:
 
-```python
+```python fragment: ... stands for tokens left out
 from petritype import Filters, Key, Parameter, Query
 
 Place("Dock", Parcel, [...], keys=("weight", "zone", "courier"))            # fields, of their annotated kinds
@@ -354,7 +363,7 @@ A filter is made by `Filters`: the standard ones compare a key with a value or a
 
 Built-in Graphviz rendering shows the net structure, types and current tokens, and, in concurrent runs, the transitions whose firings are in flight. The example notebooks (marimo) step through and animate execution live.
 
-```python
+```python fragment: it needs Graphviz, and a notebook to display in
 from petritype.plotting.rustworkx_graph import RustworkxGraph
 from petritype.plotting.simple_graphviz import SimpleGraphvizVisualization
 
@@ -381,8 +390,8 @@ A net whose places all have a JSON form (pydantic models, scalars, nets) can be 
 
 `@petri_net` marks a function as a net factory, with a mode (`manual`, `24/7`, `batch` or `cron`), for discovery and for the [protocol runner](#net-protocol--run-a-net-as-a-process); restarting a `24/7` net that failed is the host's job. Beside it a net can declare the controls a viewer shows for it and how its places are drawn:
 
-```python
-from petritype import ControlSpec, PlaceStyle, petri_net
+```python whole
+from petritype import ControlSpec, Net, PlaceStyle, petri_net
 
 @petri_net(
     name="traffic-light",
@@ -403,7 +412,7 @@ The protocol runner serves the controls in the topology and runs one when a view
 
 Beyond firing by hand, `Runner` runs a net to rest or for as long as it is wanted, while you watch it and write to it. The net is the single source of truth; `Runner` is a set of functions, and the run's state is a `RunContext` the caller owns.
 
-```python
+```python whole
 from petritype import ExecutionMode, NetOperations, RunContext, Runner
 
 watching = NetOperations.observe(net, render)   # render(event, path, net), at every change
@@ -427,7 +436,7 @@ The `RunContext` and `Runner` docstrings say the rest.
 
 A test on a clock that stands still never sleeps: a run given `until` moves the clock to each instant something is due.
 
-```python
+```python whole
 import asyncio
 from datetime import datetime, timedelta, timezone
 from petritype import Arcs, Clock, NetOperations, Place, RunContext, Runner, Timings, Transition

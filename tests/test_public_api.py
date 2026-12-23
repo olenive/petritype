@@ -133,7 +133,7 @@ def names_the_readme_uses() -> set[str]:
     """The identifiers in the README's Python blocks and in its backticks (the
     first part of a dotted one, ``NestedNets.put`` giving ``NestedNets``)."""
     text = README.read_text()
-    in_code = re.findall(r"[A-Za-z_][A-Za-z0-9_]*", "\n".join(re.findall(r"```python\n(.*?)```", text, flags=re.S)))
+    in_code = re.findall(r"[A-Za-z_][A-Za-z0-9_]*", "\n".join(re.findall(r"```python[^\n]*\n(.*?)```", text, flags=re.S)))
     in_ticks = [ticked.split(".")[0] for ticked in re.findall(r"`([A-Za-z_][A-Za-z0-9_.]*)", text)]
     return set(in_code) | set(in_ticks)
 
