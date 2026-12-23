@@ -10064,8 +10064,8 @@ class KeptAnswers:
     guard, priority or filter names it (``param``); a switch, a launch, a landing or a
     failure, that transition (``transition``); a load, everything (``everything``). Any
     change in a net marks, in each net around it, the transitions on the place of the
-    token that carries it, at any depth, since a guard, a filter or a key may read
-    into it (``changed``), and the keys kept for that token are stale (``_KeptKeys``).
+    token that carries it, at any depth, in both nets where that place is a port, since
+    a guard, a filter or a key may read into it (``changed``), and the keys kept for that token are stale (``_KeptKeys``).
     A marked answer is worked out again when it is next needed.
 
     **One working out.** An answer is worked out in stages that share its working
@@ -10249,13 +10249,22 @@ class KeptAnswers:
         if owner is None:
             return
         KeptAnswers._mark_on(owner, place)
-        if place.port and owner._inside is not None:
-            outer = _NETS_BY_ID.get(owner._inside[0])
-            if outer is not None and outer is not owner:
-                holder = outer.place_named(owner._inside[1])
-                if isinstance(holder, SubnetPlace) and holder.subnet is owner:
-                    KeptAnswers._mark_on(outer, place)
+        if place.port:
+            around = KeptAnswers._around_the_port(owner)
+            if around is not None:
+                KeptAnswers._mark_on(around, place)
         KeptAnswers.changed(owner)
+
+    @staticmethod
+    def _around_the_port(owner: Net) -> Optional[Net]:
+        """The net whose arcs may name a port of ``owner``: the one around it, where
+        ``owner`` is the net of a subnet place there; else ``None``."""
+        inside = owner._inside
+        outer = None if inside is None else _NETS_BY_ID.get(inside[0])
+        if inside is None or outer is None or outer is owner:
+            return None
+        holder = outer.place_named(inside[1])
+        return outer if isinstance(holder, SubnetPlace) and holder.subnet is owner else None
 
     @staticmethod
     def places_of(net: Net, keys: Iterable[PlaceKey]) -> None:
@@ -10298,14 +10307,8 @@ class KeptAnswers:
         owner = None if place._net is None else _NETS_BY_ID.get(place._net)
         if owner is None:
             return
-        nets = [owner]
-        if place.port and owner._inside is not None:
-            outer = _NETS_BY_ID.get(owner._inside[0])
-            if outer is not None and outer is not owner:
-                holder = outer.place_named(owner._inside[1])
-                if isinstance(holder, SubnetPlace) and holder.subnet is owner:
-                    nets.append(outer)
-        for net in nets:
+        around = KeptAnswers._around_the_port(owner) if place.port else None
+        for net in (owner,) if around is None else (owner, around):
             names = KeptAnswers.index(net).by_level.get(id(place), ())
             if names:
                 for name in names:
@@ -10339,9 +10342,10 @@ class KeptAnswers:
         """Something in ``net`` changed: what it keeps of the nets inside it is worked
         out again, and so is, in each net around it at any depth, what it keeps of
         them, and the answers of the transitions on the place of the token that
-        carries it, since a guard, a filter or a key may read into the net it carries;
-        what a filter answered of the tokens of that place is dropped too. Each net's count of changes (``_gen``) moves, which marks stale the keys kept
-        for a token that carries it (``_KeptKeys``), and the change being made notes
+        carries it, those of the net around a port included, since a guard, a filter or
+        a key may read into the net it carries; what a filter answered of the tokens of
+        that place is dropped too. Each net's count of changes (``_gen``) moves, which
+        marks stale the keys kept for a token that carries it (``_KeptKeys``), and the change being made notes
         that token, to work its keys out again once it is whole (``_KeptKeys``).
         Follows the nets' notes outward (``Containment.noted_around``): a stale note
         marks too much, never too little."""
@@ -10361,6 +10365,10 @@ class KeptAnswers:
             if isinstance(place, Place):
                 carriers.append(place)
                 KeptAnswers._mark_on(outer, place)
+                if place.port:
+                    around = KeptAnswers._around_the_port(outer)
+                    if around is not None:
+                        KeptAnswers._mark_on(around, place)
                 if place.keys:
                     _KeptKeys.noted(place, inner)
             for carrier in carriers:

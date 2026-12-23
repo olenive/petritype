@@ -190,6 +190,7 @@ No status raises for a designer's function that fails. A guard or a filter that 
 - "Even shares", "declaration order" and "as much as fits" answer in time that grows with the tokens, where "even shares" grew with their cube and declaration order with their square: 800 tokens shared evenly between two arcs took 650 ms and take under 1 ms. Their answers are the same.
 - A designer's wait between tries has a name of its own, as every other function of a net has: one named as another wait, a filter or any other function that is a different function is refused when the net is built; it was taken (`rules/nets-and-tokens.md` 15).
 - A filter is asked once of a token in one piece of work, whatever arcs of the net carry it: arcs of two transitions, or an inhibitor arc, each asked it again. Its one answer stands for them all, a failure too, until the next piece of work or a change in a net the token carries (`rules/nets-and-tokens.md` 14, 15).
+- A net around a subnet asks its functions again about a port that holds nets once one of those nets changes, at any depth. It kept its earlier answer, so a transition that reads the port could stay enabled, or not, though the net it reads had changed (`rules/nets-and-tokens.md` 14).
 
 ## 0.7.0, 2026-12-15
 
