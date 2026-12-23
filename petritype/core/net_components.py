@@ -22454,19 +22454,21 @@ class NetOperations:
         ``net``'s own first, then those of each net inside, depth first, each net's in
         the order launched. The nets
         inside a net are looked for once its own firings are cancelled, so a firing in
-        a net a token one of them held carries is cancelled too, and nothing is left
-        reserved or in flight in any of those nets. As every call that lands, it first
+        a net a token one of them held carries is cancelled too, after them. As every
+        call that lands, it first
         lands what has returned, in every net of the tree ``net`` is in, from the
         outermost down, and fails what is out of time, a firing between tries past its
         deadline or whose wait failed among it, in a net a firing holds with a token
         once the cancel has ended that one; it hands back none of a net around ``net``
-        or beside it, as a catch-up does not;
+        or beside it, as a catch-up does not, and launches no try there or here;
         each firing still in flight then fails as
         ``"cancelled"``: its tokens go back with their ids, ``Failed`` is told to the
         observers and the record, and its ``Firing`` carries that outcome. The cancel
         of every firing left in those nets is asked before any ends: from then its
         function reads its firing abandoned and is refused every change to its tree,
-        and whichever call lands the firing ends it as cancelled. An async
+        and whichever call lands the firing ends it as cancelled. It ends those and no
+        others: a firing another call launches while the cancel gives a stopped function
+        its turn stays, in whichever net it is. An async
         transition function's task is cancelled and given one turn of the loop to stop;
         a function that has not returned is abandoned (``AbandonedFunctions``), and the
         net launches nothing until it returns. Every firing reserved ends so too, in

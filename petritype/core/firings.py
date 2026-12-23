@@ -2250,6 +2250,16 @@ class Flights:
             Flights.hand_back([Flights.end_cancelled(flight)], handed)
 
     @staticmethod
+    async def _end_asked(flights: Sequence[_Flight], handed: list[Firing]) -> None:
+        """End each of ``flights``, those of one net under way as a cancel asked: one whose
+        cancel was not asked, since it had failed between tries in a net then held, by that
+        failure (``_ended_between_tries``), the others as cancelled (``cancel``)."""
+        for flight in flights:
+            if flight.cancel is None and Flights._ended_between_tries(flight):
+                Flights.hand_back([flight.handle], handed)
+        await Flights.cancel(flights, handed)
+
+    @staticmethod
     async def stop(flights: Sequence[_Flight]) -> None:
         """Cancel the task of each of ``flights`` whose async transition function still
         runs, for a cancel of its firing, and give them one turn of the loop to stop: what
@@ -3172,16 +3182,19 @@ class Launching:
         ``net`` is in lands first, from the outermost down, and what is out of time
         fails, and what failed between tries (``_end_failed_between_tries``), but in a
         net a firing holds with a token, where it fails once the cancel, or a later
-        call, has ended that firing; no try launches. Then the cancel of every other
-        firing left in ``net`` and the nets inside it is asked
+        call, has ended that firing; no try launches, in any net of the tree. Then the
+        cancel of every other firing under way in ``net`` and the nets inside it, those a firing's tokens carry
+        among them (``KeptAnswers.with_firings``), is asked
         (``Flights.ask_cancel``), so that none of them lands, or has a change taken,
         while the cancel gives another its turn to stop; then each is cancelled
-        (``Flights.cancel``), all in one change (``NetEvents.one_change``). A net's own
-        firings are cancelled before the nets inside it are looked for
+        (``Flights.cancel``), all in one change (``NetEvents.one_change``), and no other:
+        a firing another call launches in such a turn stays, in whichever net it is. A
+        net's own firings are cancelled before the nets inside it are looked for
         (``KeptAnswers.depth_first_afresh``): a token a cancelled firing took is back
-        in its place by then, so a firing reserved in a net it carries, which no walk
-        found while the firing held it, is cancelled too, its cancel asked then. Hands
-        back every firing of these nets it ended, and every one whose cancel it asked
+        in its place by then, so a firing reserved in a net it carries is found, and
+        cancelled after it; those of a net another call moves or takes meanwhile, where the
+        walk does not find it, come last.
+        Hands back every firing of these nets it ended, and every one whose cancel it asked
         that another call ended and that no cancel or catch-up hands back
         (``Flights.hand_back``): those landed or failed before the cancel first, net by
         net, then those cancelled; ``handed`` gathers them. What ended in another net of
@@ -3205,8 +3218,7 @@ class Launching:
                 Flights._end_failed_between_tries(each, mine)
                 ended.extend(sorted(handed[before:], key=lambda firing: firing.id))
             NestedNets.drain(outermost)
-            nets = Flights.tree(net)
-            asked = {id(each): list(each._live.values()) for each in nets}
+            asked = {id(each): list(each._live.values()) for each in KeptAnswers.with_firings(net)}
             for flight in (flight for flights in asked.values() for flight in flights):
                 # One that failed between tries is still here where its net is held: it fails once this lets go of it.
                 if not Flights._fails_between_tries(flight):
@@ -3215,12 +3227,14 @@ class Launching:
             for each in KeptAnswers.depth_first_afresh(
                 net, lambda inner: id(inner) in asked or Flights._entered(inner),
             ):
-                flights = list({id(flight): flight for flight in (*asked.pop(id(each), ()), *each._live.values())}.values())
+                flights = asked.pop(id(each), [])
                 cancelled.extend(flights)
-                Flights._end_failed_between_tries(each, handed)
-                await Flights.cancel(flights, handed)
+                await Flights._end_asked(flights, handed)
             for flights in asked.values():
-                cancelled.extend(flights)  # their net has left the tree since
+                # Their net has left the tree since, all of them ended, or is where the walk did not find it: moved by
+                # another call to where it had been, or taken by a firing one launched.
+                cancelled.extend(flights)
+                await Flights._end_asked(flights, handed)
             NestedNets.drain(outermost)
         Flights.hand_back(
             [flight.handle for flight in cancelled if flight.handle.ended and not flight.handle._handed_back], handed,
