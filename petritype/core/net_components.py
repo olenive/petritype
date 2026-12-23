@@ -22466,8 +22466,11 @@ class NetOperations:
         observers and the record, and its ``Firing`` carries that outcome. The cancel
         of every firing left in those nets is asked before any ends: from then its
         function reads its firing abandoned and is refused every change to its tree,
-        and whichever call lands the firing ends it as cancelled. It ends those and no
-        others: a firing another call launches while the cancel gives a stopped function
+        and whichever call lands the firing ends it as cancelled. One reserved or between
+        tries in a net that the abandoned function of a firing keeps with a token is
+        handed back under way, its ``outcome`` ``None``: it never launches, and the first
+        call that lands once that function has returned ends it as cancelled. It ends
+        those and no others: a firing another call launches while the cancel gives a stopped function
         its turn stays, in whichever net it is. An async
         transition function's task is cancelled and given one turn of the loop to stop;
         a function that has not returned is abandoned (``AbandonedFunctions``), and the
@@ -22475,7 +22478,7 @@ class NetOperations:
         the order reserved among the others, its tokens back and no function
         abandoned. For a program about to replace its net, as the protocol runner
         does at a ``reset`` or a ``load``. An observer that raises as it is told is
-        raised once every firing has ended."""
+        raised once every firing it ends has ended."""
         from petritype.core.firings import Flights, Launching
         with Flights.handing_back() as handed, _KeptKeys.change():
             return await Launching.cancel_in_flight(net, handed)

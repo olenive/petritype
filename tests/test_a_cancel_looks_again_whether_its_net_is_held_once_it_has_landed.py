@@ -12,7 +12,7 @@ from typing import Any, Awaitable, Callable
 import pytest
 
 from petritype import (
-    Arcs, Clock, Firing, HeldByFiringError, ManualTime, NestedNets, Net, NetOperations, PassOn, Place, Port,
+    AbandonedFunctions, Arcs, Clock, Firing, HeldByFiringError, ManualTime, NestedNets, Net, NetOperations, PassOn, Place, Port,
     SubnetHeldError, SubnetPlace, Transition,
 )
 from tests.test_a_cancel_ends_what_was_under_way_when_it_asked import MINUTE, NINE, fired, how, in_a_turn_of, nodes
@@ -109,7 +109,8 @@ def test_a_cancel_of_a_net_held_before_it_is_refused_at_once(call: str, holds: s
 def test_a_cancel_of_the_net_around_ends_the_firing_that_holds_it_too(
     holds: str, reserved: bool, monkeypatch: pytest.MonkeyPatch,
 ):
-    """``Move`` is launched before the cancel asks, so it is the cancel's."""
+    """``Move`` is launched before the cancel asks, so it is the cancel's. Its function runs
+    on where it was in flight, and keeps the token: ``Hold`` then ends once it has returned."""
     async def go() -> None:
         yard, late = Yard(holds, reserved), []
         hold, park = await yard.begun()
@@ -120,9 +121,15 @@ def test_a_cancel_of_the_net_around_ends_the_firing_that_holds_it_too(
         in_a_turn_of(monkeypatch, "landing", yard.yard, meanwhile)
         try:
             assert await NetOperations.cancel_in_flight(yard.net) == [*late, hold]
-            assert how(park) == "timed_out" and how(late[0]) == how(hold) == "cancelled"
+            keeps = not reserved and holds != "holds its port"
+            assert how(park) == "timed_out" and how(late[0]) == "cancelled" and how(hold) == (None if keeps else "cancelled")
+            records = AbandonedFunctions.of(yard.net)
         finally:
             yard.gate.set()
+        for record in records:
+            await asyncio.wait_for(AbandonedFunctions.returned(record), 5)
+        await NetOperations.catch_up(yard.net)
+        assert how(hold) == "cancelled"
 
     asyncio.run(go())
 

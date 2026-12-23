@@ -1272,13 +1272,18 @@ class Owner:
         lands, and every firing still in flight is cancelled and told ``failed``, kind
         ``"cancelled"``, with its ``put_back`` (``NetOperations.cancel_in_flight``); a
         function of one that has not returned is abandoned, and the net built next launches
-        nothing until it returns. The wake ends with the net. The run ends with it too,
-        so its own firing stops nothing; the answers that waited are given as the
-        cancellation leaves the net."""
+        nothing until it returns. One the cancel left in a net such a function keeps ends
+        here too (``Flights.end_left``), since no call lands in this net again. The wake
+        ends with the net. The run ends with it too, so its own firing stops nothing; the
+        answers that waited are given as the cancellation leaves the net."""
         loaded = self._loaded
         loaded.running = False
         try:
-            await NetOperations.cancel_in_flight(loaded.outer.net)
+            try:
+                await NetOperations.cancel_in_flight(loaded.outer.net)
+            finally:
+                with _KeptKeys.change():
+                    Flights.end_left(loaded.outer.net)
         except Exception:  # an observer of the program's; each firing has ended
             _log.exception("cancelling the firings in flight raised")
         if loaded.wake is not None and not loaded.wake.done():

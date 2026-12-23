@@ -19,6 +19,7 @@ import pytest
 from pydantic import ValidationError
 
 from petritype import (
+    AbandonedFunctions,
     Arcs,
     CarrierBusyError,
     Enabling,
@@ -513,6 +514,13 @@ class Gate:
         assert await asyncio.to_thread(self.entered.wait, 5), "the transition function never started"
 
 
+async def lets_go(net: Net, where: Net) -> None:
+    """The one abandoned function of ``where`` returns, and a call on ``net`` lands."""
+    [record] = AbandonedFunctions.of(where)
+    await asyncio.wait_for(AbandonedFunctions.returned(record), 5)
+    await NetOperations.catch_up(net)
+
+
 def holder(kind: str, gate: Gate) -> Transition:
     """``Hold`` holds the carrier at ``Dock`` while its transition function waits for
     ``gate``: it takes it, cancelling what is reserved, and consumes it; it reads it; or
@@ -547,8 +555,9 @@ def ends(events: list) -> list[tuple]:
 @pytest.mark.parametrize("kind", ["takes", "reads", "passes on"])
 async def test_a_deep_cancel_cancels_a_reservation_inside_a_carrier_a_firing_in_flight_holds(kind, depth):
     """``Hold`` is in flight holding the carrier, which ``cancel_in_flight`` puts back as it
-    cancels ``Hold``; the reservation in the carrier's net, or one level deeper, is then
-    cancelled too, and told after ``Hold``, its path where the carrier stands."""
+    cancels ``Hold``, whose function keeps it until it returns; the reservation in the
+    carrier's net, or one level deeper, is cancelled at the first call after, and told so,
+    its path where the carrier stands."""
     gate = Gate()
     work = worker()
     carried = carrying(work, depth - 1)
@@ -562,7 +571,9 @@ async def test_a_deep_cancel_cancels_a_reservation_inside_a_carrier_a_firing_in_
     finally:
         gate.open.set()
     assert [firing.transition for firing in ended] == ["Hold", "Work"]
-    assert cancelled(hold) and cancelled(reservation)
+    assert cancelled(hold) and reservation.reserved and work.place("In").tokens == []
+    await lets_go(net, net)
+    assert cancelled(reservation)
     assert not NetOperations.firings_reserved(work) and work.place("In").tokens == [1]
     assert net.place("Dock").tokens == [carried]
     path = (PathStep("Dock", 1, ""),) + ((PathStep("Seats", 1, ""),) if depth == 2 else ())
@@ -586,7 +597,9 @@ async def test_a_deep_cancel_looks_into_a_carrier_a_firing_in_a_net_inside_holds
     finally:
         gate.open.set()
     assert [firing.transition for firing in ended] == ["Hold", "Work"]
-    assert cancelled(hold) and cancelled(reservation) and not NetOperations.firings_reserved(work)
+    assert cancelled(hold) and reservation.reserved
+    await lets_go(net, shed)
+    assert cancelled(reservation) and not NetOperations.firings_reserved(work)
     shed_path = (PathStep("Sheds", 1, ""),)
     assert ends(net.drain_events()) == [
         (shed_path, "Hold", 1, "cancelled"), (shed_path + (PathStep("Dock", 1, ""),), "Work", 1, "cancelled"),

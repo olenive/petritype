@@ -3,7 +3,7 @@ the net's clock or by its real-time limit, whether its function runs or it waits
 tries, then cancels the rest (rules/firing.md 23). In a net a firing holds with a token
 nothing fails until that firing lets go (rules/nets-inside-nets.md 20): where the cancel
 ends the firing and so lets go, what is out of time there fails then, before the rest there
-is cancelled. No test waits by time: clocks stand still, and a function on a thread waits
+is cancelled; where its abandoned function keeps the token, once that has returned. No test waits by time: clocks stand still, and a function on a thread waits
 at a gate."""
 
 import asyncio
@@ -144,18 +144,25 @@ def test_a_firing_past_its_deadline_fails_by_it_as_what_held_its_net_lands_in_th
 
 
 @pytest.mark.parametrize("holds", BY_ITS_TOKEN)
-def test_a_firing_past_its_deadline_is_cancelled_while_the_abandoned_function_of_the_cancel_keeps_its_net(holds: str):
+def test_a_firing_past_its_deadline_fails_by_it_once_the_abandoned_function_that_kept_its_net_has_returned(holds: str):
     """``Move``'s function runs on as the cancel abandons it, and keeps the till: nothing
-    fails by its deadline there, and the cancel, which leaves nothing under way, cancels."""
+    fails there yet. ``Charge`` had failed before the cancel asked, which neither asks its
+    cancel nor hands it back."""
     async def go() -> None:
         yard = Yard(holds, "a deadline")
         try:
             handed, told = await cancelled(yard, "in flight")
-            assert len(AbandonedFunctions.of(yard.net)) == 1
+            [record] = AbandonedFunctions.of(yard.net)
+            assert handed == [("Move", "cancelled")] and told == []
         finally:
             yard.gate.set()
-        assert handed == [("Move", "cancelled"), ("Charge", "cancelled")]
-        assert told == [f"{CANCELLED}; {ITS_TRY}"]
+        told = heard(yard.net)
+        await asyncio.wait_for(AbandonedFunctions.returned(record), 5)
+        await NetOperations.catch_up(yard.net)
+        assert [event.error for event in told] == [
+            f"DeadlinePassedError: {PASSED}; it failed late, since the function of firing 1 of transition 'Move' of net "
+            f"'#{yard.net.net_id}', abandoned when its firing was cancelled, held its net; {ITS_TRY}",
+        ]
 
     asyncio.run(go())
 

@@ -1485,7 +1485,7 @@ def _launch_due(
 
     def between() -> dict[int, tuple[_Flight, int]]:
         return {
-            id(flight): (flight, flight.firing_ids.try_number) for each in walk() for flight in Flights.between_tries(each)
+            id(flight): (flight, flight.firing_ids.try_number) for each in walk() for flight in Flights._may_end_waiting(each)
         }
 
     def moved() -> None:

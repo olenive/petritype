@@ -293,7 +293,9 @@ class _Flight:
     reserved is, ``firing_ids.next_try_ms`` set; whether a cancel of it was asked for
     or declared (``drop``, ``cancel``): its failure as cancelled then ends no run; how
     a cancel asked of it ends it, whichever call lands it (``cancel``,
-    ``Flights.ask_cancel``); whether the library cancelled its async function's task,
+    ``Flights.ask_cancel``); whether that cancel left it, reserved or between tries, in
+    a net a firing held, to end at the first call that lands once that lets go
+    (``left``, ``Flights._ended_waiting``); whether the library cancelled its async function's task,
     not yet ended, as the firing's limit had passed or its cancel was asked
     (``stopped``), so that a cancellation the task then ends with is no failure of the
     function's own; whether what it came to is its last failure whatever tries remain
@@ -324,6 +326,7 @@ class _Flight:
     later: Optional[LaterFailure] = None
     tried: Optional[_FailedTry] = None
     cancel: Optional[bool] = None
+    left: bool = False
     stopped: bool = False
 
     @property
@@ -849,13 +852,14 @@ class Flights:
 
     @staticmethod
     def hand_back(firings: Iterable[Firing], handed: Optional[list[Firing]]) -> None:
-        """The call gathering ``handed`` hands back each of ``firings``, ended: marked
-        at once, before any other call has a turn, so that no other cancel hands it back
-        too. Nothing where the call hands back none, ``None``."""
+        """The call gathering ``handed`` hands back each of ``firings``: one that has
+        ended marked at once, before any other call has a turn, so that no other cancel
+        hands it back too; one a cancel left (``_Flight.left``) not, since it has yet to
+        end. Nothing where the call hands back none, ``None``."""
         if handed is None:
             return
         for firing in firings:
-            object.__setattr__(firing, "_handed_back", True)
+            object.__setattr__(firing, "_handed_back", firing.ended)
             handed.append(firing)
 
     @staticmethod
@@ -868,7 +872,8 @@ class Flights:
         returned is abandoned (``AbandonedFunctions``); an async one is cancelled and
         given one turn of the loop to stop, and abandoned if it has not. And a firing
         whose async transition function's loop has closed is cancelled. A firing whose
-        cancel was asked ends at its limit as that cancel ends it (``end_cancelled``), and
+        cancel was asked ends at its limit as that cancel ends it (``end_cancelled``), one
+        that a cancel left ends once no firing holds the net (``_ended_waiting``), and each
         is given here, in the order launched, ``handed`` as for ``land_net``. Each of the
         others lands, failed, with what has returned, in the order launched
         (``_land_returned``)."""
@@ -876,6 +881,9 @@ class Flights:
         AbandonedFunctions.notice(net)
         for flight in list(net._live.values()):
             Flights._check_loop(flight)
+            if flight.left and Flights._ended_waiting(flight):
+                Flights.hand_back([flight.handle], handed)
+                ended.append(flight.handle)
             if flight.done is not None or not flight.started:
                 continue
             kind = Flights._overdue(flight)
@@ -1339,14 +1347,19 @@ class Flights:
         )
 
     @staticmethod
-    def _ended_between_tries(flight: _Flight) -> bool:
-        """End ``flight`` where it has failed between tries (``_fails_between_tries``), by
-        its deadline first, whether or not its transition is switched on; in a net a
-        firing holds with a token, once that lets go. Whether it ended."""
+    def _ended_waiting(flight: _Flight, held_too: bool = False) -> bool:
+        """End ``flight`` where a cancel left it (``_Flight.left``), as that cancel ends
+        it, or where it has failed between tries (``_fails_between_tries``), by its
+        deadline first, whether or not its transition is switched on; in a net a firing
+        holds with a token, once that lets go, unless ``held_too`` (``end_left``). Whether
+        it ended."""
         net, firing_ids = flight.net, flight.firing_ids
-        if not Flights._fails_between_tries(flight) or HeldTokens.held_still(net) is not None:
+        if not (flight.left or Flights._fails_between_tries(flight)) \
+                or not held_too and HeldTokens.held_still(net) is not None:
             return False
-        if NetTimeDeadlines.passed(firing_ids):
+        if flight.left:
+            Flights.end_cancelled(flight)
+        elif NetTimeDeadlines.passed(firing_ids):
             error = NetOperations._deadline_passed(flight.transition, firing_ids, net, between=True)
             Flights._end_between(flight, error, after_its_try=True)
         else:
@@ -1355,12 +1368,12 @@ class Flights:
         return True
 
     @staticmethod
-    def _end_failed_between_tries(net: Net, handed: Optional[list[Firing]]) -> None:
-        """End each firing of ``net`` that has failed between tries, as a call that lands
-        does (``launch_due_in``), into ``handed`` (``hand_back``): for a cancel, which
-        launches no try."""
-        for flight in Flights._waiting_for_a_try(net):
-            if Flights._ended_between_tries(flight):
+    def _end_waiting(net: Net, handed: Optional[list[Firing]]) -> None:
+        """End each firing of ``net`` that has failed between tries or that a cancel left
+        (``_ended_waiting``), as a call that lands does (``launch_due_in``), into
+        ``handed`` (``hand_back``): for a cancel, which launches no try."""
+        for flight in Flights._may_end_waiting(net):
+            if Flights._ended_waiting(flight):
                 Flights.hand_back([flight.handle], handed)
 
     @staticmethod
@@ -1426,7 +1439,8 @@ class Flights:
         every net before any try launches, but in a net a firing, or its abandoned
         function, holds with a token (``HeldTokens.held_still``), where nothing fails until
         that lets go (``rules/nets-inside-nets.md`` 20); so does one whose wait failed when a
-        parameter changed, with its error; and one a copy of whose tokens raises as its try
+        parameter changed, with its error, and one a cancel left there (``_Flight.left``) ends as
+        cancelled; and one a copy of whose tokens raises as its try
         launches (``_launch_try``) fails then. An inline try lands here, and where it failed
         and its next is due at once (``Retries.at_once``), that one goes next, before any
         other. Once a try has landed or failed here the nets are walked and the order
@@ -1465,20 +1479,26 @@ class Flights:
             return at if at is not None and (flight is again or looked is not None and at <= looked) else None
 
         def found(net: Net, flight: _Flight) -> bool:
-            """Whether the deadline of ``flight``, where it has passed, had as this call looked,
-            its net held then and let go since, or its next try is one this call launches."""
+            """Whether a cancel left ``flight``, or its deadline, where it has passed, had as this
+            call looked, its net held then and let go since, or its next try is one this call
+            launches."""
             deadline = flight.firing_ids.deadline_ms
-            return looked is not None and deadline is not None and deadline <= looked or due_at(net, flight) is not None
+            return looked is not None and (flight.left or deadline is not None and deadline <= looked) \
+                or due_at(net, flight) is not None
 
         while True:
             nets = list(walk())
             first = looked is None and not alone
             if first and nets:
                 looked = ClockStates.reading(nets[0]._clock)
+            let_go = False
             for net in nets:
-                for flight in Flights._waiting_for_a_try(net):
-                    if (first or found(net, flight)) and Flights._ended_between_tries(flight):
+                for flight in Flights._may_end_waiting(net):
+                    if (first or found(net, flight)) and Flights._ended_waiting(flight):
+                        let_go = let_go or bool(flight.firing_ids.lent)
                         moved(flight)
+            if let_go:
+                continue  # the nets its tokens carry are walked now, and what waits there may end
             due: list[tuple[bool, int, int, int, _Flight]] = []
             for at_walk, net in enumerate(nets):
                 due.extend(
@@ -1489,7 +1509,7 @@ class Flights:
             recounted = False
             for _others, at, _at_walk, _firing, flight in due:
                 net = flight.net
-                if Flights._ended_between_tries(flight):  # its wait failed as an observer was told something here
+                if Flights._ended_waiting(flight):  # its wait failed as an observer was told something here
                     moved(flight)
                     break
                 if Flights._held(net):
@@ -1532,6 +1552,29 @@ class Flights:
         """The firings of ``net`` between tries that wait for their next try: one whose
         cancel was asked launches none, and ends as that cancel ends it (``ask_cancel``)."""
         return [flight for flight in Flights.between_tries(net) if flight.cancel is None]
+
+    @staticmethod
+    def end_left(net: Net) -> None:
+        """End what a cancel of all under way in ``net`` left in the nets an abandoned
+        function keeps, each firing whose cancel it asked and each that had failed between
+        tries before (``_ended_waiting``): for a net no later call lands in, as the
+        protocol runner's at a ``reset`` or a ``load``."""
+        with NetEvents.one_change():
+            for each in KeptAnswers.with_firings(net):
+                for flight in Flights._may_end_waiting(each):
+                    Flights._ended_waiting(flight, held_too=True)
+            NestedNets.drain(net)
+
+    @staticmethod
+    def _may_end_waiting(net: Net) -> list[_Flight]:
+        """The firings of ``net`` that a call that lands may end though none of their
+        functions runs (``_ended_waiting``): those that wait for their next try
+        (``_waiting_for_a_try``) and those a cancel left (``_Flight.left``), in the order
+        reserved or launched."""
+        return [
+            flight for flight in net._live.values()
+            if flight.left or flight.cancel is None and flight.firing_ids.next_try_ms is not None
+        ]
 
     @staticmethod
     def _held(net: Net) -> bool:
@@ -2237,13 +2280,21 @@ class Flights:
         raised as it stopped, logged at warning level, with its traceback
         (``_log_stopped``). A task that ended before the cancel reached it, cancelled by the
         program or by its function, is told after the cancel in its own words, as any
-        failure of its is. Those it ended go in ``handed`` (``hand_back``)."""
+        failure of its is. Those it ended go in ``handed`` (``hand_back``). One reserved or
+        between tries in a net an abandoned function keeps with a token
+        (``HeldTokens.held_still``) is left (``_Flight.left``), its cancel asked, for the
+        first call that lands once that has returned (``rules/nets-inside-nets.md`` 20).
+        ``flights`` are of one net."""
         pending = [flight for flight in flights if flight.handle.outcome is None]
         for flight in pending:
             Flights.ask_cancel(flight)  # whoever lands it while its task stops ends it so
         await Flights.stop(pending)
+        kept = bool(pending) and any(HeldTokens.keeps(holds[0]) for holds in HeldTokens.net_holds(pending[0].net))
         for flight in pending:
             if flight.handle.outcome is not None:
+                continue
+            if kept and flight.reserved:
+                flight.left = True
                 continue
             # A task that ended before the cancel reached it, cancelled by the program or by itself, keeps its
             # words, told after the cancel.
@@ -2251,13 +2302,14 @@ class Flights:
 
     @staticmethod
     async def _end_asked(flights: Sequence[_Flight], handed: list[Firing]) -> None:
-        """End each of ``flights``, those of one net under way as a cancel asked: one whose
-        cancel was not asked, since it had failed between tries in a net then held, by that
-        failure (``_ended_between_tries``), the others as cancelled (``cancel``)."""
+        """End each of ``flights``, those of one net under way as a cancel asked, as
+        cancelled (``cancel``); one whose cancel was not asked, since it had failed between
+        tries in a net then held, by that failure, unless its net is held yet
+        (``_ended_waiting``)."""
         for flight in flights:
-            if flight.cancel is None and Flights._ended_between_tries(flight):
+            if flight.cancel is None and Flights._ended_waiting(flight):
                 Flights.hand_back([flight.handle], handed)
-        await Flights.cancel(flights, handed)
+        await Flights.cancel([flight for flight in flights if flight.cancel is not None], handed)
 
     @staticmethod
     async def stop(flights: Sequence[_Flight]) -> None:
@@ -2463,16 +2515,19 @@ class Launching:
         the one whose id is ``firing``; ``NotReservedError`` when ``named`` does not wait
         for its launch or has nothing reserved, or the firing is not reserved. A firing
         between tries is passed by when a transition is named, and named by its id is
-        cancelled, never launched (``Retries``)."""
+        cancelled, never launched (``Retries``). One a cancel left (``_Flight.left``) waits
+        for no launch."""
         if named is not None:
             if not named.waits_for_launch:
                 raise _Refusals.not_reserved(net, act, transition=named.name, waits=False, cancel=cancel)
-            flight = next((each for each in Flights.reserved(net) if each.transition is named), None)
+            flight = next(
+                (each for each in Flights.reserved(net) if each.transition is named and (cancel or not each.left)), None,
+            )
             if flight is None:
                 raise _Refusals.not_reserved(net, act, transition=named.name, cancel=cancel)
             return flight
         found = net._live.get(firing) if isinstance(firing, int) and not isinstance(firing, bool) else None
-        if found is None or not found.reserved:
+        if found is None or not found.reserved or found.left and not cancel:
             raise _Refusals.not_reserved(net, act, firing=firing, cancel=cancel)
         if found.firing_ids.next_try_ms is not None and not cancel:
             raise _Refusals.not_reserved(net, act, firing=firing, between=found.firing_ids.next_try_at)
@@ -3181,7 +3236,7 @@ class Launching:
     async def cancel_in_flight(net: Net, handed: list[Firing]) -> list[Firing]:
         """``NetOperations.cancel_in_flight``: what has returned in each net of the tree
         ``net`` is in lands first, from the outermost down, and what is out of time
-        fails, and what failed between tries (``_end_failed_between_tries``), but in a
+        fails, and what failed between tries, or a cancel left, ends (``_end_waiting``), but in a
         net a firing holds with a token, where it fails once the cancel, or a later
         call, has ended that firing; no try launches, in any net of the tree. The
         landing may give another call a turn, so ``net`` is refused then where a firing
@@ -3191,16 +3246,18 @@ class Launching:
         (``Flights.ask_cancel``), so that none of them lands, or has a change taken,
         while the cancel gives another its turn to stop; then each is cancelled
         (``Flights.cancel``), all in one change (``NetEvents.one_change``), and no other:
-        a firing another call launches in such a turn stays, in whichever net it is. A
+        a firing another call launches in such a turn stays, in whichever net it is; one
+        in a net an abandoned function keeps is left, its cancel asked, for a later call to
+        end (``_Flight.left``). A
         net's own firings are cancelled before the nets inside it are looked for
         (``KeptAnswers.depth_first_afresh``): a token a cancelled firing took is back
         in its place by then, so a firing reserved in a net it carries is found, and
         cancelled after it; those of a net another call moves or takes meanwhile, where the
         walk does not find it, come last.
-        Hands back every firing of these nets it ended, and every one whose cancel it asked
-        that another call ended and that no cancel or catch-up hands back
-        (``Flights.hand_back``): those landed or failed before the cancel first, net by
-        net, then those cancelled; ``handed`` gathers them. What ended in another net of
+        Hands back every firing of these nets it ended, and every one whose cancel it asked,
+        one it left among them (``_Flight.left``), but one another call ended that a cancel
+        or a catch-up hands back (``Flights.hand_back``): those landed or failed before the
+        cancel first, net by net, then those cancelled; ``handed`` gathers them. What ended in another net of
         the tree is told to that net's observers and log. The events of the nets inside
         are gathered into the outermost net's log after the landing and after the
         cancel, so that its record keeps them in the order they happened
@@ -3219,7 +3276,7 @@ class Launching:
                 mine = handed if each is net or any(around is net for around in Containment.noted_around(each)) else None
                 before = len(handed)
                 await Flights.land_net(each, mine)
-                Flights._end_failed_between_tries(each, mine)
+                Flights._end_waiting(each, mine)
                 ended.extend(sorted(handed[before:], key=lambda firing: firing.id))
             NestedNets.drain(outermost)
             EncapsulatedNets.ensure_not_driven(net, act)
@@ -3242,7 +3299,10 @@ class Launching:
                 await Flights._end_asked(flights, handed)
             NestedNets.drain(outermost)
         Flights.hand_back(
-            [flight.handle for flight in cancelled if flight.handle.ended and not flight.handle._handed_back], handed,
+            [
+                flight.handle for flight in cancelled
+                if (flight.handle.ended or flight.left) and not flight.handle._handed_back
+            ], handed,
         )
         mine = {id(firing) for firing in handed}
         return [*ended, *(flight.handle for flight in cancelled if id(flight.handle) in mine)]
