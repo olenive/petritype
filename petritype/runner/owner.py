@@ -621,9 +621,9 @@ class _Loaded:
     # them, watching the net for this generation (``Flights.watch``).
     failures: list[Firing] = field(default_factory=list)
     told: Optional[_RunWatch] = None
-    # The keys that failed as the run, or a wake while it ran, changed a net a token
-    # carries, until the call that met them settles (``_settle``): they stop the run,
-    # ``key_failed`` (``Owner._stop_keys``).
+    # The keys that failed as the run, or what a wake or a request landed while it ran,
+    # changed a net a token carries, until the call that met them settles (``_settle``):
+    # they stop the run, ``key_failed`` (``Owner._stop_keys``).
     keys_failed: list[_KeyFailure] = field(default_factory=list)
     # The try due that a wake, or a turn's catch-up, could launch no thread for, until the
     # call that met it settles (``_settle``): the answer that waits for its firing tells
@@ -1226,20 +1226,26 @@ class Owner:
         """Keys that failed in the change of a request, each told by the answer that waits
         for the firing whose end it was (``_to_answers``), if any. The request's own answer
         tells those its own change failed (``_key_failed``), unless it is ``refused``, answered
-        with an error of its own. Any other is told as where a wake lands the firing
-        (``_unstopped``), before the request's answer. Only a request that launches or cancels
-        lands anything (``Launching.own_key``)."""
+        with an error of its own. One a landing of the request's call failed stops a running net
+        as the call settles, as where a wake lands the firing (``_keys_met``, ``_settle``),
+        unless a firing that failed there stops it. Any that neither tells is told before the
+        request's answer (``_unstopped``). Only a request that launches or cancels lands
+        anything (``Launching.found_key``, ``Launching.own_key``)."""
         if not failures:
             return
         self._to_answers(failures, self._ended())
-        own = self._loaded.own
+        loaded, own = self._loaded, self._loaded.own
+        stopping = []
+        if own is not None and loaded.running and not loaded.failures:
+            stopping = [each for each in failures if Launching.found_key(own, each)]
+            loaded.keys_failed.extend(stopping)
         answered = [] if refused else [each for each in failures if own is None or Launching.own_key(own, each)]
-        others = [each for each in failures if all(each is not own_key for own_key in answered)]
+        others = [each for each in failures if all(each is not told for told in (*answered, *stopping))]
         if others:
-            told = Outgoing()
-            self._unstopped(others, told)
+            telling = Outgoing()
+            self._unstopped(others, telling)
             at = _answer_at(request_id, out)
-            out.lines[at:at] = told.lines
+            out.lines[at:at] = telling.lines
         if answered:
             self._key_failed(request_id, answered, out)
 
@@ -2579,8 +2585,9 @@ class Owner:
         ended (``_answer_pending``), while the net still runs; then a running net
         stopped by the first failure told in its tree while it ran, whoever launched
         and landed the firing, one cancelled as asked for or declared ending nothing
-        (``_failed_while_running``), or else by a key that failed as its turn or a wake
-        changed a net a token carries (``_keys_met``, ``_stop_keys``). So the answer of
+        (``_failed_while_running``), or else by a key that failed as its turn, or what a
+        wake or a request landed, changed a net a token carries (``_keys_met``,
+        ``_request_keys``, ``_stop_keys``). So the answer of
         a request whose firing failed comes before the ``execution_stopped`` that
         failure gives. A key that failed in the same call as a firing whose failure
         stops the run is told before those answers (``_unstopped``). A try the machine
@@ -2714,9 +2721,9 @@ class Owner:
         ).line())
 
     def _stop_keys(self, failures: list[_KeyFailure], out: Outgoing) -> None:
-        """A running net stops on keys that failed as its turn or a wake changed a net
-        a token carries (``_keys_met``, §13.1): ``execution_stopped``, ``key_failed``,
-        with the innermost key's error's type, the words of a stop (``_key_words``) and
+        """A running net stops on keys that failed as its turn or a landing changed a net
+        a token carries (``_keys_met``, ``_request_keys``, §13.1): ``execution_stopped``,
+        ``key_failed``, with the innermost key's error's type, the words of a stop (``_key_words``) and
         the ``data`` a ``key_failed`` answer carries (``_key_data``)."""
         failures = _KeptKeys.innermost_first(failures)
         self._set_running(False)

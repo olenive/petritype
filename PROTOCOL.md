@@ -1127,15 +1127,14 @@ request when it arrives.
   the run. The run stops, launching nothing more, a due try included (since
   2026-12-22; Tries, below), when a firing anywhere in the tree fails while it
   runs, whoever launched it, the host included, or a choice of its own fails or
-  is refused (`execution_stopped`, reason `transition_failed`,
-  the first failure told), or a key fails as its turn or a landing changes a net a
-  token carries (reason `key_failed`, §13.1); a firing cancelled by a
-  `cancel`, a press or an arc that cancels what is reserved stops nothing, and
-  the host's request is answered as ever. Every answer completed by what a turn
-  or a wake lands, that of a request whose firing failed included, comes before
-  the `execution_stopped` it ends with, whatever its reason, with
-  `running: true`. With nothing to fire and nothing
-  in flight it is at rest, and says what it waits for as the library's run
+  is refused (`execution_stopped`, reason `transition_failed`, the first
+  failure told), or a key fails as its turn or a landing, whichever call lands
+  it, changes a net a token carries (reason `key_failed`, §13.1); a firing
+  cancelled by a `cancel`, a press or an arc that cancels what is reserved
+  stops nothing. The answer of a request whose call landed what stops the run,
+  and every answer completed by what a turn, a wake or a request lands, come
+  before the `execution_stopped`, whatever its reason, with `running: true`.
+  With nothing to fire and nothing in flight it is at rest, and says what it waits for as the library's run
   that ends there does (§5 `waiting`), worked out in the reading of the turn
   that found nothing to fire: on a clock that stands still, a net whose `mode`
   is `"24/7"` idles (`idle`, once per idle spell, with `next_due` while
@@ -2996,11 +2995,11 @@ implement this section.
   ended, where a key failed as one of them ended, whatever call landed it,
   in a net the key's token carries; a request that only landed that firing
   has its own result or refusal. A running net stops on a key that fails as
-  its turn or a landing changes such a net, launching nothing more, after the
-  answers that landing completes: `execution_stopped {reason: "key_failed",
-  error_type, message, data}`, `data` the same object, `error_type` and
-  `message` the key's error's, each other that failed named in `message`
-  (§6.3). Where neither an answer nor a stop tells a key that failed, the
+  its turn or a landing, a request's call's among them, changes such a net,
+  launching nothing more, after that request's answer and those the landing
+  completes: `execution_stopped {reason: "key_failed", error_type, message,
+  data}`, `data` the same object, `error_type` and `message` the key's
+  error's, each other that failed named in `message` (§6.3). Where neither an answer nor a stop tells a key that failed, the
   notification `key_failed {data, error_type, message}` does, these three as
   the stop's, after the change's own lines: a landing in a net not running
   that no request waits for, before the answer of a request whose call
