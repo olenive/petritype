@@ -1195,7 +1195,8 @@ class Owner:
         return data
 
     def _keys_met(self, failures: list[_KeyFailure], events: list, out: Outgoing) -> None:
-        """Keys that failed in a change no request made, a wake's or a run's turn,
+        """Keys that failed in a change no request made, a wake's or a run's turn, or as a
+        ``reset`` or a ``load`` ended what was in flight (``_cancel_in_flight``),
         ``events`` its events as written (``_flush``). Each is told by the answer that
         waits for a firing whose end it was (``_to_answers``); while the net runs, all
         stop it, ``key_failed`` (``_settle``, ``_stop_keys``); otherwise they stop
@@ -1403,21 +1404,23 @@ class Owner:
         nothing until it returns. One the cancel left in a net such a function keeps ends
         here too (``Flights.end_left``), since no call lands in this net again. The wake
         ends with the net. The run ends with it too, so its own firing stops nothing; the
-        answers that waited are given as the cancellation leaves the net."""
+        answers that waited are given as the cancellation leaves the net. A key that fails
+        as their ends change a net a token carries is told as one a landing fails, by the
+        answer that waited for the firing, else by a notification (``_keys_met``)."""
         loaded = self._loaded
         self._set_running(False)
-        try:
+        with _KeptKeys.collected() as change:
             try:
-                await NetOperations.cancel_in_flight(loaded.outer.net)
-            finally:
-                with _KeptKeys.change():
+                try:
+                    await NetOperations.cancel_in_flight(loaded.outer.net)
+                finally:
                     Flights.end_left(loaded.outer.net)
-        except Exception:  # an observer of the program's; each firing has ended
-            _log.exception("cancelling the firings in flight raised")
+            except Exception:  # an observer of the program's; each firing has ended
+                _log.exception("cancelling the firings in flight raised")
         if loaded.wake is not None and not loaded.wake.done():
             loaded.wake.set_result(None)
         loaded.wake = None
-        self._flush(out)
+        self._keys_met(change.failures, self._flush(out), out)
         loaded.run_firing = None
         await self._settle(out)
         self._watch(out)
