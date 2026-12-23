@@ -445,7 +445,7 @@ def test_a_timed_net_works_out_again_only_its_timed_transitions_an_event_reached
     def counted(name: str):
         def guard(x: int) -> bool:
             asked[name] += 1
-            return True
+            return x > 1
         guard.__name__ = f"look_{name}"
         return Guards.function(guard)
 
