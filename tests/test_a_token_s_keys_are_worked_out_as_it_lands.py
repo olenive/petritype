@@ -702,6 +702,63 @@ class TestTheProtocolRunner:
 
         run(go())
 
+    def test_an_answer_and_a_notification_each_name_the_innermost_of_the_keys_they_tell(self):
+        """A wake lands ``Load`` of a dock, which answer 2 waits for, and ``Load`` of the bay
+        inside it, which none does, and the keys of both fail. The notification tells the
+        bay's key, and the answer the dock's, an outer one, since the bay's end is not what
+        it waits for."""
+        fails: set[str] = set()
+
+        async def load(crate: int) -> int:
+            return crate
+
+        def holds(*inside) -> Net:
+            return NetOperations.build([
+                Place("Crates", int, [1]), Place("Loaded", int), *inside,
+                Transition("Load", load, inputs=[Arcs.take("crate", "Crates")], outputs=[Arcs.output("out", "Loaded")],
+                           waits_for_launch=True),
+            ])
+
+        def keyed(name: str, net: Net) -> Place:
+            def crates(inner: Net) -> int:
+                if name in fails:
+                    raise RuntimeError(f"the {name} key broke")
+                return len(inner.place_named("Crates").tokens)
+
+            return Place(name, Net, [net], nested=True, stepping="passive", keys={"crates": Key(crates, kind=int)})
+
+        @petri_net(name="docks")
+        def docks() -> Net:
+            return NetOperations.build([keyed("Docks", holds(keyed("Bays", holds())))])
+
+        def words(place: str, token: int) -> str:
+            return f"key 'crates' of token {token} in '{place}' cannot be read: its function raised RuntimeError: " \
+                   f"the {place} key broke"
+
+        async def go():
+            wire = Wire(docks)
+            await wire.send("load", {"net": "docks"})
+            [dock] = wire.owner._loaded.outer.net.place_named("Docks").tokens
+            [bay] = dock.place_named("Bays").tokens
+            for net in (dock, bay):
+                await NetOperations.fire(net, "Load")
+            waiting = await wire.send("launch", {"transition": "Load", "nested_id": str(dock.net_id)})
+            await NetOperations.launch(bay, "Load")
+            await Bays.returned()
+            fails.update({"Docks", "Bays"})
+            told, answers = Bays.answers(await wire.woken(waiting))
+            [notification] = told
+            assert notification["params"]["data"] == {
+                "key": "crates", "place": "Bays", "token": "2", **where(wire.owner, dock),
+            }
+            assert notification["params"]["message"] == words("Bays", 2)
+            assert answers == [("2", {
+                "message": f"KeyFailedError: {words('Docks', 1)}", "code": "key_failed",
+                "data": {"key": "crates", "place": "Docks", "token": "1"},
+            })]
+
+        run(go())
+
 
 @dataclasses.dataclass
 class Two:
