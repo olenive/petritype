@@ -3,6 +3,7 @@ from contextlib import contextmanager, nullcontext
 import contextvars
 import copy
 from copy import deepcopy
+from collections import Counter
 import dataclasses
 from dataclasses import dataclass, field
 import datetime
@@ -19323,7 +19324,8 @@ class Bindings:
         function of ``transition`` answered, oldest first, whatever order it gave them
         in; ``None`` for ``None``. A returned token is known by identity among those
         the arc was handed (``handed``, by index), as a filter over all's is, so two
-        equal tokens stay two. ``TypeError`` for an answer that is neither a dict nor
+        equal tokens stay two; where one object stands there several times, each time it
+        is returned, along any arc, is the oldest not yet taken. ``TypeError`` for an answer that is neither a dict nor
         ``None``, and for an arc's tokens that are no collection; ``ValueError`` for an
         answer that leaves out an arc it decides, names one it does not, or gives a
         token it was not handed, one token twice, one token to two arcs, or an arc of
@@ -19363,26 +19365,27 @@ class Bindings:
                     f"tokens the arc takes, some of those it was handed"
                 ) from None
             tokens = node.place._tokens
-            free: dict[int, list[int]] = {}
-            for index in handed[name]:
-                free.setdefault(id(tokens[index]), []).append(index)
+            standing = Counter(id(tokens[index]) for index in handed[name])
             taken = used.setdefault(id(node.place), set())
+            free: dict[int, list[int]] = {}  # newest first, so that each is taken from the end
+            for index in reversed(handed[name]):
+                if index not in taken:
+                    free.setdefault(id(tokens[index]), []).append(index)
             indices = []
             for item in items:
-                positions = free.get(id(item))
-                if not positions:
+                standing[id(item)] -= 1
+                if standing[id(item)] < 0:
                     raise ValueError(
                         f"{said} answered for input arc {name!r} a token it was not handed for that arc, or one token "
                         f"twice; it answers some of the tokens it was handed, each once"
                     )
-                index = positions.pop(0)
-                if index in taken:
+                if not free.get(id(item)):
                     raise ValueError(
                         f"{said} answered one token for two arcs on {_place_words(node.arc.place)}; a token is taken "
                         f"along one arc"
                     )
-                taken.add(index)
-                indices.append(index)
+                indices.append(free[id(item)].pop())
+            taken.update(indices)
             number = Arcs.weight(node.arc)
             if number != "all" and len(indices) != number:
                 raise ValueError(
