@@ -221,20 +221,20 @@ Drawn: `10 per thread` in the transition's box, where not 1.
     others: a firing another call launches after that is not the
     cancel's, in whichever net it is, and stays. A function still
     running on a thread is abandoned, and an async one stopped (rule
-    18). In a net such a function keeps, the cancel ends nothing: what
-    it asked there never launches, and ends as cancelled once the
-    function has returned (`nets-inside-nets.md` 20). It launches no
-    try, in the nets it cancels or in the nets around them; the tries
-    due there wait for the next call that lands. It hands back each
-    firing it ended or whose cancel it asked, but one that another
-    cancel or a catch-up ended and hands back: first those that landed
-    or failed before the cancel, then the others, each net's in the
-    order launched. Cancelling a run lands nothing first: a firing whose
-    function had failed fails with that failure, and one out of time by
-    its limit. Once a firing's cancel is asked, whichever call lands it
-    ends it as the cancel would and launches no try of it: its result
-    refused, its tokens back, and its function's own failure told after
-    the cancel.
+    18). In a net such a function keeps, or a firing launched since
+    holds, the cancel ends nothing: what it asked there never launches,
+    and ends as cancelled once the net is let go (`nets-inside-nets.md`
+    20). It launches no try, in the nets it cancels or in the nets
+    around them; the tries due there wait for the next call that lands.
+    It hands back each firing it ended or whose cancel it asked, but one
+    that another cancel or a catch-up ended and hands back: first those
+    that landed or failed before the cancel, then the others, each net's
+    in the order launched. Cancelling a run lands nothing first: a
+    firing whose function had failed fails with that failure, and one
+    out of time by its limit. Once a firing's cancel is asked, whichever
+    call lands it ends it as the cancel would and launches no try of it:
+    its result refused, its tokens back, and its function's own failure
+    told after the cancel.
 
 ## Tries
 

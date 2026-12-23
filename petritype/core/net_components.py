@@ -22467,12 +22467,12 @@ class NetOperations:
         of every firing left in those nets is asked before any ends: from then its
         function reads its firing abandoned and is refused every change to its tree,
         and whichever call lands the firing ends it as cancelled. One reserved or between
-        tries in a net that the abandoned function of a firing keeps with a token is
-        handed back under way, its ``outcome`` ``None``: it never launches, and the first
-        call that lands once that function has returned ends it as cancelled. It ends
-        those and no others: a firing another call launches while the cancel gives a stopped function
-        its turn stays, in whichever net it is. An async
-        transition function's task is cancelled and given one turn of the loop to stop;
+        tries in a net that the abandoned function of a firing keeps with a token, or that
+        a firing another call launched meanwhile holds so, is handed back under way, its
+        ``outcome`` ``None``: it never launches, and the first call that lands once the
+        token is let go ends it as cancelled. It ends those and no others: a firing another
+        call launches while the cancel gives a stopped function its turn stays, in whichever
+        net it is. An async transition function's task is cancelled and given one turn of the loop to stop;
         a function that has not returned is abandoned (``AbandonedFunctions``), and the
         net launches nothing until it returns. Every firing reserved ends so too, in
         the order reserved among the others, its tokens back and no function

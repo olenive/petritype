@@ -2281,19 +2281,20 @@ class Flights:
         (``_log_stopped``). A task that ended before the cancel reached it, cancelled by the
         program or by its function, is told after the cancel in its own words, as any
         failure of its is. Those it ended go in ``handed`` (``hand_back``). One reserved or
-        between tries in a net an abandoned function keeps with a token
-        (``HeldTokens.held_still``) is left (``_Flight.left``), its cancel asked, for the
-        first call that lands once that has returned (``rules/nets-inside-nets.md`` 20).
+        between tries in a net held by its token (``HeldTokens.held_still``), by an
+        abandoned function or by a firing another call launched as these stopped, is left
+        (``_Flight.left``), its cancel asked, for the first call that lands once that lets
+        go (``rules/nets-inside-nets.md`` 20).
         ``flights`` are of one net."""
         pending = [flight for flight in flights if flight.handle.outcome is None]
         for flight in pending:
             Flights.ask_cancel(flight)  # whoever lands it while its task stops ends it so
         await Flights.stop(pending)
-        kept = bool(pending) and any(HeldTokens.keeps(holds[0]) for holds in HeldTokens.net_holds(pending[0].net))
+        held = bool(pending) and HeldTokens.held_still(pending[0].net) is not None
         for flight in pending:
             if flight.handle.outcome is not None:
                 continue
-            if kept and flight.reserved:
+            if held and flight.reserved:
                 flight.left = True
                 continue
             # A task that ended before the cancel reached it, cancelled by the program or by itself, keeps its
@@ -3247,8 +3248,8 @@ class Launching:
         while the cancel gives another its turn to stop; then each is cancelled
         (``Flights.cancel``), all in one change (``NetEvents.one_change``), and no other:
         a firing another call launches in such a turn stays, in whichever net it is; one
-        in a net an abandoned function keeps is left, its cancel asked, for a later call to
-        end (``_Flight.left``). A
+        in a net that firing, or an abandoned function, holds is left, its cancel asked, for
+        a later call to end (``_Flight.left``). A
         net's own firings are cancelled before the nets inside it are looked for
         (``KeptAnswers.depth_first_afresh``): a token a cancelled firing took is back
         in its place by then, so a firing reserved in a net it carries is found, and

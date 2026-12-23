@@ -190,12 +190,14 @@ def test_a_firing_whose_net_another_call_moves_in_a_turn_is_cancelled_where_it_i
 @pytest.mark.parametrize("state", ["reserved", "in flight"])
 @pytest.mark.parametrize("holds", ["reads", "takes"])
 @pytest.mark.parametrize("beside", [True, False], ids=["beside the turn's net", "inside it"])
-def test_a_firing_whose_net_a_later_one_holds_is_cancelled_and_that_one_stays(
+def test_a_firing_whose_net_a_later_one_holds_ends_once_that_one_lets_go(
     beside: bool, holds: str, state: str, monkeypatch: pytest.MonkeyPatch,
 ):
     """``Move``, launched in the turn of ``Yard``'s net, holds ``Bay``'s, where ``Hold`` was
-    reserved as the cancel asked; the cancel has looked for ``Bay``'s net where it is beside
-    ``Yard``'s, and looks for it later where it is inside. ``Move`` lands what it took."""
+    reserved as the cancel asked: nothing changes there until ``Move`` has landed, so the
+    cancel hands ``Hold`` back under way, its cancel asked (rules/nets-inside-nets.md 20).
+    The cancel has looked for ``Bay``'s net where it is beside ``Yard``'s, and looks for it
+    later where it is inside. ``Move`` stays, and lands what it took."""
     async def go() -> None:
         bay, gate = NetOperations.build(nodes("Bay"), exposed=True), threading.Event()
 
@@ -219,12 +221,45 @@ def test_a_firing_whose_net_a_later_one_holds_is_cancelled_and_that_one_stays(
         in_a_turn_of(monkeypatch, "asked", yard, meanwhile)
         assert await NetOperations.cancel_in_flight(net) == [park, hold]
         [move_firing] = late
-        assert how(hold) == "cancelled" and move_firing.outcome is None
+        await NetOperations.catch_up(net)
+        assert how(hold) is None and hold.reserved and bay.place("Hold Bay in").tokens == []
+        assert move_firing.outcome is None
         if state == "reserved":
             await NetOperations.launch(around, "Move")
         gate.set()
         [outcome] = await NetOperations.wait(around, [move_firing])
         assert outcome is not None and outcome.landed and around.place("Bay").tokens == [bay]
+        assert how(hold) == "cancelled" and bay.place("Hold Bay in").tokens == [1], "ended by the call that landed Move"
+
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize("holds", ["reads", "takes"])
+def test_a_firing_left_as_its_own_net_was_cancelled_ends_once_the_one_that_holds_it_is_cancelled(
+    holds: str, monkeypatch: pytest.MonkeyPatch,
+):
+    """The program cancels all under way in ``Bay``'s net, and in ``Park``'s turn there
+    reserves ``Move``, which holds that net. Its own cancel lets go, and the next call that
+    lands ends ``Hold``."""
+    async def go() -> None:
+        bay = NetOperations.build(nodes("Bay"), exposed=True)
+        net = NetOperations.build([Place("Bay", Net, [bay], nested=True, stepping="passive"), Transition(
+            "Move", lambda bay: PassOn(bay) if holds == "takes" else None, inline=True, waits_for_launch=True,
+            inputs=[Arcs.take("bay", "Bay") if holds == "takes" else Arcs.read("bay", "Bay")],
+            outputs=[Arcs.output("out", "Bay", passes_on="bay")] if holds == "takes" else [],
+        )], exposed=True)
+        park, hold, late = await fired(bay, "Park Bay"), await fired(bay, "Hold Bay"), []
+        await asyncio.sleep(0)  # ``Park`` begins
+
+        async def meanwhile() -> None:
+            late.append(await fired(net, "Move"))
+
+        in_a_turn_of(monkeypatch, "asked", bay, meanwhile)
+        assert await NetOperations.cancel_in_flight(bay) == [park, hold]
+        assert how(park) == "cancelled" and how(hold) is None and hold.reserved
+        await NetOperations.cancel(net, "Move")
+        assert how(late[0]) == "cancelled" and how(hold) is None, "the cancel had looked before it let the net go"
+        assert await NetOperations.catch_up(bay) == [hold] and how(hold) == "cancelled"
 
     asyncio.run(go())
 
