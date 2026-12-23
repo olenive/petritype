@@ -1417,7 +1417,8 @@ async def _land_returned(
     to it with the transition's name, and the landing goes on. ``first``, what a
     round does before it reads its thread limit: from the outermost net of the tree
     the run's net is in, every net around the run's net included, and no try launched
-    yet; ``begins``, in the run's first round, where that landing gave another call a turn,
+    yet, what is out of time between tries outside the run's own nets then failed
+    (``_fail_around``); ``begins``, in the run's first round, where that landing gave another call a turn,
     the run is refused if a firing holds its net by then, as it is as it starts
     (``_prepare``). Returns how many ended or launched. Where there is nothing to land
     (``Flights.nothing_to_land``) the tree is not walked."""
@@ -1448,12 +1449,35 @@ async def _land_walked(
             _land_one(ctx, flight, raised)
     if begins and turns:
         EncapsulatedNets.ensure_not_driven(ctx.net, "a run")
+    if first and ctx.net._inside is not None:
+        count += _fail_around(ctx)
     if raised is None and not first:
         if later:
             landed += later
             count += _land_inner(ctx, later)
         count += _launch_due(ctx, None if ctx._until is None else _goes_on(ctx), landed)
     return count
+
+
+def _fail_around(ctx: RunContext) -> int:
+    """Fail each firing between tries whose deadline has passed or whose wait has failed,
+    and end each one a cancel left, in the nets of the run's tree that are neither the
+    run's net nor inside it, as a call that lands does there before it launches the tries
+    due (``Flights.launch_due_in``), of which a run launches none: those in its own nets
+    fail as it launches the tries due there (``_launch_due``). Such a failure ends no run.
+    Returns how many ended."""
+    outermost = Containment.outermost(ctx.net)
+    tree = KeptAnswers.tree(outermost)
+    if not (tree.between or tree.reserved):
+        return 0
+
+    def walk() -> list[Net]:
+        own = {id(each) for each in Flights.tree(ctx.net)}
+        return [each for each in Flights.tree(outermost) if id(each) not in own]
+
+    ended: list[Firing] = []
+    Flights.launch_due_in(walk, ended=ended, after=lambda: NestedNets.drain(outermost), goes_on=lambda _due: False)
+    return len(ended)
 
 
 def _abandoned_waited_for(
@@ -2199,7 +2223,8 @@ async def _wait_for_a_change(
     ``returns``, the abandoned functions the run waits for, returns, under whatever loop
     it was abandoned (``AbandonedFunctions._until_one_returns``). While a firing holds the
     run's net (``_net_held``) also as the function of one that does returns, which the
-    next round lands, at its limit, and as a firing around the net starts, fails or lets
+    next round lands, at its limit, at its deadline where it is between tries
+    (``_fail_around``), and as a firing around the net starts, fails or lets
     go of a net; at once if the net was held as the round looked, ``net_held``, and is
     not now. A clock
     that stands still comes to an instant only when moved. One wake serves for the
@@ -2214,9 +2239,18 @@ async def _wait_for_a_change(
         return  # one returned already: the next round tells it
     flying = _started_in_tree(ctx.net)
     watched = ctx.net
+    # The deadlines of the firings between tries that hold the net; one passed as the round looked, its own net
+    # held too, ends once that is let go.
+    ends: list[int] = []
     if watched._inside is not None:
         if _net_held(watched):
-            flying += Flights.holding(watched)
+            holding = Flights.holding(watched)
+            ends = [
+                flight.firing_ids.deadline_ms for flight in holding
+                if flight.reserved and flight.firing_ids.deadline_ms is not None
+                and flight.firing_ids.deadline_ms > ctx._looked_at
+            ]
+            flying += holding
             watched = Containment.outermost(watched)
         elif net_held:
             return  # let go of since the round looked
@@ -2229,7 +2263,7 @@ async def _wait_for_a_change(
         ctx._rechecked_at = recheck
         return
     timed = TimedTransitions.earliest(ctx.net, after=ctx._looked_at, passive=True)
-    wake = min((each for each in (recheck, timed.at if timed is not None else None, at) if each is not None),
+    wake = min((each for each in (recheck, timed.at if timed is not None else None, at, *ends) if each is not None),
                default=None)
     if wake is not None and wake != recheck and reading >= wake:
         return  # due already: the next round looks

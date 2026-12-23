@@ -173,6 +173,7 @@ No status raises for a designer's function that fails. A guard or a filter that 
 - The protocol runner answers `internal`, after the change's own lines, a request whose change stands though an observer attached with `stop_on_failure` raised as it was told of it, and the request takes its number, so that sent again it is not applied twice. An observer's `ValueError` was answered as a refusal, `invalid_token` or `invalid_params`, and the change was told only with the next one (PROTOCOL.md §3, §6.7).
 - A key that fails as a `reset` or a `load` ends what is in flight in the net it replaces is told on the wire before `reloaded`, by a `key_failed` notification or by the answer that waited for the firing; it was only logged (PROTOCOL.md §13.1).
 - On the wire, an answer that waits for a firing is `key_failed` where a key failed as that firing ended, also where another request landed it; it said that the firing landed, and only that request, or a notification beside its refusal, told the key (PROTOCOL.md §13.1).
+- A run on a net inside another fails, as each round begins, a firing between tries in the nets around whose deadline has passed or whose wait has failed, and ends one a cancel left there, as any other call that lands does. Where such a firing holds the run's net, the run wakes at that deadline and goes on; it waited for another call to end the firing (`rules/firing.md` 2).
 
 ## 0.7.0, 2026-12-15
 

@@ -38,12 +38,12 @@ def jobs(count: int = JOBS) -> list[Any]:
 
 class City:
     """``City`` around ``depot``, whose ``Work`` does one job a firing. ``Move`` holds
-    ``depot`` as ``holds`` says, its function at a gate, or ``inline``, ``reserved`` till
-    launched. ``inner``, where given, is a subnet of ``depot``, in which the run goes."""
+    ``depot`` as ``holds`` says, its function at a gate, or ``inline``, or raising where it
+    ``declines``, ``reserved`` till launched. ``inner``, where given, is a subnet of ``depot``, in which the run goes."""
 
     def __init__(
         self, holds: str, *nodes: Any, reserved: bool = False, inline: bool = False, uses_up: bool = False,
-        deep: bool = False, moves: int = 1, rate: float = 0, **declared: Any,
+        deep: bool = False, moves: int = 1, rate: float = 0, declines: bool = False, **declared: Any,
     ) -> None:
         self.gate, self.source, self.ran = threading.Event(), ManualTime(NINE), NetOperations.build(
             [*(nodes or jobs()), Place("Door", int, [1], port=True)], exposed=True,
@@ -55,6 +55,8 @@ class City:
         passes = takes and not uses_up
 
         def move(depot: Any, move: int) -> Any:
+            if declines:
+                raise ValueError("declined")
             assert inline or self.gate.wait(5), "the test never opened the gate"
             return PassOn(depot) if passes else None
 
