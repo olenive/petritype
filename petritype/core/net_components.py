@@ -18248,6 +18248,46 @@ class _ReachRoom:
         return found
 
 
+class _CarriedRoom:
+    """What the room in the nets of the tokens the reaching arcs take leaves an arc
+    that takes all, where a reach entry's number follows it (``_Reaching.follows``):
+    ``carriers`` is, by that arc's name, the reaching arcs whose token bounds it. The
+    room beside each token is looked up once in a search (``PlaceLimits._follow_bounds``)."""
+
+    __slots__ = ("carriers", "places", "aside", "reserved", "found")
+
+    def __init__(
+        self, reaching: Iterable[_Reaching], places: Mapping[str, Place],
+        aside: Optional[Mapping[int, AbstractSet[int]]] = None,
+        reserved: Optional[Mapping[int, int]] = None,
+    ) -> None:
+        self.carriers: dict[str, tuple[_Reaching, ...]] = {}
+        for each in reaching:
+            for name in dict.fromkeys(source.name for _entry, source in each.follows):
+                self.carriers[name] = (*self.carriers.get(name, ()), each)
+        self.places = places
+        self.aside = aside
+        self.reserved = reserved
+        self.found: dict[tuple[str, int], dict[str, _Bound]] = {}
+
+    def bound(self, name: str, bound: Optional[_Bound], chosen: Mapping[str, Sequence[int]]) -> Optional[_Bound]:
+        """The bound of the arc of all ``name`` beside ``chosen``, by arc name, what its
+        reaching arcs took among it: the smallest of ``bound``, that of the places'
+        limits, and the room in each such token's nets."""
+        for reaching in self.carriers.get(name, ()):
+            (index,) = chosen[reaching.arc.name]
+            cuts = self.found.get((reaching.arc.name, index))
+            if cuts is None:
+                place = self.places[reaching.arc.name]
+                cuts = self.found[reaching.arc.name, index] = PlaceLimits._follow_bounds(
+                    reaching, place._tokens[index], place._token_ids[index], self.aside, self.reserved,
+                )
+            cut = cuts.get(name)
+            if cut is not None and (bound is None or cut.most < bound.most):
+                bound = cut
+        return bound
+
+
 class _Pool:
     """The tokens an arc may still choose, by index, oldest first: those its filter
     accepts (``_Accepted``) that no earlier arc of the binding chose, and none the arc
@@ -18310,11 +18350,13 @@ class _Node:
     over as if they had left the place; ``None`` when none is. ``bound`` is the most
     an arc that takes all may take, which a place's limit sets (``PlaceLimits``), and
     ``left`` how many tokens its filter accepted it left behind for it; ``None`` and
-    0 where no limit holds the arc back. ``room`` passes over a token whose nets have
+    0 where no limit holds the arc back. Where the room in the nets of the tokens other
+    arcs take bounds it too (``_CarriedRoom``), ``carriers`` is those arcs, by position,
+    ``narrow`` works its bound out from what they chose, and ``limit`` is that bound.
+    ``room`` passes over a token whose nets have
     no room for what the arc's reach declares (``_ReachRoom``), and ``only``, where
-    given, every token but those at its indices: the one token a reaching arc is
-    given, or the tokens a read arc of a batch firing read the first time
-    (``Batches``); ``None`` where neither bears. ``fits`` is asked of the whole
+    given, every token but those at its indices: the tokens a read arc of a batch
+    firing read the first time (``Batches``); ``None`` where neither bears. ``fits`` is asked of the whole
     choice once this arc is chosen, where the places' limits depend on the tokens
     chosen (``Bindings._search``). ``blocking`` is what last held an arc that takes
     all back: the tokens of its set in use, none where it was given too few."""
@@ -18322,6 +18364,7 @@ class _Node:
     __slots__ = (
         "arc", "place", "accepted", "sharers", "transition", "source", "keys", "checks", "lookup", "read", "busy",
         "reserved", "gone", "bound", "left", "room", "only", "fits", "blocking", "accepted_set", "answers",
+        "carriers", "narrow", "limit",
     )
 
     def __init__(
@@ -18355,6 +18398,14 @@ class _Node:
         self.fits: Optional[Callable[[dict[int, Sequence[int]]], bool]] = None
         self.blocking: tuple[int, ...] = ()
         self.accepted_set: Optional[set[int]] = None
+        self.carriers: tuple[int, ...] = ()
+        self.narrow: Optional[Callable[[Mapping[int, Sequence[int]]], Optional[_Bound]]] = None
+        self.limit: Optional[_Bound] = None
+
+    def bounded_by(self, limit: Optional[_Bound]) -> None:
+        """Take no more than ``limit`` allows, from here on."""
+        self.limit = limit
+        self.bound = None if limit is None else limit.most
 
     def passes_over(self, index: int) -> bool:
         """Whether this arc passes over the token at ``index``: one set aside
@@ -18484,7 +18535,7 @@ class _Node:
         """The arcs before this one, by position in ``group``, whose other choices
         might give it a candidate that could do once its candidates are spent,
         ``tried`` saying whether it had any, with the arc its token is paired
-        with: the search goes back no further than the latest of them.
+        with and those whose token's nets bound its take (``carriers``): the search goes back no further than the latest of them.
 
         Where it had one, an arc that shares its place and took a token its filter
         accepts, or, for an arc that takes or reads all, given what the arcs before
@@ -18499,7 +18550,7 @@ class _Node:
         place where one before it takes or reads all, or its filter is over all;
         and, where its token is paired, every one that took a token its filter
         accepts."""
-        why = {self.source} if self.source is not None else set()
+        why = {*self.carriers, *(() if self.source is None else (self.source,))}
         if not self.sharers:
             return why
         filter = self.accepted.filter
@@ -18507,7 +18558,7 @@ class _Node:
         reset = before[0] if len(before) == 1 and before[0].arc.does == "take" else None
         if (
             reset is not None and not tried and Arcs.weight(self.arc) == "all" and (filter is None or filter.over is None)
-            and reset.bound is None and reset.room is None and reset.only is None
+            and reset.bound is None and not reset.carriers and reset.room is None and reset.only is None
             and (reset.accepted.filter is None or reset.accepted.filter.over is None)
         ):
             taken_by_reset = reset._accepted()
@@ -18584,8 +18635,8 @@ class Bindings:
     names are chosen, and a ``same_key`` is no question: the later arc of the pair
     is offered only the tokens whose key equals the earlier arc's token's, looked
     up. Only the arcs whose choices bear on each other are searched together: arcs
-    that share a place, that one guard names, or that ``same_key`` pairs. Every
-    other arc takes its first candidate, as it would without the search, and so
+    that share a place, that one guard names, that ``same_key`` pairs, or of which one
+    bounds the other by the room in the nets of its token. Every other arc takes its first candidate, as it would without the search, and so
     does each arc of a part whose arcs are all of a number, with no filter, no
     guard, no pairing and the same tokens passed over, since its tokens are alike
     to every arc. There is no cap on the search.
@@ -18593,7 +18644,9 @@ class Bindings:
     On a place several arcs share, the arcs of a number choose first, in
     declaration order; then a reset arc is given every token its filter accepts
     that none of them chose, and then a survey arc every such token left, whatever
-    the order declared (``_order``).
+    the order declared (``_order``). An arc of all whose number a reach entry
+    follows comes after the arc that reaches too, whose token's nets bound it
+    (``_CarriedRoom``).
 
     Given ``held``, the tokens firings in flight read (``HeldTokens``), the search is
     for a firing that can launch now: an arc that takes passes over those tokens,
@@ -18643,11 +18696,10 @@ class Bindings:
         room for it, and one whose reach removes at least 1 a token whose nets lack
         the tokens to remove (``_ReachRoom``); without ``limits``, the reaching arcs
         ``removing`` only the latter, as a filter refuses a token whatever the
-        limits. Where an entry's number follows an arc that takes all, which tokens
-        it takes bears on that arc's bound: the search is made with each token the
-        reaching arc may take in turn, oldest first, that arc bound by the room in
-        the token's nets, and ``bounds`` is updated with the bound of the binding
-        found (``_search_following``)."""
+        limits. Where an entry's number follows an arc that takes all, the room in the
+        nets of the token the reaching arc takes bounds that arc (``_CarriedRoom``):
+        it is chosen after the reaching arc, and ``bounds`` is updated with the bound
+        of the binding found."""
         rooms = {
             reaching.arc.name: _ReachRoom(reaching, place_names_to_nodes[reaching.arc.place], aside, reserved)
             for reaching in (limits.reaching if limits is not None else ())
@@ -18663,72 +18715,16 @@ class Bindings:
                 counts = {name: len(indices) for name, indices in chosen.items()}
                 return PlaceLimits._held_back(limits, counts, aside, reserved) is None
 
+        carried: Optional[_CarriedRoom] = None
         if limits is not None and any(reaching.follows for reaching in limits.reaching):
-            return Bindings._search_following(
-                transition, place_names_to_nodes, params, held, aside, limits, reserved, bounds, left, rooms, only,
-                fits, answers, free,
+            carried = _CarriedRoom(
+                limits.reaching, {each.arc.name: place_names_to_nodes[each.arc.place] for each in limits.reaching},
+                aside, reserved,
             )
         return Bindings._search(
             transition, place_names_to_nodes, params, held, aside, bounds, left, rooms, only, fits, answers,
-            limits=limits, reserved=reserved, free=free,
+            limits=limits, reserved=reserved, free=free, carried=carried,
         )
-
-    @staticmethod
-    def _search_following(
-        transition: Transition,
-        place_names_to_nodes: dict[PlaceKey, Place],
-        params: Mapping[str, Any],
-        held: Optional[Mapping[int, AbstractSet[int]]],
-        aside: Optional[Mapping[int, AbstractSet[int]]],
-        limits: _Limits,
-        reserved: Optional[Mapping[int, int]],
-        bounds: Optional[dict[str, _Bound]],
-        left: Optional[dict[str, int]],
-        rooms: Mapping[str, _ReachRoom],
-        given: Optional[Mapping[str, AbstractSet[int]]] = None,
-        fits: Optional[Callable[[Mapping[str, Sequence[int]]], bool]] = None,
-        answers: Optional[dict] = None,
-        free: Optional[Mapping[int, AbstractSet[int]]] = None,
-    ) -> Optional[dict[ArgumentName, Sequence[int]]]:
-        """``_search`` where a reach entry's number follows an arc that takes all:
-        each reaching arc that has such an entry, which takes one token, is given
-        each token in turn, oldest first, and the arc it follows is bound by the
-        room in that token's nets (``PlaceLimits._follow_bounds``) as well as by
-        ``bounds``; the first binding found that ``fits`` is the binding, and
-        ``bounds`` is updated with the bounds it was found under."""
-        following = [reaching for reaching in limits.reaching if reaching.follows]
-
-        def attempt(
-            at: int, only: dict[str, AbstractSet[int]], now: dict[str, _Bound],
-        ) -> Optional[dict[ArgumentName, Sequence[int]]]:
-            if at == len(following):
-                if left is not None:
-                    left.clear()
-                found = Bindings._search(
-                    transition, place_names_to_nodes, params, held, aside, now, left, rooms, only, fits, answers,
-                    limits=limits, reserved=reserved, free=free,
-                )
-                if found is not None and bounds is not None:
-                    bounds.update(now)
-                return found
-            reaching = following[at]
-            place, room = place_names_to_nodes[reaching.arc.place], rooms[reaching.arc.name]
-            for index in range(len(place._tokens)):
-                if not room.fits(index):
-                    continue
-                narrowed = dict(now)
-                cut = PlaceLimits._follow_bounds(
-                    reaching, place._tokens[index], place._token_ids[index], aside, reserved,
-                )
-                for name, bound in cut.items():
-                    if name not in narrowed or bound.most < narrowed[name].most:
-                        narrowed[name] = bound
-                found = attempt(at + 1, {**only, reaching.arc.name: frozenset((index,))}, narrowed)
-                if found is not None:
-                    return found
-            return None
-
-        return attempt(0, dict(given or {}), dict(bounds or {}))
 
     @staticmethod
     def _search(
@@ -18737,7 +18733,7 @@ class Bindings:
         params: Mapping[str, Any],
         held: Optional[Mapping[int, AbstractSet[int]]],
         aside: Optional[Mapping[int, AbstractSet[int]]],
-        bounds: Optional[Mapping[str, _Bound]],
+        bounds: Optional[dict[str, _Bound]],
         left: Optional[dict[str, int]],
         rooms: Optional[Mapping[str, _ReachRoom]] = None,
         only: Optional[Mapping[str, AbstractSet[int]]] = None,
@@ -18747,25 +18743,27 @@ class Bindings:
         limits: Optional[_Limits] = None,
         reserved: Optional[Mapping[int, int]] = None,
         free: Optional[Mapping[int, AbstractSet[int]]] = None,
+        carried: Optional[_CarriedRoom] = None,
     ) -> Optional[dict[ArgumentName, Sequence[int]]]:
         """``search`` with ``fits``, the places' limits as a question of the whole
-        choice, where given; ``rooms`` the reaching arcs' ``_ReachRoom`` and
-        ``only`` the tokens an arc is given, by its name.
+        choice, where given; ``rooms`` the reaching arcs' ``_ReachRoom``, ``only`` the
+        tokens an arc is given, by its name, and ``carried`` the bounds a reaching
+        arc's token sets, where one does.
 
-        The limits bear on which tokens are chosen only where an arc that takes all
-        shares its place with an arc of a number, whose choice says how many it
-        gets. The parts of the search with such a place are searched last, as one,
-        ``fits`` asked as their last arc is chosen; with none, ``fits`` is asked
+        The limits bear on which tokens are chosen only where the choice of an arc of
+        a number says how many an arc that takes all gets: one that shares its place, or
+        one whose token's nets bound it. The parts of the search with such an arc are
+        searched last, as one, in declaration order, ``fits`` asked as their last arc is chosen; with none, ``fits`` is asked
         once, of the binding found. A transition with a binding function is searched
         by ``_search_deciding``, with ``limits``, ``reserved`` and ``free``."""
         if transition.binding_function is not None:
             return Bindings._search_deciding(
                 transition, place_names_to_nodes, params, held, aside, bounds, left, rooms, only, fits, answers,
-                limits, reserved, free,
+                limits, reserved, free, carried,
             )
         guard = transition.guard
         arcs = [arc for arc in transition.inputs if arc.does != "inhibit"]
-        if guard is None and len({arc.place for arc in arcs}) == len(arcs):
+        if guard is None and carried is None and len({arc.place for arc in arcs}) == len(arcs):
             alone = Bindings._each_first(
                 transition, arcs, place_names_to_nodes, params, held, aside, bounds, left, rooms, only, answers,
             )
@@ -18806,6 +18804,13 @@ class Bindings:
             on_place.setdefault(node.arc.place, []).append(position)
         for positions in on_place.values():
             join(positions)
+        # The arcs whose token's nets bound an arc that takes all, by position.
+        carriers = {
+            position_of[name]: tuple(position_of[each.arc.name] for each in reaching)
+            for name, reaching in (carried.carriers if carried is not None else {}).items()
+        }
+        for position, before in carriers.items():
+            join((position, *before))
         designers: list[tuple[Guard, tuple[int, ...]]] = []
         pairs: list[tuple[int, str, int, str]] = []
         for part in GuardParts.of(guard) if guard is not None else ():
@@ -18828,16 +18833,18 @@ class Bindings:
         parts: list[list[int]] = []
         varying: list[int] = []
         for positions in groups.values():
-            ordered = Bindings._order(nodes, positions)
             if fits is not None and any(
-                Arcs.weight(nodes[position].arc) == "all"
-                and any(Arcs.weight(nodes[other].arc) != "all" for other in on_place[nodes[position].arc.place])
-                for position in ordered
+                position in carriers or (
+                    Arcs.weight(nodes[position].arc) == "all"
+                    and any(Arcs.weight(nodes[other].arc) != "all" for other in on_place[nodes[position].arc.place])
+                )
+                for position in positions
             ):
-                varying.extend(ordered)
+                varying.extend(positions)
             else:
-                parts.append(ordered)
+                parts.append(Bindings._order(nodes, positions, carriers))
         if varying:
+            varying = Bindings._order(nodes, varying, carriers)
             parts.append(varying)
         chosen: dict[ArgumentName, Sequence[int]] = {}
         for positions in parts:
@@ -18845,6 +18852,20 @@ class Bindings:
             group = [nodes[position] for position in positions]
             for at, node in enumerate(group):
                 node.sharers = tuple(local[other] for other in on_place[node.arc.place] if local[other] < at)
+                if positions[at] in carriers:
+                    assert carried is not None
+                    node.carriers = tuple(local[other] for other in carriers[positions[at]])
+                    given = bounds.get(node.arc.name) if bounds else None
+
+                    def narrow(
+                        picked: Mapping[int, Sequence[int]], node: _Node = node, given: Optional[_Bound] = given,
+                        group: list[_Node] = group, carried: _CarriedRoom = carried,
+                    ) -> Optional[_Bound]:
+                        return carried.bound(
+                            node.arc.name, given, {group[at].arc.name: picked[at] for at in node.carriers},
+                        )
+
+                    node.narrow = narrow
             if positions is varying:
                 assert fits is not None
 
@@ -18868,6 +18889,8 @@ class Bindings:
                 chosen[node.arc.name] = indices
                 if left is not None and node.left:
                     left[node.arc.name] = node.left
+                if bounds is not None and node.limit is not None:
+                    bounds[node.arc.name] = node.limit
         return chosen if varying else Bindings._fitting(chosen, fits, left)
 
     @staticmethod
@@ -18877,7 +18900,7 @@ class Bindings:
         params: Mapping[str, Any],
         held: Optional[Mapping[int, AbstractSet[int]]],
         aside: Optional[Mapping[int, AbstractSet[int]]],
-        bounds: Optional[Mapping[str, _Bound]],
+        bounds: Optional[dict[str, _Bound]],
         left: Optional[dict[str, int]],
         rooms: Optional[Mapping[str, _ReachRoom]],
         only: Optional[Mapping[str, AbstractSet[int]]],
@@ -18886,6 +18909,7 @@ class Bindings:
         limits: Optional[_Limits],
         reserved: Optional[Mapping[int, int]],
         free: Optional[Mapping[int, AbstractSet[int]]],
+        carried: Optional[_CarriedRoom] = None,
     ) -> Optional[dict[ArgumentName, Sequence[int]]]:
         """``_search`` for a transition with a binding function
         (``Transition.binding_function``). The engine picks the tokens of its arcs of a
@@ -18958,7 +18982,7 @@ class Bindings:
             engine = {group[at].arc.name: indices for at, indices in picked.items()}
             settled = Bindings._decided(
                 transition, engine, group, deciding, following, after, place_names_to_nodes, params, aside, bounds,
-                fits, answers, limits, reserved,
+                fits, answers, limits, reserved, carried,
             )
             found[:] = [settled]
             return settled is not None
@@ -18972,7 +18996,7 @@ class Bindings:
         chosen, cut, narrowed = found[0]
         if left is not None:
             left.update(cut)
-        if isinstance(bounds, dict):
+        if bounds is not None:
             bounds.update(narrowed)
         return chosen
 
@@ -18992,6 +19016,7 @@ class Bindings:
         answers: Optional[dict],
         limits: Optional[_Limits],
         reserved: Optional[Mapping[int, int]],
+        carried: Optional[_CarriedRoom] = None,
     ) -> Optional[tuple[dict[ArgumentName, Sequence[int]], dict[str, int], dict[str, _Bound]]]:
         """What follows the engine's choice ``engine`` in ``_search_deciding``: the
         binding, what each arc of all left to the default left behind for a limit, and
@@ -19049,7 +19074,9 @@ class Bindings:
                 given = bounds.get(node.arc.name) if bounds else None
                 if bound is None or (given is not None and given.most < bound.most):
                     bound = given
-                node.bound = None if bound is None else bound.most
+                if carried is not None:
+                    bound = carried.bound(node.arc.name, bound, chosen)
+                node.bounded_by(bound)
                 if bound is not None:
                     narrowed[node.arc.name] = bound
             choice = next(node.candidates(frozenset(taken.get(id(node.place), ())), None), None)
@@ -19380,24 +19407,34 @@ class Bindings:
         return None
 
     @staticmethod
-    def _order(nodes: Sequence[_Node], positions: Sequence[int]) -> list[int]:
+    def _order(
+        nodes: Sequence[_Node], positions: Sequence[int], carriers: Mapping[int, Sequence[int]],
+    ) -> list[int]:
         """``positions`` of ``nodes`` in the order the search chooses them: as
-        declared, but that on a place several arcs share an arc that takes all comes
-        after every arc of a number there, and an arc that reads all after those and
-        after the arc that takes all, so that each is given what the arcs before it
-        left (``arcs.md`` 10)."""
+        declared, but that an arc that takes all comes after every arc of a number on
+        its place and those whose token's nets bound it (``carriers``), and an arc
+        that reads all after those on its place and after the arc that takes all, so
+        that each is given what the arcs before it left (``arcs.md`` 10). An arc of all
+        chooses nothing, so the first choice found is the one declaration order gives."""
+
+        def sharing(position: int, all_too: bool) -> list[int]:
+            return [
+                other for other in positions
+                if other != position and nodes[other].arc.place == nodes[position].arc.place
+                and (Arcs.weight(nodes[other].arc) != "all" or (all_too and nodes[other].arc.does == "take"))
+            ]
+
+        def latest(position: int) -> int:
+            """The last declared of the arc and those it comes after."""
+            if Arcs.weight(nodes[position].arc) != "all":
+                return position
+            before = sharing(position, nodes[position].arc.does == "read")
+            return max([position, *carriers.get(position, ()), *[latest(other) for other in before]])
 
         def place_in_order(position: int) -> tuple[int, int, int]:
             arc = nodes[position].arc
-            if Arcs.weight(arc) != "all":
-                return (position, 0, position)
-            after = [
-                other for other in positions
-                if nodes[other].arc.place == arc.place and other != position and (
-                    Arcs.weight(nodes[other].arc) != "all" or (arc.does == "read" and nodes[other].arc.does == "take")
-                )
-            ]
-            return (max([position, *after]), 1 if arc.does == "take" else 2, position)
+            after = 0 if Arcs.weight(arc) != "all" else 1 if arc.does == "take" else 2
+            return latest(position), after, position
 
         return sorted(positions, key=place_in_order)
 
@@ -19545,6 +19582,8 @@ class Bindings:
             if at == len(group):
                 return None
             node = group[at]
+            if node.narrow is not None:
+                node.bounded_by(node.narrow(chosen))
             why: set[int] = set()
             had = False
             for candidate in node.candidates(taken_before(at), paired(at)):
@@ -21449,7 +21488,7 @@ class NetOperations:
         else:
             bounds = PlaceLimits._bounds(limits, aside, reserved)
             left: dict[str, int] = {}
-            # ``bounds`` gains the bound a carried place set on the binding found (``_search_following``).
+            # ``bounds`` gains the bound a carried place set on the binding found (``_CarriedRoom``).
             chosen = Bindings.search(
                 transition, place_names_to_nodes, params, held, aside, limits, reserved, bounds, left, only=only,
                 answers=answers, free=free,
