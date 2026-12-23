@@ -8317,7 +8317,7 @@ class PlaceLimits:
     def _short(
         reaching: _Reaching,
         token: Any,
-        aside: Optional[Mapping[int, AbstractSet[int]]] = None,
+        aside: Optional[Mapping[int, "_Aside"]] = None,
         reserved: Optional[Mapping[int, int]] = None,
     ) -> Optional[_Short]:
         """The first place of a net ``token`` carries where a reach entry of
@@ -8372,7 +8372,7 @@ class PlaceLimits:
         reaching: _Reaching,
         token: Any,
         token_id: int,
-        aside: Optional[Mapping[int, AbstractSet[int]]] = None,
+        aside: Optional[Mapping[int, "_Aside"]] = None,
         reserved: Optional[Mapping[int, int]] = None,
     ) -> dict[str, _Bound]:
         """The most each arc that takes all whose number an entry of ``reaching``
@@ -8439,7 +8439,7 @@ class PlaceLimits:
     # --- what a place holds, as a search counts it ---
 
     @staticmethod
-    def _present(place: Place, aside: Optional[Mapping[int, AbstractSet[int]]] = None) -> int:
+    def _present(place: Place, aside: Optional[Mapping[int, "_Aside"]] = None) -> int:
         """The tokens present in ``place``, less those set aside for firings counted
         before (``EnablingDegrees``)."""
         gone = aside.get(id(place)) if aside else None
@@ -8448,7 +8448,7 @@ class PlaceLimits:
     @staticmethod
     def _room(
         place: Place,
-        aside: Optional[Mapping[int, AbstractSet[int]]] = None,
+        aside: Optional[Mapping[int, "_Aside"]] = None,
         reserved: Optional[Mapping[int, int]] = None,
     ) -> int:
         """The room in ``place``, which has a capacity: the capacity less what it holds,
@@ -8464,7 +8464,7 @@ class PlaceLimits:
     @staticmethod
     def _bounds(
         limits: _Limits,
-        aside: Optional[Mapping[int, AbstractSet[int]]] = None,
+        aside: Optional[Mapping[int, "_Aside"]] = None,
         reserved: Optional[Mapping[int, int]] = None,
     ) -> dict[str, _Bound]:
         """The most each arc of ``limits`` that takes all may take now, by its name:
@@ -8501,7 +8501,7 @@ class PlaceLimits:
         place: Place,
         engine: Mapping[str, Sequence[int]],
         place_nodes: Mapping[PlaceKey, Any],
-        aside: Optional[Mapping[int, AbstractSet[int]]] = None,
+        aside: Optional[Mapping[int, "_Aside"]] = None,
         reserved: Optional[Mapping[int, int]] = None,
     ) -> Level:
         """The level of ``place`` that the binding function of ``transition`` is
@@ -8560,7 +8560,7 @@ class PlaceLimits:
         arc: InputArc,
         counts: Mapping[str, int],
         inputs: Mapping[str, InputArc],
-        aside: Optional[Mapping[int, AbstractSet[int]]] = None,
+        aside: Optional[Mapping[int, "_Aside"]] = None,
         reserved: Optional[Mapping[int, int]] = None,
     ) -> Optional[_Bound]:
         """The most ``arc``, an arc that takes all that a binding function leaves to
@@ -8635,7 +8635,7 @@ class PlaceLimits:
 
     @staticmethod
     def _minimums_kept(
-        transition: Transition, limits: _Limits, aside: Optional[Mapping[int, AbstractSet[int]]] = None,
+        transition: Transition, limits: _Limits, aside: Optional[Mapping[int, "_Aside"]] = None,
     ) -> bool:
         """Whether each place of ``limits`` that keeps a minimum keeps it once the arcs
         of a number of ``transition`` have taken from it, the tokens set aside for
@@ -8661,7 +8661,7 @@ class PlaceLimits:
     def _held_back(
         limits: _Limits,
         counts: Mapping[str, int],
-        aside: Optional[Mapping[int, AbstractSet[int]]] = None,
+        aside: Optional[Mapping[int, "_Aside"]] = None,
         reserved: Optional[Mapping[int, int]] = None,
         times: int = 1,
     ) -> Optional[_Why]:
@@ -9166,11 +9166,11 @@ class EnablingDegrees:
         return False
 
     @staticmethod
-    def _set_aside(binding: "Stage1Binding", reading: dict[int, set[int]], aside: dict[int, set[int]]) -> None:
+    def _set_aside(binding: "Stage1Binding", reading: dict[int, set[int]], aside: dict[int, "_Aside"]) -> None:
         """Count the firing ``binding`` describes as launched: the tokens it takes
         set aside, by index, and those it reads held, by id, as ``HeldTokens`` holds them."""
         for item in binding.incoming:
-            aside.setdefault(id(item.place), set()).update(item.indices)
+            aside.setdefault(id(item.place), _Aside()).update(item.indices)
         for read in binding.reads:
             ids = read.place._token_ids
             reading.setdefault(id(read.place), set()).update(ids[index] for index in read.indices if index < len(ids))
@@ -9270,7 +9270,7 @@ class Batches:
         maps: tuple[dict, dict, dict],
         first: "Stage1Binding",
         held: Optional[Mapping[int, AbstractSet[int]]],
-        aside: Optional[Mapping[int, AbstractSet[int]]] = None,
+        aside: Optional[dict[int, "_Aside"]] = None,
         reserved: Optional[Mapping[int, int]] = None,
         explain: bool = False,
         limited: bool = True,
@@ -9286,11 +9286,13 @@ class Batches:
         (``PlaceLimits._held_back``), told for the whole firing at its least: what the
         place has before it and what its least times need there; ``None`` otherwise. ``limited=False`` leaves the
         places' limits out, as ``bind_stage_1`` does, counting the tokens alone. ``notes`` are the working notes
-        of the transition's answer, which every time's search shares (``_Asks``)."""
+        of the transition's answer, which every time's search shares (``_Asks``). What
+        the times take is added to ``aside`` where given, which the caller counts on
+        with (``KeptAnswers._degree_of``)."""
         place_nodes, incoming, read = maps
         most = transition.batch_at_most
         limits = PlaceLimits._plan(net, transition) if limited else None
-        gone: dict[int, set[int]] = {node: set(indices) for node, indices in (aside or {}).items()}
+        gone: dict[int, _Aside] = {} if aside is None else aside
         room: Optional[dict[int, int]] = None if limits is None else dict(reserved or {})
         only = {item.arc.name: frozenset(item.indices) for item in first.reads if not item.takes_every}
         found = [first]
@@ -9298,7 +9300,7 @@ class Batches:
         while most is None or len(found) < most:
             last = found[-1]
             for item in last.incoming:
-                gone.setdefault(id(item.place), set()).update(item.indices)
+                gone.setdefault(id(item.place), _Aside()).update(item.indices)
             if limits is not None and room is not None:
                 PlaceLimits._set_aside(limits, {item.arc.name: len(item.indices) for item in last.incoming}, room)
             following = NetOperations.bind_stage_1(
@@ -10714,7 +10716,7 @@ class KeptAnswers:
         degree = 1
         binding: Optional[Stage1Binding] = first
         reading = {node: set(ids) for node, ids in held.items()}
-        aside: dict[int, set[int]] = {}
+        aside: dict[int, _Aside] = {}
         limits = PlaceLimits._plan(net, transition)
         reserved: Optional[dict[int, int]] = None if limits is None else {}
         while degree < room and binding is not None:
@@ -18393,17 +18395,19 @@ class _Accepted:
     def at(self, position: int) -> Optional[int]:
         """The index of the ``position``-th token the filter accepts, or ``None``
         when fewer are accepted."""
+        place, filter = self.place, self.filter
+        tokens = place._tokens
+        if filter is None:
+            return position if position < len(tokens) else None
         found = self.found
         if position < len(found):
             return found[position]
-        place, filter = self.place, self.filter
-        tokens = place._tokens
-        if self.scanned < len(tokens) and filter is not None:
+        if self.scanned < len(tokens):
             from petritype.core.keys import Filtering, Keys  # the module imports this one
         while len(found) <= position and self.scanned < len(tokens):
             index = self.scanned
             token = tokens[index]
-            if filter is None or Filtering.keeps(
+            if Filtering.keeps(
                 filter, place, token, self.params, Keys.kept_at(place, index, token),
                 None if filter.call is None and filter.filters is None else _Asks.once(self.asked, place, (index,)),
             ):
@@ -18411,10 +18415,56 @@ class _Accepted:
             self.scanned = index + 1  # once answered: a token whose filter raised is asked again
         return found[position] if position < len(found) else None
 
-    def every(self) -> list[int]:
+    def every(self) -> Sequence[int]:
         """The index of every token the filter accepts."""
+        if self.filter is None:
+            return range(len(self.place._tokens))
         self.at(len(self.place._tokens))
         return self.found
+
+    def left(self, gone: Optional["_Aside"]) -> Iterator[int]:
+        """The index of each token the filter accepts, oldest first, but those of
+        ``gone``, found only as far as they are asked for."""
+        return _Aside.left(gone, self.place if self.filter is None else self, self.at)
+
+
+class _Aside(set[int]):
+    """The indices of a place's tokens set aside for the firings, or the times of a batch
+    firing, counted before (``EnablingDegrees``, ``Batches``). None of them comes back
+    while they are counted, so a search passes over a run of them in one step, whatever
+    its length (``left``): ``runs`` is, for each listing of the place's tokens gone
+    through, the listing, and by position of a token set aside a later position with
+    none but such tokens between."""
+
+    __slots__ = ("runs",)
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.runs: dict[int, tuple[Any, dict[int, int]]] = {}
+
+    @staticmethod
+    def left(gone: Optional["_Aside"], listing: Any, at: Callable[[int], Optional[int]]) -> Iterator[int]:
+        """The indices ``at`` gives by position from 0, until it gives none, but those of
+        ``gone``. ``listing`` is the object whose positions they are, the same for every
+        search that goes through them again."""
+        runs = {} if gone is None else gone.runs.setdefault(id(listing), (listing, {}))[1]
+        position = 0
+        passed: list[int] = []  # the positions gone through since the last index given
+        while True:
+            while position in runs:
+                passed.append(position)
+                position = runs[position]
+            index = at(position)
+            if index is not None and gone is not None and index in gone:
+                runs[position] = position + 1
+                continue
+            for each in passed:
+                runs[each] = position
+            passed.clear()
+            if index is None:
+                return
+            yield index
+            position += 1
 
 
 def _read_at(place: Place, index: int, read: Optional[AbstractSet[int]]) -> bool:
@@ -18438,7 +18488,7 @@ class _ReachRoom:
 
     def __init__(
         self, reaching: _Reaching, place: Place,
-        aside: Optional[Mapping[int, AbstractSet[int]]] = None,
+        aside: Optional[Mapping[int, "_Aside"]] = None,
         reserved: Optional[Mapping[int, int]] = None,
         room: bool = True,
     ) -> None:
@@ -18471,7 +18521,7 @@ class _CarriedRoom:
 
     def __init__(
         self, reaching: Iterable[_Reaching], places: Mapping[str, Place],
-        aside: Optional[Mapping[int, AbstractSet[int]]] = None,
+        aside: Optional[Mapping[int, "_Aside"]] = None,
         reserved: Optional[Mapping[int, int]] = None,
     ) -> None:
         self.carriers: dict[str, tuple[_Reaching, ...]] = {}
@@ -18507,22 +18557,20 @@ class _Pool:
     passes over (``node``, ``_Node.passes_over``), listed only as far as they are asked
     for."""
 
-    __slots__ = ("accepted", "taken", "node", "items", "position")
+    __slots__ = ("left", "taken", "node", "items")
 
     def __init__(self, accepted: _Accepted, taken: AbstractSet[int], node: Optional["_Node"] = None) -> None:
-        self.accepted = accepted
+        self.left = accepted.left(None if node is None else node.gone)
         self.taken = taken
         self.node = node
         self.items: list[int] = []
-        self.position = 0
 
     def has(self, count: int) -> bool:
         """Whether the pool holds a token at ``count``, so ``count + 1`` tokens or more."""
         while len(self.items) <= count:
-            index = self.accepted.at(self.position)
+            index = next(self.left, None)
             if index is None:
                 return False
-            self.position += 1
             if index not in self.taken and (self.node is None or not self.node.passes_over(index)):
                 self.items.append(index)
         return True
@@ -18583,7 +18631,7 @@ class _Node:
     def __init__(
         self, arc: InputArc, place: Place, params: Mapping[str, Any], transition: str,
         held: Optional[Mapping[int, AbstractSet[int]]] = None,
-        aside: Optional[Mapping[int, AbstractSet[int]]] = None,
+        aside: Optional[Mapping[int, "_Aside"]] = None,
         bound: Optional[int] = None,
         room: Optional[_ReachRoom] = None,
         only: Optional[AbstractSet[int]] = None,
@@ -18603,7 +18651,7 @@ class _Node:
         self.read: Optional[AbstractSet[int]] = (held.get(id(place)) or None) if held and arc.does == "take" else None
         self.busy = held is not None and place.nested
         self.reserved = self.busy and arc.does == "take" and not whole and not arc.cancels_reserved
-        self.gone: Optional[AbstractSet[int]] = (aside.get(id(place)) or None) if aside else None
+        self.gone: Optional[_Aside] = (aside.get(id(place)) or None) if aside else None
         self.bound = bound
         self.left = 0
         self.room = room
@@ -18658,7 +18706,8 @@ class _Node:
         arc = self.arc
         if self.source is not None:
             if paired is not None:
-                for index in self._looked_up().get(paired, ()):
+                listed = self._looked_up().get(paired, [])
+                for index in _Aside.left(self.gone, listed, lambda at: listed[at] if at < len(listed) else None):
                     if index not in taken and not self.passes_over(index):
                         yield (index,)
             return
@@ -18720,19 +18769,26 @@ class _Node:
     def _looked_up(self) -> dict[tuple, list[int]]:
         """For an arc paired by ``same_key``: the tokens its filter accepts, by the
         values of its paired keys, each with its type so that ``1`` is not
-        ``True``, oldest first; made once in a search, in one pass over its place. A
+        ``True``, oldest first; made once in one pass over its place, in a search or,
+        where the arc has working notes, in every stage that shares them (``_Asks``). A
         token without a value for one of those keys is never paired, so it is not
         there."""
+        key = ("looked up", id(self.accepted.filter), id(self.place), *[mine for _theirs, mine in self.keys])
+        if self.lookup is None and self.answers is not None:
+            self.lookup = self.answers.get(key)
         if self.lookup is None:
             from petritype.core.keys import Keys  # the module imports this one
 
-            self.lookup = {}
+            lookup: dict[tuple, list[int]] = {}
             for index in self.accepted.every():
                 values = _paired_values(
                     self.place, index, self.place._tokens[index], [key for _theirs, key in self.keys], Keys,
                 )
                 if values is not None:
-                    self.lookup.setdefault(values, []).append(index)
+                    lookup.setdefault(values, []).append(index)
+            self.lookup = lookup
+            if self.answers is not None:
+                self.answers[key] = lookup
         return self.lookup
 
     def handed(self, indices: Sequence[int]) -> Any:
@@ -18877,7 +18933,7 @@ class Bindings:
         place_names_to_nodes: dict[PlaceKey, Place],
         params: Mapping[str, Any],
         held: Optional[Mapping[int, AbstractSet[int]]] = None,
-        aside: Optional[Mapping[int, AbstractSet[int]]] = None,
+        aside: Optional[Mapping[int, "_Aside"]] = None,
         limits: Optional[_Limits] = None,
         reserved: Optional[Mapping[int, int]] = None,
         bounds: Optional[dict[str, _Bound]] = None,
@@ -18945,7 +19001,7 @@ class Bindings:
         place_names_to_nodes: dict[PlaceKey, Place],
         params: Mapping[str, Any],
         held: Optional[Mapping[int, AbstractSet[int]]],
-        aside: Optional[Mapping[int, AbstractSet[int]]],
+        aside: Optional[Mapping[int, "_Aside"]],
         bounds: Optional[dict[str, _Bound]],
         left: Optional[dict[str, int]],
         rooms: Optional[Mapping[str, _ReachRoom]] = None,
@@ -19112,7 +19168,7 @@ class Bindings:
         place_names_to_nodes: dict[PlaceKey, Place],
         params: Mapping[str, Any],
         held: Optional[Mapping[int, AbstractSet[int]]],
-        aside: Optional[Mapping[int, AbstractSet[int]]],
+        aside: Optional[Mapping[int, "_Aside"]],
         bounds: Optional[dict[str, _Bound]],
         left: Optional[dict[str, int]],
         rooms: Optional[Mapping[str, _ReachRoom]],
@@ -19223,7 +19279,7 @@ class Bindings:
         after: list[Guard],
         place_names_to_nodes: dict[PlaceKey, Place],
         params: Mapping[str, Any],
-        aside: Optional[Mapping[int, AbstractSet[int]]],
+        aside: Optional[Mapping[int, "_Aside"]],
         bounds: Optional[Mapping[str, _Bound]],
         fits: Optional[Callable[[Mapping[str, Sequence[int]]], bool]],
         answers: Optional[dict],
@@ -19337,7 +19393,7 @@ class Bindings:
         deciding: list[_Node],
         following: list[_Node],
         params: Mapping[str, Any],
-        aside: Optional[Mapping[int, AbstractSet[int]]],
+        aside: Optional[Mapping[int, "_Aside"]],
         limits: Optional[_Limits],
         reserved: Optional[Mapping[int, int]],
     ) -> Optional[dict[str, tuple[int, ...]]]:
@@ -19460,7 +19516,7 @@ class Bindings:
         following: list[_Node],
         place_names_to_nodes: dict[PlaceKey, Place],
         params: Mapping[str, Any],
-        aside: Optional[Mapping[int, AbstractSet[int]]],
+        aside: Optional[Mapping[int, "_Aside"]],
         reserved: Optional[Mapping[int, int]],
         answers: Optional[dict],
         taken: Mapping[int, set[int]],
@@ -19677,7 +19733,7 @@ class Bindings:
     def _each_first(
         transition: Transition, arcs: list[InputArc], place_names_to_nodes: dict[PlaceKey, Place], params: Mapping[str, Any],
         held: Optional[Mapping[int, AbstractSet[int]]] = None,
-        aside: Optional[Mapping[int, AbstractSet[int]]] = None,
+        aside: Optional[Mapping[int, "_Aside"]] = None,
         bounds: Optional[Mapping[str, _Bound]] = None,
         left: Optional[dict[str, int]] = None,
         rooms: Optional[Mapping[str, _ReachRoom]] = None,
@@ -21661,7 +21717,7 @@ class NetOperations:
         transition_names_to_read_arcs: Optional[dict[str, tuple[InputArc, ...]]] = None,
         net_params: Optional[Mapping[str, Any]] = None,
         held: Optional[Mapping[int, AbstractSet[int]]] = None,
-        aside: Optional[Mapping[int, AbstractSet[int]]] = None,
+        aside: Optional[Mapping[int, "_Aside"]] = None,
         *,
         net: Optional[Net] = None,
         limited: bool = True,
