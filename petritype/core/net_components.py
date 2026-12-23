@@ -18118,13 +18118,10 @@ def default_transition_selector(net: Net, offered: list[Transition]) -> Optional
     return chosen
 
 
-class _EveryIndex(Sequence[int]):
-    """The indices below ``length``, in order: the tokens of a place that an arc
-    taking or reading every token with no filter is bound to get, which no other arc
-    of its transition may share. Its length is known at once, and the indices are
-    listed only when they are read, by a firing or by the protocol runner, so that
-    asking whether a transition can fire lists no place's tokens. Fixed when the
-    binding is made."""
+class _Unlisted(Sequence[int]):
+    """Indices whose number is known at once and that are listed only when they are read,
+    by a firing or by the protocol runner, so that asking whether a transition can fire
+    lists no place's tokens. Fixed when the binding is made."""
 
     __slots__ = ("_length", "_listed")
 
@@ -18132,9 +18129,13 @@ class _EveryIndex(Sequence[int]):
         self._length = length
         self._listed: Optional[tuple[int, ...]] = None
 
+    def _list(self) -> Iterable[int]:
+        """The indices, in order."""
+        raise NotImplementedError
+
     def _indices(self) -> tuple[int, ...]:
         if self._listed is None:
-            self._listed = tuple(range(self._length))
+            self._listed = tuple(self._list())
         return self._listed
 
     def __len__(self) -> int:
@@ -18147,7 +18148,7 @@ class _EveryIndex(Sequence[int]):
         return self._indices()[position]
 
     def __eq__(self, other: object) -> bool:
-        if isinstance(other, _EveryIndex):
+        if isinstance(other, _Unlisted):
             return self._indices() == other._indices()
         if isinstance(other, tuple):
             return self._indices() == other
@@ -18158,6 +18159,38 @@ class _EveryIndex(Sequence[int]):
 
     def __repr__(self) -> str:
         return repr(self._indices())
+
+
+class _EveryIndex(_Unlisted):
+    """The indices below ``length``: the tokens of a place that an arc taking or reading
+    every token with no filter is bound to get, which no other arc of its transition may
+    share."""
+
+    __slots__ = ()
+
+    def _list(self) -> Iterable[int]:
+        return range(self._length)
+
+
+class _LeftIndex(_Unlisted):
+    """The indices of the tokens a survey is given where some are left out: those its
+    filter accepts, but ``taken``, which the arcs before it chose, and those set aside for
+    the firings, or the times of a batch firing, counted before (``gone``), as they were
+    then."""
+
+    __slots__ = ("_every", "_out", "_gone", "_before")
+
+    def __init__(self, accepted: "_Accepted", gone: Optional["_Aside"], taken: AbstractSet[int]) -> None:
+        self._every = accepted.every()
+        self._out = frozenset([index for index in taken if gone is None or index not in gone])
+        self._gone = gone
+        self._before = 0 if gone is None else len(gone.order)
+        out = sum([accepted.holds(index) for index in self._out]) + (0 if gone is None else gone.among(accepted))
+        super().__init__(len(self._every) - out)
+
+    def _list(self) -> Iterable[int]:
+        out = {*self._out, *(() if self._gone is None else self._gone.order[:self._before])}
+        return [index for index in self._every if index not in out]
 
 
 @dataclass(frozen=True)
@@ -18395,7 +18428,7 @@ class _Accepted:
     every stage that shares it through the notes (``_Asks.accepted``), a designer's as
     ``_Asks.once`` asks it of ``asked``."""
 
-    __slots__ = ("place", "filter", "params", "asked", "found", "scanned")
+    __slots__ = ("place", "filter", "params", "asked", "found", "scanned", "members")
 
     def __init__(self, arc: InputArc, place: Place, params: Mapping[str, Any], asked: Optional[dict] = None) -> None:
         self.place = place
@@ -18404,6 +18437,7 @@ class _Accepted:
         self.asked = asked
         self.found: list[int] = []
         self.scanned = 0
+        self.members: Optional[set[int]] = None
 
     def at(self, position: int) -> Optional[int]:
         """The index of the ``position``-th token the filter accepts, or ``None``
@@ -18435,9 +18469,19 @@ class _Accepted:
         self.at(len(self.place._tokens))
         return self.found
 
-    def left(self, gone: Optional["_Aside"]) -> Iterator[int]:
+    def holds(self, index: int) -> bool:
+        """Whether the filter accepts the token at ``index``."""
+        if self.filter is None:
+            return index < len(self.place._tokens)
+        if self.members is None:
+            self.members = set(self.every())
+        return index in self.members
+
+    def left(self, gone: Optional["_Aside"], refused: Optional["_RefusedAlone"] = None) -> Iterator[int]:
         """The index of each token the filter accepts, oldest first, but those of
-        ``gone``, found only as far as they are asked for."""
+        ``gone`` and those ``refused``, found only as far as they are asked for."""
+        if refused is not None:
+            return _Aside.left(gone, refused, self.at, refused)
         return _Aside.left(gone, self.place if self.filter is None else self, self.at)
 
 
@@ -18447,19 +18491,43 @@ class _Aside(set[int]):
     while they are counted, so a search passes over a run of them in one step, whatever
     its length (``left``): ``runs`` is, for each listing of the place's tokens gone
     through, the listing, and by position of a token set aside a later position with
-    none but such tokens between."""
+    none but such tokens between. The tokens an arc's own guard refused are passed over
+    in the same way (``_RefusedAlone``). ``order`` is the indices in the order they were
+    set aside, so that a survey's tokens (``_LeftIndex``) name those set aside before it,
+    and ``counted``, for each listing, how many of the first so many of them it holds."""
 
-    __slots__ = ("runs",)
+    __slots__ = ("runs", "order", "counted")
 
     def __init__(self) -> None:
         super().__init__()
         self.runs: dict[int, tuple[Any, dict[int, int]]] = {}
+        self.order: list[int] = []
+        self.counted: dict[int, tuple[Any, int, int]] = {}
+
+    def update(self, indices: Iterable[int]) -> None:
+        """Set aside each of ``indices`` not set aside yet."""
+        new = [index for index in indices if index not in self]
+        super().update(new)
+        self.order.extend(new)
+
+    def among(self, accepted: "_Accepted") -> int:
+        """How many of the tokens ``accepted`` holds are set aside, those counted at an
+        earlier search not gone through again: all of them where it has no filter."""
+        if accepted.filter is None:
+            return len(self)
+        _held, seen, count = self.counted.get(id(accepted), (accepted, 0, 0))
+        count += sum([accepted.holds(self.order[position]) for position in range(seen, len(self.order))])
+        self.counted[id(accepted)] = (accepted, len(self.order), count)
+        return count
 
     @staticmethod
-    def left(gone: Optional["_Aside"], listing: Any, at: Callable[[int], Optional[int]]) -> Iterator[int]:
+    def left(
+        gone: Optional["_Aside"], listing: Any, at: Callable[[int], Optional[int]], refused: AbstractSet[int] = frozenset(),
+    ) -> Iterator[int]:
         """The indices ``at`` gives by position from 0, until it gives none, but those of
-        ``gone``. ``listing`` is the object whose positions they are, the same for every
-        search that goes through them again."""
+        ``gone`` and those ``refused``. ``listing`` is the object whose positions they
+        are, the same for every search that goes through them again and passes over the
+        same."""
         runs = {} if gone is None else gone.runs.setdefault(id(listing), (listing, {}))[1]
         position = 0
         passed: list[int] = []  # the positions gone through since the last index given
@@ -18468,7 +18536,7 @@ class _Aside(set[int]):
                 passed.append(position)
                 position = runs[position]
             index = at(position)
-            if index is not None and gone is not None and index in gone:
+            if index is not None and (gone is not None and index in gone or index in refused):
                 runs[position] = position + 1
                 continue
             for each in passed:
@@ -18478,6 +18546,17 @@ class _Aside(set[int]):
                 return
             yield index
             position += 1
+
+
+class _RefusedAlone(set[int]):
+    """The indices of the tokens that a guard asked of one arc's token alone refused, kept
+    in the working notes beside its answers (``_Asks.passes``): its answer about each
+    stands while they do, so a later search passes over it (``_Aside.left``), where it
+    would have read that answer again. Kept for an arc of one token, and only of the
+    guards asked before any that names another arc too (``_Node.asked_alone``), so that
+    each guard is asked what it was."""
+
+    __slots__ = ()
 
 
 def _read_at(place: Place, index: int, read: Optional[AbstractSet[int]]) -> bool:
@@ -18573,7 +18652,7 @@ class _Pool:
     __slots__ = ("left", "taken", "node", "items")
 
     def __init__(self, accepted: _Accepted, taken: AbstractSet[int], node: Optional["_Node"] = None) -> None:
-        self.left = accepted.left(None if node is None else node.gone)
+        self.left = accepted.left(None if node is None else node.gone, None if node is None else node.refused)
         self.taken = taken
         self.node = node
         self.items: list[int] = []
@@ -18633,12 +18712,14 @@ class _Node:
     firing read the first time (``Batches``); ``None`` where neither bears. ``fits`` is asked of the whole
     choice once this arc is chosen, where the places' limits depend on the tokens
     chosen (``Bindings._search``). ``blocking`` is what last held an arc that takes
-    all back: the tokens of its set in use, none where it was given too few."""
+    all back: the tokens of its set in use, none where it was given too few. ``refused``
+    is the tokens the first ``alone`` of its ``checks``, asked of its token alone, refused
+    before (``_RefusedAlone``), ``None`` where there is no such guard."""
 
     __slots__ = (
         "arc", "place", "accepted", "sharers", "transition", "source", "keys", "checks", "lookup", "read", "busy",
         "reserved", "gone", "bound", "left", "room", "only", "fits", "blocking", "accepted_set", "answers",
-        "carriers", "narrow", "limit",
+        "carriers", "narrow", "limit", "refused", "alone",
     )
 
     def __init__(
@@ -18675,6 +18756,26 @@ class _Node:
         self.carriers: tuple[int, ...] = ()
         self.narrow: Optional[Callable[[Mapping[int, Sequence[int]]], Optional[_Bound]]] = None
         self.limit: Optional[_Bound] = None
+        self.refused: Optional[_RefusedAlone] = None
+        self.alone = 0
+
+    def asked_alone(self, at: int) -> None:
+        """Keep, in the working notes, what the guards asked of this arc's token alone
+        refuse, ``at`` its position in its group: for an arc of one token that is paired
+        with none, the guards before the first that is asked of another arc too."""
+        if self.answers is None or self.source is not None or Arcs.weight(self.arc) != 1:
+            return
+        self.alone = next(
+            (position for position, (_part, asked) in enumerate(self.checks) if asked != (at,)), len(self.checks),
+        )
+        if self.alone:
+            self.refused = self.answers.setdefault(("refused", self.arc.name), _RefusedAlone())
+
+    def refused_one(self, taken: AbstractSet[int]) -> bool:
+        """Whether a token passed over as ``refused`` was one this arc was offered but for that."""
+        return self.refused is not None and any(
+            index not in taken and not self.passes_over(index) for index in self.refused
+        )
 
     def bounded_by(self, limit: Optional[_Bound]) -> None:
         """Take no more than ``limit`` allows, from here on."""
@@ -18726,15 +18827,24 @@ class _Node:
             return
         number = Arcs.weight(arc)
         if number != "all":
-            passes = self.read or self.busy or self.gone or self.room is not None or self.only is not None
+            passes = (
+                self.read or self.busy or self.gone or self.refused or self.room is not None or self.only is not None
+            )
             pool = _Pool(self.accepted, taken, self if passes else None)
             yield from _sets_of(pool, number)
             return
         filter = self.accepted.filter
         gone = self.gone
         self.blocking, self.left = (), 0
-        if filter is None:
-            every: Sequence[int] = (
+        if filter is None or filter.over is None:
+            # What a survey reads of what is left is listed as it is read, not at each search.
+            lazily = arc.does == "read" and self.bound is None and self.room is None and not self.busy
+        else:
+            lazily = False
+        if lazily and (gone is not None or taken):
+            every: Sequence[int] = _LeftIndex(self.accepted, gone, taken)
+        elif filter is None:
+            every = (
                 _EveryIndex(len(self.place._tokens)) if gone is None and not taken
                 else tuple(
                     index for index in range(len(self.place._tokens))
@@ -19864,6 +19974,9 @@ class Bindings:
             for node in group
         )
         chosen: dict[int, Sequence[int]] = {}
+        for at, node in enumerate(group):
+            if node.checks:
+                node.asked_alone(at)
 
         def taken_before(at: int) -> set[int]:
             taken: set[int] = set()
@@ -19901,18 +20014,22 @@ class Bindings:
                 node.bounded_by(node.narrow(chosen))
             why: set[int] = set()
             had = False
-            for candidate in node.candidates(taken_before(at), paired(at)):
+            taken = taken_before(at)
+            for candidate in node.candidates(taken, paired(at)):
                 had = True
                 chosen[at] = candidate
                 refused = next(
                     (
-                        asked for part, asked in node.checks
+                        (position, asked) for position, (part, asked) in enumerate(node.checks)
                         if not Bindings._passes(transition, part, chosen, group, params, answers)
                     ),
                     None,
                 )
                 if refused is not None:
-                    why.update(refused)
+                    position, asked = refused
+                    if node.refused is not None and position < node.alone:
+                        node.refused.add(candidate[0])
+                    why.update(asked)
                     continue
                 if node.fits is not None and not node.fits(chosen):
                     why.update(range(at))
@@ -19925,7 +20042,7 @@ class Bindings:
                     return below
                 why |= below
             chosen.pop(at, None)
-            why |= node.blocked_by(chosen, group, had)
+            why |= node.blocked_by(chosen, group, had or node.refused_one(taken))
             why.discard(at)
             return why
 
