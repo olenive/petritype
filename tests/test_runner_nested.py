@@ -607,7 +607,7 @@ class TestAddressing:
         assert page["count"] == 2 and "path" not in page
         injected = result(await harness.send("inject", {"place": "Spare", "path": [], "token": {
             "label": "d", "counter": {"template": "Counter", "marking": {}}}}))
-        assert set(injected) == {"status", "id", "marking_stamp"}
+        assert set(injected) == {"status", "id", "marking_stamp", "running", "running_stamp"}
 
     async def test_a_path_of_the_wrong_shape_is_invalid_params(self):
         """§12.1: a path that is not a list, a step without ``place``, a step with

@@ -17,7 +17,7 @@ import pytest
 from petritype import Arcs, ControlSpec, Net, NetOperations, PassOn, Place, SubnetPlace, Transition, petri_net
 from petritype.runner.owner import Owner
 from petritype.runner.registry import Registry
-from tests.test_runner_owner import Harness, methods, result
+from tests.test_runner_owner import AT_REST, Harness, methods, result
 
 pytestmark = pytest.mark.asyncio
 
@@ -279,7 +279,7 @@ async def test_the_topology_shows_a_cancel_control_and_its_press_cancels_the_old
     [failed] = told(lines, "failed")
     assert failed["firing"] == 1
     assert result(lines) == {
-        "status": "pressed", "marking_stamp": failed["marking_stamp"],
+        "status": "pressed", "marking_stamp": failed["marking_stamp"], **AT_REST,
         "firings": [{"firing": 1, "transition": "Load", "status": "failed", "kind": "cancelled",
                      "error": failed["error"]}],
     }

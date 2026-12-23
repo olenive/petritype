@@ -202,12 +202,14 @@ class TestInnerInject:
         await harness.send("load", {"net": "crates", "params": {"seeded": True, "exposed": True}})
         tally = await tally_of(harness, "Spare")
         by_id = result(await harness.send("inject", {"place": "Low", "token": 1, "nested_id": tally["nested_id"]}))
-        assert by_id == {"status": "injected", "id": by_id["id"], "marking_stamp": 1,
+        assert by_id == {"status": "injected", "id": by_id["id"], "marking_stamp": 1, "running": False, "running_stamp": 0,
                          "path": tally["path"], "nested_id": tally["nested_id"]}
         by_path = result(await harness.send("inject", {"place": "Low", "token": 2, "path": tally["path"]}))
         assert (by_path["marking_stamp"], by_path["path"], by_path["nested_id"]) == (2, tally["path"], tally["nested_id"])
         outer = result(await harness.send("inject", {"place": "Labels", "token": "x"}))
-        assert set(outer) == {"status", "id", "marking_stamp"}, "the outer net's result names no net"
+        assert set(outer) == {"status", "id", "marking_stamp", "running", "running_stamp"}, (
+            "the outer net's result names no net"
+        )
 
 
 class TestOuterOnly:
@@ -281,7 +283,9 @@ class TestNullIsAbsent:
         assert result(await harness.send("get_state", {"token_limit": None})) == result(await harness.send("get_state"))
         assert result(await harness.send("get_place_tokens", {"place": "Forest", "offset": None, "limit": None})) == \
             result(await harness.send("get_place_tokens", {"place": "Forest"}))
-        assert result(await harness.send("get_log", {"after": None, "limit": None, "path": None})) == {"entries": []}
+        assert result(await harness.send("get_log", {"after": None, "limit": None, "path": None})) == {
+            "entries": [], "running": False, "running_stamp": 0,
+        }
 
     async def test_a_null_that_is_a_value_stays_one(self):
         harness = Harness(transit)

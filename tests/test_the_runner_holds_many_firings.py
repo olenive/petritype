@@ -18,7 +18,7 @@ from petritype import Arcs, Guards, Net, NetOperations, Place, SubnetPlace, Tran
 from petritype.runner import protocol as wire
 from tests.test_a_run_has_a_thread_limit import MACHINES, a_machine_of
 from tests.test_runner_owner import (
-    MS, THREADS, WHEN, Harness, assert_lines, back, fired, made, methods, note, result, thread_limit, took, told,
+    AT_REST, MS, THREADS, WHEN, Harness, assert_lines, back, fired, made, methods, note, result, thread_limit, took, told,
 )
 
 pytestmark = pytest.mark.asyncio
@@ -428,7 +428,7 @@ async def test_reset_cancels_each_firing_in_flight_and_the_new_net_waits_for_its
     assert "threads" not in lines[1]["params"], "the abandoned function holds its thread"
     assert lines[2:] == [
         note("reloaded", 2, generation=2, reason="reset"),
-        {"id": "3", "result": {"status": "reset", "generation": 2, "marking_stamp": 2}},
+        {"id": "3", "result": {"status": "reset", "generation": 2, "marking_stamp": 2, **AT_REST}},
     ]
     assert await h.land() == [], "the cancelled firing's wait ends, of an earlier generation, telling nothing"
     state = result(await h.send("get_state"))

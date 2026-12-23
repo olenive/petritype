@@ -128,6 +128,9 @@ def longest() -> dict:
     return {"firing": 7, "transition": "Sort", "launched_at": "2026-12-08T10:00:00.000Z"}
 
 
+# What an answer about a net's marking carries beside its own fields.
+ANSWERED = {"marking_stamp": 4, "running": False, "running_stamp": 2}
+
 # Each message a reader reads, and the fields the protocol always sends in it.
 ALWAYS_SENT = {
     "a topology's transition": (
@@ -147,6 +150,27 @@ ALWAYS_SENT = {
     "a thread limit": (wire.ThreadLimit, thread_limit, ["limit", "in_use"]),
     "a firing in an answer": (wire.FiringEntry, firing, ["firing", "transition"]),
     "a fire's answer": (wire.LaunchResult, launch_result, ["firings", "marking_stamp", "running", "running_stamp"]),
+    "a press's answer": (
+        wire.PressResult, lambda: {"status": "pressed", **ANSWERED}, ["status", "marking_stamp", "running", "running_stamp"],
+    ),
+    "a page of a place": (
+        wire.PlaceTokens,
+        lambda: {"place": "In", "count": 0, "offset": 0, "limit": 200, "tokens": [], "has_more": False, **ANSWERED},
+        ["place", "marking_stamp", "running", "running_stamp", "count", "offset", "limit", "tokens", "has_more"],
+    ),
+    "a token's value": (
+        wire.TokenValue,
+        lambda: {"id": "1", "place": "In", "type_name": "int", "kind": "json", "value": 7, "running": False, "running_stamp": 2},
+        ["id", "place", "type_name", "kind", "running", "running_stamp"],
+    ),
+    "a query's answer": (
+        wire.QueryResult, lambda: {"count": 0, "matches": [], **ANSWERED},
+        ["marking_stamp", "running", "running_stamp", "count", "matches"],
+    ),
+    "a distinct's answer": (
+        wire.DistinctResult, lambda: {"key": "zone", "values": [], **ANSWERED},
+        ["marking_stamp", "running", "running_stamp", "key", "values"],
+    ),
     "an enabled message": (wire.Enabled, enabled, ["marking_stamp", "running", "running_stamp", "transitions"]),
     "a progress": (wire.Progress, progress, ["counts", "last_landed", "last_progress_at"]),
     "a state": (
@@ -292,9 +316,9 @@ OPTIONAL = [
     (wire.FunctionReturned, lambda: {"firing": 1, "transition": "Sort", "error": "ValueError: cracked",
                                      "marking_stamp": 4, "running": False, "running_stamp": 0}, "error"),
     (wire.Held, held, "places"),
-    (wire.PressResult, lambda: {"status": "pressed", "firings": [firing()], "marking_stamp": 4}, "firings"),
-    (wire.PressResult, lambda: {"status": "pressed", "firings": [], "reserved": [firing()], "marking_stamp": 4},
-     "reserved"),
+    (wire.PressResult, lambda: {"status": "pressed", "firings": [firing()], "marking_stamp": 4, "running": False, "running_stamp": 0}, "firings"),
+    (wire.PressResult, lambda: {"status": "pressed", "firings": [], "reserved": [firing()], "marking_stamp": 4,
+                                "running": False, "running_stamp": 0}, "reserved"),
     (wire.LaunchResult, lambda: {**launch_result(), "reserved": [firing()]}, "reserved"),
     (wire.Launched, launched, "tokens"),
     (wire.Launched, lambda: {**launched(), "launch_value": 3}, "launch_value"),

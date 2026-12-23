@@ -221,7 +221,8 @@ class TestQueryAndDistinct:
     async def test_distinct(self):
         harness = await loaded_wildlife()
         assert result(await harness.send("distinct", {"key": "class"})) == {
-            "marking_stamp": 0, "key": "class", "values": ["Bird", "Mammal", "Fish", "Reptile"],
+            "marking_stamp": 0, "running": False, "running_stamp": 0,
+            "key": "class", "values": ["Bird", "Mammal", "Fish", "Reptile"],
         }
         assert result(await harness.send("distinct", {"key": "diet", "places": ["Tundra"]}))["values"] == [
             "Omnivore", "Herbivore", "Carnivore",
@@ -322,7 +323,9 @@ class TestProjection:
 
     async def test_reads_list_only_matching_tokens_and_count_both(self):
         harness = await loaded_wildlife()
-        assert result(await harness.send("set_filter", {"filter": BIRDS})) == {"marking_stamp": 0}
+        assert result(await harness.send("set_filter", {"filter": BIRDS})) == {
+            "marking_stamp": 0, "running": False, "running_stamp": 0,
+        }
         state = result(await harness.send("get_state"))
         forest = state["marking"]["places"]["Forest"]
         assert (forest["count"], forest["matching"]) == (4, 2)

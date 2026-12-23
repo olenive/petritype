@@ -19,7 +19,7 @@ from petritype import (
     RunContext, Runner, SubnetPlace, Timings, Transition, petri_net,
 )
 from petritype.runner.protocol import Topology, TopologyTransition
-from tests.test_runner_owner import Harness, methods, result
+from tests.test_runner_owner import AT_REST, Harness, methods, result
 from tests.test_the_wire_tells_the_clock import AT_NINE, NINE, STILL, at, code, error, loaded
 
 pytestmark = pytest.mark.asyncio
@@ -340,7 +340,7 @@ async def test_an_advance_looks_at_the_net_in_every_tree_which_asks_the_sky_agai
     assert methods(lines) == ["clock", "enabled", "result"]
     assert notes(lines, "clock")[0]["next_due"] == at(20), "asked again at ten, so next asked at twenty"
     assert notes(lines, "enabled")[0]["transitions"]["Look"]["firable"] is True, "asked again, and clear"
-    assert result(await h.send("advance", {"by": 1})) == {"now": at(11)}, "nothing due holds it back"
+    assert result(await h.send("advance", {"by": 1})) == {"now": at(11), **AT_REST}, "nothing due holds it back"
 
 
 async def test_a_clock_rate_set_looks_at_the_net_which_asks_the_sky_again_before_the_clock_is_told():
@@ -424,7 +424,7 @@ async def test_an_advance_looks_at_every_net_of_the_tree_and_tells_enabled_the_l
         ([{"place": "Level"}], "enabled"), ([{"place": "Level"}, {"place": "Deeper"}], "enabled"),
     ]
     assert all(note["event"]["params"]["transitions"]["Look"]["firable"] is True for note in inside)
-    assert result(await h.send("advance", {"by": 1})) == {"now": at(11)}, "nothing due holds it back"
+    assert result(await h.send("advance", {"by": 1})) == {"now": at(11), **AT_REST}, "nothing due holds it back"
 
 
 async def test_enabled_tells_a_timing_that_failed_once_and_its_cause_mended_by_set_param():
@@ -472,7 +472,7 @@ async def test_a_firing_tells_its_deadline_wherever_it_tells_its_launch_and_pass
     lines = await h.send("advance", {"by": 301})
     assert code(lines) == "due_first" and at(300) in error(lines)["message"], "a deadline holds the clock"
     lines = await h.send("advance")
-    assert result(lines) == {"now": at(300)} and notes(lines, "clock")[0]["next_due"] == at(300)
+    assert result(lines) == {"now": at(300), **AT_REST} and notes(lines, "clock")[0]["next_due"] == at(300)
     lines = await h.land()
     [failed] = notes(lines, "failed")
     assert (failed["kind"], failed["abandoned"]) == ("deadline_passed", True)
@@ -593,7 +593,7 @@ async def test_start_refuses_an_until_invalid_params_before_function_still_runni
     h = await loaded(held(gate, begun=begun), clock=STILL, net="held")
     await h.send("fire", {"transition": "Work", "wait": True}, land=False)
     assert await asyncio.to_thread(begun.wait, 5), "the transition function began"
-    assert result(await h.send("advance")) == {"now": at(300)}, "to the firing's deadline"
+    assert result(await h.send("advance")) == {"now": at(300), **AT_REST}, "to the firing's deadline"
     assert notes(await h.land(), "failed")[0]["abandoned"] is True, "its function runs on"
     assert code(await h.send("start", {"until": until})) == "invalid_params", "the until first"
     lines = await h.send("start", {"until": at(300)})

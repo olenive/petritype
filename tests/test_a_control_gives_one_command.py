@@ -306,7 +306,7 @@ class TestAPress:
         first_id, second_id, third_id = ids(the_net(h))
         lines = await h.send("press", {"control": "take_first"})
         assert methods(lines) == ["removed", "result"] and lines[0]["params"]["id"] == str(first_id)
-        assert result(lines) == {"status": "pressed", "marking_stamp": 1}
+        assert result(lines) == {"status": "pressed", "marking_stamp": 1, "running": False, "running_stamp": 0}
         lines = await h.send("press", {"control": "double_last"})
         assert methods(lines) == ["mutated", "result"] and lines[0]["params"]["id"] == str(third_id)
         assert marking(the_net(h))["Shelf"] == [(second_id, 2), (third_id, 6)]
@@ -352,7 +352,7 @@ class TestAPress:
     async def test_no_command_answers_nothing_and_what_is_no_command_internal(self):
         h = await bench_loaded()
         assert result(await h.send("press", {"control": "idle"})) == {
-            "status": "nothing", "reason": "idle has nothing to do", "marking_stamp": 0,
+            "status": "nothing", "reason": "idle has nothing to do", "marking_stamp": 0, "running": False, "running_stamp": 0,
         }
         assert await h.send("press", {"control": "no_command"}) == [{"id": "3", "error": {
             "code": "internal",

@@ -682,6 +682,11 @@ class Owner:
         """``running`` and ``running_stamp`` as a line or a result carries them (PROTOCOL.md §4)."""
         return {"running": self.running, "running_stamp": self.running_stamp}
 
+    def _result(self, request_id: str, result: dict, out: Outgoing) -> None:
+        """Answer with ``result``, built as a plain dict, and what ``_run_told`` gives, which
+        every result but those of ``describe`` and ``shutdown`` carries (PROTOCOL.md §6)."""
+        out.lines.append(Lines.result(request_id, {**result, **self._run_told()}))
+
     def _set_running(self, running: bool) -> None:
         """Say whether the loaded net runs, the one writer of ``_Loaded.running``:
         ``running_stamp`` rises by one where that changes, whatever changed it, and
@@ -1205,17 +1210,17 @@ class Owner:
             marking_stamp=self.marking_stamp, **self._run_told(),
         ).line())
         await self._build(entry, raw, kwargs, "load", threads, clock, out)
-        out.lines.append(Lines.result(request_id, {
+        self._result(request_id, {
             "status": "loaded", "generation": self.generation, "marking_stamp": self.marking_stamp,
-        }))
+        }, out)
 
     async def _reset(self, request_id: str, params: dict, out: Outgoing) -> None:
         loaded = self._loaded
         kwargs = NetEntries.bind(loaded.entry, loaded.params)
         await self._build(loaded.entry, loaded.params, kwargs, "reset", loaded.threads, loaded.clock, out)
-        out.lines.append(Lines.result(request_id, {
+        self._result(request_id, {
             "status": "reset", "generation": self.generation, "marking_stamp": self.marking_stamp,
-        }))
+        }, out)
 
     async def _build(
         self, entry: NetEntry, raw: dict, kwargs: dict, reason: str, threads: Optional[int], clock: Clock,
@@ -1809,7 +1814,8 @@ class Owner:
         view = self._view(record, key)
         tokens = view.entries(offset, limit)
         out.lines.append(Lines.result(request_id, self._addressed(record, wire.PlaceTokens(
-            place=place, port=port, marking_stamp=record.marking_stamp, count=view.count, matching=view.matching,
+            place=place, port=port, marking_stamp=record.marking_stamp, **self._run_told(),
+            count=view.count, matching=view.matching,
             offset=offset, limit=limit, tokens=tokens, has_more=offset + len(tokens) < view.total(),
         ))))
 
@@ -1825,7 +1831,7 @@ class Owner:
         if found is None or not self._keeps(record, found[0], found[1], self._kept_for(record, found[0], found[1])):
             raise ProtocolError(ErrorCode.UNKNOWN_TOKEN, f"no live token {wanted!r}")
         place, token = found
-        common = {"id": wanted, "place": place, "type_name": type(token).__name__}
+        common = {"id": wanted, "place": place, "type_name": type(token).__name__, **self._run_told()}
         if place in record.nested_places:
             common["nets"] = Tokens.nets(token, self._path_of(record), place, token_id)
         held = (
@@ -1853,7 +1859,7 @@ class Owner:
             entry.line for entry in self._loaded.log
             if entry.line.seq > after and (record.is_outer or record.nested_id in entry.chain)
         ][:limit]
-        out.lines.append(Lines.result(request_id, {"entries": [entry.wire() for entry in entries]}))
+        self._result(request_id, {"entries": [entry.wire() for entry in entries]}, out)
 
     def _query(self, request_id: str, params: dict, out: Outgoing) -> None:
         """``query`` (§13.3): the tokens a filter keeps, from the same marking
@@ -1893,7 +1899,7 @@ class Owner:
                 else:
                     matches.append(None)  # counted, not listed
         out.lines.append(Lines.result(request_id, wire.QueryResult(
-            marking_stamp=snapshot.marking_stamp, count=len(matches),
+            marking_stamp=snapshot.marking_stamp, **self._run_told(), count=len(matches),
             matches=[match for match in matches if match is not None],
         )))
 
@@ -1908,7 +1914,7 @@ class Owner:
             places = WireFilters.places(places, self._place_names(record), '"places"')
         values = Query.distinct(record.net, key, places)
         out.lines.append(Lines.result(request_id, wire.DistinctResult(
-            marking_stamp=record.marking_stamp, key=key, values=values,
+            marking_stamp=record.marking_stamp, **self._run_told(), key=key, values=values,
         )))
 
     def _set_filter(self, request_id: str, params: dict, out: Outgoing) -> None:
@@ -1917,7 +1923,7 @@ class Owner:
         record = self._target(params)
         record.filter = self._filter_of(record, params)
         self._sync_visible(record)
-        out.lines.append(Lines.result(request_id, {"marking_stamp": record.marking_stamp}))
+        self._result(request_id, {"marking_stamp": record.marking_stamp}, out)
 
     def _filter_of(self, record: _NetRecord, params: dict) -> Optional[ConnectionFilter]:
         """A request's ``filter``, ``places`` and ``prefix`` for ``record``
@@ -2611,17 +2617,13 @@ class Owner:
         loaded.until_turn = None
         loaded.over = False
         loaded.went_on = False
-        out.lines.append(Lines.result(request_id, {
-            "status": "started", "marking_stamp": self.marking_stamp, **self._run_told(),
-        }))
+        self._result(request_id, {"status": "started", "marking_stamp": self.marking_stamp}, out)
 
     def _stop(self, request_id: str, params: dict, out: Outgoing) -> None:
         self._set_running(False)
         self._loaded.until = None
         self._loaded.until_turn = None
-        out.lines.append(Lines.result(request_id, {
-            "status": "stopped", "marking_stamp": self.marking_stamp, **self._run_told(),
-        }))
+        self._result(request_id, {"status": "stopped", "marking_stamp": self.marking_stamp}, out)
 
     def _stopped(
         self, reason: str, out: Outgoing, next_due: Optional[str] = None, waiting: Optional[wire.Waiting] = None,
@@ -3018,7 +3020,7 @@ class Owner:
             # A result about an inner net names it (§12.3), the stamp its own.
             injected["path"] = Paths.to_wire(self._path_of(record))
             injected["nested_id"] = str(record.nested_id)
-        out.lines.append(Lines.result(request_id, injected))
+        self._result(request_id, injected, out)
 
     async def _press(self, request_id: str, params: dict, out: Outgoing) -> None:
         """``press {control, value?}`` (§6.6): run one of the net's declared controls.
@@ -3079,10 +3081,12 @@ class Owner:
             if handle.reserved:
                 result = wire.PressResult(
                     status="pressed", firings=[], reserved=[entry], marking_stamp=self.marking_stamp,
+                    **self._run_told(),
                 )
             else:
                 result = wire.PressResult(
                     status="pressed", firings=[self._ended_entry(key, entry)], marking_stamp=self.marking_stamp,
+                    **self._run_told(),
                 )
             out.lines.append(Lines.result(request_id, result))
             return
@@ -3098,7 +3102,7 @@ class Owner:
             raise refused from error
         self._flush(out)
         out.lines.append(Lines.result(request_id, wire.PressResult(
-            status="pressed", marking_stamp=self.marking_stamp,
+            status="pressed", marking_stamp=self.marking_stamp, **self._run_told(),
         )))
 
     @staticmethod
@@ -3170,7 +3174,7 @@ class Owner:
 
     def _nothing(self, request_id: str, reason: str, out: Outgoing) -> None:
         out.lines.append(Lines.result(request_id, wire.PressResult(
-            status="nothing", reason=reason, marking_stamp=self.marking_stamp,
+            status="nothing", reason=reason, marking_stamp=self.marking_stamp, **self._run_told(),
         )))
 
     def _switch_on(self, request_id: str, params: dict, out: Outgoing) -> None:
@@ -3184,7 +3188,7 @@ class Owner:
         self._transition(transition)
         self._apply(self._loaded.outer, command(transition=transition))
         self._flush(out)
-        out.lines.append(Lines.result(request_id, {"marking_stamp": self.marking_stamp}))
+        self._result(request_id, {"marking_stamp": self.marking_stamp}, out)
 
     def _set_param(self, request_id: str, params: dict, out: Outgoing) -> None:
         """``set_param``: one of the net's own parameters (``net.params``), through
@@ -3212,7 +3216,7 @@ class Owner:
             raise ProtocolError(ErrorCode.INVALID_PARAMS, str(error)) from error
         self._apply(outer, SetParam(param=param, value=value))
         self._flush(out)
-        out.lines.append(Lines.result(request_id, {"marking_stamp": self.marking_stamp}))
+        self._result(request_id, {"marking_stamp": self.marking_stamp}, out)
 
     def _advance(self, request_id: str, params: dict, out: Outgoing) -> None:
         """``advance {to?, by?}``: move the loaded net's simulated clock forward, to the
@@ -3248,7 +3252,7 @@ class Owner:
         except ValueError as error:
             raise ProtocolError(ErrorCode.INVALID_PARAMS, str(error)) from error
         self._tell_clock(reading, out)
-        out.lines.append(Lines.result(request_id, {"now": _iso(reading)}))
+        self._result(request_id, {"now": _iso(reading)}, out)
 
     def _set_clock_rate(self, request_id: str, params: dict, out: Outgoing) -> None:
         """``set_clock_rate {rate}``: set the rate of the loaded net's simulated clock, a
@@ -3268,7 +3272,7 @@ class Owner:
             raise ProtocolError(ErrorCode.INVALID_PARAMS, str(error)) from error
         reading = ClockStates.now(net._clock)
         self._tell_clock(reading, out)
-        out.lines.append(Lines.result(request_id, {"now": _iso(reading), "rate": _number(rate)}))
+        self._result(request_id, {"now": _iso(reading), "rate": _number(rate)}, out)
 
     def _tell_clock(self, reading: datetime, out: Outgoing) -> None:
         """After the loaded net's clock was moved or its rate set, look at every net

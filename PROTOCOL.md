@@ -879,12 +879,12 @@ clears `last_landed`; the firing ids go on (§4).
 | `get_state` | `{token_limit?, path?, nested_id?}` | State (§5), plus `path`, `nested_id`, `template?` for an inner net | |
 | `get_place_tokens` | `{place, port?, offset?, limit?, path?, nested_id?}` | `{place, port?, marking_stamp, count, matching?, offset, limit, tokens, has_more, path?, nested_id?}` | `limit` clamped to 1..1000, default 200 |
 | `get_token` | `{id, path?, nested_id?}` | `{id, place, type_name, kind: "json", value, path?, nested_id?, nets?}` or `{..., kind: "text", text, ...}` | live tokens only |
-| `fire` | `{transition?, wait?}` | `{firings: [F], reserved?: [F], marking_stamp, running}` | one firing: the transition named, or the net's choice, one deep step (§6.3, §12.3); answered at launch |
-| `step` | `{wait?}` | `{firings: [F], reserved?: [F], marking_stamp, running}` | a maximal step of the loaded net's own transitions (§6.3); answered at launch |
-| `launch` | `{transition \| firing, value?, wait?, path?, nested_id?}` | `{firings: [F], marking_stamp, running, path?, nested_id?}` | launches a firing reserved: the oldest of the transition named, or the one whose id is given (§6.3); answered as a named `fire`, or in a net inside as a firing there (§12.3) |
-| `cancel` | `{transition \| firing, path?, nested_id?}` | `{firings: [F], marking_stamp, running, path?, nested_id?}` | cancels a firing reserved, named as `launch` names it; F is the firing with its end (§6.3) |
-| `start` | `{until?}` | `{status: "started", marking_stamp, running}` | `function_still_running` while an abandoned function runs (§6.3) |
-| `stop` | `{}` | `{status: "stopped", marking_stamp, running}` | answered at once; cancels nothing, and the net launches nothing more on its own (§6.3) |
+| `fire` | `{transition?, wait?}` | `{firings: [F], reserved?: [F], marking_stamp}` | one firing: the transition named, or the net's choice, one deep step (§6.3, §12.3); answered at launch |
+| `step` | `{wait?}` | `{firings: [F], reserved?: [F], marking_stamp}` | a maximal step of the loaded net's own transitions (§6.3); answered at launch |
+| `launch` | `{transition \| firing, value?, wait?, path?, nested_id?}` | `{firings: [F], marking_stamp, path?, nested_id?}` | launches a firing reserved: the oldest of the transition named, or the one whose id is given (§6.3); answered as a named `fire`, or in a net inside as a firing there (§12.3) |
+| `cancel` | `{transition \| firing, path?, nested_id?}` | `{firings: [F], marking_stamp, path?, nested_id?}` | cancels a firing reserved, named as `launch` names it; F is the firing with its end (§6.3) |
+| `start` | `{until?}` | `{status: "started", marking_stamp}` | `function_still_running` while an abandoned function runs (§6.3) |
+| `stop` | `{}` | `{status: "stopped", marking_stamp}` | answered at once; cancels nothing, and the net launches nothing more on its own (§6.3) |
 | `reset` | `{}` | `{status: "reset", generation, marking_stamp}` | same factory, params, `threads` and clock, a simulated one back at its start; cancels the firings in flight (§6.3) |
 | `inject` | `{place, port?, token, path?, nested_id?}` | `{status: "injected", id, marking_stamp, path?, nested_id?}` | emits `added`; `port` for a port place (§12.7); `path` and `nested_id` for an inner net (§12.3); `encapsulated_net` at a place of an encapsulated net that is not one of its ports, and since 2026-11-27 in the Python library and 2026-11-28 in the Rust one at any place of a net inside an encapsulated net (§6.4) |
 | `switch_on` / `switch_off` | `{transition}` | `{marking_stamp}` | emits `switched` if it changed |
@@ -902,6 +902,9 @@ clears `last_landed`; the firing ids go on (§4).
 acts on that net instead of the outer one. Without either, a method acts on
 the outer net, as before. `port` beside `place` names a port place of the
 subnet place `place` (§12.7).
+
+Every result but those of `describe` and `shutdown` also carries `running`
+and `running_stamp` (§4), which the table leaves out.
 
 ### 6.1 `describe`
 
@@ -1405,7 +1408,7 @@ and carries the value, nothing more.
   `set_param` answers it. No other request removes or replaces a token.
 - A fire is a `fire` of the transition it names, not the selector's choice:
   answered at launch with `{"status": "pressed", "firings": [F],
-  "marking_stamp"}`, F as for `fire` (§6.3), or, on a transition that waits
+  "marking_stamp", "running", "running_stamp"}`, F as for `fire` (§6.3), or, on a transition that waits
   for its launch, `"firings": [], "reserved": [F]`, and refused as `fire` is.
   A launch is a `launch` and a cancel a `cancel`, of a transition's oldest
   reservation or of a firing by its id, answered and refused as a fire is,
@@ -1702,7 +1705,8 @@ enforces that by its own means (§13.4).
   is its `marking_stamp`, `subnet_marking_versions` `subnet_marking_stamps`
   and `outer_marking_version` `outer_marking_stamp`, so that a version is
   the protocol's or a release's alone (§4, §12.7); and `running_stamp` stands
-  beside `running` (§4, §7). A reader of version 4 does not read version 3.
+  beside `running`, and every result but those of `describe` and `shutdown`
+  carries both (§4, §6, §7). A reader of version 4 does not read version 3.
 - Version 3 differs from version 2 in these points. Most are names, each
   now the Petri net literature's term or plain words:
   - `edges` and `edge`, as keys and values, are `arcs` and `arc`

@@ -1134,12 +1134,17 @@ class State(Wire):
 
 
 # --- other results (§6) ---------------------------------------------------------------------
+#
+# Every result but those of ``describe`` and ``shutdown`` carries ``running`` and
+# ``running_stamp`` (§4), those built as plain dicts too.
 
 
 class PlaceTokens(Wire):
     place: str
     port: Optional[str] = None
     marking_stamp: int
+    running: bool
+    running_stamp: int
     count: int
     matching: Optional[int] = None
     offset: int
@@ -1162,6 +1167,8 @@ class TokenValue(Wire):
     kind: Literal["json", "text"]
     value: Any = None
     text: Optional[str] = None
+    running: bool
+    running_stamp: int
     path: Optional[list[PathStep]] = None
     nested_id: Optional[str] = None
     nets: Optional[list[NestedNet]] = None
@@ -1175,12 +1182,16 @@ class QueryResult(Wire):
     dicts, since ``json`` is a name pydantic reserves)."""
 
     marking_stamp: int
+    running: bool
+    running_stamp: int
     count: int
     matches: list[dict[str, Any]]
 
 
 class DistinctResult(Wire):
     marking_stamp: int
+    running: bool
+    running_stamp: int
     key: str
     values: list[Union[str, int, bool, float]]
 
@@ -1215,6 +1226,8 @@ class PressResult(Wire):
     firings: Optional[list[FiringEntry]] = None
     reserved: Optional[list[FiringEntry]] = None
     marking_stamp: int
+    running: bool
+    running_stamp: int
 
 
 class LaunchResult(Wire):

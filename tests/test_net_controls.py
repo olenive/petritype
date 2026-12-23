@@ -466,7 +466,9 @@ class TestPress:
         lines = await press(owner, control="add")
         assert methods(lines) == ["added", "result"]
         assert lines[0]["params"]["place"] == "In" and lines[0]["params"]["label"] == "2"
-        assert lines[-1]["result"] == {"status": "pressed", "marking_stamp": lines[0]["params"]["marking_stamp"]}
+        assert lines[-1]["result"] == {
+            "status": "pressed", "marking_stamp": lines[0]["params"]["marking_stamp"], "running": False, "running_stamp": 0,
+        }
         assert marking(owner)["In"] == [2, 2]
 
     @pytest.mark.asyncio
@@ -485,7 +487,7 @@ class TestPress:
         assert lines[0]["params"]["firing"] == lines[3]["params"]["firing"] == 1
         assert lines[2] == {"id": "1", "result": {
             "status": "pressed", "firings": [{"firing": 1, "transition": "Move"}],
-            "marking_stamp": lines[0]["params"]["marking_stamp"],
+            "marking_stamp": lines[0]["params"]["marking_stamp"], "running": False, "running_stamp": 0,
         }}, "no status: a transition function on a thread lands after the answer"
         assert lines[3]["params"]["produced"] == [{"arc": "out", "place": "Out", "id": "2", "label": "2"}]
         assert lines[4]["params"] == {
@@ -527,7 +529,7 @@ class TestPress:
         owner = await loaded()
         lines = await press(owner, control="idle")
         assert lines == [{"id": "1", "result": {
-            "status": "nothing", "reason": "idle has nothing to do", "marking_stamp": 0,
+            "status": "nothing", "reason": "idle has nothing to do", "marking_stamp": 0, "running": False, "running_stamp": 0,
         }}]
         assert (await press(owner, control="say", value=""))[-1]["result"]["status"] == "nothing"
 
@@ -658,7 +660,9 @@ class TestPress:
         pressed = await owner.handle({"id": "p", "method": "press", "params": {"control": "add"}})
         assert methods(pressed.lines) == ["added", "result"] and pressed.launches == []
         assert pressed.lines[0]["params"]["label"] == "2"
-        assert pressed.lines[-1] == {"id": "p", "result": {"status": "pressed", "marking_stamp": 2}}
+        assert pressed.lines[-1] == {"id": "p", "result": {
+            "status": "pressed", "marking_stamp": 2, "running": False, "running_stamp": 0,
+        }}
         refused = await owner.handle({"id": "m", "method": "press", "params": {"control": "move"}})
         assert refused.lines == [{"id": "m", "error": {"code": "not_enabled", "message": (
             "a press of 'move' is refused: transition 'Move' is not enabled: its auto-concurrency, 1, is reached"

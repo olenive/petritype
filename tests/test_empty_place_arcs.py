@@ -819,6 +819,7 @@ class TestTheTrafficLightsControls:
             "the launch takes the light, so nothing is enabled while Change is in flight"
         assert changed[2] == {"id": "2", "result": {
             "status": "pressed", "firings": [{"firing": 1, "transition": "Change"}], "marking_stamp": 1,
+            "running": False, "running_stamp": 0,
         }}, "answered at the launch"
         assert changed[3]["params"]["produced"] == [
             {"arc": "light", "place": "Light", "id": "2", "label": "'green'", "fill": "#32cd32"},
