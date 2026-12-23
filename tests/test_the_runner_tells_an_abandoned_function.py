@@ -286,7 +286,7 @@ async def test_a_function_that_raises_once_abandoned_is_told_returned_with_its_e
     lines = await runner.returned()
     assert [line["method"] for line in lines] == ["function_returned", "enabled"]
     params = lines[0]["params"]
-    assert list(params) == ["firing", "transition", "error", "marking_stamp", "running"]
+    assert list(params) == ["firing", "transition", "error", "marking_stamp", "running", "running_stamp"]
     assert (params["firing"], params["transition"], params["error"]) == (
         1, "Dry", "Cracked: Cracked teapot cracked as it cooled",
     )

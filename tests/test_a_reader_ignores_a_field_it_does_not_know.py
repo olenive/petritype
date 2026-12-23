@@ -20,7 +20,7 @@ def with_extra(message: dict) -> dict:
 
 def launch_result() -> dict:
     return {"firings": [{"firing": 1, "transition": "Sort", "status": "landed", "produced": []}],
-            "marking_stamp": 4, "running": False}
+            "marking_stamp": 4, "running": False, "running_stamp": 0}
 
 
 # Each message a Python reader reads, by kind: a state, a notification and an answer.

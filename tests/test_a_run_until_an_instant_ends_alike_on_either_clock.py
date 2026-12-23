@@ -361,7 +361,7 @@ async def test_a_started_net_whose_turn_crosses_until_launches_nothing_more_and_
     gate.set()
     lines = await h.land()
     assert told(lines) == ["landed", "execution_stopped"]
-    assert lines[-1]["params"] == {"reason": "until_reached", "marking_stamp": 2, "running": False}
+    assert lines[-1]["params"] == {"reason": "until_reached", "marking_stamp": 2, "running": False, "running_stamp": 2}
     assert not h.pending
     places = result(await h.send("get_state"))["marking"]["places"]
     assert (places["In"]["count"], places["Out"]["count"]) == (2, 1)

@@ -80,7 +80,7 @@ async def test_a_started_net_stops_at_until_saying_what_it_left_due_on_either_cl
         }
         assert found == {
             "reason": "waiting", "waiting": hold if reserved else ping, **({} if reserved else {"next_due": at(4)}),
-            "marking_stamp": 1 if reserved else 0, "running": False,
+            "marking_stamp": 1 if reserved else 0, "running": False, "running_stamp": 2,
         }
         said.append((found["reason"], found.get("next_due")))
     assert len(set(said)) == 1
@@ -163,7 +163,7 @@ async def test_a_started_net_whose_own_firing_returns_as_the_clock_reads_until_t
     held.gate.set()
     lines = await h.land()
     assert [line["params"]["transition"] for line in lines if line.get("method") == "launched"] == ["Bake"]
-    assert stopped(lines) == {"reason": "until_reached", "marking_stamp": 4, "running": False}
+    assert stopped(lines) == {"reason": "until_reached", "marking_stamp": 4, "running": False, "running_stamp": 2}
 
 
 def bake(**more: Any) -> list[Any]:
@@ -194,7 +194,7 @@ async def test_a_started_net_with_a_firing_in_flight_at_until_stops_at_once_nami
     }
     assert found == {
         "reason": "until_reached", "waiting": hold if reserved else BAKE_DUE,
-        **({} if reserved else {"next_due": at(5)}), "marking_stamp": 2 if reserved else 1, "running": False,
+        **({} if reserved else {"next_due": at(5)}), "marking_stamp": 2 if reserved else 1, "running": False, "running_stamp": 2,
     }
 
 
@@ -214,7 +214,7 @@ async def test_a_started_net_with_a_firing_in_flight_and_nothing_left_due_names_
     until = 3 if beside == "something due later" else 10
     found = await stopped_in_flight(held, build, reserve=beside == "a reservation", until=until)
     assert found == {
-        "reason": "until_reached", "marking_stamp": 2 if beside == "a reservation" else 1, "running": False,
+        "reason": "until_reached", "marking_stamp": 2 if beside == "a reservation" else 1, "running": False, "running_stamp": 2,
     }
 
 
@@ -328,7 +328,7 @@ async def test_a_deadline_that_passes_as_the_last_turn_looks_is_nothing_left_due
         slow.append(1)
         h.real_time.move_on(10 * SECOND)
         found = stopped(await asyncio.wait_for(h.land(again=False), 5))
-        assert not slow and found == {"reason": "until_reached", "marking_stamp": 1, "running": False}
+        assert not slow and found == {"reason": "until_reached", "marking_stamp": 1, "running": False, "running_stamp": 2}
     finally:
         held.gate.set()
         await h.land()

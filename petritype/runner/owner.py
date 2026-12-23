@@ -659,6 +659,9 @@ class Owner:
         self.generation = 0
         # The outer net's stamp carries across load and reset (PROTOCOL.md §4).
         self._carried_stamp = 0
+        # How often ``running`` has changed, which goes on across load and reset too
+        # (``_set_running``).
+        self.running_stamp = 0
         self._loaded: Optional[_Loaded] = None
         # The abandoned functions whose return the caller has been handed to await
         # (``Outgoing.returning``), each with the generation it was abandoned in,
@@ -674,6 +677,18 @@ class Owner:
     @property
     def running(self) -> bool:
         return self._loaded is not None and self._loaded.running
+
+    def _run_told(self) -> dict:
+        """``running`` and ``running_stamp`` as a line or a result carries them (PROTOCOL.md §4)."""
+        return {"running": self.running, "running_stamp": self.running_stamp}
+
+    def _set_running(self, running: bool) -> None:
+        """Say whether the loaded net runs, the one writer of ``_Loaded.running``:
+        ``running_stamp`` rises by one where that changes, whatever changed it, and
+        stays where it does not, at a ``stop`` of a net at rest say."""
+        if self._loaded.running != running:
+            self._loaded.running = running
+            self.running_stamp += 1
 
     @property
     def loaded(self) -> bool:
@@ -1141,7 +1156,7 @@ class Owner:
         out.lines.append(wire.KeyFailed(
             data=self._key_data(failures[0]), error_type=type(failures[0].error).__name__,
             message=self._key_words(failures, typed=False),
-            marking_stamp=self.marking_stamp, running=self._loaded.running,
+            marking_stamp=self.marking_stamp, **self._run_told(),
         ).line())
 
     def _unanswered(self, change: Optional[_Change], out: Outgoing) -> None:
@@ -1187,7 +1202,7 @@ class Owner:
         kwargs = NetEntries.bind(entry, raw)
         out.lines.append(wire.LoadProgress(
             step="build", message=f"building {entry.name}",
-            marking_stamp=self.marking_stamp, running=self.running,
+            marking_stamp=self.marking_stamp, **self._run_told(),
         ).line())
         await self._build(entry, raw, kwargs, "load", threads, clock, out)
         out.lines.append(Lines.result(request_id, {
@@ -1285,7 +1300,7 @@ class Owner:
         self._know_new()
         out.lines.append(wire.Reloaded(
             generation=self.generation, reason=reason,
-            marking_stamp=outer.marking_stamp, running=False,
+            marking_stamp=outer.marking_stamp, **self._run_told(),
         ).line())
 
     async def _cancel_in_flight(self, out: Outgoing) -> None:
@@ -1298,7 +1313,7 @@ class Owner:
         ends with the net. The run ends with it too, so its own firing stops nothing; the
         answers that waited are given as the cancellation leaves the net."""
         loaded = self._loaded
-        loaded.running = False
+        self._set_running(False)
         try:
             try:
                 await NetOperations.cancel_in_flight(loaded.outer.net)
@@ -1678,7 +1693,7 @@ class Owner:
             net=self._net_name(record),
             generation=self.generation if record.is_outer else 1,
             marking_stamp=snapshot.marking_stamp,
-            running=self._loaded.running,
+            **self._run_told(),
             clock=_clock_reading(record.net, self._next_due()),
             topology=record.topology,
             transitions=snapshot.transitions,
@@ -1944,7 +1959,7 @@ class Owner:
                 ):
                     visible[ids[index]] = (place.name, token)
         if out is not None:
-            stamp = {"marking_stamp": record.marking_stamp, "running": self._loaded.running}
+            stamp = {"marking_stamp": record.marking_stamp, **self._run_told()}
             for token_id in sorted(record.visible - set(visible)):
                 found = TokenIds.locate(record.net, token_id)
                 if found is not None:  # still live, just no longer kept
@@ -2408,7 +2423,7 @@ class Owner:
         result = wire.LaunchResult(
             firings=[self._ended_entry(key, entry) for key, entry in entries], reserved=reserved or None,
             marking_stamp=self.marking_stamp if record is None else record.marking_stamp,
-            running=self._loaded.running,
+            **self._run_told(),
         )
         return result if record is None else self._addressed(record, result)
 
@@ -2472,7 +2487,7 @@ class Owner:
         out.lines.append(wire.ThreadUnavailable(
             error_type=type(error).__name__, message=self._said(error), firing=firing, transition=error.transition,
             path=list(self._path_of(record)) if inner else None, nested_id=None if net_id is None else str(net_id),
-            marking_stamp=self.marking_stamp, running=self._loaded.running,
+            marking_stamp=self.marking_stamp, **self._run_told(),
         ).line())
 
     def _answer_pending(self, out: Outgoing, no_thread: Optional[ThreadUnavailableError] = None) -> None:
@@ -2538,7 +2553,7 @@ class Owner:
         failure's type and words, the user's error behind a ``TransitionFailedError``,
         and what the library told after it, a failure that followed it in the same
         firing or the try a failing wait followed, after them (``_then``)."""
-        self._loaded.running = False
+        self._set_running(False)
         cause = _cause(error) if error is not None else None
         message = self._said(cause) if cause is not None else None
         later = _Refusals.later_on(error) if isinstance(error, TransitionFailedError) else None
@@ -2548,7 +2563,7 @@ class Owner:
             reason="transition_failed",
             error_type=type(cause).__name__ if cause is not None else "Error",
             message=message,
-            marking_stamp=self.marking_stamp, running=False,
+            marking_stamp=self.marking_stamp, **self._run_told(),
         ).line())
 
     def _stop_keys(self, failures: list[_KeyFailure], out: Outgoing) -> None:
@@ -2557,11 +2572,11 @@ class Owner:
         with the innermost key's error's type, the words of a stop (``_key_words``) and
         the ``data`` a ``key_failed`` answer carries (``_key_data``)."""
         failures = _KeptKeys.innermost_first(failures)
-        self._loaded.running = False
+        self._set_running(False)
         out.lines.append(wire.ExecutionStopped(
             reason="key_failed", error_type=type(failures[0].error).__name__,
             message=self._key_words(failures, typed=False), data=self._key_data(failures[0]),
-            marking_stamp=self.marking_stamp, running=False,
+            marking_stamp=self.marking_stamp, **self._run_told(),
         ).line())
 
     def _start(self, request_id: str, params: dict, out: Outgoing) -> None:
@@ -2590,22 +2605,22 @@ class Owner:
         if blocking:  # a run waits only for functions of transitions switched off when they fail
             refusal = AbandonedFunctions._refusal("a start", blocking, loaded.outer.net)
             raise ProtocolError(ErrorCode.FUNCTION_STILL_RUNNING, str(refusal))
-        loaded.running = True
+        self._set_running(True)
         loaded.idle = False
         loaded.until = int(until) if until is not None else None
         loaded.until_turn = None
         loaded.over = False
         loaded.went_on = False
         out.lines.append(Lines.result(request_id, {
-            "status": "started", "marking_stamp": self.marking_stamp, "running": True,
+            "status": "started", "marking_stamp": self.marking_stamp, **self._run_told(),
         }))
 
     def _stop(self, request_id: str, params: dict, out: Outgoing) -> None:
-        self._loaded.running = False
+        self._set_running(False)
         self._loaded.until = None
         self._loaded.until_turn = None
         out.lines.append(Lines.result(request_id, {
-            "status": "stopped", "marking_stamp": self.marking_stamp, "running": False,
+            "status": "stopped", "marking_stamp": self.marking_stamp, **self._run_told(),
         }))
 
     def _stopped(
@@ -2617,11 +2632,11 @@ class Owner:
         completes (``_answer_pending``)."""
         self._answer_pending(out)
         loaded = self._loaded
-        loaded.running = False
+        self._set_running(False)
         loaded.until = None
         loaded.until_turn = None
         out.lines.append(wire.ExecutionStopped(
-            reason=reason, next_due=next_due, waiting=waiting, marking_stamp=self.marking_stamp, running=False,
+            reason=reason, next_due=next_due, waiting=waiting, marking_stamp=self.marking_stamp, **self._run_told(),
         ).line())
 
     def _until_reached(self) -> bool:
@@ -2838,12 +2853,12 @@ class Owner:
         the answers what its turn landed completes (``_answer_pending``)."""
         self._answer_pending(out)
         loaded = self._loaded
-        loaded.running = False
+        self._set_running(False)
         loaded.until = None
         loaded.until_turn = None
         out.lines.append(wire.ExecutionStopped(
             reason="transition_failed", error_type=type(error).__name__, message=self._said(error),
-            marking_stamp=self.marking_stamp, running=False,
+            marking_stamp=self.marking_stamp, **self._run_told(),
         ).line())
 
     def _reads_a_turn_more(self) -> bool:
@@ -2930,7 +2945,7 @@ class Owner:
                 waiting = self._waiting(loaded.outer, found_waiting)
                 out.lines.append(wire.Idle(
                     idle_since=_iso(ClockStates.now(clock)), next_due=self._next_due(), waiting=waiting,
-                    marking_stamp=self.marking_stamp, running=True,
+                    marking_stamp=self.marking_stamp, **self._run_told(),
                 ).line())
         elif found_waiting is None:
             self._stopped("no_enabled_transitions", out)
@@ -3268,7 +3283,7 @@ class Owner:
             self._report_enabled(inner, looked)
         out.lines.append(wire.ClockChanged(
             now=_iso(reading), rate=_number(loaded.outer.net._clock.rate), next_due=self._next_due(),
-            marking_stamp=self.marking_stamp, running=self.running,
+            marking_stamp=self.marking_stamp, **self._run_told(),
         ).line())
         out.lines.extend(looked.lines)
 
@@ -3363,7 +3378,7 @@ class Owner:
                 # changed one of its port places.
                 out.lines.append(wire.NestedEvent(
                     path=list(path), nested_id=str(event.nested_id), event=notification.line(),
-                    marking_stamp=outer.marking_stamp, running=loaded.running,
+                    marking_stamp=outer.marking_stamp, **self._run_told(),
                 ).line())
             else:
                 said = event
@@ -3416,11 +3431,11 @@ class Owner:
         record = self._net_for(note.net, note.path)
         record.marking_stamp += 1
         line = wire.Held(
-            held_by=note.held_by, places=note.places, marking_stamp=record.marking_stamp, running=loaded.running,
+            held_by=note.held_by, places=note.places, marking_stamp=record.marking_stamp, **self._run_told(),
         ).line()
         out.lines.append(wire.NestedEvent(
             path=list(note.path), nested_id=str(record.nested_id), event=line,
-            marking_stamp=loaded.outer.marking_stamp, running=loaded.running,
+            marking_stamp=loaded.outer.marking_stamp, **self._run_told(),
         ).line())
         return record
 
@@ -3833,7 +3848,7 @@ class Owner:
         if changed or threads is not None:
             self._emit(record, wire.Enabled(
                 transitions=changed, threads=threads,
-                marking_stamp=record.marking_stamp, running=self._loaded.running,
+                marking_stamp=record.marking_stamp, **self._run_told(),
             ), out)
 
     def _emit(self, record: _NetRecord, notification: wire.Notification, out: Outgoing, changed=()) -> None:
@@ -3853,7 +3868,7 @@ class Owner:
         loaded = self._loaded
         return wire.NestedEvent(
             path=list(self._path_of(record)), nested_id=str(record.nested_id), event=line,
-            marking_stamp=loaded.outer.marking_stamp, running=loaded.running,
+            marking_stamp=loaded.outer.marking_stamp, **self._run_told(),
         ).line()
 
     def _notification(
@@ -3870,7 +3885,7 @@ class Owner:
         placed = at.placed if at is not None else {}
         judged = at.kept if at is not None else {}
         stamp = {
-            "marking_stamp": record.marking_stamp if record is not None else 0, "running": self._loaded.running,
+            "marking_stamp": record.marking_stamp if record is not None else 0, **self._run_told(),
         }
 
         def owner(key: PlaceKey) -> _NetRecord:

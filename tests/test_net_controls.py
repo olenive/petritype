@@ -480,7 +480,7 @@ class TestPress:
         assert lines[1]["params"] == {
             "transitions": {"Move": {"enabling_degree": 0, "waiting_for_free_token": False, "firable": False,
                                      "waiting_for_thread": False}},
-            "threads": {"limit": THREADS, "in_use": [[1, 1]]}, "marking_stamp": 1, "running": False,
+            "threads": {"limit": THREADS, "in_use": [[1, 1]]}, "marking_stamp": 1, "running": False, "running_stamp": 0,
         }
         assert lines[0]["params"]["firing"] == lines[3]["params"]["firing"] == 1
         assert lines[2] == {"id": "1", "result": {
@@ -489,7 +489,7 @@ class TestPress:
         }}, "no status: a transition function on a thread lands after the answer"
         assert lines[3]["params"]["produced"] == [{"arc": "out", "place": "Out", "id": "2", "label": "2"}]
         assert lines[4]["params"] == {
-            "transitions": {}, "threads": {"limit": THREADS, "in_use": []}, "marking_stamp": 2, "running": False,
+            "transitions": {}, "threads": {"limit": THREADS, "in_use": []}, "marking_stamp": 2, "running": False, "running_stamp": 0,
         }
         (state,) = await send_all(owner, [("get_state", None)])
         once = {"reserved": 1, "launched": 1, "landed": 1, "failed": 0}

@@ -145,7 +145,7 @@ async def test_a_cancel_tells_failed_and_answers_as_a_launch_does_with_the_firin
         "firings": [{
             "firing": 1, "transition": "Load", "status": "failed", "kind": "cancelled", "error": failed["error"],
         }],
-        "marking_stamp": before + 1, "running": False,
+        "marking_stamp": before + 1, "running": False, "running_stamp": 0,
     }
     state = result(await h.send("get_state"))
     places = state["marking"]["places"]
@@ -180,7 +180,7 @@ async def test_a_cancel_addressed_to_a_net_inside_cancels_there_and_names_that_n
             "nested_id": carried["nested_id"], "status": "failed", "kind": "cancelled",
             "error": nested["event"]["params"]["error"],
         }],
-        "marking_stamp": stamp, "running": False, "path": carried["path"], "nested_id": carried["nested_id"],
+        "marking_stamp": stamp, "running": False, "running_stamp": 0, "path": carried["path"], "nested_id": carried["nested_id"],
     }, "answered as a launch there is, naming the net, with its stamp"
     answer = result(await h.send("cancel", {"firing": works["firing"], "path": [{"place": "Works"}]}))
     assert [entry["kind"] for entry in answer["firings"]] == ["cancelled"]

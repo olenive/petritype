@@ -347,7 +347,7 @@ class TestProjection:
         gecko = {"name": "Gecko", "class": "Reptile", "diet": "Insectivore", "population": 5}
         lines = await harness.send("inject", {"place": "Forest", "token": gecko})
         assert methods(lines) == ["hidden", "result"]
-        assert lines[0]["params"] == {"kind": "added", "place": "Forest", "marking_stamp": 1, "running": False}
+        assert lines[0]["params"] == {"kind": "added", "place": "Forest", "marking_stamp": 1, "running": False, "running_stamp": 0}
         owl = {"name": "Owl", "class": "Bird", "diet": "Carnivore", "population": 5}
         lines = await harness.send("inject", {"place": "Forest", "token": owl})
         assert methods(lines) == ["added", "result"]

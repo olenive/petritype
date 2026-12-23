@@ -83,7 +83,7 @@ async def test_a_fire_is_answered_at_launch_and_its_landing_follows_the_answer()
         note("launched", 1, firing=1, transition="Slow", launched_at=WHEN, tokens=[took("x", "In", "1")]),
         note("enabled", 1, transitions=told(Slow=0), threads=thread_limit((1, 1))),
         {"id": "2", "result": {"firings": [{"firing": 1, "transition": "Slow"}], "marking_stamp": 1,
-                               "running": False}},
+                               "running": False, "running_stamp": 0}},
     ], await h.send("fire", land=False))
     await gate.is_entered()
     gate.open.set()
@@ -129,7 +129,7 @@ async def test_a_step_launches_a_maximal_step_and_tells_each_inline_landing_befo
         (1, "Twice", "landed"), (2, "Twice", "landed"), (3, "Once", "landed"),
     ]
     assert lines[6]["params"]["transitions"] == told(Twice=0, Once=0) and "threads" not in lines[6]["params"]
-    assert result(await h.send("step")) == {"firings": [], "marking_stamp": 6, "running": False}
+    assert result(await h.send("step")) == {"firings": [], "marking_stamp": 6, "running": False, "running_stamp": 0}
 
 
 async def test_a_step_that_waits_is_answered_once_every_firing_it_launched_has_ended():
@@ -399,7 +399,7 @@ async def test_a_run_with_nothing_to_fire_waits_for_a_landing_while_something_is
     await h.loaded("relay")
     await h.send("fire", land=False)
     assert await h.send("start", land=False) == [
-        {"id": "3", "result": {"status": "started", "marking_stamp": 1, "running": True}},
+        {"id": "3", "result": {"status": "started", "marking_stamp": 1, "running": True, "running_stamp": 1}},
     ]
     assert h.owner.running
     await gate.is_entered()

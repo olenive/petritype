@@ -170,7 +170,7 @@ def held_line(stamp, *holders, places=None):
     params = {"held_by": list(holders)}
     if places is not None:
         params["places"] = places
-    return {"method": "held", "params": {**params, "marking_stamp": stamp, "running": False}}
+    return {"method": "held", "params": {**params, "marking_stamp": stamp, "running": False, "running_stamp": 0}}
 
 
 async def test_a_held_nets_stream_alone_keeps_its_state_through_take_launch_and_landing():
@@ -490,7 +490,7 @@ async def test_a_net_around_a_net_that_fired_is_told_its_entries():
     assert inside(lines, b) == [{"method": "enabled", "params": {
         "transitions": {"Use": {"enabling_degree": 0, "waiting_for_free_token": True, "firable": True,
                                 "waiting_for_thread": False}},
-        "marking_stamp": 0, "running": False,
+        "marking_stamp": 0, "running": False, "running_stamp": 0,
     }}], "the middle net's Use waits for its token, whose net has a firing in flight"
     order = [line["params"]["nested_id"] for line in lines if line.get("method") == "nested"
              and line["params"]["event"]["method"] == "enabled"]

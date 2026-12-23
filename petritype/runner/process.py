@@ -263,11 +263,12 @@ class Gauges:
     loaded: bool = False
     marking_stamp: int = 0
     running: bool = False
+    running_stamp: int = 0
     beat: Optional[Beat] = None
 
     @classmethod
     def of(cls, owner: Owner) -> "Gauges":
-        return cls(owner.loaded, owner.marking_stamp, owner.running, owner.beat)
+        return cls(owner.loaded, owner.marking_stamp, owner.running, owner.running_stamp, owner.beat)
 
     def heartbeat(self) -> Optional[dict]:
         """The ``heartbeat`` line, or ``None`` when no net is loaded: the firings
@@ -279,7 +280,7 @@ class Gauges:
         return wire.Heartbeat(
             reserved=beat.reserved, between_tries=beat.between_tries, in_flight=beat.in_flight,
             abandoned=beat.abandoned, longest=beat.longest,
-            marking_stamp=self.marking_stamp, running=self.running,
+            marking_stamp=self.marking_stamp, running=self.running, running_stamp=self.running_stamp,
         ).line()
 
 

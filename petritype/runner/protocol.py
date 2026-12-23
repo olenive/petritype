@@ -251,7 +251,7 @@ class Lines:
         params = notification.wire()
         # The stamp every notification carries goes last, as the protocol writes it,
         # after the stamps of the nets across a port (§12.7) when it has them.
-        for key in ("subnet_marking_stamps", "outer_marking_stamp", "marking_stamp", "running"):
+        for key in ("subnet_marking_stamps", "outer_marking_stamp", "marking_stamp", "running", "running_stamp"):
             if key in params:
                 params[key] = params.pop(key)
         return {"method": notification.method, "params": params}
@@ -1118,6 +1118,7 @@ class State(Wire):
     generation: int
     marking_stamp: int
     running: bool
+    running_stamp: int
     clock: ClockReading
     topology: Topology
     transitions: dict[str, TransitionState]
@@ -1227,6 +1228,7 @@ class LaunchResult(Wire):
     reserved: Optional[list[FiringEntry]] = None
     marking_stamp: int
     running: bool
+    running_stamp: int
     path: Optional[list[PathStep]] = None
     nested_id: Optional[str] = None
 
@@ -1268,15 +1270,17 @@ class LogEntry(Wire):
 
 
 class Notification(Wire):
-    """Every notification carries ``marking_stamp`` and ``running``. ``method``
-    is the notification's name; ``moves_stamp`` says whether it is a state
-    notification (§7.1), which raises ``marking_stamp`` by exactly one."""
+    """Every notification carries ``marking_stamp``, ``running`` and
+    ``running_stamp``, how often ``running`` has changed (§4). ``method`` is the
+    notification's name; ``moves_stamp`` says whether it is a state notification
+    (§7.1), which raises ``marking_stamp`` by exactly one."""
 
     method: ClassVar[str]
     moves_stamp: ClassVar[bool] = False
 
     marking_stamp: int
     running: bool
+    running_stamp: int
 
     def line(self) -> dict:
         return Lines.notification(self)

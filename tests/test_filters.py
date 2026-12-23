@@ -566,7 +566,7 @@ class TestOverTheWire:
             "code": "net_function_failed", "message": f"a firing met an error before any launch: {RAISED['guard']}",
         }}]
         assert await self.ask(owner, "step") == [
-            {"id": "9", "result": {"firings": [], "marking_stamp": 0, "running": False}},
+            {"id": "9", "result": {"firings": [], "marking_stamp": 0, "running": False, "running_stamp": 0}},
         ]
         [stopped] = [line["params"] for line in await self.ask(owner, "start") if line.get("method") == "execution_stopped"]
         assert stopped["reason"] == "transition_failed"

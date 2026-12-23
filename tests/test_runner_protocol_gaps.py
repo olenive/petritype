@@ -329,7 +329,7 @@ class TestFailedUnderAFilter:
         assert lines[0]["params"]["tokens"] == [] and lines[2]["params"]["put_back"] == [], "sent, though empty"
         assert result(lines) == {"firings": [{"firing": 1, "transition": "Break Red", "status": "failed",
                                               "kind": "transition_function", "error": "RuntimeError: a broke"}],
-                                 "marking_stamp": 2, "running": False}
+                                 "marking_stamp": 2, "running": False, "running_stamp": 0}
         await harness.send("switch_off", {"transition": "Break Red"})
         lines = await harness.send("fire", {"wait": True})  # Break Blue: its job is shown, and comes back
         assert [line.get("method", "result") for line in lines] == ["launched", "enabled", "failed", "enabled", "result"]

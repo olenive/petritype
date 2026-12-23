@@ -98,7 +98,7 @@ async def test_a_fire_tells_reserved_and_answers_under_reserved_at_once_even_wit
     assert reserved["firing"] == 1 and reserved["transition"] == "Approve"
     assert [(token["arc"], token["does"]) for token in reserved["tokens"]] == [("order", "take"), ("rate", "read")]
     assert result(lines) == {
-        "firings": [], "reserved": [{"firing": 1, "transition": "Approve"}], "marking_stamp": 1, "running": False,
+        "firings": [], "reserved": [{"firing": 1, "transition": "Approve"}], "marking_stamp": 1, "running": False, "running_stamp": 0,
     }
     shipped = result(await h.send("fire", {"transition": "Ship"}))
     assert "reserved" not in shipped, "absent when nothing was reserved"
@@ -447,7 +447,7 @@ async def test_a_launch_addressed_to_a_net_inside_launches_there_and_is_answered
             "firing": 1, "transition": "Approve", "path": desk_path, "nested_id": desk_id,
             "status": "landed", "produced": landed["event"]["params"]["produced"],
         }],
-        "marking_stamp": stamp, "running": False, "path": desk_path, "nested_id": desk_id,
+        "marking_stamp": stamp, "running": False, "running_stamp": 0, "path": desk_path, "nested_id": desk_id,
     }, "answered as a firing inside is, naming the net as inject's answer does, with its stamp"
     assert stamp == result(await h.send("get_state", {"nested_id": desk_id}))["marking_stamp"]
 

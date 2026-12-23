@@ -124,7 +124,7 @@ def held_line(marking_stamp, *holders, places=None):
     params = {"held_by": [{"firing": firing, "transition": transition} for firing, transition in holders]}
     if places is not None:
         params["places"] = places
-    return {"method": "held", "params": {**params, "marking_stamp": marking_stamp, "running": False}}
+    return {"method": "held", "params": {**params, "marking_stamp": marking_stamp, "running": False, "running_stamp": 0}}
 
 
 def thread_limit(*in_use):
@@ -284,11 +284,11 @@ class TestReadsWhileHeld:
         produced = lines[0]["params"]["event"]["params"]["produced"]
         assert lines[1:] == [
             {"method": "enabled", "params": {"transitions": {}, "threads": thread_limit(), "marking_stamp": 0,
-                                             "running": False}},
+                                             "running": False, "running_stamp": 0}},
             {"id": "3", "result": {"firings": [{
                 "firing": 1, "transition": "Up", "path": path, "nested_id": nested_id, "status": "landed",
                 "produced": produced,
-            }], "marking_stamp": 0, "running": False}},
+            }], "marking_stamp": 0, "running": False, "running_stamp": 0}},
         ], "the fire is answered after the landing"
         assert produced == [{"arc": "high", "place": "High", "id": "2", "label": "2"}]
 
@@ -515,7 +515,7 @@ class TestAddressing:
         assert result(lines) == {"firings": [{
             "firing": 1, "transition": "Up", "path": [step("Shelf", shelf[0]["id"], "counter")], "nested_id": first,
             "status": "landed", "produced": [{"arc": "high", "place": "High", "id": "2", "label": "2"}],
-        }], "marking_stamp": 0, "running": False}, "a firing inside is answered at its landing"
+        }], "marking_stamp": 0, "running": False, "running_stamp": 0}, "a firing inside is answered at its landing"
         assert lines[0]["params"]["event"]["params"]["marking_stamp"] == 1, "the inner net's own stamp"
         assert lines[0]["params"]["marking_stamp"] == 0, "the outer net's, unmoved"
         lines = await harness.send("fire")

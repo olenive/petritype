@@ -65,7 +65,7 @@ def test_a_python_transition_function_is_launched_at_once_and_landed_when_it_ret
         answered_at = time.monotonic() - sent
         assert all(is_heartbeat(line) for line in lines[:-1]), lines
         assert lines[-1]["result"] == {"firings": [{"firing": 1, "transition": "Work"}],
-                                       "marking_stamp": launched["params"]["marking_stamp"], "running": False}
+                                       "marking_stamp": launched["params"]["marking_stamp"], "running": False, "running_stamp": 0}
 
         # While the function runs: answered at once, the marking as it stands.
         state_id = runner.send("get_state")

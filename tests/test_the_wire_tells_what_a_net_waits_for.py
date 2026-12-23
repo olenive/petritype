@@ -74,14 +74,14 @@ RING = {"kind": "clock", "words": f"waits for the clock: transition 'Ring' is du
 async def test_a_started_net_with_a_firing_reserved_stops_waiting_saying_so():
     h = await loaded(factory("hold", hold_nodes), clock=STILL, net="hold")
     lines = await h.send("start")
-    assert stopped(lines) == {"reason": "waiting", "waiting": LAUNCH, "marking_stamp": 1, "running": False}
+    assert stopped(lines) == {"reason": "waiting", "waiting": LAUNCH, "marking_stamp": 1, "running": False, "running_stamp": 2}
 
 
 async def test_a_started_net_beside_a_reservation_stops_waiting_with_the_clock_beside_it():
     h = await loaded(factory("beside", lambda: [*hold_nodes(), *ring_nodes()]), clock=STILL, net="beside")
     lines = await h.send("start")
     assert stopped(lines) == {
-        "reason": "waiting", "waiting": {**LAUNCH, "clock": RING}, "marking_stamp": 1, "running": False,
+        "reason": "waiting", "waiting": {**LAUNCH, "clock": RING}, "marking_stamp": 1, "running": False, "running_stamp": 2,
     }
 
 
@@ -89,7 +89,7 @@ async def test_a_started_net_that_waits_for_the_clock_stops_waiting_with_next_du
     h = await loaded(factory("ring", ring_nodes), clock=STILL, net="ring")
     lines = await h.send("start")
     assert stopped(lines) == {
-        "reason": "waiting", "waiting": RING, "next_due": at(10), "marking_stamp": 0, "running": False,
+        "reason": "waiting", "waiting": RING, "next_due": at(10), "marking_stamp": 0, "running": False, "running_stamp": 2,
     }
 
 
@@ -120,7 +120,7 @@ async def test_a_started_net_whose_try_waits_for_its_switch_stops_waiting_for_it
     await h.send("switch_off", {"transition": "Charge"})
     lines = await h.send("start")
     assert stopped(lines) == {
-        "reason": "waiting", "marking_stamp": 3, "running": False, "waiting": {
+        "reason": "waiting", "marking_stamp": 3, "running": False, "running_stamp": 2, "waiting": {
             "kind": "switch", "firing": 1, "transition": "Charge",
             "words": "firing 1 of transition 'Charge' waits between tries for its transition to be switched on",
         },
@@ -171,7 +171,7 @@ async def test_a_run_until_an_instant_that_ends_at_something_late_stops_saying_i
 async def test_a_started_net_stops_no_enabled_transitions_only_where_nothing_waits():
     h = await loaded(factory("quiet", lambda: [Place("In", int), Transition("T", same, inputs=[Arcs.take("x", "In")])]),
                      clock=STILL, net="quiet")
-    assert stopped(await h.send("start")) == {"reason": "no_enabled_transitions", "marking_stamp": 0, "running": False}
+    assert stopped(await h.send("start")) == {"reason": "no_enabled_transitions", "marking_stamp": 0, "running": False, "running_stamp": 2}
 
 
 # --- idle ---------------------------------------------------------------------------------------------

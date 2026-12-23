@@ -163,7 +163,7 @@ async def held_fire(harness):
 
 def names_no_function(beat):
     """Nothing in flight: no ``longest``."""
-    return set(beat) == {"reserved", "between_tries", "in_flight", "abandoned", "marking_stamp", "running"} \
+    return set(beat) == {"reserved", "between_tries", "in_flight", "abandoned", "marking_stamp", "running", "running_stamp"} \
         and beat["in_flight"] == 0
 
 
@@ -1098,7 +1098,7 @@ class TestReadsDuringAFiring:
         lines = await h.send("fire", land=False)
         assert outer(lines, "launched")[0]["tokens"] == [{"arc": "hero", "place": "Door", "id": "1", "does": "take"}]
         assert lines[-1] == {"id": "2", "result": {"firings": [{"firing": 1, "transition": "Enter"}],
-                                                   "marking_stamp": 1, "running": False}}, "answered at launch"
+                                                   "marking_stamp": 1, "running": False, "running_stamp": 0}}, "answered at launch"
         level = result(await h.send("get_state", {"path": [{"place": "Level"}]}))
         assert level["marking"]["places"]["Lobby"]["count"] == 0 and "held_by" not in level, "answered at once"
         state = result(await h.send("get_state"))

@@ -24,7 +24,8 @@ the same to both:
   element by element; anything else compares equal.
 - A firing is told in two pieces, ``launched`` and then ``landed`` or
   ``failed``, each compared as it stands. A firing's id, ``firing``, is a
-  number both runtimes count alike, so it stands in a transcript as it is.
+  number both runtimes count alike, so it stands in a transcript as it is, and so
+  does ``running_stamp``, which counts the changes of ``running``.
 
 Two more masks, each needed for a transcript that holds against both runtimes:
 
@@ -418,6 +419,9 @@ MASKED_KEYS = {
     "detail": {ANY},
 }
 
+# Keys whose value both runtimes count alike, which a shared transcript holds as it is (§11).
+COUNTED_KEYS = frozenset({"running_stamp"})
+
 # The instants a net tells on its clock (§5): masked, unless the transcript's clock
 # stands still, a simulated clock at rate 0, which reads alike in every runtime (§11).
 CLOCK_INSTANTS = frozenset({
@@ -510,6 +514,9 @@ def _unsafe(value, path: str, top: bool = False, still: bool = False) -> list[st
                 # A failure's text (``failed``, a log entry): the runtime's own words.
                 if item not in STRING_MASKS:
                     problems.append(f"{here}: {item!r} must be one of {sorted(STRING_MASKS)}")
+            elif key in COUNTED_KEYS:
+                if not _is_number(item):
+                    problems.append(f"{here}: {item!r} must be the number itself")
             elif key in MASKED_KEYS and item not in MASKED_KEYS[key]:
                 problems.append(f"{here}: {item!r} must be one of {sorted(MASKED_KEYS[key])}")
             elif key in ("id", "nested_id") and not top and not (item == "<id>" or _capture_name(item)):
@@ -849,6 +856,26 @@ def test_a_shared_transcript_masks_the_stamps_across_a_port():
     assert not _unsafe(masked, "x")
     assert _unsafe({"subnet_marking_stamps": {"Level 1": 8}}, "x")
     assert _unsafe({"outer_marking_stamp": 8}, "x")
+
+
+def test_a_shared_transcript_holds_the_running_stamp_as_a_number():
+    """Both runtimes change ``running`` at the same line (§4), so its stamp stands
+    unmasked beside it, in a notification, inside a ``nested`` and in a result."""
+    from tests.record_transcript import Masker
+
+    pair = {"running": True, "running_stamp": 3}
+    assert not _unsafe({"marking_stamp": "<stamp>", **pair}, "x")
+    for mask in ("<stamp>", ANY):
+        assert _unsafe({**pair, "running_stamp": mask}, "x")
+    masker = Masker()
+    event = {"method": "param_changed", "params": {"param": "stopped", "marking_stamp": 1, **pair}}
+    told = masker.line({"method": "nested", "params": {
+        "path": [{"place": "Level 1"}], "nested_id": "7", "event": event, "marking_stamp": 4, **pair}})
+    kept = {"marking_stamp": "<stamp>", **pair}
+    assert told["params"].items() >= kept.items() and told["params"]["event"]["params"].items() >= kept.items()
+    assert masker.line({"id": "4", "result": {"status": "stopped", "marking_stamp": 4, **pair}})["result"] == {
+        "status": "stopped", **kept,
+    }
 
 
 def test_the_recorder_names_a_ports_tokens_in_their_subnet():

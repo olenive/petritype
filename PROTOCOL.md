@@ -210,6 +210,17 @@ response.
   reader works out which firable transitions wait (§5.2).
 - **`running`** (boolean) says whether the net process is executing on its
   own (after `start`, until `stop` or quiescence).
+- **`running_stamp`** (integer) stands beside `running` wherever that is
+  told. It counts from 0 and rises by one each time `running` changes,
+  whatever changed it: a `start`, a `stop`, a run that ends by itself or on
+  a failure, a `reset` or a `load` that ends one. It counts no requests: a
+  `stop` of a net at rest leaves it. Lines may arrive out of order (§9), so
+  a reader keeps the `running` of the highest `running_stamp` it has read;
+  two lines with the same stamp say the same `running`. Of a line with a
+  lower one it ignores `running` alone: `marking_stamp` orders the rest,
+  and does not order `running`, since a `start` and a `stop` change no
+  marking. Like `marking_stamp` it goes on through `load` and `reset`; a
+  new net process starts both at 0.
 
 ## 5. The state shape
 
@@ -222,7 +233,7 @@ response.
   "net": "parcel-distribution",
   "generation": 1,
   "marking_stamp": 42,
-  "running": false,
+  "running": false, "running_stamp": 4,
   "clock": {"kind": "simulated", "now": "2026-12-08T10:00:02.000Z", "rate": 1},
   "topology": {
     "places": [{"name": "Receiving", "type_name": "Parcel", "serializable": true}],
@@ -963,7 +974,7 @@ request when it arrives.
   auto-concurrency, its tokens and the thread limit allow. Nothing in
   the nets inside launches.
 - **Both answer at launch**: `{"firings": [F, ...], "marking_stamp",
-  "running"}`, F being `{"firing": 7, "transition": "Sort"}` with `path` and
+  "running", "running_stamp"}`, F being `{"firing": 7, "transition": "Sort"}` with `path` and
   `nested_id` for a firing in a net inside (§12.3). `firings` is empty when
   nothing could launch and nothing forbids launching. The `launched` and
   `enabled` of the launches come before the answer; `enabled` follows each
@@ -1156,7 +1167,8 @@ request when it arrives.
   (Tries, below).
   `stop` is answered at once and cancels nothing: what is in flight lands, and
   the net launches nothing more on its own.
-- **`reset` and `load` are done at once**, whatever is in flight: what has
+- **`reset` and `load` are done at once**, whatever is in flight: a run ends
+  first, so every line but a `load_progress` says `running: false`; what has
   returned lands, then each firing still in flight is cancelled, told `failed`
   with `kind: "cancelled"` and its `put_back`, before `reloaded`. A function
   of such a firing that has not returned is abandoned, below.
@@ -1413,10 +1425,10 @@ and carries the value, nothing more.
 
 ## 7. Notifications
 
-Every notification carries `marking_stamp` (after the change, if it made
-one) and `running`. A `press` (§6.6) has no notification of its own: its
-effects arrive as the usual notifications, and its answer carries the
-`marking_stamp` after them.
+Every notification, one inside a `nested` too, carries `marking_stamp` (after
+the change, if it made one), `running` and `running_stamp` (§4). A `press`
+(§6.6) has no notification of its own: its effects arrive as the usual
+notifications, and its answer carries the `marking_stamp` after them.
 
 ### 7.1 State notifications (each raises `marking_stamp` by one)
 
@@ -1519,6 +1531,7 @@ holds a token there, are changes of the port place, told so.
 | `execution_stopped` | `{reason, error_type?, message?, next_due?, waiting?, data?}` | the net stopped running on its own: `reason` `"transition_failed"`, `"key_failed"`, with `data` (§13.1), `"waiting"`, with `waiting` (§5) and, where that is the clock, `next_due`, `"no_enabled_transitions"`, nothing waiting, or `"until_reached"`, a run at its `until`, with `waiting` and `next_due` as `"waiting"` has them where something due by then had not launched that a turn more, or a landing, could let launch (§6.3) |
 | `key_failed` | `{data: {key, place, token, path?, nested_id?}, error_type, message}` | a key of a token could not be worked out again as a net it carries changed, and neither an answer nor a stop tells it: after the change's own lines, at a landing in a net not running that no request waits for, before the answer of a request answered with an error of its own, or, with `running: true`, before the `execution_stopped` of a run another failure stops; `data` as the error `key_failed` carries it (§13.1) |
 | `thread_unavailable` | `{error_type, message, firing, transition, path?, nested_id?}` | the system refused a thread, no call counting, to a due try of the firing named, which stays between tries, as the runner caught up on its own, and neither an answer nor a stop tells it (§6.3, since 2026-12-22): after the lines of what that landed, before the answers that completes; `error_type` and `message` as a stop on it gives them, `path` and `nested_id` where the firing's net is a net inside, as an F names it |
+| `no_spawner` | `{error_type, message, firing, transition, path?, nested_id?}` | as `thread_unavailable`, for a due try of an async transition function that no executor takes; the Rust runner's alone (§6.3) |
 | `heartbeat` | `{reserved, in_flight, between_tries, abandoned, longest?: {firing, transition, launched_at, path?, nested_id?}}` | periodic while loaded: `reserved`, the firings reserved in the loaded net and every net inside it, those between tries apart; `in_flight`, the firings in flight in the loaded net and every net inside it, one whose function has returned and that has not landed included; `between_tries`, those between tries; `abandoned`, the abandoned functions that make the tree refuse launches, each until its `function_returned`, so it agrees with the states' `abandoned` lists, and those carried over a `reset` or `load` and not listed until they return (§6.3); `longest`, the firing in flight launched earliest, absent when none is, with `path` and `nested_id` when its net is a net inside, as an F names it (§6.3). An abandoned function and a reservation are never the longest |
 | `load_progress` | `{step, message}` | during `load` |
 | `nested` | `{path, nested_id, event: {method, params}}` | a notification of an inner net, an event in it or a `held`, wrapped (§12.4); moves the inner net's stamp, carried inside `event`, and moves the loaded net's, carried by the wrapper, only when the event changed one of the loaded net's port places (§12.7) |
@@ -1585,7 +1598,7 @@ A host that serves the net to remote viewers relays the same shapes:
 - Each notification becomes one server-sent event whose `kind` is the
   notification `method` and whose `data` is its `params`. The relay may wrap
   it in an envelope of its own (petritype-server adds `seq`, `ts`, `net_id`,
-  `marking_stamp`, `running`) and may add events of its own, such as
+  `marking_stamp`, `running`, `running_stamp`) and may add events of its own, such as
   `subprocess_output {text}` for a stderr line and `stream_gap` when its
   buffer overflowed. A viewer treats `stream_gap` as a gap: refetch state
   (which states, §9.1).
@@ -1632,9 +1645,10 @@ Since 2026-11-22, for version 2. They ask nothing new of a net process.
 
    In each case the hold keeps its time limit.
 4. **The envelope.** The `marking_stamp` a relay puts on its envelope is
-   always the loaded net's, on a `nested` event too. A viewer that follows
-   inner nets reads their stamps in `data`: the inner event's own
-   `marking_stamp`, and `subnet_marking_stamps` and
+   always the loaded net's, on a `nested` event too, and a `running` there has
+   its `running_stamp` beside it, as in an answer the relay makes itself
+   (§9.2). A viewer that follows inner nets reads their stamps in `data`: the
+   inner event's own `marking_stamp`, and `subnet_marking_stamps` and
    `outer_marking_stamp` (§12.7). A `stream_gap` means refetch the loaded
    net and every inner net and subnet the viewer follows.
 5. **Several versions.** A host may speak more than one protocol version and
@@ -1684,11 +1698,11 @@ enforces that by its own means (§13.4).
   net waits for, so that `no_enabled_transitions` means that nothing does;
   `idle` and a state carry `waiting` too (§5, §6.3, §7.2); and a state's and
   `enabled`'s `capacity`, `{threads, in_use}`, is `threads`, `{limit, in_use}`,
-  so that capacity means a place's alone (§5, §7.2); and a net's
-  `marking_version` is its `marking_stamp`, `subnet_marking_versions`
-  `subnet_marking_stamps` and `outer_marking_version` `outer_marking_stamp`,
-  so that a version is the protocol's or a release's alone (§4, §12.7). A
-  reader of version 4 does not read version 3.
+  so that capacity means a place's alone (§5, §7.2); a net's `marking_version`
+  is its `marking_stamp`, `subnet_marking_versions` `subnet_marking_stamps`
+  and `outer_marking_version` `outer_marking_stamp`, so that a version is
+  the protocol's or a release's alone (§4, §12.7); and `running_stamp` stands
+  beside `running` (§4, §7). A reader of version 4 does not read version 3.
 - Version 3 differs from version 2 in these points. Most are names, each
   now the Petri net literature's term or plain words:
   - `edges` and `edge`, as keys and values, are `arcs` and `arc`
@@ -1955,24 +1969,24 @@ against the runner binary.
      "expect": [
        {"method": "launched", "params": {"firing": 1, "transition": "Sort",
                                          "tokens": [{"arc": "parcel", "place": "Receiving", "id": "<id:r1>", "does": "take"}],
-                                         "marking_stamp": "<stamp>", "running": false}},
+                                         "marking_stamp": "<stamp>", "running": false, "running_stamp": 0}},
        {"method": "enabled", "params": {"transitions": {"Sort": {"enabling_degree": 0, "waiting_for_free_token": false,
                                                                  "firable": false, "waiting_for_thread": false}},
                                         "threads": {"limit": 4, "in_use": [[1, 1]]},
-                                        "marking_stamp": "<stamp>", "running": false}},
+                                        "marking_stamp": "<stamp>", "running": false, "running_stamp": 0}},
        {"method": "landed", "params": {"firing": 1, "transition": "Sort",
                                        "produced": [{"arc": "parcel", "place": "Sorting", "id": "<id:r1>", "label": "<label>"}],
-                                       "duration_ms": "<ms>", "marking_stamp": "<stamp>", "running": false}},
+                                       "duration_ms": "<ms>", "marking_stamp": "<stamp>", "running": false, "running_stamp": 0}},
        {"method": "enabled", "params": {"transitions": {"Sort": {"enabling_degree": 1, "waiting_for_free_token": false,
                                                                  "firable": true, "waiting_for_thread": false},
                                                         "Stage": {"enabling_degree": 1, "waiting_for_free_token": false,
                                                                   "firable": true, "waiting_for_thread": false}},
                                         "threads": {"limit": 4, "in_use": []},
-                                        "marking_stamp": "<stamp>", "running": false}},
+                                        "marking_stamp": "<stamp>", "running": false, "running_stamp": 0}},
        {"id": "3", "result": {"firings": [{"firing": 1, "transition": "Sort", "status": "landed",
                                            "produced": [{"arc": "parcel", "place": "Sorting", "id": "<id:r1>",
                                                          "label": "<label>"}]}],
-                              "marking_stamp": "<stamp>", "running": false}}
+                              "marking_stamp": "<stamp>", "running": false, "running_stamp": 0}}
      ]}
   ]
 }
@@ -2006,8 +2020,9 @@ against the runner binary.
   runtimes and are written as they are; every `detail` is `"<any>"`. It carries a `fill` only as a hex
   value (`"#rrggbb"`, lowercase), which both runtimes write alike, and pins
   `topology.controls` (§5.1) as the net declares it, labels included. It
-  holds each `firing` as a number, unmasked, since both runtimes count
-  firings alike (§7.1).
+  holds each `firing` and `running_stamp` as a number, unmasked, since both
+  runtimes count firings alike (§7.1) and change `running` at the same line
+  (§4).
 - **Every load states `threads`.** **A recording is exact**: no
   exchange's lines or their order depend on timing, so a `step` that launches
   several firings has inline transition functions, or one function on a
@@ -2357,15 +2372,15 @@ An event inside an inner net reaches the host as one `nested` notification
   "event": {"method": "launched", "params": {"firing": 1, "transition": "Sit",
                                              "tokens": [{"arc": "passenger", "place": "Door", "id": "1", "does": "take"},
                                                         {"arc": "doors_open", "place": "Doors Open", "id": "2", "does": "read"}],
-                                             "marking_stamp": 4, "running": false}},
-  "marking_stamp": 42, "running": false}}
+                                             "marking_stamp": 4, "running": false, "running_stamp": 2}},
+  "marking_stamp": 42, "running": false, "running_stamp": 2}}
 ```
 
 `event` is the inner notification, any of §7, with the inner net's
-`marking_stamp` and the process's `running` in its `params`. A firing in
+`marking_stamp` and the process's `running` and `running_stamp` in its `params`. A firing in
 an inner net is `nested` around its `launched`, then `nested` around its
 `landed` or `failed`, its `firing` counted in that net (§7.1). The wrapper
-carries the outer net's `marking_stamp` and `running`. The inner event
+carries the outer net's `marking_stamp`, `running` and `running_stamp`. The inner event
 leaves the outer
 net's stamp as it was, unless it changed a port place of one of the
 outer net's subnet places; then the wrapper carries the outer net's new
@@ -2646,24 +2661,24 @@ at whatever depth, and the loaded net is the one the process loaded.
   [
     {"method": "launched", "params": {"firing": 3, "transition": "Enter",
                                       "tokens": [{"arc": "hero", "place": "Door", "id": "11", "does": "take"}],
-                                      "marking_stamp": 43, "running": false}},
+                                      "marking_stamp": 43, "running": false, "running_stamp": 2}},
     {"method": "landed", "params": {"firing": 3, "transition": "Enter",
                                     "produced": [{"arc": "hero", "place": "Level 3", "port": "Lobby", "id": "4", "label": "Hero(name='Ada')"}],
                                     "duration_ms": 0.2, "subnet_marking_stamps": {"Level 3": 8},
-                                    "marking_stamp": 44, "running": false}},
+                                    "marking_stamp": 44, "running": false, "running_stamp": 2}},
     {"method": "nested", "params": {
       "path": [{"place": "Level 3"}], "nested_id": "5",
       "event": {"method": "launched", "params": {"firing": 2, "transition": "Walk In",
                                                  "tokens": [{"arc": "hero", "place": "Lobby", "id": "4", "does": "take"}],
                                                  "outer_marking_stamp": 45,
-                                                 "marking_stamp": 9, "running": false}},
-      "marking_stamp": 45, "running": false}},
+                                                 "marking_stamp": 9, "running": false, "running_stamp": 2}},
+      "marking_stamp": 45, "running": false, "running_stamp": 2}},
     {"method": "nested", "params": {
       "path": [{"place": "Level 3"}], "nested_id": "5",
       "event": {"method": "landed", "params": {"firing": 2, "transition": "Walk In",
                                                "produced": [{"arc": "hero", "place": "Arena", "id": "4", "label": "Hero(name='Ada')"}],
-                                               "duration_ms": 0.1, "marking_stamp": 10, "running": false}},
-      "marking_stamp": 45, "running": false}}
+                                               "duration_ms": 0.1, "marking_stamp": 10, "running": false, "running_stamp": 2}},
+      "marking_stamp": 45, "running": false, "running_stamp": 2}}
   ]
   ```
 

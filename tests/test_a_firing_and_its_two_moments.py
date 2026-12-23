@@ -413,7 +413,7 @@ class TestTheRunnerTellsWhatTheLibraryRecorded:
         assert lines[-1]["result"] == {
             "firings": [{"firing": 1, "transition": "Inc", "status": "failed", "kind": "transition_function",
                          "error": "ValueError: cannot take 1"}],
-            "marking_stamp": failed["marking_stamp"], "running": False,
+            "marking_stamp": failed["marking_stamp"], "running": False, "running_stamp": 0,
         }
 
     def test_a_launch_that_raises_before_taking_anything_is_told_nothing(self):

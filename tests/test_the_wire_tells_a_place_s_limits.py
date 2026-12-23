@@ -285,7 +285,7 @@ class TestAReaderOfALimit:
         left = {"arc": "items", "left": 2, "place": "Shelf", "limit": "deadline"}
         firing = {"firing": 1, "reserved_at": "2026-12-12T09:00:00.000Z", "tokens": [], "left_behind": [left]}
         assert wire.FiringReserved.model_validate(firing).wire() == firing
-        notice = {"marking_stamp": 3, "running": False, "transition": "Stack", **firing}
+        notice = {"marking_stamp": 3, "running": False, "running_stamp": 0, "transition": "Stack", **firing}
         assert wire.Reserved.model_validate(notice).wire() == notice
         held = {"limit": "deadline", "arc": "shelf", "place": "Shelf", "nested_id": "4"}
         entry = {

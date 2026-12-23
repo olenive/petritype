@@ -34,7 +34,7 @@ from petritype.core.net_components import (
 )
 from petritype.core.filters import Filters
 from petritype.runner.owner import Owner
-from petritype.runner.process import Frames
+from petritype.runner.process import Frames, Gauges
 from petritype.runner.registry import Registry
 
 pytestmark = pytest.mark.asyncio
@@ -144,8 +144,13 @@ def result(lines):
     return lines[-1]["result"]
 
 
-def note(method, marking_stamp, running=False, **params):
-    return {"method": method, "params": {**params, "marking_stamp": marking_stamp, "running": running}}
+def note(method, marking_stamp, running=False, running_stamp=None, **params):
+    """A notification of a net started once at most: ``running_stamp`` 1 while it runs and
+    0 otherwise, unless given."""
+    return {"method": method, "params": {
+        **params, "marking_stamp": marking_stamp, "running": running,
+        "running_stamp": int(running) if running_stamp is None else running_stamp,
+    }}
 
 
 def told(**degrees):
@@ -529,7 +534,7 @@ async def test_get_state_shape():
         "net": "chain",
         "generation": 1,
         "marking_stamp": 0,
-        "running": False,
+        "running": False, "running_stamp": 0,
         "clock": {"kind": "real", "now": ISO_NOW},
         "topology": {
             "places": [
@@ -765,10 +770,10 @@ async def test_a_fire_that_waits_writes_launched_landed_and_enabled_before_its_a
         note("enabled", 2, transitions={}, threads=thread_limit()),
         {"id": "2", "result": {"firings": [{
             "firing": 1, "transition": "Double", "status": "landed", "produced": [made("output", "Output", "2", "2")],
-        }], "marking_stamp": 2, "running": False}},
+        }], "marking_stamp": 2, "running": False, "running_stamp": 0}},
     ], lines)
     lines = await h.send("fire", {"wait": True})
-    assert lines == [{"id": "3", "result": {"firings": [], "marking_stamp": 2, "running": False}}]
+    assert lines == [{"id": "3", "result": {"firings": [], "marking_stamp": 2, "running": False, "running_stamp": 0}}]
     [line] = await h.send("get_state")
     assert line["result"]["progress"] == {
         "counts": {"reserved": 1, "launched": 1, "landed": 1, "failed": 0}, "last_landed": "Double", "last_progress_at": ISO_NOW,
@@ -819,7 +824,7 @@ async def test_tokens_put_back_land_with_the_firings_other_results():
         note("landed", 2, firing=1, transition="Bump", produced=produced, duration_ms=MS),
         note("enabled", 2, transitions={}, threads=thread_limit()),
         {"id": "2", "result": {"firings": [{"firing": 1, "transition": "Bump", "status": "landed",
-                                            "produced": produced}], "marking_stamp": 2, "running": False}},
+                                            "produced": produced}], "marking_stamp": 2, "running": False, "running_stamp": 0}},
     ], lines)
 
 
@@ -836,7 +841,7 @@ async def test_a_failing_transition_function_answers_a_fire_that_waits_with_its_
         {"id": "2", "result": {"firings": [{
             "firing": 1, "transition": "Explode", "status": "failed", "kind": "transition_function",
             "error": "ValueError: cannot take 1",
-        }], "marking_stamp": 2, "running": False}},
+        }], "marking_stamp": 2, "running": False, "running_stamp": 0}},
     ], lines)
     [line] = await h.send("get_log")
     assert_lines([{
@@ -859,7 +864,7 @@ async def test_a_failing_transition_function_puts_the_launched_tokens_back_where
         note("launched", 1, firing=1, transition="Explode", launched_at=WHEN, tokens=[took("x", "In", "1")]),
         note("enabled", 1, transitions=told(Explode=0), threads=thread_limit((1, 1))),
         {"id": "2", "result": {"firings": [{"firing": 1, "transition": "Explode"}], "marking_stamp": 1,
-                               "running": False}},
+                               "running": False, "running_stamp": 0}},
     ], lines)
     [line] = await h.send("get_place_tokens", {"place": "In"})  # while the function runs: token 1 has left
     assert [t["id"] for t in line["result"]["tokens"]] == ["2"]
@@ -904,7 +909,7 @@ async def test_every_request_is_answered_at_once_while_a_firing_is_in_flight():
         note("launched", 1, firing=1, transition="Double", launched_at=WHEN, tokens=[took("x", "Input", "1")]),
         note("enabled", 1, transitions=told(Double=0), threads=thread_limit((1, 1))),
         {"id": "2", "result": {"firings": [{"firing": 1, "transition": "Double"}], "marking_stamp": 1,
-                               "running": False}},
+                               "running": False, "running_stamp": 0}},
     ], await h.send("fire", land=False))
     beat = h.owner.beat  # a transition function of the loaded net: no path, no nested id
     assert beat is not None and beat.in_flight == 1 and beat.longest is not None
@@ -943,7 +948,7 @@ async def test_every_request_is_answered_at_once_while_a_firing_is_in_flight():
         "firing 'Double' by name is refused: transition 'Double' is not enabled: its auto-concurrency, 1, is reached"
     )}
     assert await h.send("fire") == [  # id 10: nothing can launch, and nothing forbids it
-        {"id": "10", "result": {"firings": [], "marking_stamp": 2, "running": False}},
+        {"id": "10", "result": {"firings": [], "marking_stamp": 2, "running": False, "running_stamp": 0}},
     ]
     # id 11: the transition function took token 1, so it is in no place (as the Rust runner
     # answers).
@@ -971,7 +976,7 @@ async def test_get_token_waits_for_no_token_a_firing_took_and_finds_the_one_it_p
         ]),
         note("enabled", 1, transitions=told(Bump=0), threads=thread_limit((1, 1))),
         {"id": "2", "result": {"firings": [{"firing": 1, "transition": "Bump"}], "marking_stamp": 1,
-                               "running": False}},
+                               "running": False, "running_stamp": 0}},
     ], lines)
     [line] = await h.send("get_state")
     places = line["result"]["marking"]["places"]
@@ -1040,7 +1045,7 @@ async def test_get_state_does_not_wait_for_a_transition_function_running_on_its_
     assert line["result"]["marking"]["places"]["Input"]["count"] == 1  # the transition function took one
     assert [entry["firing"] for entry in line["result"]["transitions"]["Slow"]["in_flight"]] == [1]
     [line] = await h.send("stop")
-    assert line["result"] == {"status": "stopped", "marking_stamp": 1, "running": False}
+    assert line["result"] == {"status": "stopped", "marking_stamp": 1, "running": False, "running_stamp": 0}
     RELEASE.set()
     landing = await task
     out = await h.owner.completed(landing)
@@ -1314,7 +1319,7 @@ async def test_start_runs_to_quiescence_and_stops():
     await h.loaded("chain", {"n": 2})
     lines = await h.send("start")
     assert_lines([
-        {"id": "2", "result": {"status": "started", "marking_stamp": 0, "running": True}},
+        {"id": "2", "result": {"status": "started", "marking_stamp": 0, "running": True, "running_stamp": 1}},
         note("launched", 1, True, firing=1, transition="Double", launched_at=WHEN, tokens=[took("x", "Input", "1")]),
         note("enabled", 1, True, transitions=told(Double=0), threads=thread_limit((1, 1))),
         note("landed", 2, True, firing=1, transition="Double", produced=[made("output", "Output", "3", "2")],
@@ -1325,7 +1330,7 @@ async def test_start_runs_to_quiescence_and_stops():
         note("landed", 4, True, firing=2, transition="Double", produced=[made("output", "Output", "4", "4")],
              duration_ms=MS),
         note("enabled", 4, True, transitions={}, threads=thread_limit()),
-        note("execution_stopped", 4, reason="no_enabled_transitions"),
+        note("execution_stopped", 4, running_stamp=2, reason="no_enabled_transitions"),
     ], lines)
     assert not h.owner.running
 
@@ -1348,7 +1353,7 @@ async def test_a_continuous_net_goes_idle_once_per_spell():
     await h.loaded("watcher")
     lines = await h.send("start")
     assert_lines([
-        {"id": "2", "result": {"status": "started", "marking_stamp": 0, "running": True}},
+        {"id": "2", "result": {"status": "started", "marking_stamp": 0, "running": True, "running_stamp": 1}},
         note("launched", 1, True, firing=1, transition="Double", launched_at=WHEN, tokens=[took("x", "Input", "1")]),
         note("enabled", 1, True, transitions=told(Double=0), threads=thread_limit((1, 1))),
         note("landed", 2, True, firing=1, transition="Double", produced=[made("output", "Output", "2", "2")],
@@ -1380,13 +1385,13 @@ async def test_a_failure_while_running_stops_the_run():
     await h.loaded("fails")
     lines = await h.send("start")
     assert_lines([
-        {"id": "2", "result": {"status": "started", "marking_stamp": 0, "running": True}},
+        {"id": "2", "result": {"status": "started", "marking_stamp": 0, "running": True, "running_stamp": 1}},
         note("launched", 1, True, firing=1, transition="Explode", launched_at=WHEN, tokens=[took("x", "In", "1")]),
         note("enabled", 1, True, transitions=told(Explode=0), threads=thread_limit((1, 1))),
         note("failed", 2, True, firing=1, transition="Explode", kind="transition_function", error="ValueError: cannot take 1",
              put_back=[back("x", "In", "1")]),
         note("enabled", 2, True, transitions=told(Explode=1), threads=thread_limit()),
-        note("execution_stopped", 2, reason="transition_failed", error_type="ValueError",
+        note("execution_stopped", 2, running_stamp=2, reason="transition_failed", error_type="ValueError",
              message="cannot take 1"),
     ], lines)
     assert not h.owner.running
@@ -1517,8 +1522,119 @@ async def test_load_while_running_replaces_the_run():
     assert h.owner.running
     lines = await h.send("load", {"net": "chain"})
     assert lines[0]["params"]["running"] is True  # load_progress: the old net was still running
-    assert lines[1] == note("reloaded", 2, generation=2, reason="load")
+    assert lines[1] == note("reloaded", 2, running_stamp=2, generation=2, reason="load")
     assert not h.owner.running
+
+
+# --- running and its stamp -------------------------------------------------------------------
+
+
+def runs(lines):
+    """``(running, running_stamp)`` as each line tells it, a notification or an answer, and
+    a ``nested`` as its wrapper and its event both do."""
+    found = []
+    for line in lines:
+        body = line["params"] if "method" in line else line["result"]
+        found.append((body["running"], body["running_stamp"]))
+        if line.get("method") == "nested":
+            inner = body["event"]["params"]
+            assert (inner["running"], inner["running_stamp"]) == found[-1], line
+    return found
+
+
+def judged(x: int) -> int:
+    return x
+
+
+def undecided(x: int) -> bool:
+    raise LookupError("the guard broke")
+
+
+@petri_net(name="undecided")
+def undecided_net():
+    return NetOperations.build([
+        Place("In", int, [1]), Place("Out", int),
+        Transition("Judge", judged, inputs=[Arcs.take("x", "In")], outputs=[Arcs.output("y", "Out")], guard=Guards.function(undecided)),
+    ])
+
+
+@petri_net(name="berths", mode="24/7")
+def berths():
+    """``Moor`` waits for its launch, so a run reserves it and idles."""
+    return NetOperations.build([
+        Place("Quay", int, [1]), Place("Moored", int),
+        Transition("Moor", judged, inputs=[Arcs.take("x", "Quay")], outputs=[Arcs.output("y", "Moored")],
+                   waits_for_launch=True),
+    ])
+
+
+async def test_running_stamp_counts_the_changes_of_running_and_no_request():
+    """§4: 0 until the first ``start``; a ``start`` of a running net and a ``stop`` of one at
+    rest change nothing."""
+    h = Harness(watcher)
+    assert runs((await h.loaded("watcher"))[:-1]) == [(False, 0), (False, 0)]
+    told = [runs(await h.send(method))[0] for method in ("start", "start", "stop", "stop")]
+    assert told == [(True, 1), (True, 1), (False, 2), (False, 2)]
+    assert runs(await h.send("get_state")) == [(False, 2)]
+    assert runs(await h.send("start"))[0] == (True, 3)
+
+
+@pytest.mark.parametrize("factory, net, reason", [
+    (chain, "chain", "no_enabled_transitions"), (fails, "fails", "transition_failed"),
+    (undecided_net, "undecided", "transition_failed"),
+], ids=["ends by itself", "a firing fails", "its choice fails"])
+async def test_the_end_of_a_run_raises_running_stamp_by_one_as_it_is_told(factory, net, reason):
+    h = Harness(factory)
+    await h.loaded(net)
+    *before, stopped = await h.send("start")
+    assert (stopped["method"], stopped["params"]["reason"]) == ("execution_stopped", reason)
+    assert set(runs(before)) == {(True, 1)} and runs([stopped]) == [(False, 2)]
+    assert runs(await h.send("get_state")) == [(False, 2)]
+
+
+@pytest.mark.parametrize("method, params", [("reset", {}), ("load", {"net": "berths"})])
+async def test_a_reset_or_load_ends_the_run_before_it_tells_anything_else(method, params):
+    """§6.3: the run ends first, so the line of the reservation it cancels says
+    ``running: false`` already, at the raised stamp, and so does every line after it but
+    a ``load_progress``, written before the net is built. The stamp goes on."""
+    h = Harness(berths)
+    await h.loaded("berths")
+    assert methods(await h.send("start")) == ["result", "reserved", "enabled", "idle"]
+    lines = await h.send(method, params)
+    building = [line for line in lines if line.get("method") == "load_progress"]
+    assert len(building) == (method == "load") and set(runs(building)) <= {(True, 1)}
+    rest = lines[len(building):]
+    assert methods(rest) == ["failed", "enabled", "reloaded", "result"]
+    assert rest[0]["params"]["kind"] == "cancelled"
+    assert runs(rest[:-1]) == [(False, 2)] * 3
+    assert runs(await h.send("start"))[0] == (True, 3), "the stamp goes on in the net built next"
+
+
+async def test_a_reset_ends_the_run_before_an_answer_that_waited_is_written():
+    """As above with firings in flight, the run's own and the host's, whose waiting answer
+    is written as the reset cancels them."""
+    h, _gate = await a_running_forge(toll_fails=False, iron=7)
+    lines = await h.send("reset", land=False)
+    assert methods(lines).count("failed") == 2 and methods(lines)[-1] == "result"
+    assert set(runs(lines[:-1])) == {(False, 2)}, lines
+    await h.land()
+
+
+async def test_a_load_refused_leaves_the_run_and_its_stamp():
+    h = Harness(watcher, broken)
+    await h.loaded("watcher")
+    await h.send("start")
+    building, refused = await h.send("load", {"net": "broken"})
+    assert runs([building]) == [(True, 1)] and refused["error"]["code"] == "load_failed"
+    assert runs(await h.send("get_state")) == [(True, 1)]
+
+
+async def test_a_heartbeat_carries_running_and_its_stamp():
+    h = Harness(watcher)
+    await h.loaded("watcher")
+    for method, told in (("start", (True, 1)), ("stop", (False, 2)), ("stop", (False, 2))):
+        await h.send(method)
+        assert runs([Gauges.of(h.owner).heartbeat()]) == [told]
 
 
 # --- input -----------------------------------------------------------------------------------
@@ -1610,7 +1726,7 @@ async def test_set_param_sets_a_net_parameter_and_no_constant_of_a_transition():
     lines = await h.send("set_param", {"param": "offset", "value": 5})
     assert methods(lines) == ["param_changed", "result"]
     assert lines[0]["params"] == {"param": "offset", "marking_stamp": lines[0]["params"]["marking_stamp"],
-                                  "running": False}, "names the net parameter, and no transition"
+                                  "running": False, "running_stamp": 0}, "names the net parameter, and no transition"
     assert methods(await h.send("inject", {"place": "In", "token": 1})) == ["added", "enabled", "result"]
     lines = await h.send("fire", {"wait": True})
     assert lines[-3]["params"]["produced"] == [made("out", "Out", "4", "9")], "1 times 4, plus the offset 5"

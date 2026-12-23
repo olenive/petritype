@@ -405,9 +405,9 @@ class TestTheProtocolRunner:
                            f"the {failing} key broke",
                 "data": {"key": "crates", "place": failing, "token": "1",
                          **(where(wire.owner, yard) if failing == "Bays" else {})},
-                "marking_stamp": stopped["marking_stamp"], "running": False,
+                "marking_stamp": stopped["marking_stamp"], "running": False, "running_stamp": 2,
             }
-            assert list(stopped) == ["reason", "error_type", "message", "data", "marking_stamp", "running"]
+            assert list(stopped) == ["reason", "error_type", "message", "data", "marking_stamp", "running", "running_stamp"]
             assert list(stopped["data"]) == ["key", "place", "token", *(["path", "nested_id"] * (failing == "Bays"))]
             assert not [line for line in lines if line.get("method") == "key_failed"], "one telling"
             assert asked == ["Bays(1)", "Yards(1)"] * (2 if on_a_thread else 1)
@@ -490,7 +490,7 @@ class TestTheProtocolRunner:
                                                    "data": data}}
             assert stopped["params"] == {
                 "reason": "key_failed", "error_type": "KeyFailedError", "message": words, "data": data,
-                "marking_stamp": stopped["params"]["marking_stamp"], "running": False,
+                "marking_stamp": stopped["params"]["marking_stamp"], "running": False, "running_stamp": 2,
             }
             assert lines.index(answer) < lines.index(stopped)
             assert not [line for line in lines if line.get("method") == "key_failed"]
@@ -531,9 +531,9 @@ class TestTheProtocolRunner:
             assert told == {"method": "key_failed", "params": {
                 "data": {"key": "crates", "place": "Bays", "token": "1", **where(wire.owner, yard)},
                 "error_type": "KeyFailedError", "message": words,
-                "marking_stamp": wire.owner.marking_stamp, "running": False,
+                "marking_stamp": wire.owner.marking_stamp, "running": False, "running_stamp": 2,
             }}
-            assert list(told["params"]) == ["data", "error_type", "message", "marking_stamp", "running"]
+            assert list(told["params"]) == ["data", "error_type", "message", "marking_stamp", "running", "running_stamp"]
             assert [line["params"]["event"]["method"] for line in changed if line.get("method") == "nested"][0] == (
                 "landed"
             ), "after the landing's lines"
@@ -578,7 +578,7 @@ class TestTheProtocolRunner:
                 "error_type": "KeyFailedError",
                 "message": "key 'crates' of token 1 in 'Bays' cannot be read: its function raised RuntimeError: the "
                            "Bays key broke",
-                "marking_stamp": wire.owner.marking_stamp, "running": False,
+                "marking_stamp": wire.owner.marking_stamp, "running": False, "running_stamp": 0,
             }}
             [earlier] = [line for line in lines if line.get("id") == "2"]
             assert earlier["result"]["firings"][0]["status"] == "landed"
@@ -640,14 +640,14 @@ class TestAKeyThatFailsWhereAnotherFailureStopsTheRun:
     def told(cls, stamp: int) -> dict:
         return {"method": "key_failed", "params": {
             "data": cls.DATA, "error_type": "KeyFailedError", "message": cls.WORDS, "marking_stamp": stamp,
-            "running": True,
+            "running": True, "running_stamp": 1,
         }}
 
     @staticmethod
     def stopped(stamp: int, error_type: str, message: str) -> dict:
         return {"method": "execution_stopped", "params": {
             "reason": "transition_failed", "error_type": error_type, "message": message, "marking_stamp": stamp,
-            "running": False,
+            "running": False, "running_stamp": 2,
         }}
 
     @staticmethod

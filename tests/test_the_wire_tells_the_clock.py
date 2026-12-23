@@ -198,11 +198,11 @@ async def test_a_reset_makes_the_clock_again_as_it_was_loaded():
 # --- E2: every state tells the clock -----------------------------------------------------------------
 
 
-async def test_the_clock_comes_directly_after_running_in_every_state():
+async def test_the_clock_comes_directly_after_running_and_its_stamp_in_every_state():
     h = await loaded(levels, clock=STILL, net="levels")
     for address in ({}, {"path": [{"place": "Level"}]}):
         keys = list(result(await h.send("get_state", address or None)))
-        assert keys[keys.index("running") + 1] == "clock", address
+        assert keys[keys.index("running"):][:3] == ["running", "running_stamp", "clock"], address
 
 
 async def test_a_net_inside_tells_the_clock_of_the_loaded_net():
