@@ -762,7 +762,8 @@ class Owner:
 
     async def _catch_up(self, out: Outgoing, *, telling: bool = False) -> None:
         """Catch up the loaded net (``NetOperations.catch_up``) where a net of its tree
-        has a firing in flight or between tries, or ``telling``, to tell a return: in
+        has a firing in flight or between tries, or one a cancel left there to end
+        (``_left_timer``), or ``telling``, to tell a return: in
         every net of the tree, from the loaded net down, it tells every return, lands
         what has returned and fails what is out of time, then launches the tries due,
         the earliest due first, then from the loaded net down, then the lower firing
@@ -777,7 +778,7 @@ class Owner:
         with _KeptKeys.collected() as change:
             if telling or any(
                 flying.net is not None for flying in (*loaded.flying.values(), *loaded.between.values())
-            ):
+            ) or self._left_timer() is not None:
                 try:
                     await Launching.catch_up(loaded.outer.net, goes_on)
                 except ThreadUnavailableError as error:
@@ -880,7 +881,8 @@ class Owner:
         loaded = self._loaded
         if loaded is None:
             return
-        at = min((each for each in (self._timer(), self._tries_timer()) if each is not None), default=None)
+        timers = (self._timer(), self._tries_timer(), self._left_timer())
+        at = min((each for each in timers if each is not None), default=None)
         if loaded.wake is not None and at is not None and (loaded.wake_at is None or at < loaded.wake_at):
             if not loaded.wake.done():
                 loaded.wake.set_result(None)  # what it hands back changes nothing (``completed``)
@@ -951,6 +953,23 @@ class Owner:
                         and HeldTokens.held_still(flying.net) is None:
                     wakes.append(deadline)
         return min(wakes, default=None)
+
+    def _left_timer(self) -> Optional[int]:
+        """The instant a net on a clock that moves is next woken at for a firing, reserved
+        or between tries, that a cancel had asked and left (``_Flight.left``), one the
+        program made on the runner's net: at once, so that a call lands and ends it, in a
+        net a firing holds once that lets go; ``None`` for none, and on a clock that stands
+        still."""
+        loaded = self._loaded
+        net = loaded.outer.net
+        if ClockStates.stands_still(net._clock) or not KeptAnswers.has_firings(net):
+            return None
+        if any(
+            flight.left and HeldTokens.held_still(each) is None
+            for each in KeptAnswers.with_firings(net) for flight in each._live.values()
+        ):
+            return loaded.looked_at if loaded.looked_at is not None else ClockStates.reading(net._clock)
+        return None
 
     def _watch(self, out: Outgoing) -> None:
         """Hand the caller a ``returning`` for each function abandoned in the loaded

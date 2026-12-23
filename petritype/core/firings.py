@@ -295,7 +295,7 @@ class _Flight:
     a cancel asked of it ends it, whichever call lands it (``cancel``,
     ``Flights.ask_cancel``); whether that cancel left it, reserved or between tries, in
     a net a firing held, to end at the first call that lands once that lets go
-    (``left``, ``Flights._ended_waiting``); whether the library cancelled its async function's task,
+    or where the cancel was interrupted (``left``, ``Flights._ended_waiting``); whether the library cancelled its async function's task,
     not yet ended, as the firing's limit had passed or its cancel was asked
     (``stopped``), so that a cancellation the task then ends with is no failure of the
     function's own; whether what it came to is its last failure whatever tries remain
@@ -3297,7 +3297,8 @@ class Launching:
         (``Flights.cancel``), all in one change (``NetEvents.one_change``), and no other:
         a firing another call launches in such a turn stays, in whichever net it is; one
         in a net that firing, or an abandoned function, holds is left, its cancel asked, for
-        a later call to end (``_Flight.left``). A
+        a later call to end (``_Flight.left``), and so is each reserved or between tries it
+        had asked where the cancel is interrupted, its own task cancelled in such a turn. A
         net's own firings are cancelled before the nets inside it are looked for
         (``KeptAnswers.depth_first_afresh``): a token a cancelled firing took is back
         in its place by then, so a firing reserved in a net it carries is found, and
@@ -3330,22 +3331,30 @@ class Launching:
             NestedNets.drain(outermost)
             EncapsulatedNets.ensure_not_driven(net, act)
             asked = {id(each): list(each._live.values()) for each in KeptAnswers.with_firings(net)}
-            for flight in (flight for flights in asked.values() for flight in flights):
+            under_way = [flight for flights in asked.values() for flight in flights]
+            for flight in under_way:
                 # One that failed between tries is still here where its net is held: it fails once this lets go of it.
                 if not Flights._fails_between_tries(flight):
                     Flights.ask_cancel(flight)
-            # A net whose firings another call ends meanwhile keeps its place in the order.
-            for each in KeptAnswers.depth_first_afresh(
-                net, lambda inner: id(inner) in asked or Flights._entered(inner),
-            ):
-                flights = asked.pop(id(each), [])
-                cancelled.extend(flights)
-                await Flights._end_asked(flights, handed)
-            for flights in asked.values():
-                # Their net has left the tree since, all of them ended, or is where the walk did not find it: moved by
-                # another call to where it had been, or taken by a firing one launched.
-                cancelled.extend(flights)
-                await Flights._end_asked(flights, handed)
+            try:
+                # A net whose firings another call ends meanwhile keeps its place in the order.
+                for each in KeptAnswers.depth_first_afresh(
+                    net, lambda inner: id(inner) in asked or Flights._entered(inner),
+                ):
+                    flights = asked.pop(id(each), [])
+                    cancelled.extend(flights)
+                    await Flights._end_asked(flights, handed)
+                for flights in asked.values():
+                    # Their net has left the tree since, all of them ended, or is where the walk did not find it: moved by
+                    # another call to where it had been, or taken by a firing one launched.
+                    cancelled.extend(flights)
+                    await Flights._end_asked(flights, handed)
+            except BaseException:
+                # Interrupted, its own task cancelled in a turn it gave: the next call that lands ends the rest.
+                for flight in under_way:
+                    if flight.cancel is not None and flight.reserved:
+                        flight.left = True
+                raise
             NestedNets.drain(outermost)
         Flights.hand_back(
             [

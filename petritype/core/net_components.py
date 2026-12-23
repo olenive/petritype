@@ -22511,7 +22511,9 @@ class NetOperations:
         tries in a net that the abandoned function of a firing keeps with a token, or that
         a firing another call launched meanwhile holds so, is handed back under way, its
         ``outcome`` ``None``: it never launches, and the first call that lands once the
-        token is let go ends it as cancelled. It ends those and no others: a firing another
+        token is let go ends it as cancelled. So does the first call that lands each reserved
+        or between tries that it had asked where it is interrupted, its own task cancelled in
+        a turn it gives, and it raises that. It ends those and no others: a firing another
         call launches while the cancel gives a stopped function its turn stays, in whichever
         net it is. An async transition function's task is cancelled and given one turn of the loop to stop;
         a function that has not returned is abandoned (``AbandonedFunctions``), and the
