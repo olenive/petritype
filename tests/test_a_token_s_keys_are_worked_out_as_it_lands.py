@@ -16,7 +16,7 @@ import datetime
 import math
 import sys
 from pathlib import Path
-from typing import AbstractSet, Union
+from typing import AbstractSet, Any, Union
 
 import pytest
 from pydantic import ValidationError
@@ -691,13 +691,80 @@ class TestTheProtocolRunner:
 
         run(go())
 
-    def test_a_key_of_a_firing_no_answer_waits_for_is_the_request_s_that_landed_it(self):
+    @pytest.mark.parametrize("waited_for", [True, False], ids=["an answer waits", "none waits"])
+    def test_a_firing_a_request_landed_that_failed_stops_the_run_and_its_key_is_told_before(self, waited_for):
+        """``Load`` fails, its crate back in the bay, whose key fails: one stop, the failed
+        firing's; the waiting answer tells the key, else a notification before the
+        request's answer."""
+        async def go():
+            bays = await Bays.running(waited_for, breaks=True)
+            bays.fails.add(1)
+            lines = await bays.send("launch", {"transition": "Wrap"})
+            order = TestAKeyThatFailsWhereAnotherFailureStopsTheRun.order(lines)
+            assert order[0] == "nested failed"
+            if waited_for:
+                assert order[-3:] == ["answer 4", "answer 2", "execution_stopped"] and "key_failed" not in order
+                assert dict(Bays.answers(lines)[1])["2"] == Bays.key_failed(1)
+            else:
+                assert order[-3:] == ["key_failed", "answer 4", "execution_stopped"] and order.count("key_failed") == 1
+            assert "firings" in dict(Bays.answers(lines)[1])["4"]
+            assert (lines[-1]["params"]["reason"], lines[-1]["params"]["message"]) == ("transition_failed", "the crane broke")
+
+        run(go())
+
+    @pytest.mark.parametrize("method, params, gives", [
+        ("fire", {"transition": "Ring"}, "landed"), ("step", {}, "landed"), ("press", {"control": "ring"}, "landed"),
+        ("launch", {"transition": "Wrap"}, "landed"), ("cancel", {"transition": "Wrap"}, "failed"),
+        ("fire", {"transition": "Wrap"}, None),
+    ], ids=["a named fire", "a step", "a press", "a launch", "a cancel", "a reservation"])
+    def test_a_key_of_a_landed_firing_no_answer_waits_for_is_told_by_a_notification(self, method, params, gives, caplog):
+        """The program launched ``Load``. The request has its own result, right after the
+        notification, and the runner logs the key as where a wake lands the firing."""
         async def go():
             bays = await Bays.loaded()
             await NetOperations.launch(bays.nets[0], "Load")
             await Bays.returned()
             bays.fails.add(1)
-            told, answers = Bays.answers(await bays.send("fire", {"transition": "Ring"}))
+            with caplog.at_level("WARNING", logger="petritype.runner.owner"):
+                lines = await bays.send(method, params)
+            [told], [(asked, own)] = Bays.answers(lines)
+            assert told["params"] == {
+                "data": Bays.key_failed(1)["data"], "error_type": "KeyFailedError",
+                "message": Bays.key_failed(1)["message"].removeprefix("KeyFailedError: "),
+                "marking_stamp": bays.wire.owner.marking_stamp, "running": False, "running_stamp": 0,
+            }
+            assert lines[-2] is told and asked == "2"
+            [firing] = own["firings"] or own["reserved"]
+            assert firing["transition"] in ("Ring", "Wrap") and firing.get("status") == gives
+            assert ["could not be worked out" in each.getMessage() for each in caplog.records] == [True]
+
+        run(go())
+
+    def test_a_request_that_waits_has_its_own_result_after_the_notification_of_a_landed_key(self):
+        """It lands the first bay's ``Load``, which the program launched, and its own answer
+        waits for the second's."""
+        async def go():
+            bays = await Bays.loaded()
+            await NetOperations.launch(bays.nets[0], "Load")
+            await Bays.returned()
+            bays.fails.add(1)
+            out = await bays.wire.send("launch", {"transition": "Load", "wait": True, **bays.at(2)})
+            [told], answers = Bays.answers(list(out.lines))
+            assert told["params"]["data"] == Bays.key_failed(1)["data"] and answers == []
+            told, [(asked, own)] = Bays.answers(await bays.wire.woken(out))
+            assert told == [] and asked == "2" and own["firings"][0]["status"] == "landed"
+
+        run(go())
+
+    def test_a_key_the_request_s_own_change_fails_too_is_the_request_s(self):
+        """No answer waits for the ``Load`` it landed, and it launches ``Pack`` in the same
+        bay: its answer tells the key, and no notification doubles it."""
+        async def go():
+            bays = await Bays.loaded()
+            await NetOperations.launch(bays.nets[0], "Load")
+            await Bays.returned()
+            bays.fails.add(1)
+            told, answers = Bays.answers(await bays.send("launch", {"transition": "Pack", **bays.at(1)}))
             assert (told, answers) == ([], [("2", Bays.key_failed(1))])
 
         run(go())
@@ -780,7 +847,10 @@ class Bays:
     def __init__(self) -> None:
         self.fails: set[int] = set()
         self.nets: list[Net] = []
-        self.waiting: list = []
+        self.gate = asyncio.Event()  # what Load waits for, open unless a test shuts it
+        self.gate.set()
+        self.breaks = False
+        self.wake: Any = None
 
         def crates(token) -> int:
             bay = token.bay if isinstance(token, Two) else token
@@ -789,6 +859,9 @@ class Bays:
             return len(bay.place_named("Crates").tokens)
 
         async def load(crate: int) -> int:
+            await self.gate.wait()
+            if self.breaks:
+                raise ValueError("the crane broke")
             return crate
 
         def fail(crate: int) -> int:
@@ -847,10 +920,36 @@ class Bays:
         await Bays.returned()
         return bays
 
+    @staticmethod
+    async def running(waited_for: bool = True, *, breaks: bool = False) -> "Bays":
+        """``loaded`` and started, the run waiting for the first bay's ``Load``, which has
+        returned, ``breaks`` raising, with nothing to land it: launched by request 2, whose
+        answer waits, or by the program. Every ``Wrap`` it may reserve is, and ``Ring`` is
+        off, so that nothing else happens."""
+        bays = await Bays.loaded()
+        net = bays.wire.owner._loaded.outer.net
+        bays.gate.clear()
+        bays.breaks = breaks
+        await NetOperations.fire(net, "Wrap")
+        NetOperations.switch_off(net, "Ring")
+        if waited_for:
+            launched = await bays.wire.send("launch", {"transition": "Load", **bays.at(1)})
+        else:
+            await NetOperations.launch(bays.nets[0], "Load")
+            launched = await bays.wire.send("get_state")
+        started = await bays.wire.send("start")
+        assert bays.wire.owner.running
+        [bays.wake] = [*launched.launches, *started.launches]
+        bays.gate.set()
+        await NetOperations.until_returned(net)
+        return bays
+
     def at(self, bay: int) -> dict:
         return {"nested_id": str(self.nets[bay - 1].net_id)}
 
     async def send(self, method: str, params: dict) -> list:
+        if self.wake is not None:
+            self.wake.coroutine.close()
         out = await self.wire.send(method, params)
         for launch in out.launches:
             launch.coroutine.close()  # no wake lands anything here

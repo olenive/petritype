@@ -2400,11 +2400,11 @@ class _OwnChange:
     has it where the call then fails: ``flights``, the firings it launched, reserved or
     cancelled; and ``found``, the count of changes (``Net._gen``), as its own part began,
     of each net carried by a token with keys that what it found had changed, by the net's
-    ``id`` (``Launching._own_begins``). For the protocol runner, which answers a request by
-    it."""
+    ``id`` (``Launching._own_begins``), ``None`` where the call failed before that. For the
+    protocol runner, which answers a request by it."""
 
     flights: list[_Flight] = field(default_factory=list)
-    found: dict[int, int] = field(default_factory=dict)
+    found: Optional[dict[int, int]] = None
 
 
 class Launching:
@@ -3094,12 +3094,19 @@ class Launching:
         own.found = {id(net): net._gen for nets in carried for net in nets}
 
     @staticmethod
-    def own_key(found: dict[int, int], failure: _KeyFailure) -> bool:
-        """Whether a call, ``found`` the counts as its own part began (``_OwnChange.found``),
-        changed itself a net the token whose key failed carries, or a net inside one, whose
-        change counts in it: whether one has changed since, or what it found had changed
-        none."""
-        return any(found.get(id(net)) != net._gen for net in failure.carried)
+    def found_key(own: _OwnChange, failure: _KeyFailure) -> bool:
+        """Whether what a call found to land, or to try, had changed a net the token whose
+        key failed carries, or a net inside one (``_OwnChange.found``)."""
+        return own.found is None or any(id(net) in own.found for net in failure.carried)
+
+    @staticmethod
+    def own_key(own: _OwnChange, failure: _KeyFailure) -> bool:
+        """Whether a call changed itself a net the token whose key failed carries, or a net
+        inside one, whose change counts in it: whether one has changed since its own part
+        began (``_OwnChange.found``), or what it found had changed none."""
+        if not Launching.found_key(own, failure):
+            return True
+        return own.found is not None and any(own.found.get(id(net)) != net._gen for net in failure.carried)
 
     @staticmethod
     def thread_limit(net: Net, threads: Optional[int]) -> ThreadLimit:

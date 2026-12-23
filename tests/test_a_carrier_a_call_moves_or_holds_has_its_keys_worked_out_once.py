@@ -532,8 +532,9 @@ async def test_a_call_that_lands_around_a_carrier_and_then_in_it_asks_the_inner_
     if by == "a call":
         assert await met(NetOperations.catch_up(net)) == [("Bays", "Bays(1) broke"), ("Docks", "Docks(2) broke")]
     else:
-        error = (await wire.answer("fire", {"transition": "Ring"}))["error"]
-        assert error["code"] == "key_failed"
+        *_told, notification, answer = (await wire.send("fire", {"transition": "Ring"})).lines
+        assert "result" in answer and notification["method"] == "key_failed", "it only landed them, and no answer waits"
+        error = notification["params"]
         assert error["data"] == {"key": "crates", "place": "Bays", "token": str(dock.place_named("Bays").token_ids[0]),
                                  **where(wire.owner, dock)}
         assert error["message"].index("Bays(1) broke") < error["message"].index("Docks(2) broke")

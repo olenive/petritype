@@ -595,9 +595,10 @@ class _Loaded:
     # try due before.
     looked_at: Optional[int] = None
     let_go: bool = False
-    # What the last request that launches or cancels found to land, or to try, had changed
-    # as its own change began (``_OwnChange.found``), for the keys that failed in it (``_own_keys``).
-    found: dict[int, int] = field(default_factory=dict)
+    # What the request going on, one that launches or cancels, changes itself, beside what it
+    # finds to land or to try, for the keys that failed in it (``_request_keys``); ``None``
+    # for any other call, which lands nothing.
+    own: Optional[_OwnChange] = None
     # The instant a run goes until (``start``'s ``until``), in milliseconds on the net's
     # clock, while one is running; and, on a clock that moves, once the run's turn at
     # ``until``, its last, launched something, the nets whose choice that turn began,
@@ -830,10 +831,12 @@ class Owner:
         self._keys_met(change.failures, events, out)
 
     def _begins(self) -> None:
-        """A call begins: note what the net's clock reads (``_Loaded.looked_at``)."""
+        """A call begins: note what the net's clock reads (``_Loaded.looked_at``), and that it
+        has launched and cancelled nothing yet."""
         loaded = self._loaded
         if loaded is not None:
             loaded.looked_at, loaded.let_go = ClockStates.reading(loaded.outer.net._clock), False
+            loaded.own = None
 
     def _look_at_until(self) -> None:
         """As a call begins, before it lands anything: a run whose clock has passed its
@@ -1033,11 +1036,8 @@ class Owner:
     async def _serve(self, request: Request, out: Outgoing) -> bool:
         """Answer one request. True when it was ``shutdown``. A request on the loaded
         net is one change (``_KeptKeys.collected``): where a key of a token whose net it
-        changed fails, the change stands, its lines are written as usual, and it is
-        answered ``key_failed`` (``_key_failed``), or, answered with an error of its
-        own, the key is told by a notification (``_unanswered``). A key that failed as a
-        firing the request only landed ended is told by the answer that waits for that
-        firing alone (``_own_keys``). A ``load`` and a ``reset`` run a factory, whose
+        changed fails, the change stands, its lines are written as usual, and the key is
+        told as ``_request_keys`` says, by its answer where the change was its own. A ``load`` and a ``reset`` run a factory, whose
         calls are a program's own, each raising what fails in it. A driving request with a number is judged by it before anything
         else it asks (``_judge_number``), and takes it once it is applied: answered with a
         result, now or as its firings end, or with an error that leaves its change or a
@@ -1075,15 +1075,13 @@ class Owner:
                     done = getattr(self, f"_{method}")(request_id, params, out)
                     if inspect.isawaitable(done):
                         await done
-                own = self._own_keys(change.failures)
-                if own:
-                    self._key_failed(request_id, own, out)
+                self._request_keys(request_id, change.failures, out)
         except ProtocolError as error:
-            self._unanswered(change, out)
+            self._unanswered(request_id, change, out)
             applied = error.applied or error.code is ErrorCode.INTERNAL and self._left_standing(before, out)
             out.lines.append(Lines.error(request_id, error.code, error.message, error.data))
         except Exception as error:  # the owner must survive anything a handler meets
-            self._unanswered(change, out)
+            self._unanswered(request_id, change, out)
             applied = self._left_standing(before, out)
             out.lines.append(Lines.error(
                 request_id, ErrorCode.INTERNAL, f"{type(error).__name__}: {self._said(error)}",
@@ -1162,11 +1160,8 @@ class Owner:
         answer = self._key_answer(request_id, failures)
         loaded = self._loaded
         loaded.pending = [pending for pending in loaded.pending if pending.request_id != request_id]
-        for index in range(len(out.lines) - 1, -1, -1):
-            if out.lines[index].get("id") == request_id:
-                out.lines[index] = answer
-                return
-        out.lines.append(answer)
+        at = _answer_at(request_id, out)
+        out.lines[at:at + 1] = [answer]
 
     def _key_answer(self, request_id: str, failures: list[_KeyFailure]) -> dict:
         """The answer ``key_failed`` (§13.1), its ``data`` naming the innermost key that
@@ -1217,24 +1212,36 @@ class Owner:
 
     def _unstopped(self, failures: list[_KeyFailure], out: Outgoing) -> None:
         """Keys that failed in a change no request made and that stop nothing, the net
-        not running or its run stopped by another failure, or in that of a request
-        answered with an error of its own (``_unanswered``): logged (``_log_keys``), and
+        not running or its run stopped by another failure, or in one a request does not
+        answer for (``_request_keys``): logged (``_log_keys``), and
         those no answer that waits tells (``_to_answers``) told by a ``key_failed``
         notification after the change's own lines (``_tell_keys``)."""
         answered = [failure for pending in self._loaded.pending for failure in pending.keys_failed]
         self._log_keys(failures)
         self._tell_keys([failure for failure in failures if all(failure is not each for each in answered)], out)
 
-    def _own_keys(self, failures: list[_KeyFailure]) -> list[_KeyFailure]:
-        """Of the keys that failed in the change of a request, those its answer tells: each
-        but one that an answer that waits tells (``_to_answers``), of a firing the request
-        only landed, a net of whose token it did not change itself (``Launching.own_key``).
-        Only a request that launches or cancels lands anything."""
-        waited_for = self._to_answers(failures, self._ended()) if failures else []
-        return [
-            failure for failure in failures
-            if all(failure is not each for each in waited_for) or Launching.own_key(self._loaded.found, failure)
-        ]
+    def _request_keys(
+        self, request_id: str, failures: list[_KeyFailure], out: Outgoing, *, refused: bool = False,
+    ) -> None:
+        """Keys that failed in the change of a request, each told by the answer that waits
+        for the firing whose end it was (``_to_answers``), if any. The request's own answer
+        tells those its own change failed (``_key_failed``), unless it is ``refused``, answered
+        with an error of its own. Any other is told as where a wake lands the firing
+        (``_unstopped``), before the request's answer. Only a request that launches or cancels
+        lands anything (``Launching.own_key``)."""
+        if not failures:
+            return
+        self._to_answers(failures, self._ended())
+        own = self._loaded.own
+        answered = [] if refused else [each for each in failures if own is None or Launching.own_key(own, each)]
+        others = [each for each in failures if all(each is not own_key for own_key in answered)]
+        if others:
+            told = Outgoing()
+            self._unstopped(others, told)
+            at = _answer_at(request_id, out)
+            out.lines[at:at] = told.lines
+        if answered:
+            self._key_failed(request_id, answered, out)
 
     def _ended(self) -> set[tuple[Optional[int], int]]:
         """The firings the request going on ended, as its lines told them
@@ -1278,16 +1285,13 @@ class Owner:
             marking_stamp=self.marking_stamp, **self._run_told(),
         ).line())
 
-    def _unanswered(self, change: Optional[_Change], out: Outgoing) -> None:
+    def _unanswered(self, request_id: str, change: Optional[_Change], out: Outgoing) -> None:
         """Keys that failed in the change of a request answered with an error of its
-        own, told after the change's own lines (``_flush``): by the answer that waits for a
-        firing the request landed (``_to_answers``), else by a ``key_failed`` notification
-        before the request's answer (``_unstopped``)."""
+        own, told after the change's own lines (``_flush``, ``_request_keys``)."""
         if change is None or not change.failures:
             return
         self._flush(out)
-        self._to_answers(change.failures, self._ended())
-        self._unstopped(change.failures, out)
+        self._request_keys(request_id, change.failures, out, refused=True)
 
     def _log_keys(self, failures: list[_KeyFailure]) -> None:
         """Keys that failed where nothing answers for them, at warning level."""
@@ -2406,10 +2410,10 @@ class Owner:
         A due try it was refused a thread for is told by the answer that waits for that
         try's firing too (``_Loaded.no_thread_answered``). A try due that the firing held
         back has a wake of its own to launch it (``_tries_timer``)."""
-        own = _OwnChange()
+        own = self._loaded.own = _OwnChange()
         try:
             handles = await call(own)
-            self._loaded.let_go, self._loaded.found = True, own.found
+            self._loaded.let_go = True
             return handles
         except Exception as error:
             launches = _launches_in(self._flush(out))
@@ -4361,6 +4365,12 @@ def _failed_while_running(loaded: _Loaded, handle: Firing, cancelled: bool) -> N
     run (``Owner._settle``)."""
     if loaded.running and not cancelled:
         loaded.failures.append(handle)
+
+
+def _answer_at(request_id: str, out: Outgoing) -> int:
+    """Where the answer to ``request_id`` stands in ``out``'s lines, or their end where it is
+    not written."""
+    return next((at for at, line in enumerate(out.lines) if line.get("id") == request_id), len(out.lines))
 
 
 def _ended_in(events: list) -> set[tuple[Optional[int], int]]:
