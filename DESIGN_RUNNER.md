@@ -44,14 +44,18 @@ behind it whose reasons the code does not hold.
   "switched on" and "switched off" name its switch, in both libraries and the
   protocol.
 - **Private calls into the library.** The owner launches and lands through the
-  library's calls, as any program does, and takes three things privately: the net's
+  library's calls, as any program does, and takes privately what the public
+  interface does not give, above all: the net's
   choice with a turn inside a net within handed back in flight (`Launching.fire` with
   `run_inside` off), since the public `fire` runs that firing within the call and
   would hold every request meanwhile; a wait for something to land without the
   recheck of a kept answer (`Flights.until_returned(net, recheck=False)`), since the
-  owner wakes for a recheck at its own timer; and the nets of the tree with a firing in
+  owner wakes for a recheck at its own timer; the nets of the tree with a firing in
   flight (`Flights.tree`), through whose firings it finds the nets a firing took,
-  which rest in no place, where no public walk reaches them.
+  which rest in no place, where no public walk reaches them; the keys worked out again
+  once for a whole request, with those that failed (`_KeptKeys.collected`); what a call
+  changed itself, told apart from what it found to land (`_OwnChange`); and the words of
+  a refusal with each net named as a request addresses it (`_Refusals`).
 - **Reads come from the live marking.** A transition function is handed copies, and
   the marking changes only on the owner's turn, so every read is answered at once from
   the marking as it stands, a net a firing holds included: its writes land with the
@@ -59,7 +63,7 @@ behind it whose reasons the code does not hold.
 - **The reader uses `os.read` on descriptor 0** with its own line splitting, because a
   daemon thread holding `sys.stdin`'s lock can make interpreter shutdown fatal.
 - **A conformance net is the example itself** where the example is deterministic
-  (`transit`, `wildlife`, `shop`, `traffic-light`), so the two cannot drift;
+  (`transit`, `wildlife`, `shop`, `traffic-light`, `levels`), so the two cannot drift;
   `tests/protocol_nets/parcel_distribution.py` is the Rust example, copied.
   Transcripts are recorded, never written by hand.
 - **Paths are structured, never text.** Nothing in the runner builds or parses an

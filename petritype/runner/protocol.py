@@ -20,8 +20,7 @@ Token ids are strings on the wire; the runner converts at the boundary. The
 address of an inner net, its ``path``, is a list of ``PathStep``s, one per
 level from the loaded net down (§12.1), never text. A port place of one of a
 net's subnet places is named by the net around it with ``port`` beside
-``place`` in an object, and by the object ``{"place", "port"}`` where a place
-is named by position, in the ``consumed`` and ``produced`` entries (§12.7).
+``place``, a log entry's ``consumed`` and ``produced`` included (§12.7).
 """
 
 from __future__ import annotations
