@@ -402,12 +402,21 @@ class Filtering:
             yield from Filtering.parts(each)
 
     @staticmethod
-    def accepts(filter: Filter, token: Any, keys: Mapping[str, KeyValue], params: Mapping[str, Any]) -> bool:
+    def ask(filter: Filter, handed: Any) -> Any:
+        """What a designer's filter answers, ``handed`` one token or, over all, a list
+        of them, asked as a question (``Questions``)."""
+        return Questions.ask("filter", filter.function, _call(filter), handed)
+
+    @staticmethod
+    def accepts(
+        filter: Filter, token: Any, keys: Mapping[str, KeyValue], params: Mapping[str, Any],
+        ask: Optional[Callable[[Filter, Any], Any]] = None,
+    ) -> bool:
         """Whether ``filter`` accepts ``token``, whose keys are ``keys`` (those it
         has no value for left out), with ``params`` the net's parameters. A
-        designer's filter is asked as a question (``Questions``) and its answer
-        taken as true or false, as a guard's is; what it raises fails whatever
-        asked. A filter over all is not asked of one token: ``ValueError``."""
+        designer's filter is asked by ``ask``, which may have its answer already
+        (``_Asks.once``), where given, and its answer taken as true or false, as a guard's is; what
+        it raises fails whatever asked. A filter over all is not asked of one token: ``ValueError``."""
         function = filter.function
         if function in COMPARISONS:
             if filter.parameter is not None:
@@ -419,7 +428,7 @@ class Filtering:
             value = keys.get(_key(filter), _MISSING)
             return value is not _MISSING and any(_compares("equal", value, each) for each in filter.values or ())
         if function == "all_of":
-            return all(Filtering.accepts(each, token, keys, params) for each in filter.filters or ())
+            return all(Filtering.accepts(each, token, keys, params, ask) for each in filter.filters or ())
         if function == "absent":
             return filter.key not in keys
         if function == "present":
@@ -429,7 +438,7 @@ class Filtering:
                 f"the filter over all {function!r} is handed every token at once and returns the ones to use; it "
                 f"is not asked of one token"
             )
-        return bool(Questions.ask("filter", function, _call(filter), token))
+        return bool((ask or Filtering.ask)(filter, token))
 
     @staticmethod
     def declared_by(filter: Filter, place: Place) -> bool:
@@ -441,10 +450,10 @@ class Filtering:
     @staticmethod
     def keeps(
         filter: Filter, place: Place, token: Any, params: Mapping[str, Any],
-        kept: Optional[Mapping[str, KeyValue]] = None,
+        kept: Optional[Mapping[str, KeyValue]] = None, ask: Optional[Callable[[Filter, Any], Any]] = None,
     ) -> bool:
         """Whether ``token``, resting in ``place``, passes ``filter``
-        (``accepts``), with ``params`` the net's parameters, its keys ``kept`` when
+        (``accepts``, which asks by ``ask``), with ``params`` the net's parameters, its keys ``kept`` when
         given (``Keys.of``); never when the place does not declare a key the filter
         names (``declared_by``)."""
         if not Filtering.declared_by(filter, place):
@@ -455,20 +464,22 @@ class Filtering:
             keys = Keys._as_kept(place, token, kept)
         else:
             keys = Keys._now(place, token)
-        return Filtering.accepts(filter, token, keys, params)
+        return Filtering.accepts(filter, token, keys, params, ask)
 
     @staticmethod
-    def choose(filter: Filter, tokens: Sequence[Any], where: str) -> list[int]:
+    def choose(
+        filter: Filter, tokens: Sequence[Any], where: str, ask: Optional[Callable[[Filter, Any], Any]] = None,
+    ) -> list[int]:
         """The positions in ``tokens`` of those a filter over all returns, in
         ``tokens``' order, which is oldest first: ``filter``'s function is handed
-        ``tokens`` as a list, asked as a question (``Questions``). A returned token
+        ``tokens`` as a list, asked by ``ask`` as ``accepts`` asks. A returned token
         is known by identity, so two equal tokens stay two. ``TypeError`` for a
         return that is no collection of tokens, and ``ValueError`` for one that
         holds a token it was not handed, or one token twice; ``where`` names the
         arc for the message. Either fails whatever asked, as a guard that raises
         does."""
         handed = list(tokens)
-        returned = Questions.ask("filter", filter.function, _call(filter), handed)
+        returned = (ask or Filtering.ask)(filter, handed)
         try:
             items = list(returned)
         except TypeError:

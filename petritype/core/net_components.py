@@ -4504,7 +4504,8 @@ class Net(BaseModel):
     # reaches, from its structure; what it keeps of itself and the nets inside it, and
     # whether a deep step of it launches nothing, ``None`` until worked out; the count of
     # its choices and readings; a count moved by every change; whether it checks what it
-    # keeps; and whether a net inside it keeps events for the nets around.
+    # keeps; and whether a net inside it keeps events for the nets around. And what its
+    # designer's filters answered in the piece of work under way (``_Asks.once``).
     _kept: dict = PrivateAttr(default_factory=dict)
     _index: Optional[Any] = PrivateAttr(default=None)
     _tree: Optional[Any] = PrivateAttr(default=None)
@@ -4513,6 +4514,7 @@ class Net(BaseModel):
     _gen: int = PrivateAttr(default=0)
     _check: bool = PrivateAttr(default=False)
     _lifting_below: bool = PrivateAttr(default=False)
+    _asked: dict = PrivateAttr(default_factory=dict)
     # What the net notes of its timed transitions (``TimedTransitions``), in memory only:
     # per transition noted enabled, its start and due instant; and, until the event
     # that reached them is whole, the timed transitions to note again, those chosen to
@@ -4607,6 +4609,7 @@ class Net(BaseModel):
         memo.setdefault(id(self._wakes), [])  # and the waits at a return
         memo.setdefault(id(self._runs), [])  # and the runs going on it
         memo.setdefault(id(self._kept), {})  # and what it keeps between calls
+        memo.setdefault(id(self._asked), {})  # and what its filters answered
         memo.setdefault(id(self._events), [])  # and what it has not drained, which a restore tells anew
         if self._limits is not None:
             memo.setdefault(id(self._limits), None)  # and what limits bear on, worked out again
@@ -4715,6 +4718,7 @@ class Net(BaseModel):
                 "_index": None,
                 "_limits": None,
                 "_tree": None, "_quiet": None, "_epoch": 0, "_check": False, "_lifting_below": False,
+                "_asked": {},
                 "_timed": {}, "_timed_marked": set(), "_timed_chosen": set(), "_timed_reasked": set(),
             }
         return state
@@ -10051,7 +10055,8 @@ class KeptAnswers:
     transition back (``why``). A stage asks only what no stage before it asked, so
     each function is asked once of the same tokens, and its one answer stands: a
     guard that said no is not asked again to see whether it now says yes. The notes
-    are dropped with the answer.
+    are dropped with the answer. What a designer's filter answers of a token stands
+    for every transition of the net, until the next choice or reading (``_Asks.once``).
 
     **The designer's rule.** A guard, a filter, a priority and a binding function
     depend only on what they are handed, tokens, levels and the parameters they name,
@@ -10313,8 +10318,8 @@ class KeptAnswers:
         """Something in ``net`` changed: what it keeps of the nets inside it is worked
         out again, and so is, in each net around it at any depth, what it keeps of
         them, and the answers of the transitions on the place of the token that
-        carries it, since a guard, a filter or a key may read into the net it carries.
-        Each net's count of changes (``_gen``) moves, which marks stale the keys kept
+        carries it, since a guard, a filter or a key may read into the net it carries;
+        what a filter answered of the tokens of that place is dropped too. Each net's count of changes (``_gen``) moves, which marks stale the keys kept
         for a token that carries it (``_KeptKeys``), and the change being made notes
         that token, to work its keys out again once it is whole (``_KeptKeys``).
         Follows the nets' notes outward (``Containment.noted_around``): a stale note
@@ -10325,6 +10330,7 @@ class KeptAnswers:
         inner = net
         seen = {id(net)}
         inside = net._inside
+        carriers: list[Place] = []  # the places of the tokens that carry it, at each depth
         while inside is not None:
             outer = _NETS_BY_ID.get(inside[0])
             if outer is None or id(outer) in seen:
@@ -10332,9 +10338,12 @@ class KeptAnswers:
             seen.add(id(outer))
             place = outer.place_named(inside[1])
             if isinstance(place, Place):
+                carriers.append(place)
                 KeptAnswers._mark_on(outer, place)
                 if place.keys:
                     _KeptKeys.noted(place, inner)
+            for carrier in carriers:
+                outer._asked.pop(id(carrier), None)
             outer._gen += 1
             outer._tree = None
             outer._quiet = None
@@ -10360,15 +10369,20 @@ class KeptAnswers:
         net._quiet = None
         net._epoch = 0
         net._check = False
+        net._asked = {}
 
     # --- reading what is kept ---
 
     @staticmethod
     def begin(net: Net, begun: Optional[list[Net]] = None) -> None:
         """A choice or a reading of ``net`` begins: a transition that reads external
-        state is asked again from here on. ``net`` is noted in ``begun`` where given,
+        state is asked again from here on, and what the filters of ``net`` answered in the
+        last is dropped (``_Asks.once``). ``net`` is noted in ``begun`` where given,
         the nets a run's round began, whose answers its end reads (``Waits.begin``)."""
-        net._epoch += 1
+        private = net.__pydantic_private__  # read once, since each choice begins here
+        assert private is not None
+        private["_epoch"] += 1
+        private["_asked"].clear()
         if begun is not None:
             begun.append(net)
 
@@ -10402,7 +10416,7 @@ class KeptAnswers:
                 if net._check and kept.epoch is None and kept.failure is None:
                     KeptAnswers._compare(net, transition, kept, maps)
                 return kept
-        notes: dict = kept.notes if again and kept is not None else {}
+        notes: dict = kept.notes if again and kept is not None else {"asked": net._asked}
         before = net._gen
         try:
             found = KeptAnswers._work_out(net, transition, maps, held, notes)
@@ -18133,7 +18147,53 @@ class _Asks:
     answer (``_Answer.notes``), by what each was handed, so that the stages of its
     working out, for a launch, the tokens in use, its enabling degree and what a
     place's limit holds back, ask each once of the same tokens. Without ``answers``
-    each is asked as it is. An error is not kept: it is raised again."""
+    each is asked as it is. An error is not kept there: it is raised again.
+
+    Within one piece of work a designer's filter gives one answer about a token to
+    every arc of the net that carries it (``once``), since one name stands for one
+    function in a net. The answers are the net's (``Net._asked``), which notes hold
+    under ``"asked"``, by the ``id`` of the place: dropped as the next piece of work
+    begins (``KeptAnswers.begin``), and a place's as a net a token there carries changes
+    (``KeptAnswers.changed``). A guard, a priority and a binding function are handed a
+    binding, so each is asked for its own transition."""
+
+    @staticmethod
+    def once(asked: Optional[dict], place: Place, indices: Sequence[int]) -> Optional[Callable[[Filter, Any], Any]]:
+        """How a designer's filter is asked of the tokens of ``place`` at ``indices``, one
+        token or a list of them: what ``asked``, the answers of this piece of work, has of
+        it, or else its function's answer, kept there with what it was handed. What it
+        raised is raised again without asking. ``None``, its function alone to ask,
+        without ``asked`` or where the place keeps no ids."""
+        ids = place._token_ids
+        if asked is None or len(ids) != len(place._tokens):
+            return None
+        there: dict[tuple, tuple[Sequence[Any], Any, Optional[Exception]]] = asked.setdefault(id(place), {})
+
+        def ask(filter: Filter, handed: Any) -> Any:
+            from petritype.core.keys import Filtering  # the module imports this one
+
+            over = filter.over is not None
+            key = (filter.function, over, *[ids[index] for index in indices])
+            tokens = tuple(handed) if over else (handed,)
+            found = there.get(key)
+            if found is None or any([kept is not token for kept, token in zip(found[0], tokens)]):
+                try:
+                    answer = Filtering.ask(filter, handed)
+                    # What can be read only once is read here, for every arc.
+                    found = (tokens, list(answer) if isinstance(answer, Iterator) else answer, None)
+                except Exception as error:
+                    found = (tokens, None, error)
+                there[key] = found
+            if found[2] is not None:
+                raise found[2]
+            return found[1]
+
+        return ask
+
+    @staticmethod
+    def of_the_net(answers: Optional[dict]) -> Optional[dict]:
+        """The net's answers from this piece of work that the notes ``answers`` hold, if any."""
+        return answers.get("asked") if answers is not None else None
 
     @staticmethod
     def accepted(answers: Optional[dict], arc: InputArc, place: Place, params: Mapping[str, Any]) -> "_Accepted":
@@ -18145,7 +18205,7 @@ class _Asks:
         key = ("accepted", id(arc.filter), id(place))
         found = answers.get(key)
         if found is None:
-            found = answers[key] = _Accepted(arc, place, params)
+            found = answers[key] = _Accepted(arc, place, params, _Asks.of_the_net(answers))
         return found
 
     @staticmethod
@@ -18157,7 +18217,10 @@ class _Asks:
         key = ("over", id(filter), id(place), tuple(free))
         found = answers.get(key) if answers is not None else None
         if found is None:
-            found = tuple(Filtering.choose(filter, [place._tokens[index] for index in free], where))
+            found = tuple(Filtering.choose(
+                filter, [place._tokens[index] for index in free], where,
+                _Asks.once(_Asks.of_the_net(answers), place, free),
+            ))
             if answers is not None:
                 answers[key] = found
         return found
@@ -18177,14 +18240,16 @@ class _Accepted:
     """The tokens of one arc's place that its filter accepts, by index, oldest
     first, found only as far as they are asked for: the first candidate costs what
     finding it costs, and each token is asked of the filter once, in a search and in
-    every stage that shares it through the notes (``_Asks.accepted``)."""
+    every stage that shares it through the notes (``_Asks.accepted``), a designer's as
+    ``_Asks.once`` asks it of ``asked``."""
 
-    __slots__ = ("place", "filter", "params", "found", "scanned")
+    __slots__ = ("place", "filter", "params", "asked", "found", "scanned")
 
-    def __init__(self, arc: InputArc, place: Place, params: Mapping[str, Any]) -> None:
+    def __init__(self, arc: InputArc, place: Place, params: Mapping[str, Any], asked: Optional[dict] = None) -> None:
         self.place = place
         self.filter = arc.filter
         self.params = params
+        self.asked = asked
         self.found: list[int] = []
         self.scanned = 0
 
@@ -18201,7 +18266,10 @@ class _Accepted:
         while len(found) <= position and self.scanned < len(tokens):
             index = self.scanned
             token = tokens[index]
-            if filter is None or Filtering.keeps(filter, place, token, self.params, Keys.kept_at(place, index, token)):
+            if filter is None or Filtering.keeps(
+                filter, place, token, self.params, Keys.kept_at(place, index, token),
+                None if filter.call is None and filter.filters is None else _Asks.once(self.asked, place, (index,)),
+            ):
                 found.append(index)
             self.scanned = index + 1  # once answered: a token whose filter raised is asked again
         return found[position] if position < len(found) else None
