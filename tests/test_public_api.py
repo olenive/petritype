@@ -2,6 +2,7 @@
 library name the README uses, and the library's errors, each a ``PetritypeError``
 that keeps its standard-library base."""
 
+import ast
 import importlib
 import re
 import typing
@@ -116,6 +117,7 @@ LIBRARY_MODULES = (
     "petritype.core.type_comparisons",
 )
 README = Path(__file__).resolve().parent.parent / "README.md"
+USER_CODE = Path(__file__).resolve().parent / "typecheck" / "user_code.py"
 
 
 def library_names() -> dict[str, object]:
@@ -146,6 +148,21 @@ def test_every_library_name_the_readme_uses_comes_from_the_top_level():
     assert not missing, f"the README uses these, which `from petritype import ...` does not give: {missing}"
     for name in used:
         assert getattr(petritype, name) is library[name], f"petritype.{name} is not the library's own {name}"
+
+
+def test_every_public_name_the_readme_uses_is_in_the_type_checked_user_code():
+    """A type checker is shown a use of each public name the README uses, and of each
+    member it names of one, ``NestedNets.put`` say."""
+    tree = ast.parse(USER_CODE.read_text())
+    names = {node.id for node in ast.walk(tree) if isinstance(node, ast.Name)}
+    members = {node.attr for node in ast.walk(tree) if isinstance(node, ast.Attribute)}
+    text = README.read_text()
+    missing = sorted(name for name in names_the_readme_uses() if name in petritype.__all__ and name not in names)
+    assert not missing, f"tests/typecheck/user_code.py uses none of these, which the README does: {missing}"
+    dotted = {(name, member) for name, member in re.findall(r"\b([A-Z]\w*)\.([a-z]\w*)", text) if name in petritype.__all__}
+    assert len(dotted) > 40, "the README's members were not found: has its layout changed?"
+    missing = sorted(f"{name}.{member}" for name, member in dotted if member not in members)
+    assert not missing, f"tests/typecheck/user_code.py uses none of these, which the README does: {missing}"
 
 
 def test_the_readme_imports_library_names_from_the_top_level():

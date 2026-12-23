@@ -17,7 +17,7 @@ have, so this code narrows the place before it reads its tokens.
 
 import asyncio
 from collections.abc import Mapping, Sequence
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Literal, Optional, Union, assert_type
 
 from pydantic import BaseModel
@@ -28,6 +28,7 @@ from petritype import (
     AbandonedFunctions,
     ArcToken,
     Arcs,
+    BelowMinimumError,
     BindingFunction,
     BindingFunctions,
     Candidates,
@@ -47,8 +48,10 @@ from petritype import (
     FiringOutcome,
     FiringReserved,
     FunctionStillRunningError,
+    FreeTokenWaiting,
     Guard,
     Guards,
+    HeldByFiringError,
     Holder,
     InFlightSummary,
     InputArc,
@@ -56,6 +59,7 @@ from petritype import (
     KeptAnswerError,
     KeyFailedError,
     LaterFailure,
+    LaunchWaiting,
     Level,
     ManualTime,
     LaunchedToken,
@@ -65,6 +69,7 @@ from petritype import (
     Net,
     NetCheck,
     NetHeldError,
+    NetJson,
     NetOperations,
     NotDueError,
     NotEnabledError,
@@ -85,18 +90,24 @@ from petritype import (
     Timings,
     Transition,
     Place,
+    PlaceFullError,
+    PlaceStyle,
     PetritypeError,
     RealTime,
     Reach,
     ReadOnlyConstants,
     ReadOnlyParams,
     ReadOnlyTokens,
+    ReadOnlyError,
     Results,
     RunContext,
     RunSummary,
     Runner,
     Shared,
+    SubnetHeldError,
     SubnetPlace,
+    SwitchWaiting,
+    Templates,
     ThreadLimit,
     ThreadUnavailableError,
     ThreadWaiting,
@@ -115,7 +126,7 @@ from petritype import (
     WaitingToken,
     petri_net,
 )
-from petritype.core.events import Event, Landed, Launched, PathStep, Reserved
+from petritype.core.events import Added, Event, Landed, Launched, PathStep, Reserved
 from petritype.core.filters import Filter, Filters, Parameter
 from petritype.core.keys import Match, Query
 from petritype.core.nested import NestedNets, Port
@@ -170,6 +181,7 @@ async def fire_until_rest(net: Net) -> int:
 
 async def run_the_quickstart() -> None:
     NetCheck.assert_acyclic(quickstart())
+    NetCheck.assert_no_source_transitions(quickstart())
     net = quickstart()
     fired = await fire_until_rest(net)
     assert fired == 3
@@ -204,7 +216,7 @@ async def run_the_quickstart() -> None:
     held: tuple[Holder, ...] = NetOperations.net_held_by(net)
     double: TransitionStatus = TransitionStatuses.of(net, "Double")
     outranker: Optional[Outranker] = double.outranked_by
-    failing: bool = double.priority_failed
+    failing: bool = double.priority_failed or double.enabling_failed
     print([(each.firing, each.transition, each.net.net_id) for each in (*holders, *held)], outranker, failing)
     if outranker is not None:
         print(outranker.transition, outranker.priority, outranker.firing)
@@ -640,6 +652,60 @@ async def run_the_world() -> None:
         print(error.net, error.place, error.act)
 
 
+@Templates.template("Unit")
+def unit_from_a_template() -> Net:
+    return build_unit()
+
+
+def save_and_restore() -> None:
+    """The marking alone, as JSON, and the whole net, rebuilt through its template; and
+    a copy, whose nets are new ones."""
+    unit = unit_from_a_template()
+    marking: dict[str, list] = unit.export_marking()
+    unit.import_marking({**marking, "Orders In": ["Advance"]})
+    saved: dict = NetJson.save(unit)
+    restored: Net = NetJson.restore(saved)
+    copy = NestedNets.duplicate(restored)
+    assert tokens_of(copy, "Orders In") == ["Advance"] and copy.net_id != restored.net_id
+
+
+async def what_holds_a_net_and_a_places_limits() -> None:
+    """The errors that refuse a write, a setting or a firing, each read by its fields: a
+    net that a firing holds, a place's limits, and a change that a question asks for."""
+    net = NetOperations.build([
+        Place("Heroes", str, ["Ada"]),
+        SubnetPlace("Level 1", build_level()),
+        Transition("Enter", enter, waits_for_launch=True, inputs=[Arcs.take("hero", "Heroes")],
+                   outputs=[Arcs.output("lobby", Port("Level 1", "Lobby"))]),
+    ], exposed=True)
+    await NetOperations.fire(net, "Enter")
+    level = net.subnet("Level 1")
+    assert level is not None
+    try:
+        NestedNets.put(level, "Lobby", ["Ben"])
+    except SubnetHeldError as held:
+        place: str = held.place
+        print(place, held.transition_name, held.reserved)
+    except HeldByFiringError as held:
+        holder: str = held.holder
+        print(held.net, held.act, holder)
+    except NetHeldError as still:
+        print(still.act, still.transition, still.around)
+    truck = NetOperations.build([Place("Truck", str, ["crate", "box"], capacity=2, minimum=2, port=True)])
+    try:
+        NestedNets.put(truck, "Truck", ["bag"])
+    except PlaceFullError as full:
+        room: int = full.capacity - full.held
+        print(full.act, full.place, room, full.present, full.adding)
+    try:
+        NestedNets.take(truck, "Truck")
+    except BelowMinimumError as low:
+        short: int = low.minimum - low.left
+        print(low.act, low.place, short, low.present)
+    except ReadOnlyError as question:
+        print(question.asked, question.net, question.act)
+
+
 def why_a_transition_function_was_refused(failed: TransitionFailedError) -> str:
     """Names the transition, the arc, the net and the place of a transition
     function's write its arc's reach does not name."""
@@ -767,6 +833,8 @@ def kept_between_calls() -> None:
 
 def redraw(event: Event, path: tuple[PathStep, ...], net: Net) -> None:
     counts: Counts = FiringCounts.of_net(net)
+    if isinstance(event, Added):
+        print(event.place, event.token_id, event.firing)
     print(event, path, sorted(net.in_flight), net.last_landed, counts.reserved, counts.landed, counts.unended)
     if isinstance(event, Launched):
         when: datetime = event.launched_at
@@ -850,16 +918,46 @@ async def reserve_and_launch() -> None:
     print(stop.action, cancel, Cancel("Approve"))
 
 
+def approver() -> dict[str, ControlSpec]:
+    """Declared controls: a press adds a token, fires, switches or launches."""
+    return {
+        "order": ControlSpec.inject("Orders", len, "+ Order", kind="text", config={"placeholder": "item"}),
+        "check": ControlSpec.fire("Check", "Check"),
+        "on": ControlSpec.switch("Check", "Checking", value=True),
+        "approve": ControlSpec.launch("Approve", "Approve"),
+    }
+
+
+@petri_net(name="approvals", controls=approver(), place_styles={"Approved": PlaceStyle(fill="token")})
+def approvals() -> Net:
+    return NetOperations.build([
+        Place("Orders", int, port=True),
+        Transition("Check", enter_order, inputs=[Arcs.take("order", "Orders")], outputs=[Arcs.output("out", "Checked")],
+                   tries=3, wait_between_tries=Timings.after(timedelta(seconds=1)), switched_off_when_failed=True),
+        Place("Checked", int),
+        Transition("Approve", approve, inputs=[Arcs.take("order", "Checked")], outputs=[Arcs.output("out", "Approved")],
+                   waits_for_launch=True),
+        Place("Approved", int),
+    ])
+
+
+def enter_order(order: int) -> int:
+    return order
+
+
 # --- A net's clock ---------------------------------------------------------------------------------
 
 
 def stamp(order: int, firing: FiringInfo) -> int:
     launched: datetime = firing.launched_at
-    print(launched.isoformat())
+    left: float = firing.real_time_left
+    print(launched.isoformat(), left, firing.abandoned)
     return order
 
 
 async def keep_time() -> None:
+    by_hand: Clock = Clock.real(ManualTime(datetime(2026, 1, 5, 9, tzinfo=timezone.utc)))
+    print(by_hand.kind)
     source: RealTime = ManualTime(datetime(2026, 12, 12, 9, 0).astimezone())
     clock: Clock = Clock.simulated(datetime(2026, 12, 12, 9, 0).astimezone(), rate=0, source=source)
     net = NetOperations.build([
@@ -946,17 +1044,21 @@ def what_it_waits_for(waiting: Optional[Waiting]) -> None:
     words: str = waiting.words
     path: tuple[PathStep, ...] = waiting.path
     if waiting.kind == "launch":
+        assert_type(waiting, LaunchWaiting)
         firing: int = waiting.firing
         beside: Optional[ClockWaiting] = waiting.clock
         print(firing, waiting.transition, None if beside is None else beside.at)
     elif waiting.kind == "clock":
+        assert_type(waiting, ClockWaiting)
         at: datetime = waiting.at
         what: Literal["fire", "recheck", "try", "deadline"] = waiting.what
         tried: Optional[int] = waiting.firing
         print(at, what, waiting.transition, tried, waiting.switched_off)
     elif waiting.kind == "switch":
+        assert_type(waiting, SwitchWaiting)
         print(waiting.firing, waiting.transition)
     elif waiting.kind == "free_token":
+        assert_type(waiting, FreeTokenWaiting)
         token: WaitingToken = waiting.token
         place: Union[str, Port] = token.place
         use: Literal["take", "read", "handed", "at_place"] = waiting.use
@@ -1027,6 +1129,7 @@ async def drive() -> RunSummary:
     last: int = ctx.net.place("Input").token_ids[-1]
     inbox.put_nowait(Replace("Input", last, 5))
     inbox.put_nowait(Remove("Input", last))
+    assert ctx.inbox is inbox and ctx.error_after_n_firings == 100
     applied: int = Runner.drain_inbox(ctx)
     summary = await Runner.run(ctx, stop_after_n_firings=1)
     if not summary.quiesced:
@@ -1204,6 +1307,8 @@ async def main() -> None:
     every_binding_function()
     await query_the_depot()
     await run_the_world()
+    save_and_restore()
+    await what_holds_a_net_and_a_places_limits()
     await drive()
     rescaled()
     knobs_and_tokens(scaler())
@@ -1215,6 +1320,7 @@ async def main() -> None:
     await fail()
     await throw_a_batch()
     await reserve_and_launch()
+    approvals()
     await keep_time()
     await wait_for_the_clock()
     await land_by_a_deadline()
