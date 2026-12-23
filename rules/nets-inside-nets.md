@@ -132,14 +132,16 @@ as any arc.
     transition function changes the nets the token carries, at any
     depth: a write, a setting, a fire, a launch, a cancel, a control's
     press and a load there are refused, and nothing there launches or
-    fails. A firing there past its deadline between tries, or whose
-    cancel was asked (`firing.md` 23), fails at the first call that
-    lands once the token is let go, the former saying when its deadline
-    passed and which firing held its net. As a firing whose arc cancels
-    what is reserved lands, and before its landing is told, every firing
-    reserved or between tries in the nets of the tokens that arc took,
-    at any depth, is cancelled, whether they are consumed or passed on;
-    a firing that fails cancels nothing.
+    fails. A run going on in a net so held, or held at a port (rule 5),
+    launches nothing until it is let go, and waits for that where it has
+    something to launch. A firing there past its deadline between tries,
+    or whose cancel was asked (`firing.md` 23), fails at the first call
+    that lands once the token is let go, the former saying when its
+    deadline passed and which firing held its net. As a firing whose arc
+    cancels what is reserved lands, and before its landing is told,
+    every firing reserved or between tries in the nets of the tokens
+    that arc took, at any depth, is cancelled, whether they are consumed
+    or passed on; a firing that fails cancels nothing.
 21. A token whose net has a firing in flight, at any depth, is in use. A
     step, or a fire with no transition named, in the net around that
     finds a firable transition waiting for such a token holds the nets

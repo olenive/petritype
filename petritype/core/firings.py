@@ -347,13 +347,15 @@ class _Flight:
 class _Waiter:
     """A wait at a transition function's return on a net
     (``Flights.until_returned``), kept in its ``Net._wakes``: the loop it waits on,
-    and the future a launch in the net or a net inside it sets so that the wait looks
-    again (``Flights._look_again``)."""
+    the future a launch in the net or a net inside it sets so that the wait looks
+    again (``Flights._look_again``), and whether a firing there that lets go of what
+    it held sets it too (``let_go``, ``Flights._let_go_of_nets``)."""
 
-    __slots__ = ("loop", "relook")
+    __slots__ = ("loop", "relook", "let_go")
 
-    def __init__(self, loop: asyncio.AbstractEventLoop) -> None:
+    def __init__(self, loop: asyncio.AbstractEventLoop, let_go: bool = False) -> None:
         self.loop = loop
+        self.let_go = let_go
         self.relook: asyncio.Future = loop.create_future()
 
 
@@ -714,6 +716,33 @@ class Flights:
         for each in (net, *Containment.noted_around(net)):
             for waiter in each._wakes:
                 _Running.wake(waiter.loop, waiter.relook)
+
+    @staticmethod
+    def _let_go_of_nets(net: Net) -> None:
+        """A firing of ``net``, one of whose places holds nets, has ended and let go of
+        what it held: a run waiting for a net to be let go of looks again
+        (``_Waiter.let_go``), kept on ``net`` or on a net its note says it is inside."""
+        for each in (net, *Containment.noted_around(net)):
+            for waiter in each._wakes:
+                if waiter.let_go:
+                    _Running.wake(waiter.loop, waiter.relook)
+
+    @staticmethod
+    def holding(net: Net) -> list[_Flight]:
+        """The firings, reserved, between tries or in flight, that hold ``net`` from
+        around it: those that took or read a token carrying it, or a net it is inside
+        (``HeldTokens.net_holds``), and those of the transition that holds it at a port
+        (``EncapsulatedNets.held_at_a_port``). None for an abandoned function's, which has
+        ended."""
+        found = [
+            flight for firing_ids, _transition, side, _took, _own in HeldTokens.net_holds(net)
+            if firing_ids.firing is not None and (flight := side._live.get(firing_ids.firing)) is not None
+        ]
+        at_a_port = EncapsulatedNets.held_at_a_port(net)
+        if at_a_port is not None:
+            around, transition = at_a_port[0], at_a_port[2]
+            found += [flight for flight in around._live.values() if flight.transition.name == transition]
+        return found
 
     @staticmethod
     def _returned(
@@ -1771,14 +1800,13 @@ class Flights:
         if flight.firing_ids.keys_failed:
             _KeptKeys.told(flight.firing_ids)
         PlaceLimits._release(flight.firing_ids)
-        if net._live.get(firing) is flight:
+        live = net._live
+        if live.get(firing) is flight:
             if flight.firing_ids.lent:
                 NetTimeDeadlines.let_go(net, flight.transition.name, flight.firing_ids)
-            del net._live[firing]
+            del live[firing]
             # A fresh set, so a reader on another thread sees a whole value.
-            _Writers.field(
-                net, "in_flight", {each.transition.name for each in net._live.values() if not each.reserved},
-            )
+            _Writers.field(net, "in_flight", {each.transition.name for each in live.values() if not each.reserved})
 
     @staticmethod
     def let_go(flight: _Flight) -> None:
@@ -1799,6 +1827,9 @@ class Flights:
         flight.firing_ids.next_try_at = None
         object.__setattr__(flight.handle, "_tries", flight.firing_ids.try_number)
         object.__setattr__(flight.handle, "_flight", None)
+        index = net._index
+        if index is None or index.holds_nets:
+            Flights._let_go_of_nets(net)
 
     @staticmethod
     def ask_cancel(flight: _Flight, *, keeps_first: bool = False) -> None:
@@ -2000,14 +2031,15 @@ class Flights:
 
     @staticmethod
     async def until_any_returns_or_starts(
-        net: Net, flights: Sequence[_Flight], also: Sequence[asyncio.Future] = (),
+        net: Net, flights: Sequence[_Flight], also: Sequence[asyncio.Future] = (), *, let_go: bool = False,
     ) -> None:
         """``until_any_returns``, ended too as a transition function starts on a thread or
         as a task in ``net`` or a net inside it (``_look_again``), so that a firing
         launched there while the wait goes on, by whoever launched it, is waited for from
-        then on: the caller looks again. The wait is kept on the net (``Net._wakes``) while
-        it lasts."""
-        waiter = _Waiter(asyncio.get_running_loop())
+        then on: the caller looks again. With ``let_go``, ended too as a firing there ends
+        and lets go of a net it held (``_let_go_of_nets``). The wait is kept on the net
+        (``Net._wakes``) while it lasts."""
+        waiter = _Waiter(asyncio.get_running_loop(), let_go)
         net._wakes = [*net._wakes, waiter]
         try:
             await Flights.until_any_returns(flights, [*also, waiter.relook])

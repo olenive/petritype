@@ -188,7 +188,8 @@ class RunSummary(BaseModel):
       tries switched off, a free token or a net held still; for a run given an instant, ``ClockWaiting`` for something
       due by it that did not launch, at or before the clock's reading. A run ends for none
       of these while a firing is in flight in its net or a net inside it, which it lands first,
-      nor while it waits for a function abandoned there to return.
+      nor while it waits for a function abandoned there to return, or, with something to
+      launch, for a firing around its net to let go of it.
     - ``counts``   — the call's four counts (``Counts``): every reservation, launch,
       landing and failure made in its net and every net inside it, at any depth,
       while it went, whoever made it, the program included, a firing launched as it
@@ -886,13 +887,17 @@ def _tokens_allowed(ctx: RunContext, cmd: Command, act: str) -> bool:
     is a matter of the net's definition and not of the input, so dropping the command
     would leave a program waiting for a token that never arrives. So is a transition
     function's command at a place of a net it took that its arc's reach does not name
-    (``UndeclaredReachError``), which fails its firing. A control's command applied by a
+    (``UndeclaredReachError``), which fails its firing. A write refused only while a firing
+    holds the net goes through ``_refuse``, so that it ends no run. A control's command applied by a
     transition function that holds the net is refused through ``_refuse``
     (``_control_allowed``), and so is any while a firing holds the net still, at any
     depth, as the program's is (``_not_held_still``)."""
     if getattr(cmd, _BY_CONTROL, False):
         return _control_allowed(ctx, act) and _not_held_still(ctx, f"{act} at {_place_words(cmd.place)}", cmd.place)
-    EncapsulatedNets.ensure_tokens(ctx.net, cmd.place, act)
+    try:
+        EncapsulatedNets.ensure_tokens(ctx.net, cmd.place, act)
+    except HeldByFiringError as refusal:
+        return _refuse(ctx, refusal)
     return True
 
 
@@ -1586,6 +1591,23 @@ def _land_inner(
     return landed
 
 
+def _net_held(net: Net) -> bool:
+    """Whether a firing around ``net``, a net inside another, holds it, with the token
+    that carries it or a net it is inside, an abandoned function's included
+    (``HeldTokens.held_still``), or at a port (``EncapsulatedNets.held_at_a_port``): a run
+    of ``net`` launches nothing meanwhile (``rules/nets-inside-nets.md`` 5, 20)."""
+    return HeldTokens.held_still(net) is not None or EncapsulatedNets.held_at_a_port(net) is not None
+
+
+def _kept_back(ctx: RunContext) -> bool:
+    """Whether a run whose net a firing holds (``_net_held``) has something to go on for
+    once it is let go, and so waits for that rather than end: something due there now, or
+    that a round would launch were the net free (``Waits.would_launch``). Begins a reading
+    of every net of the tree, which the run's end then reads."""
+    Waits.begin(ctx.net)
+    return Waits.due_and_held(ctx.net) is not None or Waits.would_launch(ctx.net)
+
+
 def _lands_first(ending_with: Optional[BaseException]) -> bool:
     """Whether a run ending with ``ending_with`` lands its firings in flight before it
     ends: for every way of ending but a cancellation, a stop and an error
@@ -2160,7 +2182,7 @@ def _land_input(ctx: RunContext) -> list[_Flight]:
 
 async def _wait_for_a_change(
     ctx: RunContext, held: list[Command], *, stoppable: bool, at: Optional[int] = None,
-    returns: Sequence[AbandonedFunction] = (),
+    returns: Sequence[AbandonedFunction] = (), net_held: bool = False,
 ) -> None:
     """Block a run whose round changed nothing until one of these: a transition function
     running in the net or a net inside it returns, whoever launched it
@@ -2175,7 +2197,11 @@ async def _wait_for_a_change(
     holding, a transition that reads external state rechecked after a time
     (``NetOperations.recheck_in``), when the net's clock reads its instant; or one of
     ``returns``, the abandoned functions the run waits for, returns, under whatever loop
-    it was abandoned (``AbandonedFunctions._until_one_returns``). A clock
+    it was abandoned (``AbandonedFunctions._until_one_returns``). While a firing holds the
+    run's net (``_net_held``) also as the function of one that does returns, which the
+    next round lands, at its limit, and as a firing around the net starts, fails or lets
+    go of a net; at once if the net was held as the round looked, ``net_held``, and is
+    not now. A clock
     that stands still comes to an instant only when moved. One wake serves for the
     earliest instant, however many wait. No polling: with none of these to wait on,
     only a cancellation ends the wait. A command the wait takes from the inbox is put
@@ -2187,6 +2213,13 @@ async def _wait_for_a_change(
     if any(record.returned.is_set() for record in returns):
         return  # one returned already: the next round tells it
     flying = _started_in_tree(ctx.net)
+    watched = ctx.net
+    if watched._inside is not None:
+        if _net_held(watched):
+            flying += Flights.holding(watched)
+            watched = Containment.outermost(watched)
+        elif net_held:
+            return  # let go of since the round looked
     if any(flight.done is not None for flight in flying):
         return
     recheck = KeptAnswers.earliest(ctx.net, after=ctx._rechecked_at) if stoppable else None
@@ -2207,7 +2240,8 @@ async def _wait_for_a_change(
     returned = asyncio.ensure_future(AbandonedFunctions._until_one_returns(returns)) if returns else None
     try:
         await Flights.until_any_returns_or_starts(
-            ctx.net, flying, [helper for helper in (getter, stopper, timer, returned) if helper is not None],
+            watched, flying, [helper for helper in (getter, stopper, timer, returned) if helper is not None],
+            let_go=watched is not ctx.net,
         )
     finally:
         for helper in (returned, timer, stopper, getter):
@@ -2351,6 +2385,14 @@ class Runner:
         Refused as it starts with ``FunctionStillRunningError`` while a function
         abandoned in the net's tree has not returned (``AbandonedFunctions``), and with
         ``NetHeldError`` while the net is held still.
+
+        Refused too with ``HeldByFiringError`` on a net inside another that a firing
+        there holds, with its token or at a port. One that a firing comes to hold as the
+        call goes is not: the call launches nothing there until that firing lets go, then
+        goes on, and ends meanwhile only where it would launch nothing in any case, at
+        ``until``, cancelled, or for an abandoned function it waits for no return of.
+        Input the net refuses while held is dropped and logged, or raises under
+        ``ctx.strict``.
 
         ``stop_after_n_firings`` and the fuse count launches, in both modes: every
         launch in the net and the nets inside it while the run goes, whoever made it,
@@ -2506,7 +2548,8 @@ class Runner:
         (``_land_input``); then launches the tries due in the net
         and the nets inside it, the earliest due first (``_launch_due``); then, when
         nothing of the net is in flight and the limit is not reached
-        (``_launches_left``, the input's launches counted), makes one deep step
+        (``_launches_left``, the input's launches counted) and no firing around the net
+        holds it (``_net_held``), makes one deep step
         (``NetOperations.fire`` naming none: a firing inside a net within it is
         launched, run and landed there); then lands what has returned in the net and
         the nets inside it, whoever launched it, and then launches the tries due there
@@ -2518,8 +2561,9 @@ class Runner:
         once (``_between_rounds``), unless the run ``ends``, the round launched nothing
         and nothing changed after its choice, and a round more would launch nothing
         (``_ends_with_its_round``). Otherwise a run that ``ends`` ends with nothing in
-        flight in its net or a net inside it, unless a round that changed nothing but a
-        hold its choice ended goes on to what that lets launch, or one goes on to what
+        flight in its net or a net inside it, unless a firing holds its net and keeps
+        something there from launching (``_kept_back``), when it waits to be let go of, or
+        a round that changed nothing but a hold its choice ended goes on to what that lets launch, or one goes on to what
         came due as it looked (``_a_round_more``), once, and else waits, blocked, for a
         transition
         function there to return, its limit or deadline, input or, for a run that does
@@ -2552,8 +2596,9 @@ class Runner:
                         return False, None
                     return await _at_until(ctx, maps, later, True, [])
                 last = _until_reached(net, until)
-                started = net._clock.source.elapsed()
-                ctx._looked_at = ClockStates.reading(net._clock)
+                clock = net._clock
+                started = clock.source.elapsed()
+                ctx._looked_at = ClockStates.reading(clock)
                 begun: list[Net] = []  # the nets whose choice the round begins, whose answers its end reads
                 ctx._over = last and until is not None and Flights.returned_after(net, until)
                 landed = await _land_returned(ctx, first=True, begins=begins)
@@ -2572,7 +2617,8 @@ class Runner:
                 if not waiting_on:
                     took += _launch_due(ctx, goes_on if due_by is None else _was_due_by(due_by), ran)
                 fired = chose = False
-                if not waiting_on and not Flights.in_flight(net) and (goes_on is None or goes_on()) \
+                net_held = net._inside is not None and _net_held(net)
+                if not waiting_on and not net_held and not Flights.in_flight(net) and (goes_on is None or goes_on()) \
                         and _launches_left(ctx, stop_after_n_firings, at_start) != 0:
                     chose = True
                     found = await Launching.choice(
@@ -2604,7 +2650,7 @@ class Runner:
                     )
                 going_on = False
                 if not took and not fired and not landed:
-                    if ends and not _started_in_tree(net) and not waiting_on:
+                    if ends and not _started_in_tree(net) and not waiting_on and not (net_held and _kept_back(ctx)):
                         index = net._index
                         read = chose and not went_on and (
                             (not KeptAnswers.quiet(net)
@@ -2614,12 +2660,13 @@ class Runner:
                         )
                         going_on = read and _a_round_more(ctx, begun)
                         if not going_on:
-                            ended = await _at_rest(ctx, held, maps, until, begun, read)
+                            ended = await _at_rest(ctx, held, maps, until, begun, read or net_held)
                             if ended is not None:
                                 return ended
                     else:
                         await _wait_for_a_change(
                             ctx, held, stoppable=not ends, at=_until_wake(net, until), returns=waiting_on,
+                            net_held=net_held,
                         )
                 elif ends and chose and not fired and not after and _ends_with_its_round(ctx, held):
                     ended = await _at_rest(ctx, held, maps, until, begun)
@@ -2648,7 +2695,8 @@ class Runner:
         thread limit; take the input that has arrived (a ``Fire`` launches here, and an
         inline firing it launched lands, ``_land_input``); the
         launch phase, the tries due in the net and the nets inside it, the earliest due
-        first (``_launch_due``), then an inner firing ahead of the outer net's turn if
+        first (``_launch_due``), then, unless a firing around the net holds it
+        (``_net_held``), an inner firing ahead of the outer net's turn if
         one has a firing, else the outer net's turn, one step after another until one
         launches nothing (``_launch_steps``, which moves the ring's cursor to the outer
         net when it launches something), else, when they launched nothing, an inner
@@ -2667,8 +2715,9 @@ class Runner:
         nothing and nothing changed after its launch phase, and a round more would
         launch nothing (``_ends_with_its_round``): one that only landed what had
         returned as it began is the last. Otherwise a run that ``ends`` ends when nothing
-        is in flight in the net or a net inside it, unless a round that changed nothing
-        but a hold its launch phase ended goes on to what that lets launch, or one goes
+        is in flight in the net or a net inside it, unless a firing holds the net and
+        keeps something there from launching (``_kept_back``), when it waits to be let go
+        of, or a round that changed nothing but a hold its launch phase ended goes on to what that lets launch, or one goes
         on to what came due as it looked (``_a_round_more``), once, and else waits,
         blocked, until a
         transition function there returns, a real-time limit or deadline passes, input
@@ -2702,8 +2751,9 @@ class Runner:
                 if not ends and _stopped(ctx):
                     return False, None
                 last = _until_reached(net, until)
-                started = net._clock.source.elapsed()
-                ctx._looked_at = ClockStates.reading(net._clock)
+                clock = net._clock
+                started = clock.source.elapsed()
+                ctx._looked_at = ClockStates.reading(clock)
                 begun: list[Net] = []  # the nets whose choice the round begins, whose answers its end reads
                 ctx._over = last and until is not None and Flights.returned_after(net, until)
                 first = await _land_returned(ctx, first=True, begins=begins)
@@ -2725,7 +2775,8 @@ class Runner:
                 waiting_on = _abandoned_waited_for(ctx, stop_after_n_firings, at_start)
                 if not waiting_on:
                     took += _launch_due(ctx, goes_on if due_by is None else _was_due_by(due_by), ran)  # the tries due first, before anything new is chosen
-                if not waiting_on and (goes_on is None or goes_on()) \
+                net_held = net._inside is not None and _net_held(net)
+                if not waiting_on and not net_held and (goes_on is None or goes_on()) \
                         and _launches_left(ctx, stop_after_n_firings, at_start) != 0:
                     chose = True
                     inner_turn = await _fire_inner(ctx, "ahead", later, begun, fuse, due_by)
@@ -2756,7 +2807,9 @@ class Runner:
 
                 going_on = False
                 if not took and not chosen and not inner_turn and not landed:
-                    if ends and not _started_in_tree(net) and not waiting_on:
+                    if ends and not _started_in_tree(net) and not waiting_on and not (
+                        net_held and _launches_left(ctx, stop_after_n_firings, at_start) != 0 and _kept_back(ctx)
+                    ):
                         # The firing limit stopped the launches (work may remain), or
                         # nothing can launch: the net quiesced, unless a transition is
                         # enabled and every token it fits is in use.
@@ -2771,12 +2824,13 @@ class Runner:
                         )
                         going_on = read and _a_round_more(ctx, begun)
                         if not going_on:
-                            ended = await _at_rest(ctx, held, maps, until, begun, read)
+                            ended = await _at_rest(ctx, held, maps, until, begun, read or net_held)
                             if ended is not None:
                                 return ended
                     else:
                         await _wait_for_a_change(
                             ctx, held, stoppable=not ends, at=_until_wake(net, until), returns=waiting_on,
+                            net_held=net_held,
                         )
                 elif ends and chose and not chosen and not inner_turn and not after \
                         and _ends_with_its_round(ctx, held):
