@@ -286,7 +286,7 @@ async def test_the_runner_s_requests_land_across_the_tree_before_they_judge_the_
     ``launch``, a press of a control that fires and a ``start`` in the loaded net; and
     ``Own``, in the loaded net, for a ``launch`` in the subnet. Each lands it, its
     ``landed`` told first, and launches on the thread it gave back; none is refused
-    ``waiting_for_thread``."""
+    ``waiting_for_thread``. What it launches lands by the one wake then handed out."""
     method, params, name = request_
     gates = Gates(1, 5)
     h = Harness(room_and_jobs(gates))
@@ -310,6 +310,8 @@ async def test_the_runner_s_requests_land_across_the_tree_before_they_judge_the_
     lines = await h.send(method, params, land=False)
     assert "error" not in lines[-1], lines[-1]
     assert told_moments(lines)[:2] == [("landed", holder), ("launched", name)], lines
+    assert len(h.pending) == 1, "the wake for the holder has come, so what the request launched is given its own"
+    assert ("landed", name) in told_moments(await h.land())
 
 
 # --- a turn inside that another call has landed ---------------------------------------------------
