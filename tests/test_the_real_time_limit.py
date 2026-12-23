@@ -190,7 +190,7 @@ class TestAFiringThatRunsOutOfTime:
             asyncio.run(fire_and_land(net))
         cause = raised.value.__cause__
         assert isinstance(cause, TimedOutError) and not cause.abandoned and cause.begun
-        assert str(cause).endswith(": its transition function was cancelled")
+        assert str(cause).endswith(": its async function was stopped, and nothing runs on")
         assert cancelled == [7]
         assert AbandonedFunctions.of(net) == ()
         assert [event.kind for event in net.drain_events() if isinstance(event, Failed)] == ["timed_out"]

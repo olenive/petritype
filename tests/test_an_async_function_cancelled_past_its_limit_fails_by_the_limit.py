@@ -291,7 +291,7 @@ def test_landed_by_one_call_while_another_stops_it_it_fails_by_the_limit_alone(
         monkeypatch.undo()
         site.drained()
         told = [event for event in site.events if isinstance(event, (Failed, TryFailed, Landed))]
-        limit = f"{LIMIT_WORDS['timed_out']}: its transition function was cancelled"
+        limit = f"{LIMIT_WORDS['timed_out']}: its async function was stopped, and nothing runs on"
         if tries == 1:
             assert [(type(event), event.kind, event.error) for event in told] == [(Failed, "timed_out", limit)]
             assert "Fetch" in net.switched_off
@@ -336,7 +336,7 @@ def test_what_it_raised_as_it_was_stopped_is_told_and_logged_once_whichever_call
         await NetOperations.catch_up(net)
         [failed] = [event for event in net.drain_events() if isinstance(event, Failed)]
         assert failed.kind == "timed_out" and failed.error == (
-            f"{LIMIT_WORDS['timed_out']}: its transition function was cancelled; then its transition function failed: "
+            f"{LIMIT_WORDS['timed_out']}: its async function was stopped, and nothing runs on; then its transition function failed: "
             f"ValueError: the page would not close"
         )
 
@@ -430,7 +430,7 @@ def test_let_go_of_by_a_run_while_another_call_stops_it_it_fails_by_the_limit_al
         site.drained()
         [failed] = site.failed()
         assert (failed.kind, failed.error) == (
-            "timed_out", f"{LIMIT_WORDS['timed_out']}: its transition function was cancelled",
+            "timed_out", f"{LIMIT_WORDS['timed_out']}: its async function was stopped, and nothing runs on",
         )
         assert "Fetch" in site.net.switched_off
 

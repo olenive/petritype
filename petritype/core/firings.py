@@ -100,6 +100,7 @@ from petritype.core.net_components import (
     ThreadLimit,
     ThreadLimits,
     ThreadUnavailableError,
+    TimedOutError,
     TimedTransitions,
     TokensBeingReadError,
     Transition,
@@ -1667,7 +1668,7 @@ class Flights:
         passed (``AbandonedFunctions.ran_out``), as a write it made past it was refused
         for. The error its firing fails with, marked so, its cause ``own``, the
         function's own failure where it failed (``_function_failed``), and saying its
-        function was cancelled where the library stopped it, as the call that stopped it
+        function was stopped where the library stopped it, as the call that stopped it
         says (``_end_overdue``); ``None`` for a function that ended in time."""
         net, transition, firing_ids = flight.net, flight.transition, flight.firing_ids
         assert flight.done is not None
@@ -1871,7 +1872,8 @@ class Flights:
         that refusal, the earlier of the two (``_refused``), as after a limit; either way
         that failure is the cancel error's cause, as it is a limit error's, an async
         function's cancellation the library did not ask of its task, the program's or
-        its own, among them. A firing
+        its own, among them. The cancel's words say that nothing runs on where the
+        library stopped an async function and did not abandon it (``_became``). A firing
         between tries is told by the cancel, then the try it last failed (``tried``),
         as after a failing wait. Whether the
         function is abandoned is settled before what it came to is read, under the lock
@@ -1891,7 +1893,7 @@ class Flights:
         if task is not None and not task.done() and not getattr(task, "cancelling", lambda: 0)():
             task.cancel()
         # Abandoned, or found returned, first: what it came to is read once the two are settled.
-        AbandonedFunctions._let_go(net, transition.name, firing_ids)
+        abandoned = AbandonedFunctions._let_go(net, transition.name, firing_ids) is not None
         done = flight.done
         failure, function = (
             Flights._failure_of(done[1]) if not cancelled and done is not None and not done[0]
@@ -1933,7 +1935,7 @@ class Flights:
                     outcome = Flights._failed(transition, firing_ids, failure, "cancelled", later)
                 else:
                     # The library's own cancel, in the same words on its ``Failed`` and as its outcome's cause.
-                    cancel = NetOperations._cancel(error)
+                    cancel = NetOperations._cancel(error, None if abandoned else Flights._became(flight))
                     NetOperations._drop_firing(transition.name, firing_ids, flight.place_nodes, net, cancel, later=later)
                     if own is not None:
                         # Its own failure is the cause, also where a refused write is told in its place.
@@ -1944,6 +1946,17 @@ class Flights:
         object.__setattr__(flight.handle, "_outcome", outcome)
         Flights._told_failed(flight, Flights._switched_off(flight, outcome))
         return flight.handle
+
+    @staticmethod
+    def _became(flight: _Flight) -> Optional[str]:
+        """What became of the async function the library stopped as it cancels
+        ``flight``, not abandoned, so that none of its code can run any more, in the
+        words a limit says it (``TimedOutError.still``): stopped, or never begun.
+        ``None`` for a firing with no such function, or whose function ended before the
+        library stopped it."""
+        if flight.task is None or not flight.stopped and flight.done is not None:
+            return None
+        return TimedOutError.still(False, cancelled=True, begun=NetOperations._begun(flight.firing_ids))
 
     # --- the runs a failure ends ---
 

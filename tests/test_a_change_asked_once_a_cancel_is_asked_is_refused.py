@@ -22,6 +22,7 @@ from petritype import (
 from petritype.core.net_components import CarriedWrites
 from tests.test_a_write_past_its_firing_s_limit_is_refused_at_once import CANCELLED, garage, refusal_words
 
+STOPPED = f"{CANCELLED}: its async function was stopped, and nothing runs on"
 REACH = [Arcs.reach("Bay", at_most="any", removes_at_most="any")]
 
 
@@ -133,9 +134,9 @@ def test_an_async_function_s_change_as_it_stops_for_a_cancel_is_refused_at_once(
     [failed] = [event for event in told if isinstance(event, Failed)]
     assert (failed.firing, failed.kind, failed.abandoned) == (launched.firing, "cancelled", False)
     if then == "passes_on":
-        assert failed.error == f"{CANCELLED}; then its transition function failed: {words(refusal)}"
+        assert failed.error == f"{STOPPED}; then its transition function failed: {words(refusal)}"
     else:
-        assert failed.error == CANCELLED, "the cancel alone: the refusal is not told"
+        assert failed.error == STOPPED, "the cancel alone: the refusal is not told"
     cancelled.as_before()
 
 
@@ -251,7 +252,7 @@ def test_every_change_an_async_function_asks_as_it_stops_for_a_cancel_is_refused
         assert isinstance(refusal, ReadOnlyError), (act, refusal)
         assert str(refusal) == refusal_words(launched.firing, "was cancelled", act), act
     [failed] = [event for event in told if isinstance(event, Failed)]
-    assert (failed.kind, failed.error) == ("cancelled", CANCELLED), "the cancel alone"
+    assert (failed.kind, failed.error) == ("cancelled", STOPPED), "the cancel alone"
     [back] = net.place("Garages").tokens
     assert back.place("Bay").tokens == ["Old car"] and held.drain_events() == []
     workshop = back.subnet("Workshop")

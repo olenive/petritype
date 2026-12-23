@@ -543,7 +543,7 @@ def test_an_async_transition_function_still_running_at_its_deadline_is_cancelled
         await NetOperations.catch_up(net)
         outcome = firing.outcome
         assert outcome is not None and outcome.kind == "deadline_passed"
-        assert outcome.error is not None and "its transition function was cancelled" in str(outcome.error.__cause__)
+        assert outcome.error is not None and "its async function was stopped, and nothing runs on" in str(outcome.error.__cause__)
 
     asyncio.run(go())
 

@@ -182,7 +182,7 @@ def test_a_call_fails_a_firing_whose_function_still_runs_once_its_limit_is_reach
             await asyncio.wait_for(AbandonedFunctions.returned(record), 5)
             await NetOperations.catch_up(net)
         else:
-            assert not cause.abandoned and str(cause).endswith(": its transition function was cancelled")
+            assert not cause.abandoned and str(cause).endswith(": its async function was stopped, and nothing runs on")
         assert AbandonedFunctions.of(net) == () and net.place("In").tokens == [7]
 
     asyncio.run(go())

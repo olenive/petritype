@@ -1646,7 +1646,7 @@ class TimedOutError(PetritypeError, TimeoutError):
         abandoned: True when the function still ran, or on a thread had not yet been
             called, and the engine let go of it (``AbandonedFunctions``); False when
             nothing runs on: it returned late, or an async transition function was
-            cancelled, or had not begun and never runs.
+            stopped, or had not begun and never runs.
         begun: False when an async transition function had not begun as its firing
             ended, so it never runs (``_Running.begin``); True otherwise, as for one
             on a thread or inline.
@@ -1672,7 +1672,8 @@ class TimedOutError(PetritypeError, TimeoutError):
     ) -> str:
         """What became of the function of a firing that ran out of time or past its
         deadline, in words: abandoned, it has not returned, whether it began or not;
-        for a firing ``between`` tries, nothing ran, and no try runs again; for one
+        for a firing ``between`` tries, nothing ran, and no try runs again; for an async
+        one the library stopped (``cancelled``), that nothing runs on; for one
         that ended late, whether it ``raised``, or its placement function did, and
         gave no result, or returned one, refused."""
         if abandoned:
@@ -1682,7 +1683,7 @@ class TimedOutError(PetritypeError, TimeoutError):
         if not begun:
             return "its transition function had not begun, and never runs"
         if cancelled:
-            return "its transition function was cancelled"
+            return "its async function was stopped, and nothing runs on"
         if raised:
             return "it failed late"
         return "it ended late, and its result is refused"
@@ -21767,13 +21768,16 @@ class NetOperations:
         NetEvents._record_failed(net, transition_name, firing_ids, NetOperations._cancel(error), kind, later)
 
     @staticmethod
-    def _cancel(error: Optional[BaseException] = None) -> BaseException:
+    def _cancel(error: Optional[BaseException] = None, became: Optional[str] = None) -> BaseException:
         """``error``, what a firing that will not land fails with, or, for none or a
         cancellation with no words, the library's own cancel of it, in the one sentence
         every telling of it gives: ``"the firing was cancelled before it landed"``, true of
-        a firing reserved, in flight or between tries."""
+        a firing reserved, in flight or between tries, with, given, what ``became`` of the
+        async function the cancel stopped (``Flights._became``)."""
         if error is None or (isinstance(error, asyncio.CancelledError) and not error.args):
-            return asyncio.CancelledError("the firing was cancelled before it landed")
+            return asyncio.CancelledError(
+                f"the firing was cancelled before it landed{'' if became is None else f': {became}'}"
+            )
         return error
 
     @staticmethod

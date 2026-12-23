@@ -27,6 +27,7 @@ from petritype.core.firings import Flights
 from petritype.core.net_components import AbandonedFunctions
 
 CANCELLED = "CancelledError: the firing was cancelled before it landed"
+STOPPED = f"{CANCELLED}: its async function was stopped, and nothing runs on"
 NINE = datetime.datetime(2026, 12, 21, 9, tzinfo=datetime.timezone.utc)
 
 
@@ -375,7 +376,7 @@ def test_a_failure_its_function_came_to_before_a_run_s_cancel_was_asked_keeps_it
     asyncio.run(go_now())
     failed = {event.transition: (event.kind, event.error) for event in net.drain_events() if isinstance(event, Failed)}
     assert failed == {
-        "Park": ("cancelled", CANCELLED), "Paint": ("transition_function", "Broke: the pot broke"),
+        "Park": ("cancelled", STOPPED), "Paint": ("transition_function", "Broke: the pot broke"),
     }
 
 

@@ -2,8 +2,9 @@
 ``"the firing was cancelled before it landed"``, on its ``Failed`` and as the cause of
 its outcome's error, for a firing reserved, in flight on a thread or as a task, or
 between tries, cancelled by ``cancel``, by ``cancel_in_flight``, by a run that lets go
-of it or by an arc that cancels what is reserved. The outcome's cause said ``"the
-firing was cancelled"``.
+of it or by an arc that cancels what is reserved. Where the cancel stopped an async
+function the sentence goes on to say that nothing runs on. The outcome's cause said
+``"the firing was cancelled"``.
 
 Each function is gated on events; time passes only when a source moved by hand is
 moved."""
@@ -128,9 +129,10 @@ def test_the_librarys_cancel_is_told_in_one_sentence_on_its_failed_and_as_its_ca
     try it last failed follows it on ``Failed``."""
     net, firing = asyncio.run(cancelled(way))
     outcome = firing.outcome
+    said = f"{CANCEL}: its async function was stopped, and nothing runs on" if way == "as_a_task" else CANCEL
     assert outcome is not None and outcome.kind == "cancelled" and isinstance(outcome.error, TransitionFailedError)
     cause = outcome.error.__cause__
-    assert type(cause) is asyncio.CancelledError and str(cause) == CANCEL
+    assert type(cause) is asyncio.CancelledError and str(cause) == said
     [failed] = [event for event in net.drain_events() if isinstance(event, Failed)]
     after = "; its try had failed: Declined: declined" if way == "between_tries" else ""
-    assert (failed.kind, failed.error) == ("cancelled", f"CancelledError: {CANCEL}{after}")
+    assert (failed.kind, failed.error) == ("cancelled", f"CancelledError: {said}{after}")

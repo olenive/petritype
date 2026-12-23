@@ -309,7 +309,7 @@ class TestItIsStopped:
         assert firing.outcome is not None and firing.outcome.kind == "timed_out"
         cause = cause_of(firing)
         assert isinstance(cause, TimedOutError) and not cause.abandoned and cause.begun
-        assert str(cause).endswith(": its transition function was cancelled")
+        assert str(cause).endswith(": its async function was stopped, and nothing runs on")
         assert (function.cancels, function.ended) == (1, 1), "stopped in the one turn it was given"
         assert AbandonedFunctions.of(net) == ()
         assert net.place("In").tokens == [1] and net.place("Out").tokens == []
@@ -325,7 +325,7 @@ class TestItIsStopped:
         assert function.cancels == 0 and firing is not None and firing.outcome is None
         await NetOperations.catch_up(net)
         assert firing.outcome is not None and firing.outcome.kind == "deadline_passed"
-        assert "its transition function was cancelled" in str(cause_of(firing))
+        assert "its async function was stopped, and nothing runs on" in str(cause_of(firing))
         assert (function.cancels, function.ended) == (1, 1) and AbandonedFunctions.of(net) == ()
         assert net.place("In").tokens == [1]
 

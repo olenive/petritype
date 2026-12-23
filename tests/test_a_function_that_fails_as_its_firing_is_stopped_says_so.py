@@ -540,7 +540,9 @@ def test_a_run_cancelled_cancels_its_async_function_and_tells_what_it_raised_as_
     with caplog.at_level(logging.WARNING):
         asyncio.run(go())
     [failed] = [event for event in kiln.net.drain_events() if isinstance(event, Failed)]
-    cancel = "CancelledError: the firing was cancelled before it landed"
+    cancel = (
+        "CancelledError: the firing was cancelled before it landed: its async function was stopped, and nothing runs on"
+    )
     assert (failed.kind, failed.abandoned) == ("cancelled", False)
     assert failed.error == (cancel if then is None else f"{cancel}; then {then}")
     logged = warnings_of(caplog)

@@ -580,6 +580,7 @@ def test_the_runner_tells_the_try_a_failing_wait_followed_as_its_try_failed_woul
 NINE = datetime.datetime(2026, 12, 12, 9, tzinfo=datetime.timezone.utc)
 MINUTE = datetime.timedelta(minutes=1)
 CANCELLED = "CancelledError: the firing was cancelled before it landed"
+STOPPED = f"{CANCELLED}: its async function was stopped, and nothing runs on"
 
 
 class Overrun:
@@ -786,10 +787,10 @@ def test_a_refused_write_is_told_after_the_limit_or_the_cancel_that_stopped_its_
     assert len(logged) == (stops == "raises"), "what it raised as it stopped is logged"
     if firing is None:
         kept = _Refusals.later_on(failed)
-        assert first == CANCELLED and kept is not None and (kept.first, kept.kind) == (CANCELLED, "transition_function")
+        assert first == STOPPED and kept is not None and (kept.first, kept.kind) == (STOPPED, "transition_function")
     else:
         stop = cause_of(firing)
-        assert failed.error == refusal_after(firing, words(stop) if kind == "timed_out" else CANCELLED)
+        assert failed.error == refusal_after(firing, words(stop) if kind == "timed_out" else STOPPED)
         assert isinstance(stop.__cause__, Broke) == (stops == "raises"), "the limit's or the cancel's cause"
         if stops == "stops":
             assert stop.__cause__ is None
