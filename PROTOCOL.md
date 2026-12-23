@@ -45,8 +45,9 @@ are out of scope.
   net (both libraries enforce it at build time). Names are what a user, a
   saved file and a URL know, and they survive a change of declaration order.
   A name may hold any character, and at least one (the Python library
-  refuses an empty name of a place, transition, group, parameter or control
-  at build since 2026-11-28), and none has a special meaning: a reference
+  refuses at build an empty name of anything a net declares, of a place,
+  transition, group, parameter or control since 2026-11-28), and none has a
+  special meaning: a reference
   to something inside another thing is structured, a port place by the pair
   of its subnet place and its own name (§12.7), an inner net by a list of
   steps (§12.1).
@@ -91,8 +92,8 @@ told apart by their keys:
 | notification | `{"method": string, "params": object}` | net process to host |
 
 - The request `id` is chosen by the host and echoed in the response. Requests
-  are answered in the order they arrive, except a `fire` or `step` that waits
-  for its firings and a read that waits for a landing (§6.3). A request
+  are answered in the order they arrive, except a `fire`, `step` or `launch`
+  that waits for its firings (§6.3). A request
   without `params`, or with `params: null`, has the params `{}`.
 - **Every notification a request causes up to its answer is written before
   the answer.** A `fire` or `step` answers at launch, so the landing of a
@@ -144,7 +145,7 @@ without parsing `message`:
 | `outranked` | a `fire` or press of a transition a transition of higher priority holds back (§5.2) |
 | `tokens_being_read`, `carrier_busy` | a `fire` or press of a transition that waits for a free token: one a firing reads, or one carrying a net with a firing in flight, or reserved to an arc that does not pass on every token it takes or cancel what is reserved (§5.2); `tokens_being_read` also a press's command that removes or replaces a token a firing reads, and `carrier_busy` one that would send away a token whose net has a firing reserved or in flight, at any depth (§6.6) |
 | `waiting_for_thread` | a `fire`, a `launch` or a press whose transition function does not fit the thread limit, or needs a thread while the system refuses one (§6.3) |
-| `thread_unavailable` | the system refused a thread, nothing being in flight (§6.3); a notification of the same name tells a due try refused one where no answer does (§7.2) |
+| `thread_unavailable` | the system refused a thread, no call counting (§6.3); a notification of the same name tells a due try refused one where no answer does (§7.2) |
 | `no_spawner` | a launch of an async transition function that no executor takes: the runtime was handed none, or its executor refused the task; nothing was taken (§6.3) |
 | `wait_would_block` | a request that would wait for an async transition function whose executor runs tasks only on the runtime's own thread, a `fire`, `step` or `launch` with `wait` among them; nothing changes (§6.3) |
 | `not_reserved` | a `launch` or a `cancel`, or a press of a launch or cancel control, when nothing is reserved for the transition, the firing named is not reserved, or the transition does not wait for its launch (§6.3) |
@@ -191,7 +192,9 @@ response.
   decreases during the life of a net process: `load` and `reset` keep it,
   and `reloaded` (§7.2) carries it and means "refetch". A firing moves it at
   each of its lines (§6.3): its `reserved`, when it waits for its launch,
-  its `launched`, and its `landed` or `failed`. A port place is in the
+  its `launched`, the `try_failed` and `try_launched` of each further try,
+  its `landed` or `failed`, and the `function_returned` of a function
+  abandoned. A port place is in the
   markings of two nets, its subnet and the net around it, so a change of
   it raises both stamps by one, told by one notification that carries
   both (§12.7). Nothing compares stamps across runtimes.
@@ -535,7 +538,8 @@ once per generation and lays it out.
   arcs of a number choose by the search (§5.2), then a reset arc takes every
   token its filter accepts that none of them chose and that may leave, then
   a survey arc reads every such token left, whatever the order declared;
-  both runners refuse two reset arcs, or two survey arcs, of one transition
+  both runners refuse two reset arcs, but two its binding function decides,
+  or two survey arcs, of one transition
   on one place when the net is built. A transition function leaves what it
   reads as it is: the Rust core lends the tokens read-only, and the Python
   library hands the function a token itself only when its type is frozen
@@ -1037,8 +1041,8 @@ request when it arrives.
   transition enabled and not yet due, the `message` naming it, its net, the
   instant it is due and the clock's reading; `outranked`;
   `tokens_being_read` or `carrier_busy`; `waiting_for_thread`. Then
-  `thread_unavailable`, when the system refused a thread with nothing in
-  flight; `no_spawner`, when no executor takes an async transition
+  `thread_unavailable`, when the system refused a thread with no call
+  counting; `no_spawner`, when no executor takes an async transition
   function's task; `wait_would_block`, when a request with `wait` would wait
   for an async transition function whose executor runs tasks only on the
   runtime's own thread; and
@@ -1515,7 +1519,11 @@ notifications, and its answer carries the `marking_stamp` after them.
 | `switched` | `{transition, switched_on}` | the switch changed |
 | `param_changed` | `{param}` | `set_param` took effect |
 
-Every firing is told in these two pieces (§6.3). `firing` is its id, a
+Every firing is told by its `launched` and then its `landed` or `failed`, its
+`reserved` before them when it waits for its launch, alone before the
+`failed` of one cancelled unlaunched, the `try_failed` and `try_launched` of
+its further tries between them, and the `function_returned` of each function
+abandoned (§6.3). `firing` is its id, a
 whole number counted per net, each inner net and subnet on its own: 1 for
 a net's first firing, the next integer at each later launch. No net uses
 one twice: the count goes on through a `reset` (a runner that rebuilds its
@@ -1681,7 +1689,7 @@ A host that serves the net to remote viewers relays the same shapes:
 
 ### 9.1 A relay's rules
 
-Since 2026-11-22, for version 2. They ask nothing new of a net process.
+Since 2026-11-22. They ask nothing new of a net process.
 
 1. **Params on a read.** A host may serve a read as a request whose params
    travel in the query string. There a text, number or boolean param is
@@ -2135,7 +2143,8 @@ against the runner binary.
   everything a transcript sees: names, arcs' names included, declaration
   order, seed, parameters, JSON forms, and the transitions whose functions
   pass a token on (§2), every other result being a new token, and the
-  priorities. None sets a selector or a tie-break (§6.3). A change to a net changes both definitions
+  priorities. `kitchen` alone sets a selector, and `depot` alone a tie-break
+  (§5.1). A change to a net changes both definitions
   and the transcripts over it, which `tests/record_transcript.py` records
   again from the Python runner.
 
@@ -2471,10 +2480,7 @@ outer net's subnet places; then the wrapper carries the outer net's new
 stamp (§12.7). Whatever the depth
 there is one wrapper, and `path` is the full path. A reader that does not
 know `nested` skips it, and sees a change of one of its port places told by
-a subnet as a gap in its stamp, which it meets as any gap (§4). Before
-each outer firing that consumes a nested token, the driver drains the inner
-net's events into the outer log, so none are lost when the token is dropped
-(§12.6).
+a subnet as a gap in its stamp, which it meets as any gap (§4).
 
 Order within an outer firing: what its transition function did inside the tokens it holds
 (the `nested` lines for the inner `added` and `removed`, each with the
@@ -2581,8 +2587,7 @@ at whatever depth, and the loaded net is the one the process loaded.
   the name of the template that built the subnet, or `""` when it was built
   without one. `ports` lists its port places in the subnet's declaration
   order, each with the fields that place has in the subnet's own topology
-  (`name`, `type_name`, `serializable`, `nested?`, `stepping?`,
-  `keys?`, `style?`) apart from `port` and `group`: a port is drawn in
+  (§5.1) apart from `port` and `group`: a port is drawn in
   its subnet place's box and goes where the box goes, and a group it is in
   is its subnet's, shown in the subnet's own topology (§5.1, since
   2026-11-21). `stepping` is the place's stepping rule (§12.3), and `group`
@@ -2607,15 +2612,13 @@ at whatever depth, and the loaded net is the one the process loaded.
 
 - **References.** Wherever the outer net names a port, `port` stands beside
   `place`, which names the subnet place: in an arc, in an entry of
-  `launched.tokens`, `landed.produced` and `failed.put_back`, in `added`,
+  `launched.tokens`, `landed.produced` and `failed.put_back`, in an entry of
+  the log's `consumed` and `produced` (§8), in `added`,
   `removed`, `mutated` and `hidden`, in `get_place_tokens` and its result,
-  in `inject`, and in a match of `query`. In the `consumed` and `produced`
-  entries of the log (§8), which name a place by position, a port is the
-  object `{"place": "Level 3", "port": "Lobby"}` where a place of the net's
-  own is its name: `[{"place": "Level 3", "port": "Lobby"}, "4"]`. A net
+  in `inject`, and in a match of `query`. A net
   names its own places by their names alone, its port places included, so
   the subnet tells a change of `Lobby` with `"place": "Lobby"` and logs it
-  as `["Lobby", "4"]`. `get_place_tokens` or `inject` that names a subnet place
+  so. `get_place_tokens` or `inject` that names a subnet place
   without a `port` is `invalid_params`; a `port` that its subnet place does
   not have, or a `port` beside a place that is not a subnet place, is
   `unknown_place`.
@@ -2797,7 +2800,8 @@ at whatever depth, and the loaded net is the one the process loaded.
   with no `held_back`.
   Neither runner checks that the net has the ports an arc names, when the
   net is built or when the arc fires, so a name the net does not have goes
-  unnoticed. Which places of the net a transition function may write is the
+  unnoticed until the function writes there, which is refused as it is made
+  and fails the firing. Which places of the net a transition function may write is the
   rule on encapsulated nets, below; within it, a function that holds an
   encapsulated net writes only the ports its arc names in `reaches`, in the
   Python library since 2026-11-27 and in the Rust library since 2026-11-28,
@@ -2852,7 +2856,7 @@ at whatever depth, and the loaded net is the one the process loaded.
     every net around the subnet is declared exposed, both ways land, the
     subnet's port allowing it.
   - **Knobs and firing by name** (setting a parameter, a transition's switch
-    or keywords, the tie-break or the stepping rule, and firing a
+    or a place's stepping rule, and firing a
     transition by name) stay with the program, its drivers and the runner,
     on every net. A transition function of the net around a net that marks
     a port is refused them while it holds the net, whether the net is
@@ -2888,12 +2892,14 @@ at whatever depth, and the loaded net is the one the process loaded.
     made a new net, and the tokens that net's definition starts it with are
     inside it.
   - **Guards and keys change no net.** Since 2026-11-27 the Python library
-    refuses a guard, a priority, a key function, a selector and the function
-    that chooses a result's output places every change to every net: tokens,
+    refuses the functions a net is given to decide what fires and when
+    (`rules/nets-and-tokens.md` 13) every change to every net: tokens,
     parameters and the loading of a marking, on the net the function belongs
     to or any other, encapsulated or exposed, at a port or not. They decide what
     fires, between the runtime binding a firing and making it, and a net's
-    drawing shows them changing nothing. Nothing on the wire changes: such a
+    drawing shows them changing nothing. A placement function, which runs with
+    the transition function, is refused the same, and reading a net too
+    (`rules/in-python.md` 6). Nothing on the wire changes: such a
     guard is an error, as any guard that raises is (§5.2). The Rust library
     holds the same rule by its types, with no check at run time: a guard, a
     priority, a key function and a selector are handed what they read by
@@ -3151,7 +3157,7 @@ filter:
 ### 13.5 Keyed arcs, guards and binding functions
 
 An input arc with a `filter` is given tokens the filter accepts, oldest first
-(§5.2), its count of them or, for `"all"`, every one, or those its filter over
+(§5.2), as many as it declares or, for `"all"`, every one, or those its filter over
 all returns; an inhibitor arc counts only those. Its firing takes (or
 reads) them and leaves every other token where it is, with its
 id, so no `removed` or `added` is emitted for them. On the wire the arc
@@ -3178,8 +3184,9 @@ asked is not promised. On the wire (§5.1):
   the pair chosen is the oldest token of the earlier arc that has a match,
   with its oldest match. A runtime refuses, when the net is built, a
   `same_key` that names an arc the transition does not have, an inhibitor arc,
-  an arc of a `count` other than `1`, or a key its arc's place
-  does not declare; keys of two kinds, or a key that is a number with a
+  an arc that declares `list_of`, a 1 included, or a key its arc's place
+  does not declare (on a batch transition it pairs an arc that takes with
+  `list_of` 1 with another such arc, or with a read arc that declares none); keys of two kinds, or a key that is a number with a
   fraction; an arc paired on two arcs; and a chain, an
   arc paired on one arc and pairing another. Several arcs may be paired with
   one, and two keys may pair one couple through `all_of`.
