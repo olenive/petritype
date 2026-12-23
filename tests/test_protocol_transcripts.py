@@ -1,4 +1,5 @@
-"""The shared protocol transcripts in ``tests/protocol/*.json`` (PROTOCOL.md §11),
+"""The shared protocol transcripts in ``tests/protocol/*.json`` (PROTOCOL.md §11), or
+in the folder ``PETRITYPE_PROTOCOL_TRANSCRIPTS`` names, as the Rust harness reads it,
 replayed through ``Owner`` with no process, and those in ``OVER_PIPES`` over pipes
 against ``python -m petritype.runner`` too.
 
@@ -56,6 +57,7 @@ import re
 import subprocess
 import sys
 import threading
+from collections.abc import Mapping
 from pathlib import Path
 
 import pytest
@@ -64,7 +66,19 @@ from petritype.runner.owner import Owner
 from petritype.runner.registry import Registry
 
 ROOT = Path(__file__).resolve().parent.parent
-TRANSCRIPTS = sorted((ROOT / "tests" / "protocol").glob("*.json"))
+# The folder to read the transcripts from in place of ``tests/protocol``, for a set recorded elsewhere.
+TRANSCRIPTS_ENV = "PETRITYPE_PROTOCOL_TRANSCRIPTS"
+
+
+def transcripts_folder(environ: Mapping[str, str]) -> Path:
+    """Where the transcripts are: the folder ``PETRITYPE_PROTOCOL_TRANSCRIPTS`` names in
+    ``environ``, or ``tests/protocol``."""
+    named = environ.get(TRANSCRIPTS_ENV)
+    return Path(named) if named else ROOT / "tests" / "protocol"
+
+
+TRANSCRIPTS_FOLDER = transcripts_folder(os.environ)
+TRANSCRIPTS = sorted(TRANSCRIPTS_FOLDER.glob("*.json"))
 # The module carrying each conformance net; a transcript replays against its own net alone.
 NET_MODULES = {
     "parcel-distribution": "tests.protocol_nets.parcel_distribution",
@@ -290,7 +304,16 @@ async def run(owner: Owner, line: dict, returning: list | None = None, expected:
 
 
 def test_the_transcripts_are_there():
-    assert len(TRANSCRIPTS) >= 4, f"the transcripts are missing from {ROOT / 'tests' / 'protocol'}"
+    assert len(TRANSCRIPTS) >= 4, f"the transcripts are missing from {TRANSCRIPTS_FOLDER}"
+
+
+def test_the_transcripts_are_read_from_the_folder_the_environment_names():
+    """A set recorded elsewhere, before it replaces the shared one, is replayed from the
+    folder ``PETRITYPE_PROTOCOL_TRANSCRIPTS`` names."""
+    assert transcripts_folder({TRANSCRIPTS_ENV: "/recorded/elsewhere"}) == Path("/recorded/elsewhere")
+    assert transcripts_folder({}) == transcripts_folder({TRANSCRIPTS_ENV: ""}) == ROOT / "tests" / "protocol"
+    assert TRANSCRIPTS_FOLDER == transcripts_folder(os.environ)
+    assert {path.parent for path in TRANSCRIPTS} == {TRANSCRIPTS_FOLDER}
 
 
 @pytest.mark.asyncio
@@ -331,7 +354,7 @@ async def test_the_failures_transcript_holds_however_late_a_transition_function_
         hand(thread, after_a_while)
 
     monkeypatch.setattr(ThreadLimits, "hand", staticmethod(late))
-    await test_transcript_holds(ROOT / "tests" / "protocol" / "12_failures.json")
+    await test_transcript_holds(TRANSCRIPTS_FOLDER / "12_failures.json")
 
 
 def test_the_recorder_waits_in_an_exchange_for_the_returns_it_expected():
@@ -959,7 +982,7 @@ def test_a_transcript_over_pipes(name: str):
     firings arrive after the response that set them off, on the nested one, and on
     the two over the arcs that accept an empty place. Every warning is an error
     here, so that a pipe left open fails the case (``Process.end``)."""
-    path = ROOT / "tests" / "protocol" / name
+    path = TRANSCRIPTS_FOLDER / name
     transcript = load_transcript(path)
     runner = Process(transcript["net"])
     try:
