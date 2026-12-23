@@ -1542,7 +1542,9 @@ def _launch_due(
     top = Containment.outermost(net) if ctx._inside and _waits_around(net) else net
     if top is net and not index.holds_nets and not index.tries_again:
         if net._check:
-            KeptAnswers.agrees(net, "the firings between tries in its tree", 0, len(between()))
+            # One reserved that a cancel left there is no try: ``Flights.notice`` ends it as the round lands.
+            tries = sum(len(Flights.between_tries(each)) for each in walk())
+            KeptAnswers.agrees(net, "the firings between tries in its tree", 0, tries)
         return 0
     before = between()
     if not before:
