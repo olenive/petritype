@@ -2122,6 +2122,42 @@ async def _at_until(
     return waiting is None, waiting
 
 
+async def _at_its_limit(
+    ctx: RunContext, maps: tuple[dict, dict, dict], threads: Optional[int], until: Optional[float],
+) -> tuple[bool, Optional[Waiting]]:
+    """How a sequential run ends once its limit on launches is spent
+    (``_launches_left``): it chooses nothing and takes no input, and carries on the
+    firings under way, a later try being its firing carrying on and no new launch
+    (``rules/firing.md`` 27). It lands what is in flight in its tree, whoever launched it,
+    waiting for each, and launches the tries due there (``_launch_due``), until nothing is
+    in flight and none is due that can launch, as a concurrent run's rounds do: one due
+    later is left, and so is one held up. A failure told meanwhile ends the run
+    (``_ends_on_a_failure``). Given an instant (``until``) on a clock that moves, no try
+    launches once it has passed, but those due by it in the round that begins then, and the
+    run then ends as at its instant, its limit spent (``_at_until``); else ``False`` with no
+    reason, since work may remain."""
+    net = ctx.net
+    while not Flights.nothing_to_land(net) or _until_reached(net, until):
+        last = _until_reached(net, until)
+        ctx._over = last and until is not None and Flights.returned_after(net, until)
+        moved = await _land_returned(ctx, first=True)
+        if not ctx._over:
+            ctx.thread_limit = Launching.thread_limit(net, threads)
+            moved += _launch_due(
+                ctx, None if until is None else _was_due_by(math.ceil(until)) if last else _goes_on(ctx),
+            )
+        _ends_on_a_failure(ctx)
+        if last or ctx._over:
+            return await _at_until(ctx, maps, [], True, [])
+        flying = _started_in_tree(net)
+        if flying:
+            await Flights.until_any_returns_or_starts(net, flying)
+            _ends_on_a_failure(ctx)
+        elif not moved:
+            break
+    return False, None
+
+
 async def _land_all(ctx: RunContext, later: list[_Flight]) -> None:
     """Land every firing in flight in the run's tree, whoever launched it, and the
     round's inner firing whose transition function has returned (``later``), waiting
@@ -2429,7 +2465,9 @@ class Runner:
         Input the net refuses while held is dropped and logged, or raises under
         ``ctx.strict``.
 
-        ``stop_after_n_firings`` and the fuse count launches, in both modes: every
+        ``stop_after_n_firings`` and the fuse count launches, in both modes, a later try,
+        its firing carrying on, being none: at its limit the call still launches each try
+        due in its tree, until none is due (``_at_its_limit``). They count every
         launch in the net and the nets inside it while the run goes, whoever made it,
         the run's own choice, an inner net's firing, a ``Fire`` or a ``Launch`` given
         as input and the program's own fire, step or launch, so the limit agrees with
@@ -2583,7 +2621,8 @@ class Runner:
         (``_land_input``); then launches the tries due in the net
         and the nets inside it, the earliest due first (``_launch_due``); then, when
         nothing of the net is in flight and the limit is not reached
-        (``_launches_left``, the input's launches counted) and no firing around the net
+        (``_launches_left``, the input's launches counted; once it is, the run carries on
+        what is under way and ends, ``_at_its_limit``) and no firing around the net
         holds it (``_net_held``), makes one deep step
         (``NetOperations.fire`` naming none: a firing inside a net within it is
         launched, run and landed there); then lands what has returned in the net and
@@ -2624,12 +2663,7 @@ class Runner:
                 if not ends and _stopped(ctx):
                     return False, None
                 if _launches_left(ctx, stop_after_n_firings, at_start) == 0:
-                    if until is None or ClockStates.stands_still(net._clock):
-                        return False, None
-                    await _land_all(ctx, later)
-                    if not _until_reached(net, until):
-                        return False, None
-                    return await _at_until(ctx, maps, later, True, [])
+                    return await _at_its_limit(ctx, maps, threads, until)
                 last = _until_reached(net, until)
                 clock = net._clock
                 started = clock.source.elapsed()
