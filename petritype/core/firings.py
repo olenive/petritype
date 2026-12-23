@@ -1494,12 +1494,14 @@ class Flights:
             return at if at is not None and (flight is again or looked is not None and at <= looked) else None
 
         def found(net: Net, flight: _Flight) -> bool:
-            """Whether a cancel left ``flight``, or its deadline, where it has passed, had as this
-            call looked, its net held then and let go since, or its next try is one this call
-            launches."""
-            deadline = flight.firing_ids.deadline_ms
-            return looked is not None and (flight.left or deadline is not None and deadline <= looked) \
-                or due_at(net, flight) is not None
+            """Whether a cancel left ``flight``, or it had failed between tries as this call looked,
+            by its deadline or its wait, its net held then and let go since, or its next try is one
+            this call launches."""
+            firing_ids = flight.firing_ids
+            failed = firing_ids.next_try_ms if firing_ids.wait_failure is not None else None
+            return looked is not None and (
+                flight.left or any(at is not None and at <= looked for at in (firing_ids.deadline_ms, failed))
+            ) or due_at(net, flight) is not None
 
         while True:
             nets = list(walk())

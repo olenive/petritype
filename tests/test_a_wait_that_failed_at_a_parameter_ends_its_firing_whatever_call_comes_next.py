@@ -155,6 +155,47 @@ def test_in_a_net_a_firing_holds_it_fails_once_that_lets_go(call: str):
     asyncio.run(go())
 
 
+@SWITCHED
+@pytest.mark.parametrize("fails", ["its wait", "its deadline"])
+@pytest.mark.parametrize("lands", [True, False], ids=["whose try lands", "whose last try fails"])
+def test_let_go_within_a_call_by_a_firing_whose_try_is_due_it_fails_in_that_call(lands: bool, fails: str, on: bool):
+    """``Move`` waits between tries as it holds the net; the catch-up launches its try, and
+    then fails ``Charge``, by its wait as by a deadline that passed."""
+    async def go() -> None:
+        tried: list[int] = []
+        source = ManualTime(NINE)
+
+        def move(till: Net) -> None:
+            tried.append(1)
+            if len(tried) == 1 or not lands:
+                raise ValueError("not yet")
+
+        inner = till(**({} if fails == "its wait" else {"net_time_deadline": Timings.after(60 * SECOND)}))
+        net = NetOperations.build([
+            Place("Bay", Net, [inner], nested=True, stepping="passive"),
+            Transition("Move", move, inputs=[Arcs.read("till", "Bay")], inline=True, tries=2, switched_off_when_failed=True,
+                       wait_between_tries=Timings.after(60 * SECOND)),
+        ], clock=Clock.simulated(NINE, rate=1, source=source), exposed=True)
+        charge = await NetOperations.fire(inner, "Charge")
+        assert charge is not None
+        if not on:
+            NetOperations.switch_off(inner, "Charge")
+        if fails == "its wait":
+            NetParams.set(inner, "pause", -1.0)
+        ctx = RunContext(net, inbox=asyncio.Queue())
+        ctx.inbox.put_nowait(Fire("Move"))
+        assert Runner.drain_inbox(ctx) == 1
+        await NetOperations.catch_up(net)
+        assert len(tried) == 1 and charge.between_tries, "held by Move, between tries"
+        source.move_on(60 * SECOND)
+        await NetOperations.catch_up(net)
+        assert len(tried) == 2 and NetOperations.net_held_by(inner) == ()
+        assert charge.outcome is not None
+        assert charge.outcome.kind == ("net_function" if fails == "its wait" else "deadline_passed")
+
+    asyncio.run(go())
+
+
 def test_a_try_whose_wait_an_observer_makes_fail_as_the_call_works_does_not_launch():
     """``Charge`` fails by its deadline as the call looks, and the program sets ``pause`` as
     it is told: ``Again``'s try, due, whose wait has failed then, launches no more."""
