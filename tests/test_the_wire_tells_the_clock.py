@@ -18,7 +18,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from petritype import (
-    Arcs, ExternalState, Guards, ManualTime, NetOperations, Place, SubnetPlace, Timings, Transition, petri_net,
+    Arcs, ExternalState, Guards, ManualTime, Net, NetOperations, Place, SubnetPlace, Timings, Transition, petri_net,
 )
 from tests.test_runner_owner import AT_REST, ISO, Harness, chain, methods, note, result, watcher
 
@@ -184,10 +184,43 @@ async def test_a_load_whose_factory_hands_back_a_net_with_a_firing_not_ended_is_
     assert code(lines) == "invalid_params"
     assert error(lines)["message"] == (
         "the clock cannot be given to the net factory 'busy' built: a firing of the net is reserved, in flight or "
-        "between tries, and a clock is given only to a net at rest"
+        f"between tries (transition 'Work' is {firing_is}), and a clock is given only to a net at rest"
     )
     assert await clock_of(h) == {"kind": "simulated", "now": AT_NINE, "rate": 0}, "the net loaded before stays"
     assert result(await h.send("get_state"))["net"] == "chain", "the net loaded before stays"
+
+
+@pytest.mark.parametrize("template, ship", [(None, "a net that is not loaded"), ("Ship", "net 'Ship' (not loaded)")])
+@pytest.mark.parametrize("deep", ["carried", "a subnet", "two deep"])
+async def test_the_refusal_names_the_firing_in_a_net_inside_and_the_way_to_it(deep, template, ship):
+    """Each net as one that is not loaded, as the Rust runner says it."""
+    @petri_net(name="yard")
+    def yard():
+        ship = NetOperations.build([
+            Place("Crates", int, [1]),
+            Transition("Inspect", lambda x: None, inputs=[Arcs.take("x", "Crates")], waits_for_launch=True, inline=True),
+        ], template=template)
+        holds = {
+            "carried": lambda: Place("Yard", Net, [ship], nested=True),
+            "a subnet": lambda: SubnetPlace("Yard", ship),
+            "two deep": lambda: SubnetPlace("Yard", NetOperations.build([Place("Berths", Net, [ship], nested=True)])),
+        }[deep]()
+        net = NetOperations.build([holds])
+        firing = threading.Thread(target=lambda: asyncio.run(NetOperations.fire(ship, "Inspect")))
+        firing.start()
+        firing.join()
+        return net
+
+    lines = await Harness(yard).send("load", {"net": "yard", "clock": STILL})
+    way = {
+        "carried": f"in {ship}, which token 1 at place 'Yard' carries",
+        "a subnet": f"in {ship}, the subnet of place 'Yard'",
+        "two deep": f"in {ship}, a net inside a net that is not loaded, the subnet of place 'Yard'",
+    }[deep]
+    assert error(lines)["message"] == (
+        "the clock cannot be given to the net factory 'yard' built: a firing of the net is reserved, in flight or "
+        f"between tries (transition 'Inspect' is reserved {way}), and a clock is given only to a net at rest"
+    )
 
 
 async def test_a_reset_makes_the_clock_again_as_it_was_loaded():

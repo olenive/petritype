@@ -117,6 +117,7 @@ import math
 from collections import deque
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+from itertools import takewhile
 from typing import Any, Awaitable, Callable, Coroutine, Optional, Sequence, Union, get_args
 
 from pydantic import TypeAdapter
@@ -148,6 +149,7 @@ from petritype.core.net_components import (
     NetEvents,
     NetHeldError,
     NetOperations,
+    NetClocks,
     NetParams,
     NotDueError,
     NotEnabledError,
@@ -1406,7 +1408,7 @@ class Owner:
             raise ProtocolError(
                 ErrorCode.INVALID_PARAMS,
                 f"the clock cannot be given to the net factory {entry.name!r} built: a firing of the net is reserved, "
-                f"in flight or between tries, and a clock is given only to a net at rest",
+                f"in flight or between tries{self._not_at_rest(net)}, and a clock is given only to a net at rest",
             ) from error
         except Exception as error:
             raise ProtocolError(ErrorCode.LOAD_FAILED, f"{type(error).__name__}: {self._said(error)}") from error
@@ -1775,6 +1777,27 @@ class Owner:
             if found is None or found[1] is not net:
                 return NetNames.not_loaded(net, around)
         return NetNames.inner(net)
+
+    def _not_at_rest(self, net: Net) -> str:
+        """The first firing that keeps ``net``, one a factory built, from being given a
+        clock (``NetClocks``), said in brackets: its transition, what its firings are and,
+        in a net inside, that net and the first step of the way down to it, with the net
+        that step leads to where the way is longer, each named as the runner names a net."""
+        found = NetClocks._first_firing(net)
+        if found is None:  # a function that ran on a thread has returned since
+            return ""
+        where, transition, reserved = found
+        said = f"transition {transition!r} {Retries.waiting_words(where, transition) if reserved else 'is in flight'}"
+        path = Waits.path(net, where)
+        if path:
+            first = path[0]
+            said += f" in {self._net_named(where)}"
+            below = list(takewhile(lambda each: each is not net, Containment.noted_around(where)))
+            if below:
+                said += f", a net inside {self._net_named(below[-1])}"
+            said += f", the subnet of place {first.place!r}" if first.is_subnet \
+                else f", which token {first.token} at place {first.place!r} carries"
+        return f" ({said})"
 
     def _net_named(self, net: Net) -> str:
         """A net as the runner's text first names it (``_wire_name``)."""
