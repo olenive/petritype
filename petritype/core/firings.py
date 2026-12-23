@@ -110,6 +110,7 @@ from petritype.core.net_components import (
     _FunctionFailed,
     _FunctionThread,
     _KeptKeys,
+    _KeyFailure,
     _Refusals,
     _RunWatch,
     _Running,
@@ -2397,9 +2398,13 @@ class _OwnChange:
     """What a call that launches or cancels changes itself, beside what it finds to land
     and the tries it finds due (``Launching``), gathered as it goes, so that the caller
     has it where the call then fails: ``flights``, the firings it launched, reserved or
-    cancelled. For the protocol runner, which answers a request by it."""
+    cancelled; and ``found``, the count of changes (``Net._gen``), as its own part began,
+    of each net carried by a token with keys that what it found had changed, by the net's
+    ``id`` (``Launching._own_begins``). For the protocol runner, which answers a request by
+    it."""
 
     flights: list[_Flight] = field(default_factory=list)
+    found: dict[int, int] = field(default_factory=dict)
 
 
 class Launching:
@@ -2635,6 +2640,8 @@ class Launching:
         launched: list[_Flight] = []
         try:
             Flights.launch_due(net, into=launched)
+            if own is not None:
+                Launching._own_begins(own)
             cancelled = Launching.cancellation(net, transition, firing, act, own)
         except Exception as error:
             Launching._land_launched(net, launched, error)
@@ -3073,6 +3080,28 @@ class Launching:
     # --- the calls a program makes ---
 
     @staticmethod
+    def _own_begins(own: _OwnChange) -> None:
+        """A call has landed what it found and launched the tries due, and changes from now
+        on what it was asked to: note the nets of each token whose keys are to be worked
+        out again by now, or failed as a read worked them out (``_OwnChange.found``)."""
+        change = _KeptKeys._now()
+        if change is None:
+            return
+        carried = [failure.carried for failure in change.failures]
+        for place, net in change.carriers.values():
+            tokens = (Containment.carried(token) for token in place._tokens)
+            carried.append(next((tuple(nets) for nets in tokens if any(each is net for each in nets)), (net,)))
+        own.found = {id(net): net._gen for nets in carried for net in nets}
+
+    @staticmethod
+    def own_key(found: dict[int, int], failure: _KeyFailure) -> bool:
+        """Whether a call, ``found`` the counts as its own part began (``_OwnChange.found``),
+        changed itself a net the token whose key failed carries, or a net inside one, whose
+        change counts in it: whether one has changed since, or what it found had changed
+        none."""
+        return any(found.get(id(net)) != net._gen for net in failure.carried)
+
+    @staticmethod
     def thread_limit(net: Net, threads: Optional[int]) -> ThreadLimit:
         """The thread limit a launching call on ``net`` judges by, that of the tree
         ``net`` is in (``ThreadLimits.of_net``): the one it states, kept by the
@@ -3141,6 +3170,8 @@ class Launching:
         try:
             thread_limit = Launching.thread_limit(net, threads)
             Flights.launch_due(net, thread_limit, into=tried, goes_on=may_try)
+            if own is not None:
+                Launching._own_begins(own)
             if transition is not None:
                 flight = Launching.named(net, transition, thread_limit, act)
             else:
@@ -3195,6 +3226,8 @@ class Launching:
         try:
             thread_limit = Launching.thread_limit(net, threads)
             Flights.launch_due(net, thread_limit, into=tried)
+            if own is not None:
+                Launching._own_begins(own)
             flight = Launching.reservation(net, transition, firing, thread_limit, act, value)
             launched.append(flight)
             observer_error = flight.observer_error
@@ -3236,6 +3269,8 @@ class Launching:
         try:
             thread_limit = Launching.thread_limit(net, threads)
             Flights.launch_due(net, thread_limit, into=tried)
+            if own is not None:
+                Launching._own_begins(own)
             Launching.none_abandoned(net, act, thread_limit)
             Launching.held(net, act)
             NestedNets.drain(net)

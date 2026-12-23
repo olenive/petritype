@@ -11,11 +11,12 @@ key failed ``key_failed``, stops a running net with the reason ``key_failed``, a
 any other by a ``key_failed`` notification."""
 
 import asyncio
+import dataclasses
 import datetime
 import math
 import sys
 from pathlib import Path
-from typing import AbstractSet
+from typing import AbstractSet, Union
 
 import pytest
 from pydantic import ValidationError
@@ -24,9 +25,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from petritype import petri_net  # noqa: E402
 from petritype.core.filters import Filters  # noqa: E402
-from petritype.core.keys import Key, Query  # noqa: E402
+from petritype.core.keys import Key, Keys, Query  # noqa: E402
 from petritype.core.net_components import Arcs, NestedNets, Net, NetOperations, Place, Transition  # noqa: E402
-from petritype import Clock, ControlSpec, ExecutionMode, KeyFailedError, ManualTime, RunContext, Runner  # noqa: E402
+from petritype import Clock, ControlSpec, ExecutionMode, KeyFailedError, ManualTime, RunContext, Runner, Timings  # noqa: E402
 from petritype.core.serialisation import Templates  # noqa: E402
 from petritype.runner.owner import Owner  # noqa: E402
 from petritype.runner.translate import Paths  # noqa: E402
@@ -600,64 +601,220 @@ class TestTheProtocolRunner:
 
         run(go())
 
-    @pytest.mark.parametrize("method, params", [
-        ("fire", {"transition": "Ring"}), ("step", {}), ("fire", {"wait": True}), ("press", {"control": "ring"}),
-        ("launch", {"transition": "Wrap"}), ("cancel", {"transition": "Wrap"}),
-    ], ids=["a named fire", "a step", "a fire that waits", "a press", "a launch", "a cancel"])
-    def test_a_request_that_lands_a_firing_another_answer_waits_for_fails_that_answer(self, method, params):
+    @pytest.mark.parametrize("method, params, gives", [
+        ("fire", {"transition": "Ring"}, "landed"), ("step", {}, "landed"), ("fire", {"wait": True}, "landed"),
+        ("press", {"control": "ring"}, "landed"), ("launch", {"transition": "Wrap"}, "landed"),
+        ("cancel", {"transition": "Wrap"}, "failed"), ("fire", {"transition": "Wrap", "wait": True}, None),
+    ], ids=["a named fire", "a step", "a fire that waits", "a press", "a launch", "a cancel", "a reservation"])
+    def test_a_key_of_a_firing_a_request_only_landed_is_told_by_the_answer_that_waits_for_it(self, method, params, gives):
         """The bay's ``Load`` has returned as the request comes, whose own call lands it,
         which fails the bay's key. The answer that waits for ``Load`` is ``key_failed``, as
-        where a wake lands it, and so is the request, whose call made the change. ``Ring``
-        and ``Wrap`` change no net a token carries."""
-        fails: set[str] = set()
+        where a wake lands it, and the request, ``Ring`` or ``Wrap`` changing no net a
+        token carries, has its own result. No notification doubles it."""
+        async def go():
+            bays = await Bays.waited_for()
+            bays.fails.add(1)
+            lines = await bays.send(method, params)
+            told, [result, waited] = Bays.answers(lines)
+            assert (waited, told) == (("2", Bays.key_failed(1)), [])
+            assert result[0] == "3"
+            [firing] = result[1]["firings"] or result[1]["reserved"]
+            assert "nested landed" in [
+                f"nested {line['params']['event']['method']}" for line in lines if line.get("method") == "nested"
+            ]
+            assert firing["transition"] in ("Ring", "Wrap")
+            assert firing.get("status") == gives, firing
 
-        def crates(bay: Net) -> int:
-            if fails:
+        run(go())
+
+    def test_where_a_request_changed_the_net_too_both_answers_tell_the_key(self):
+        """It lands ``Load``, which answer 2 waits for, then launches another in the same
+        bay: the key, asked once, failed after both changes, and each answer tells its own."""
+        async def go():
+            bays = await Bays.waited_for()
+            bays.fails.add(1)
+            told, answers = Bays.answers(await bays.send("launch", {"transition": "Pack", **bays.at(1)}))
+            assert (told, answers) == ([], [("3", Bays.key_failed(1)), ("2", Bays.key_failed(1))])
+
+        run(go())
+
+    def test_each_answer_tells_the_key_its_own_change_failed(self):
+        """The request lands ``Load`` in the first bay and launches ``Pack`` in the second."""
+        async def go():
+            bays = await Bays.waited_for()
+            bays.fails.update({1, 2})
+            told, answers = Bays.answers(await bays.send("launch", {"transition": "Pack", **bays.at(2)}))
+            assert (told, answers) == ([], [("3", Bays.key_failed(2)), ("2", Bays.key_failed(1))])
+
+        run(go())
+
+    def test_a_request_that_ends_itself_the_firing_an_answer_waits_for_tells_the_key_too(self):
+        """A ``cancel`` of ``Retry`` between tries, which answer 3 waits for: the change is
+        the request's, and the end is what that answer waits for."""
+        async def go():
+            bays = await Bays.loaded()
+            assert Bays.answers(await bays.send("launch", {"transition": "Retry", "wait": True, **bays.at(1)})) == ([], [])
+            bays.fails.add(1)
+            [firing] = [each.handle.id for each in bays.nets[0]._live.values() if each.handle.between_tries]
+            told, answers = Bays.answers(await bays.send("cancel", {"firing": firing, **bays.at(1)}))
+            assert (told, answers) == ([], [("3", Bays.key_failed(1)), ("2", Bays.key_failed(1))])
+
+        run(go())
+
+    def test_a_key_of_a_token_that_carries_two_nets_is_the_landing_s_where_one_alone_changed(self):
+        """The second bay's token carries a second net, which nothing changed: the request
+        only landed what failed the key."""
+        async def go():
+            bays = await Bays.waited_for(bay=2)
+            bays.fails.add(2)
+            told, answers = Bays.answers(await bays.send("fire", {"transition": "Ring"}))
+            assert told == [] and answers[1] == ("2", Bays.key_failed(2)) and "firings" in answers[0][1]
+
+        run(go())
+
+    def test_a_key_an_observer_read_as_the_firing_landed_is_told_by_the_answer_that_waits_for_it(self):
+        """It is asked then, before the request changes anything itself, and not again."""
+        async def go():
+            bays = await Bays.waited_for()
+            net = bays.wire.owner._loaded.outer.net
+            place, read = net.place_named("Bays"), []
+
+            def seen(event, _path, _net) -> None:
+                if type(event).__name__ == "Landed" and event.transition == "Load":
+                    read.append(Keys.kept_at(place, 0, place.tokens[0]))
+
+            NetOperations.observe(net, seen, inside=True)
+            bays.fails.add(1)
+            told, answers = Bays.answers(await bays.send("fire", {"transition": "Ring"}))
+            assert read == [{}], "the key failed as it was read"
+            assert told == [] and answers[1] == ("2", Bays.key_failed(1)) and "firings" in answers[0][1]
+
+        run(go())
+
+    def test_a_key_of_a_firing_no_answer_waits_for_is_the_request_s_that_landed_it(self):
+        async def go():
+            bays = await Bays.loaded()
+            await NetOperations.launch(bays.nets[0], "Load")
+            await Bays.returned()
+            bays.fails.add(1)
+            told, answers = Bays.answers(await bays.send("fire", {"transition": "Ring"}))
+            assert (told, answers) == ([], [("2", Bays.key_failed(1))])
+
+        run(go())
+
+
+@dataclasses.dataclass
+class Two:
+    """A bay and a net beside it, in one token."""
+
+    bay: Net
+    beside: Net
+
+    def __petritype_nets__(self) -> dict[str, Net]:
+        return {"bay": self.bay, "beside": self.beside}
+
+
+class Bays:
+    """The runner on a net of two bays, each keyed by its crates, the key of a bay whose
+    number, from 1, is in ``fails`` raising; the second's token carries a net beside it. In a
+    bay ``Load``, async, ``Pack``, inline, and ``Retry``, whose try fails, are reserved each.
+    ``Ring`` and ``Wrap`` of the net around, ``Wrap`` reserved, change no bay."""
+
+    def __init__(self) -> None:
+        self.fails: set[int] = set()
+        self.nets: list[Net] = []
+        self.waiting: list = []
+
+        def crates(token) -> int:
+            bay = token.bay if isinstance(token, Two) else token
+            if self.nets and self.nets.index(bay) + 1 in self.fails:
                 raise RuntimeError("the Bays key broke")
             return len(bay.place_named("Crates").tokens)
 
         async def load(crate: int) -> int:
             return crate
 
+        def fail(crate: int) -> int:
+            raise ValueError("dropped")
+
+        def moves(name: str, function, **more) -> Transition:
+            return Transition(name, function, inputs=[Arcs.take("crate", "Crates")],
+                              outputs=[Arcs.output("out", "Loaded")], waits_for_launch=True, **more)
+
+        def bay() -> Net:
+            return NetOperations.build([
+                Place("Crates", int, [1, 2, 3]), Place("Loaded", int), moves("Load", load),
+                moves("Pack", lambda crate: crate, inline=True),
+                moves("Retry", fail, inline=True, tries=2,
+                      wait_between_tries=Timings.after(datetime.timedelta(seconds=60))),
+            ])
+
         def bell(name: str, **more) -> Transition:
             return Transition(name, lambda bell: None, inputs=[Arcs.take("bell", "Bells")], inline=True, **more)
 
         @petri_net(name="bays", controls={"ring": ControlSpec.fire("Ring", "Ring")})
         def bays() -> Net:
-            bay = NetOperations.build([
-                Place("Crates", int, [1]), Place("Loaded", int),
-                Transition("Load", load, inputs=[Arcs.take("crate", "Crates")], outputs=[Arcs.output("out", "Loaded")],
-                           waits_for_launch=True),
-            ])
             return NetOperations.build([
-                Place("Bays", Net, [bay], nested=True, stepping="passive", keys={"crates": Key(crates, kind=int)}),
-                Place("Bells", int, [1, 2, 3]), bell("Ring"), bell("Wrap", waits_for_launch=True),
+                Place("Bays", Union[Net, Two], [bay(), Two(bay(), NetOperations.build([Place("Shelf", int)]))],
+                      nested=True, stepping="passive", keys={"crates": Key(crates, kind=int)}),
+                Place("Bells", int, [1, 2, 3]), bell("Ring"), bell("Wrap", waits_for_launch=True, auto_concurrency=2),
             ])
 
-        async def go():
-            wire = Wire(bays)
-            await wire.send("load", {"net": "bays"})
-            net = wire.owner._loaded.outer.net
-            [bay] = net.place_named("Bays").tokens
-            await NetOperations.fire(net, "Wrap")
-            await NetOperations.fire(bay, "Load")
-            waiting = await wire.send("launch", {"transition": "Load", "nested_id": str(bay.net_id)})
-            assert not [line for line in waiting.lines if "id" in line], "it waits for its firing"
-            for _ in range(3):
-                await asyncio.sleep(0)  # Load, a task, begins and returns
-            fails.add("Bays")
-            lines = list((await wire.send(method, params)).lines)
-            error = {
-                "message": "KeyFailedError: key 'crates' of token 1 in 'Bays' cannot be read: its function raised "
-                           "RuntimeError: the Bays key broke",
-                "code": "key_failed", "data": {"key": "crates", "place": "Bays", "token": "1"},
-            }
-            assert [line for line in lines if "id" in line] == [{"id": "3", "error": error}, {"id": "2", "error": error}]
-            assert not [line for line in lines if line.get("method") == "key_failed"]
-            for launch in waiting.launches:
-                launch.coroutine.close()
+        self.wire = Wire(bays)
 
-        run(go())
+    @staticmethod
+    async def loaded() -> "Bays":
+        """The runner with the net loaded, request 1, ``Wrap`` and each bay's transitions reserved."""
+        bays = Bays()
+        await bays.wire.send("load", {"net": "bays"})
+        net = bays.wire.owner._loaded.outer.net
+        first, second = net.place_named("Bays").tokens
+        bays.nets = [first, second.bay]
+        await NetOperations.fire(net, "Wrap")
+        for bay in bays.nets:
+            for name in ("Load", "Pack", "Retry"):
+                await NetOperations.fire(bay, name)
+        return bays
+
+    @staticmethod
+    async def returned() -> None:
+        for _ in range(3):
+            await asyncio.sleep(0)  # Load, a task, begins and returns
+
+    @staticmethod
+    async def waited_for(bay: int = 1) -> "Bays":
+        """``loaded``, then request 2, a ``launch`` of the ``Load`` of a bay, which has
+        returned with nothing to land it, its answer waiting."""
+        bays = await Bays.loaded()
+        assert Bays.answers(await bays.send("launch", {"transition": "Load", **bays.at(bay)})) == ([], [])
+        await Bays.returned()
+        return bays
+
+    def at(self, bay: int) -> dict:
+        return {"nested_id": str(self.nets[bay - 1].net_id)}
+
+    async def send(self, method: str, params: dict) -> list:
+        out = await self.wire.send(method, params)
+        for launch in out.launches:
+            launch.coroutine.close()  # no wake lands anything here
+        return list(out.lines)
+
+    @staticmethod
+    def answers(lines: list) -> tuple[list, list]:
+        """The ``key_failed`` notifications of ``lines``, and each answer's id with its
+        result or its error."""
+        return (
+            [line for line in lines if line.get("method") == "key_failed"],
+            [(line["id"], line.get("result", line.get("error"))) for line in lines if "id" in line],
+        )
+
+    @staticmethod
+    def key_failed(bay: int) -> dict:
+        return {
+            "message": f"KeyFailedError: key 'crates' of token {bay} in 'Bays' cannot be read: its function raised "
+                       f"RuntimeError: the Bays key broke",
+            "code": "key_failed", "data": {"key": "crates", "place": "Bays", "token": str(bay)},
+        }
 
 
 def yard_of_bays(fails: AbstractSet[str], *, breaks: bool = False, on_a_thread: bool = True, observed: bool = False):
