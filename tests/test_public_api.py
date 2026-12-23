@@ -4,6 +4,7 @@ that keeps its standard-library base."""
 
 import importlib
 import re
+import typing
 from pathlib import Path
 
 import petritype
@@ -155,6 +156,16 @@ def test_the_readme_imports_library_names_from_the_top_level():
         if not line.startswith("petritype.plotting")
     ]
     assert not deep, f"README examples import from {sorted(set(deep))}; import those names from `petritype`"
+
+
+def test_the_firings_a_net_lists_are_of_types_the_top_level_gives():
+    """What ``NetOperations`` answers of a net's firings, reserved, in flight and
+    between tries, is a tuple of a type ``petritype.__all__`` lists."""
+    for listed in ("firings_reserved", "firings_in_flight", "firings_between_tries"):
+        hints = typing.get_type_hints(getattr(petritype.NetOperations, listed), vars(net_components))
+        of, _ = typing.get_args(hints["return"])
+        assert of.__name__ in petritype.__all__, f"NetOperations.{listed} answers {of.__name__}, which is not exported"
+        assert getattr(petritype, of.__name__) is of
 
 
 def test_the_data_structures_hold_no_unused_alias():
