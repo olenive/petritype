@@ -77,6 +77,9 @@ class ErrorCode(StrEnum):
     THREAD_UNAVAILABLE = "thread_unavailable"
     NO_SPAWNER = "no_spawner"
     WAIT_WOULD_BLOCK = "wait_would_block"
+    # A driving request from a viewer that has had one of the same or a higher number
+    # applied (§3, §6.7).
+    OVERTAKEN = "overtaken"
     # A ``launch`` or a ``cancel`` naming nothing reserved, a firing not reserved, or a
     # transition that does not wait for its launch (§3, §6.3).
     NOT_RESERVED = "not_reserved"
@@ -98,12 +101,16 @@ class ErrorCode(StrEnum):
 
 class ProtocolError(Exception):
     """A request that must be answered with an error response. Raised by the
-    runner's handlers and turned into ``{"id", "error": {"message", "code"}}``."""
+    runner's handlers and turned into ``{"id", "error": {"message", "code", "data"?}}``.
+    ``applied`` says that the request left something standing though it is answered with
+    an error, a launch say, so that it takes its number (PROTOCOL.md §6.7)."""
 
-    def __init__(self, code: ErrorCode, message: str):
+    def __init__(self, code: ErrorCode, message: str, data: Optional[dict] = None, *, applied: bool = False):
         super().__init__(message)
         self.code = code
         self.message = message
+        self.data = data
+        self.applied = applied
 
 
 # --- the omit-None base -------------------------------------------------------------------

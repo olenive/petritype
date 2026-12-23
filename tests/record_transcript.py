@@ -31,10 +31,9 @@ nested id is a capture named after its holder and its name there
 §12.7). A port place's tokens carry their subnet's ids, so a token the net around
 the subnet names by ``port`` beside ``place`` is named in the subnet, where its id
 was minted (``level_1_ada``): the same token has the same capture in both views. A
-firing's id (``firing``) and ``running_stamp`` are kept as they are: both runtimes
-count alike. A path is
-kept as the list of steps it is, its place and net names as they stand and each
-step's token id the capture of that token, or
+firing's id (``firing``), ``running_stamp`` and ``last_applied`` are kept as they
+are: both runtimes count alike. A path is kept as the list of steps it is, its place
+and net names as they stand and each step's token id the capture of that token, or
 ``"<id>"`` where the token has not been named yet (a path is no place to name
 one: the token is named where its label is seen). A token that an ``inject``'s
 answer is the first line to name, one the connection's filter hid, is named after

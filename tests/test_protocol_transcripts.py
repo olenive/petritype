@@ -25,7 +25,8 @@ the same to both:
 - A firing is told in two pieces, ``launched`` and then ``landed`` or
   ``failed``, each compared as it stands. A firing's id, ``firing``, is a
   number both runtimes count alike, so it stands in a transcript as it is, and so
-  does ``running_stamp``, which counts the changes of ``running``.
+  do ``running_stamp``, which counts the changes of ``running``, and
+  ``last_applied``, the number of a request the transcript sent.
 
 Two more masks, each needed for a transcript that holds against both runtimes:
 
@@ -420,7 +421,7 @@ MASKED_KEYS = {
 }
 
 # Keys whose value both runtimes count alike, which a shared transcript holds as it is (§11).
-COUNTED_KEYS = frozenset({"running_stamp"})
+COUNTED_KEYS = frozenset({"running_stamp", "last_applied"})
 
 # The instants a net tells on its clock (§5): masked, unless the transcript's clock
 # stands still, a simulated clock at rate 0, which reads alike in every runtime (§11).
@@ -879,6 +880,19 @@ def test_a_shared_transcript_holds_the_running_stamp_as_a_number():
     assert masker.line({"id": "4", "result": {"status": "stopped", "marking_stamp": 4, **pair}})["result"] == {
         "status": "stopped", **kept,
     }
+
+
+def test_a_shared_transcript_holds_the_last_number_applied_as_a_number():
+    """An ``overtaken`` answer's ``last_applied`` is a number the transcript sent (§6.7),
+    so it stands unmasked, as the ``running_stamp`` beside it does."""
+    from tests.record_transcript import Masker
+
+    data = {"last_applied": 2, "running": True, "running_stamp": 3}
+    assert not _unsafe({"data": data}, "x")
+    for mask in ("<stamp>", ANY):
+        assert _unsafe({"data": {**data, "last_applied": mask}}, "x")
+    refused = {"id": "20", "error": {"message": "overtaken", "code": "overtaken", "data": data}}
+    assert Masker().line(refused)["error"] == {"message": "<label>", "code": "overtaken", "data": data}
 
 
 def test_the_recorder_names_a_ports_tokens_in_their_subnet():

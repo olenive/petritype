@@ -214,6 +214,17 @@ OUTER_ONLY = frozenset({
     "set_clock_rate",
 })
 
+# The driving requests, those that change the net or whether it runs, which a viewer may number (§6.7).
+DRIVING = frozenset({
+    "load", "reset", "start", "stop", "fire", "step", "launch", "cancel", "inject", "switch_on", "switch_off",
+    "set_param", "press", "advance", "set_clock_rate",
+})
+# The longest ``viewer`` and the highest ``request_number``, the last whole number every JSON reader keeps
+# exactly; and of how many viewers, the last to have a request applied, the numbers are kept (§6.7).
+LONGEST_VIEWER = 100
+HIGHEST_REQUEST_NUMBER = 2**53 - 1
+VIEWERS_KEPT = 1000
+
 # A launch's refusal, by the library's error, as the wire codes it (§3), in the library's order.
 REFUSALS: tuple[tuple[type, ErrorCode], ...] = (
     (HeldByFiringError, ErrorCode.HELD_BY_FIRING),
@@ -669,6 +680,9 @@ class Owner:
         # (``Outgoing.returning``), each with the generation it was abandoned in,
         # until each is told returned.
         self._watching: list[tuple[AbandonedFunction, int]] = []
+        # The highest ``request_number`` applied from each viewer, the viewer whose request
+        # was applied last at the end, kept across load and reset (``_judge_number``).
+        self._numbers: dict[str, int] = {}
 
     # --- read-only views for the io layer ---
 
@@ -1020,7 +1034,10 @@ class Owner:
         answered ``key_failed`` (``_key_failed``), or, answered with an error of its
         own, the key is told by a notification (``_unanswered``). A ``load`` and a
         ``reset`` run a factory, whose calls are a program's own, each raising what
-        fails in it."""
+        fails in it. A driving request with a number is judged by it before anything
+        else it asks (``_judge_number``), and takes it once it is applied: answered with a
+        result, now or as its firings end, or with an error that leaves its change or a
+        launch standing (``ProtocolError.applied``, ``_take_number``)."""
         request_id, method, params = request.id, request.method, request.params
         if method not in METHODS:
             out.lines.append(Lines.error(request_id, ErrorCode.UNKNOWN_METHOD, f"no such method: {method!r}"))
@@ -1029,7 +1046,11 @@ class Owner:
             out.lines.append(Lines.error(request_id, ErrorCode.INVALID_PARAMS, "params must be an object"))
             return False
         change = None
+        number: Optional[tuple[str, int]] = None
+        applied = True
         try:
+            if ("request_number" in params or "viewer" in params) and method in DRIVING:
+                number = self._judge_number(params)
             if method == "describe":
                 out.lines.append(Lines.result(request_id, self.describe()))
             elif method == "shutdown":
@@ -1040,12 +1061,11 @@ class Owner:
                 await self._load(request_id, params, out)
             elif self._loaded is None:
                 raise ProtocolError(ErrorCode.NOT_LOADED, f"{method} needs a loaded net")
+            elif method in OUTER_ONLY and ("path" in params or "nested_id" in params):
+                raise ProtocolError(ErrorCode.INVALID_PARAMS, f"{method} acts on the outer net: no path or nested_id")
+            elif method == "reset":  # a factory's net, whose calls are the program's own
+                await self._reset(request_id, params, out)
             else:
-                if method in OUTER_ONLY and ("path" in params or "nested_id" in params):
-                    raise ProtocolError(ErrorCode.INVALID_PARAMS, f"{method} acts on the outer net: no path or nested_id")
-                if method == "reset":  # a factory's net, whose calls are the program's own
-                    await self._reset(request_id, params, out)
-                    return False
                 with _KeptKeys.collected() as change:
                     done = getattr(self, f"_{method}")(request_id, params, out)
                     if inspect.isawaitable(done):
@@ -1054,13 +1074,54 @@ class Owner:
                     self._key_failed(request_id, change.failures, out)
         except ProtocolError as error:
             self._unanswered(change, out)
-            out.lines.append(Lines.error(request_id, error.code, error.message))
+            out.lines.append(Lines.error(request_id, error.code, error.message, error.data))
+            applied = error.applied
         except Exception as error:  # the owner must survive anything a handler meets
+            applied = False
             self._unanswered(change, out)
             out.lines.append(Lines.error(
                 request_id, ErrorCode.INTERNAL, f"{type(error).__name__}: {self._said(error)}",
             ))
+        if number is not None and applied:
+            self._take_number(*number)
         return False
+
+    def _judge_number(self, params: dict) -> tuple[str, int]:
+        """The ``viewer`` and ``request_number`` of a driving request that carries either
+        (PROTOCOL.md §6.7): ``invalid_params`` for one without the other or a value of
+        another kind, a number with a fraction written among them, and ``overtaken`` for a
+        number at or below the highest applied from that viewer, its ``data`` saying which
+        that is and whether the net runs."""
+        if "viewer" not in params or "request_number" not in params:
+            raise ProtocolError(
+                ErrorCode.INVALID_PARAMS, 'a request carries "viewer" and "request_number" together, or neither',
+            )
+        viewer, number = params["viewer"], params["request_number"]
+        if not isinstance(viewer, str) or not 1 <= len(viewer) <= LONGEST_VIEWER:
+            raise ProtocolError(
+                ErrorCode.INVALID_PARAMS, f'"viewer" must be a string of 1 to {LONGEST_VIEWER} characters',
+            )
+        if isinstance(number, bool) or not isinstance(number, int) or not 1 <= number <= HIGHEST_REQUEST_NUMBER:
+            raise ProtocolError(
+                ErrorCode.INVALID_PARAMS,
+                f'"request_number" must be a whole number from 1 to {HIGHEST_REQUEST_NUMBER}, not {number!r}',
+            )
+        last_applied = self._numbers.get(viewer, 0)
+        if number <= last_applied:
+            raise ProtocolError(
+                ErrorCode.OVERTAKEN,
+                f"request {number} of viewer {viewer!r} is overtaken: its request {last_applied} is applied already",
+                {"last_applied": last_applied, **self._run_told()},
+            )
+        return viewer, number
+
+    def _take_number(self, viewer: str, number: int) -> None:
+        """A request of ``viewer`` numbered ``number`` was applied: the highest from it. A
+        viewer is forgotten once ``VIEWERS_KEPT`` others have had one applied since."""
+        self._numbers.pop(viewer, None)
+        self._numbers[viewer] = number
+        if len(self._numbers) > VIEWERS_KEPT:
+            del self._numbers[next(iter(self._numbers))]
 
     def _key_failed(self, request_id: str, failures: list[_KeyFailure], out: Outgoing) -> None:
         """A request whose change stood though a key of a token whose net it changed
@@ -2282,9 +2343,10 @@ class Owner:
         function, a priority, a timing or a selector that failed, or a copy of a token.
         Its words say how many launches the call had made by then, a later try's
         counted (``_launches_in``); those, and what the call landed, are told before
-        the error. A due try it was refused a thread for is told by the answer that
-        waits for that try's firing too (``_Loaded.no_thread_answered``). A try due
-        that the firing held back has a wake of its own to launch it (``_tries_timer``)."""
+        the error, and where there was one the request is applied (``ProtocolError.applied``).
+        A due try it was refused a thread for is told by the answer that waits for that
+        try's firing too (``_Loaded.no_thread_answered``). A try due that the firing held
+        back has a wake of its own to launch it (``_tries_timer``)."""
         try:
             handles = await call()
             self._loaded.let_go = True
@@ -2304,6 +2366,7 @@ class Owner:
             raise ProtocolError(
                 ErrorCode.NET_FUNCTION_FAILED,
                 f"{act} met an error {when}: {type(error).__name__}: {self._said(error)}",
+                applied=launches > 0,
             ) from error
 
     async def _fire(self, request_id: str, params: dict, out: Outgoing) -> None:

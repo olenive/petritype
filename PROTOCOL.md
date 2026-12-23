@@ -125,6 +125,7 @@ without parsing `message`:
 |---|---|
 | `unknown_method` | no such method |
 | `invalid_params` | params missing or of the wrong shape |
+| `overtaken` | a driving request from a viewer that has had one of the same or a higher number applied; nothing changes, and `data` says which (§6.7) |
 | `not_loaded` | the method needs a loaded net |
 | `unknown_net` | `load` named a net this process does not carry, or a `path` or `nested_id` (§12.1) names no live inner net |
 | `load_failed` | the factory raised or the net did not build |
@@ -220,7 +221,7 @@ response.
   lower one it ignores `running` alone: `marking_stamp` orders the rest,
   and does not order `running`, since a `start` and a `stop` change no
   marking. Like `marking_stamp` it goes on through `load` and `reset`; a
-  new net process starts both at 0.
+  new net process starts both at 0 (§9.1, rule 7).
 
 ## 5. The state shape
 
@@ -904,7 +905,8 @@ the outer net, as before. `port` beside `place` names a port place of the
 subnet place `place` (§12.7).
 
 Every result but those of `describe` and `shutdown` also carries `running`
-and `running_stamp` (§4), which the table leaves out.
+and `running_stamp` (§4), which the table leaves out. Every driving request
+also takes `viewer` and `request_number` (§6.7).
 
 ### 6.1 `describe`
 
@@ -1428,6 +1430,65 @@ and carries the value, nothing more.
   net: it writes at any place of an encapsulated net, where an `inject` would
   answer `encapsulated_net` (§12.7, since 2026-11-23).
 
+### 6.7 Driving requests and their order
+
+A **driving request** changes the net or whether it runs: `load`, `reset`,
+`start`, `stop`, `fire`, `step`, `launch`, `cancel`, `inject`, `switch_on`,
+`switch_off`, `set_param`, `press`, `advance` and `set_clock_rate`.
+
+Requests sent one after another may arrive in another order, since a relay
+(§9) carries each on its own. A viewer therefore numbers its driving requests
+with two params, sent together:
+
+- **`viewer`**, a string of 1 to 100 characters it chooses for itself at
+  random, so that no two viewers share one. A viewer that has lost its count,
+  as a page loaded again has, chooses a new one.
+- **`request_number`**, a whole number from 1 to 2^53 - 1, higher at each
+  driving request it sends; numbers may be left out.
+
+One without the other, or a value of another kind, is `invalid_params`. With
+neither, a request is applied as it arrives: a host that writes to one pipe
+has an order already. Any other method ignores both.
+
+The runner keeps the highest number applied from each viewer, through `load`
+and `reset`. A driving request numbered at or below it is refused `overtaken`
+before anything else it asks is looked at, and changes nothing. For example,
+with the net at rest:
+
+1. A viewer sends `start` with number 5 and at once `stop` with number 6. The
+   `stop` arrives first and is applied: `running: false`.
+2. The `start` arrives, and is refused. The net stays at rest, as the viewer
+   last asked:
+
+   ```json
+   {"id": "31", "error": {"code": "overtaken",
+     "message": "request 5 of viewer 'k3v9' is overtaken: its request 6 is applied already",
+     "data": {"last_applied": 6, "running": false, "running_stamp": 4}}}
+   ```
+
+3. The viewer sends `start` with number 7, which is applied: `running: true`,
+   `running_stamp: 5`.
+
+**`last_applied`** is the highest number applied from that viewer; `running`
+and `running_stamp` are as in a result. A request sent once and refused so did
+nothing, and may be sent again under a new number. One whose answer never came
+is sent again under its own number, so that it is applied once at most;
+refused with `last_applied` equal to that number, it was applied already, and
+with a higher one the viewer reads the state to learn whether it was.
+
+A request is **applied** when it is answered with a result, or with an error
+that leaves its change or a launch standing: `key_failed`, or
+`net_function_failed` after a launch. One that waits for its firings is applied
+as it launches them. Any other refusal takes no number. A runner may forget a
+viewer once 1000 others have had a request applied since.
+
+A viewer sends `start`, `stop` and `reset` at once, whatever it still waits
+for, and the highest number wins: a `reset` that a later `start` overtakes is
+dropped, so a viewer that wants both waits between them. Before any other
+driving request it waits for the answers to its earlier ones. Numbers order
+one viewer's requests; those of two are applied as they arrive. They are no
+access control.
+
 ## 7. Notifications
 
 Every notification, one inside a `nested` too, carries `marking_stamp` (after
@@ -1597,9 +1658,10 @@ A host that serves the net to remote viewers relays the same shapes:
 
 - Each method is an HTTP request carrying `params`, in its body or, for a
   read, in its query string as §9.1 says, and whose JSON
-  answer is `result`, or an error status carrying `{detail, reason}` with
-  `reason` the protocol error code. The routes are the server's to choose;
-  petritype-server's are in its design doc.
+  answer is `result`, or an error status carrying `{detail, reason, data?}`,
+  `reason` the protocol error code and `data` the error's, where it has one.
+  The routes are the server's to choose; petritype-server's are in its design
+  doc.
 - Each notification becomes one server-sent event whose `kind` is the
   notification `method` and whose `data` is its `params`. The relay may wrap
   it in an envelope of its own (petritype-server adds `seq`, `ts`, `net_id`,
@@ -1660,6 +1722,16 @@ Since 2026-11-22, for version 2. They ask nothing new of a net process.
    choose per net process from that process's `describe` (§10). It passes
    each process's messages on unchanged and never translates between
    versions.
+6. **Numbered requests.** A relay passes `params` on whole, `viewer` and
+   `request_number` (§6.7) among them, and an error's `data` back. It puts no
+   request in order: the runner judges them. A request of its own carries
+   neither param.
+7. **A new net process** starts its generation, its stamps and the numbers of
+   §6.7 afresh. A relay that starts one for a net it serves sends `stream_gap`
+   before the first line of it. At any `stream_gap` a viewer drops the
+   generation and the stamps it holds, takes those of the states it then
+   reads, and ignores the `running` and the stamps of answers to requests it
+   sent before.
 
 ### 9.2 What is the server's own
 
@@ -1708,8 +1780,10 @@ enforces that by its own means (§13.4).
   and `outer_marking_version` `outer_marking_stamp`, so that a version is
   the protocol's or a release's alone (§4, §12.7); `running_stamp` stands
   beside `running`, and every result but those of `describe` and `shutdown`
-  carries both (§4, §6, §7); and an entry of `nets`, a subnet place's `subnet`
-  and the answer to `get_token` carry `marking_stamp` (§6.5, §12.2, §12.7). A
+  carries both (§4, §6, §7); an entry of `nets`, a subnet place's `subnet`
+  and the answer to `get_token` carry `marking_stamp` (§6.5, §12.2, §12.7);
+  and a driving request may carry `viewer` and `request_number`, and is
+  refused `overtaken` where a later one was applied first (§3, §6.7). A
   reader of version 4 does not read version 3.
 - Version 3 differs from version 2 in these points. Most are names, each
   now the Petri net literature's term or plain words:
@@ -2028,9 +2102,9 @@ against the runner binary.
   runtimes and are written as they are; every `detail` is `"<any>"`. It carries a `fill` only as a hex
   value (`"#rrggbb"`, lowercase), which both runtimes write alike, and pins
   `topology.controls` (§5.1) as the net declares it, labels included. It
-  holds each `firing` and `running_stamp` as a number, unmasked, since both
-  runtimes count firings alike (§7.1) and change `running` at the same line
-  (§4).
+  holds each `firing`, `running_stamp` and `last_applied` as a number,
+  unmasked, since both runtimes count firings alike (§7.1) and change
+  `running` at the same line (§4).
 - **Every load states `threads`.** **A recording is exact**: no
   exchange's lines or their order depend on timing, so a `step` that launches
   several firings has inline transition functions, or one function on a
@@ -2077,7 +2151,7 @@ in modules of their own.
 | `parcel-distribution` | Py `tests/protocol_nets/parcel_distribution.py`; Rs `petritype/examples/parcel_distribution/net.rs` | `01` describe, load, reads and errors; `02` `fire` with and without `wait`, a named `fire` and its refusals, inject, tokens, log; `03` switches, reset, shutdown; `04` a run | the requests every runner answers; reset arcs with a least, inhibitor arcs, two outputs, a list and an empty one, a port |
 | `transit` | Py `examples/tokens_as_nets/transit.py`; Rs `petritype/examples/transit/net.rs` | `05` | nets carried by tokens: paths, nested ids, templates, outer-first stepping, `reaches`; a load parameter and `set_param`; a net injected as JSON; an `inject` refused inside an encapsulated net |
 | `wildlife` | Py `examples/token_view_filtering/wildlife.py`; Rs `petritype/examples/wildlife/net.rs` | `06` | keys; filters on arcs, a parameter among them; `query`, `distinct`, a connection filter and a firing it hides; `set_param`; a priority function that reads its token and a parameter, so `set_param` changes what is firable |
-| `shop` | Py `examples/arcs_on_empty_places/shop.py`; Rs `petritype/examples/shop/net.rs` | `07` | a survey arc of least 0 on a place usually empty; two outputs by name; a `"24/7"` net's `start`, `idle`, `inject` while running and `stop` |
+| `shop` | Py `examples/arcs_on_empty_places/shop.py`; Rs `petritype/examples/shop/net.rs` | `07` | a survey arc of least 0 on a place usually empty; two outputs by name; a `"24/7"` net's `start`, `idle`, `inject` while running and `stop`; numbered requests of two viewers: overtaken, repeated, refused without taking a number, malformed, and after a `reset` |
 | `traffic-light` | Py `examples/arcs_on_empty_places/traffic_light.py`; Rs `petritype/examples/traffic_light/net.rs` | `08` | a reset arc of least 0, a read arc, a guard on two arcs; controls and `press`, one that fires answered at launch and one refused; a place filled with its token's colour; `Hold`, which waits for its launch: reserved by a `fire`, a fire control and a `step` beside a launch, holding the light it reads so that a run stops `waiting` for its launch, a state says so, launched with a value by `launch` and by a launch control, each landing with a note; `not_reserved` three ways and on a press |
 | `levels` | Py `examples/subnet_places/levels.py`; Rs `petritype/examples/levels/net.rs` | `09` | subnet places: arcs into and out of ports, two levels from one template with different parameters, ports named by their pair, writes refused at an encapsulated net, a run |
 | `stepping-rules` | Py `tests/protocol_nets/stepping_rules.py`; Rs `nets.rs` | `10` | the four stepping rules over two levels of nets; registered templates |

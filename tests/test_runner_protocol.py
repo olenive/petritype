@@ -111,7 +111,7 @@ def test_the_error_codes_are_the_closed_set():
         "tokens_being_read", "carrier_busy", "waiting_for_thread", "thread_unavailable", "no_spawner",
         "wait_would_block", "not_reserved",
         "clock_not_simulated", "due_first", "not_due", "net_function_failed", "key_failed", "unsupported",
-        "internal",
+        "internal", "overtaken",
     }
 
 
