@@ -388,6 +388,11 @@ class Paths:
         return [step.wire() for step in steps]
 
 
+# A net as the library's words name one that no template built (``EncapsulatedNets.label``), its quote
+# marks as they are or as a ``repr`` escapes them: ``net '#7'``, or ``'#7'`` where it is named again.
+_LIBRARY_ID = re.compile(r"(?P<net>\b(?:the )?net )?(?P<quote>\\*')#(?P<id>\d+)(?P=quote)")
+
+
 class NetNames:
     """How the runner's text names a net (PROTOCOL.md §3), as a request addresses
     it and never by the library's ``#`` and net id. Each gives the net as first named
@@ -416,7 +421,7 @@ class NetNames:
         if net.template is not None:
             named = f"net {net.template!r} (not loaded)"
             return named, named
-        return "a net that is not loaded", "that net" if around else "the net"
+        return NetNames.unknown(net.net_id)[0], "that net" if around else "the net"
 
     @staticmethod
     def said(error: BaseException, name: Callable[[Net, bool], tuple[str, str]],
@@ -426,6 +431,30 @@ class NetNames:
         it is."""
         said = _Refusals.words(error, name, act)
         return str(error) if said is None else said
+
+    @staticmethod
+    def unknown(_net_id: int) -> tuple[str, str]:
+        """A net known by its id alone, which is not loaded and which no template built."""
+        return "a net that is not loaded", "the net"
+
+    @staticmethod
+    def read_out(text: str, name: Callable[[int], tuple[str, str]]) -> str:
+        """``text``, words of the program's that may quote the library's with nothing that
+        links the two, with each net they name by the library's ``#`` and net id named by
+        ``name``, handed the id: ``net '#7'`` and ``the net '#7'``, and ``'#7'`` alone
+        where ``text`` names that net so too, as the library's words name it again. The
+        name's quote marks are spelt as those it stands for, a ``repr``'s escaped ones
+        too. Any other word is the program's own and stays, a ``'#7'`` nothing calls a net
+        and a net by its template, which does not say which net it is, among them."""
+        nets = {found["id"] for found in _LIBRARY_ID.finditer(text) if found["net"]}
+
+        def named(found: re.Match[str]) -> str:
+            if found["id"] not in nets:
+                return found[0]
+            first, again = name(int(found["id"]))
+            return (first if found["net"] else again).replace("'", found["quote"])
+
+        return _LIBRARY_ID.sub(named, text) if nets else text
 
 
 class StrictJson:

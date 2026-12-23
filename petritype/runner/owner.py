@@ -1213,7 +1213,7 @@ class Owner:
         first, *others = failures
         words = self._words(first.error) if typed else self._said(first.error)
         for other in others:
-            words += f"; {_KeptKeys.said(other.error)}"
+            words += f"; {self._read_out(_KeptKeys.said(other.error))}"
         return words
 
     def _key_data(self, failure: _KeyFailure) -> dict:
@@ -1807,8 +1807,26 @@ class Owner:
         """An error's message as the runner's text gives it: a refusal of the
         library's names each net as ``_wire_name`` does, where the library gives a
         template or ``#`` and a net id, and says ``act`` for what was refused when
-        given."""
-        return NetNames.said(error, self._wire_name, act)
+        given; so does an error of the program's that quotes one, linked to it or by its
+        words alone (``_read_out``)."""
+        return self._read_out(NetNames.said(error, self._wire_name, act))
+
+    def _read_out(self, text: str) -> str:
+        """``text``, words that may be the program's, with each net they name by the
+        library's id as ``_wire_name`` names it (``NetNames.read_out``)."""
+        return NetNames.read_out(text, self._name_of_id)
+
+    def _name_of_id(self, net_id: int) -> tuple[str, str]:
+        """``_wire_name`` of the net whose ``net_id`` is ``net_id``: the loaded net, one
+        inside it that the owner knows or finds, or else one that is not loaded."""
+        loaded = self._loaded
+        if loaded is None:
+            return NetNames.unknown(net_id)
+        if loaded.outer.net.net_id == net_id:
+            return self._wire_name(loaded.outer.net, False)
+        known = loaded.inner.get(net_id)
+        found = (None, known.net) if known is not None else NestedNets.find(loaded.outer.net, net_id)
+        return NetNames.unknown(net_id) if found is None else self._wire_name(found[1], False)
 
     def _failure(
         self, event: Union[core_events.Failed, core_events.TryFailed, core_events.FunctionReturned], error: str,
@@ -1819,7 +1837,7 @@ class Owner:
         for a firing or a try that failed twice, each of the two so (``_then``)."""
         refusal = _Refusals.kept_on(event)
         later = _Refusals.later_on(event) if not isinstance(event, core_events.FunctionReturned) else None
-        first = (error if later is None else later.first) if refusal is None else self._words(refusal)
+        first = self._read_out(error if later is None else later.first) if refusal is None else self._words(refusal)
         return first if later is None else self._then(first, later)
 
     def _then(self, first: str, later: _LaterWords) -> str:
@@ -1828,7 +1846,7 @@ class Owner:
         named as ``_said`` names it, and the try a failing wait followed as the
         runner's ``try_failed`` tells it, what failed after the try's first failure
         named so too (``NetEvents.then_words``)."""
-        words = later.words if later.refusal is None else self._words(later.refusal)
+        words = self._read_out(later.words) if later.refusal is None else self._words(later.refusal)
         if later.then is not None:
             words = self._then(words, later.then)
         return NetEvents.then_words(first, later.kind, words, tried=later.tried)

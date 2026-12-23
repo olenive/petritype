@@ -283,7 +283,7 @@ class Registry:
         except Exception as error:
             raise ProtocolError(
                 ErrorCode.LOAD_FAILED,
-                f"importing {module}: {type(error).__name__}: {NetNames.said(error, NetNames.not_loaded)}",
+                f"importing {module}: {type(error).__name__}: {NetNames.read_out(NetNames.said(error, NetNames.not_loaded), NetNames.unknown)}",
             ) from error
         factory = getattr(imported, function, None)
         if not callable(factory):

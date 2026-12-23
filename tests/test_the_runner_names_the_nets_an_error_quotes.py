@@ -5,6 +5,7 @@ in words of its own, is told on the wire with each net named as a request addres
 and in an error answer. No text spells the ``#`` and id the library names a net by."""
 
 import asyncio
+import contextlib
 import datetime
 import json
 import re
@@ -14,13 +15,14 @@ from typing import Callable, Optional
 import pytest
 
 from petritype import (
-    Arcs, Clock, ControlSpec, EncapsulatedNetError, Guards, ManualTime, NestedNets, Net, NetOperations, PassOn, Place, Templates, Timings, Transition,
+    Arcs, Clock, ControlSpec, EncapsulatedNetError, Guards, Key, ManualTime, NestedNets, Net, NetOperations, PassOn, Place, Templates, Timings, Transition,
     TransitionStatuses, petri_net,
 )
 from petritype.core import net_components
 from petritype.core.net_components import _Refusals
 from petritype.runner.owner import Owner
 from petritype.runner.registry import Registry
+from petritype.runner.translate import NetNames
 
 NOW = datetime.datetime(2026, 12, 12, 9, tzinfo=datetime.timezone.utc)
 SECOND = datetime.timedelta(seconds=1)
@@ -340,8 +342,7 @@ def answer_otherwise(_net: Net) -> object:
     return TransitionStatuses.of(net, "T")
 
 
-@pytest.mark.parametrize("tells", [itself, quoted_while_handling, as_an_argument_afterwards],
-                         ids=lambda tells: tells.__name__)
+@each_way
 @pytest.mark.parametrize("act", [
     fire_too_early, advance_past_it, launch_what_waits_for_none, build_from_its_place,
     build_from_the_place_of_a_net_that_is_gone, give_a_net_inside_a_clock, answer_otherwise,
@@ -414,6 +415,120 @@ async def test_a_guard_that_quotes_an_error_names_its_net():
     assert refused["error"]["code"] == "net_function_failed"
     assert "RuntimeError: no bay: a put at place 'Loft' on a net that is not loaded" in refused["error"]["message"]
     spells_no_library_id(wire.lines)
+
+
+# --- Words alone, with nothing that links them to the library's error --------------------------------
+
+
+@pytest.mark.parametrize("tells", [quoted_afterwards, its_repr_afterwards], ids=lambda tells: tells.__name__)
+@pytest.mark.parametrize("of", ["the loaded net", "a net inside it", "a net that is not loaded"])
+@pytest.mark.asyncio
+async def test_words_that_name_a_net_by_its_id_name_it_as_a_request_addresses_it(of, tells):
+    """In an error answer and as a run stops, of a guard; in an answer to a press, of a
+    control's function. No firing's function met the refusal there."""
+    nets: dict[str, Net] = {}
+
+    def broken(a: object) -> bool:
+        tells(put_at("Loft"), nets[of])
+        raise AssertionError("it raised")
+
+    @petri_net(name="yard", controls={"ask": ControlSpec.inject("Door", broken, "Ask")})
+    def yard() -> Net:
+        shed = nets["a net inside it"] = NetOperations.build([Place("Loft", int)])
+        nets["a net that is not loaded"] = NetOperations.build([Place("Loft", int)])
+        nets["the loaded net"] = NetOperations.build([
+            Place("Sheds", Net, [shed], nested=True), Place("Loft", int), Place("Door", int, port=True), Place("In", int, [1]),
+            Transition("T", lambda a: None, guard=Guards.function(broken), inputs=[Arcs.take("a", "In")]),
+        ])
+        return nets["the loaded net"]
+
+    wire = Wire(yard)
+    await wire.send("load", {"net": "yard"})
+    name = {
+        "the loaded net": "net 'yard'", "a net inside it": f"the net with nested_id {await wire.shed()}",
+    }.get(of, of)
+    messages = [
+        (await wire.send("fire"))[-1]["error"]["message"], (await wire.send("press", {"control": "ask"}))[-1]["error"]["message"],
+        told(await wire.send("start"), "execution_stopped")["message"],
+    ]
+    for message in messages:
+        assert f"a put at place 'Loft' o{'n' if ' on ' in message else 'f'} {name} is refused: " in message.replace("\\'", "'")
+    spells_no_library_id(wire.lines)
+
+
+@pytest.mark.asyncio
+async def test_a_failure_told_after_a_refusal_names_the_net_its_words_name():
+    """The function meets a refusal, and then keeps the words of one of a net it built."""
+    def does(_yard: Yard, shed: Net) -> None:
+        with contextlib.suppress(EncapsulatedNetError):
+            NestedNets.put(shed, "Loft", [1])
+        quoted_afterwards(of_a_net_of_its_own(advance_past_it), shed)
+
+    wire = Wire(Yard(does).factory)
+    await wire.send("load", {"net": "yard"})
+    error = told(await wire.send("fire", {"wait": True}), "failed")["error"]
+    _first, then = error.split("; then its transition function failed: RuntimeError: no bay: ")
+    assert "transition 'T' of a net that is not loaded is due to fire" in then
+    spells_no_library_id(wire.lines)
+
+
+@pytest.mark.asyncio
+async def test_each_key_that_fails_names_the_net_its_words_name():
+    """The key of the shed's token and that of the token that carries the net around it."""
+    full: list[str] = []
+
+    def keyed(name: str, net: Net) -> Place:
+        def count(_net: Net) -> int:
+            if full:
+                raise RuntimeError(f"no bay for {name}: {full[0]}")
+            return 1
+
+        return Place(name, Net, [net], nested=True, keys={"count": Key(count, kind=int)})
+
+    @petri_net(name="town")
+    def town() -> Net:
+        shed = NetOperations.build([Place("Bays", int, port=True)], exposed=True)
+        return NetOperations.build([keyed("Yards", NetOperations.build([keyed("Sheds", shed)], exposed=True))], exposed=True)
+
+    wire = Wire(town)
+    await wire.send("load", {"net": "town"})
+    [state] = await wire.send("get_state")
+    yard = state["result"]["marking"]["places"]["Yards"]["tokens"][0]["nets"][0]["nested_id"]
+    [state] = await wire.send("get_state", {"nested_id": yard})
+    shed = state["result"]["marking"]["places"]["Sheds"]["tokens"][0]["nets"][0]["nested_id"]
+    full.append(f"net '#{shed}' is full")
+    refused = (await wire.send("inject", {"nested_id": shed, "place": "Bays", "token": 1}))[-1]["error"]
+    assert refused["code"] == "key_failed"
+    for name in ("Sheds", "Yards"):
+        assert f"no bay for {name}: the net with nested_id {shed} is full" in refused["message"]
+    spells_no_library_id(wire.lines)
+
+
+@pytest.mark.asyncio
+async def test_a_module_that_fails_on_import_names_the_net_its_words_name(tmp_path, monkeypatch):
+    (tmp_path / "a_shed_that_is_full.py").write_text("raise RuntimeError(\"net '#7' is full\")\n")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    wire = Wire()
+    refused = (await wire.send("load", {"module": "a_shed_that_is_full", "function": "yard"}))[-1]["error"]
+    assert refused["message"] == "importing a_shed_that_is_full: RuntimeError: a net that is not loaded is full"
+
+
+@pytest.mark.parametrize("text, said", [
+    ("a put on net '#7' is refused", "a put on <7> is refused"),
+    ("the net '#7' is inside net '#8'; '#7' is held", "<7> is inside <8>; <7 again> is held"),
+    ("RuntimeError('of net \\'#7\\'')", "RuntimeError('of <7>')"),
+    ("order '#7' of net 'Shed', net '#x', net #7 and '#8'", "order '#7' of net 'Shed', net '#x', net #7 and '#8'"),
+    ("net '#7' has order '#8'", "<7> has order '#8'"),
+    ("net '#7", "net '#7"),
+    ("", ""),
+])
+def test_only_what_the_library_says_of_a_net_is_read_as_one(text, said):
+    assert NetNames.read_out(text, lambda net_id: (f"<{net_id}>", f"<{net_id} again>")) == said
+
+
+def test_a_name_is_spelt_with_the_quote_marks_of_the_words_it_stands_in():
+    assert NetNames.read_out(repr("it's \"of\" net '#7'"), lambda net_id: NetNames.loaded("yard")) == \
+        repr("it's \"of\" net 'yard'")
 
 
 @pytest.mark.asyncio
