@@ -2408,11 +2408,12 @@ class Owner:
         refused (a press, which the library refuses as a ``fire``), or with
         ``net_function_failed`` for any other error: a guard, a filter, a binding
         function, a priority, a timing or a selector that failed, or a copy of a token.
+        The library refuses a call only before it has changed what it was asked to, so an
+        error of a refusal's type met after that, an observer's say, is no refusal.
         Its words say what the call had done by then (``_done_by_then``); that, and what
         the call landed, are told before the error. The request is applied
         (``ProtocolError.applied``) where it had launched, reserved or cancelled a firing
-        itself, whatever the error, an observer's of a refusal's type say, or met a
-        ``net_function_failed`` after any launch.
+        itself, or met a ``net_function_failed`` after any launch.
         A due try it was refused a thread for is told by the answer that waits for that
         try's firing too (``_Loaded.no_thread_answered``). A try due that the firing held
         back has a wake of its own to launch it (``_tries_timer``)."""
@@ -2425,13 +2426,13 @@ class Owner:
             launches = _launches_in(self._flush(out))
             if isinstance(error, ThreadUnavailableError) and error._firing is not None:
                 self._loaded.no_thread_answered = error
-            for kind, code in REFUSALS:
+            for kind, code in () if own.flights else REFUSALS:
                 if isinstance(error, kind):
                     said = self._said(error)
                     named = getattr(error, "act", None)
                     if isinstance(named, str) and named != act and said.startswith(f"{named} is refused"):
                         said = act + said[len(named):]
-                    raise ProtocolError(code, said, applied=bool(own.flights)) from error
+                    raise ProtocolError(code, said) from error
             raise ProtocolError(
                 ErrorCode.NET_FUNCTION_FAILED,
                 f"{act} met an error {_done_by_then(launches, own, cancels)}: "
