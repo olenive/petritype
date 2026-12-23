@@ -3,8 +3,8 @@
 It is asked where the transition function ran, right after it returned without
 failing: on its thread, in an async one's task, or on the caller's thread for an
 inline one; also when the firing has meanwhile ended, its answer then let go of as
-the transition function's result is. Its time counts under the real-time limit, and
-a slow one is abandoned as a transition function is. What it raises fails the
+the transition function's result is. Its time counts under the real-time limit and the
+deadline on the net's clock, and a slow one is abandoned as a transition function is. What it raises fails the
 firing as the transition function raising would, but of kind
 ``placement_function``, and is tried again where the transition declares tries, the
 function asked afresh at each try. It is handed what the transition function
@@ -26,9 +26,9 @@ from typing import Any, Callable, Optional, Union
 import pytest
 
 from petritype import (
-    AbandonedFunctions, Arcs, Clock, Failed, FunctionStillRunningError, ManualTime, Net, NetOperations,
-    NotCarriedError, Place, Placement, PlacementFunction, Placements, ReadOnlyError, TimedOutError, Transition,
-    TransitionFailedError, TryFailed,
+    AbandonedFunctions, Arcs, Clock, DeadlinePassedError, Failed, FunctionStillRunningError, ManualTime, Net,
+    NetOperations, NotCarriedError, Place, Placement, PlacementFunction, Placements, ReadOnlyError, TimedOutError,
+    Timings, Transition, TransitionFailedError, TryFailed,
 )
 from petritype.core.firings import Flights
 from petritype.core.net_components import NestedNets
@@ -253,6 +253,72 @@ def test_a_slow_one_on_a_thread_times_its_firing_out_and_is_abandoned_as_a_trans
         assert tokens(net, "Light") == [] and tokens(net, "In") == [7], "its late answer went nowhere"
 
     asyncio.run(go())
+
+
+def test_one_still_running_when_the_clock_reads_its_firing_s_deadline_fails_the_firing_as_past_it():
+    """On a thread and on a clock that stands still, the holder moves the clock to the
+    deadline while the placement function runs (``rules/time.md`` 17)."""
+    entered, release = threading.Event(), threading.Event()
+
+    def slow(weight: int) -> Placement:
+        entered.set()
+        assert release.wait(5), "the test never released the placement function"
+        return route(weight)
+
+    seen: list = []
+    net = sorting(weigher("thread", seen), slow, net_time_deadline=Timings.after(5 * SECOND))
+
+    async def go():
+        firing = await NetOperations.fire(net, "Sort")
+        assert firing is not None
+        assert await asyncio.to_thread(entered.wait, 5), "the placement function was asked in flight"
+        assert [name for name, _where in seen] == ["function"], "the transition function has returned"
+        assert NetOperations.advance(net) == NINE + 5 * SECOND, "the deadline is what is due"
+        await NetOperations.catch_up(net)
+        assert firing.outcome is not None and firing.outcome.kind == "deadline_passed"
+        cause = firing.outcome.error.__cause__ if firing.outcome.error is not None else None
+        assert isinstance(cause, DeadlinePassedError) and cause.abandoned
+        assert tokens(net, "In") == [7], "the token is back"
+        [record] = AbandonedFunctions.of(net)
+        release.set()
+        await asyncio.wait_for(AbandonedFunctions.returned(record), 5)
+        await NetOperations.catch_up(net)
+        assert AbandonedFunctions.of(net) == ()
+        assert tokens(net, "Light") == [] and tokens(net, "In") == [7], "its late answer went nowhere"
+
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize("how", HOWS)
+@pytest.mark.parametrize("limit, kind", [
+    ({"real_time_limit": 1.0}, "timed_out"), ({"net_time_deadline": Timings.after(SECOND)}, "deadline_passed"),
+])
+@pytest.mark.parametrize("together, late", [(1200, True), (800, False)])
+def test_its_time_is_added_to_the_transition_function_s_under_either_limit(how: str, limit, kind: str, together: int, late: bool):
+    """Each takes half of ``together``, in milliseconds, under a limit of a second:
+    neither passes it alone."""
+    source = ManualTime(NINE)
+    half = datetime.timedelta(milliseconds=together / 2)
+
+    def takes_its_time(parcel: int) -> int:
+        source.move_on(half)
+        return parcel
+
+    async def takes_its_time_async(parcel: int) -> int:
+        return takes_its_time(parcel)
+
+    def slow(weight: int) -> Placement:
+        source.move_on(half)
+        return route(weight)
+
+    net = sorting(
+        takes_its_time_async if how == "async" else takes_its_time, slow, how=how,
+        clock=Clock.simulated(NINE, rate=1, source=source), **limit,
+    )
+    firing = asyncio.run(NetOperations.fire(net, "Sort", wait=True))
+    assert firing is not None and firing.outcome is not None
+    assert firing.outcome.kind == (kind if late else None)
+    assert (tokens(net, "In"), tokens(net, "Light")) == (([7], []) if late else ([], [7]))
 
 
 # --- its failure is the transition function's --------------------------------------------------------------------

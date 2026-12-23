@@ -1386,8 +1386,9 @@ class Owner:
         that it is in force before anything launches, writing
         ``reloaded``, every firing in flight in the net it replaces cancelled first
         (``_cancel_in_flight``). On failure raise ``load_failed``, or
-        ``invalid_params`` where the factory's net has a firing reserved or in flight,
-        which no clock is given to, and keep the previous net, its firings untouched."""
+        ``invalid_params`` where the factory's net has a firing reserved, in
+        flight or between tries, which no clock is given to, and keep the previous net,
+        its firings untouched."""
         try:
             net = entry.factory(**kwargs)
         except Exception as error:
@@ -1403,8 +1404,8 @@ class Owner:
         except HeldByFiringError as error:
             raise ProtocolError(
                 ErrorCode.INVALID_PARAMS,
-                f"the clock cannot be given to the net factory {entry.name!r} built: a firing of the net is reserved "
-                f"or in flight, and a clock is given to a net at rest",
+                f"the clock cannot be given to the net factory {entry.name!r} built: a firing of the net is reserved, "
+                f"in flight or between tries, and a clock is given only to a net at rest",
             ) from error
         except Exception as error:
             raise ProtocolError(ErrorCode.LOAD_FAILED, f"{type(error).__name__}: {self._said(error)}") from error

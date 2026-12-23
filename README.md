@@ -87,7 +87,7 @@ Transition("Cook", cook,
 | `Arcs.read(..., list_of="all", at_least=n)` | every token, possibly `[]` | n | dotted, a square at the place |
 | `Arcs.inhibit(name, place, count=n)` | nothing | fewer than n (1 by default) | dotted grey, a small circle at the transition |
 
-In the literature's names an arc takes a number, a **reset arc** takes all, a **read arc** reads a number, a **survey arc** reads all, and an **inhibitor arc** enables its transition only while its place holds fewer than its count. An arc that declares `list_of`, a 1 included, hands a list; the function's annotation must agree, which is checked when the net is built. A `filter` makes an arc **keyed**: it takes, reads or counts only the tokens the filter accepts ([token keys](#token-keys-and-queries)). Input arcs of one transition may share a place, each with tokens of its own.
+In the literature's names an arc takes a number, a **reset arc** takes all, a **read arc** reads a number, and an **inhibitor arc** enables its transition only while its place holds fewer than its count; one that reads all is a **survey arc**, Petritype's own name. An arc that declares `list_of`, a 1 included, hands a list; the function's annotation must agree, which is checked when the net is built. A `filter` makes an arc **keyed**: it takes, reads or counts only the tokens the filter accepts ([token keys](#token-keys-and-queries)). Input arcs of one transition may share a place, each with tokens of its own.
 
 An output arc carries one new token per firing unless it declares a `count` or a range (`at_least`, `at_most`), each a number, `Arcs.as_many_as("arc")` or, for a most, `"any"`; or `passes_on`, the input arc whose tokens it passes on:
 

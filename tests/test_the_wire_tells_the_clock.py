@@ -17,7 +17,9 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from petritype import Arcs, ExternalState, Guards, ManualTime, NetOperations, Place, SubnetPlace, Transition, petri_net
+from petritype import (
+    Arcs, ExternalState, Guards, ManualTime, NetOperations, Place, SubnetPlace, Timings, Transition, petri_net,
+)
 from tests.test_runner_owner import AT_REST, ISO, Harness, chain, methods, note, result, watcher
 
 pytestmark = pytest.mark.asyncio
@@ -149,13 +151,13 @@ async def test_a_loaded_net_keeps_the_source_its_factory_gave_its_clock():
 
 
 @pytest.mark.parametrize("clock", [STILL, {"kind": "real"}, None], ids=["simulated", "real", "none sent"])
-@pytest.mark.parametrize("launched", [False, True], ids=["reserved", "in flight"])
-async def test_a_load_whose_factory_hands_back_a_net_with_a_firing_reserved_or_in_flight_is_refused_invalid_params(
-    clock, launched,
-):
+@pytest.mark.parametrize("firing_is", ["reserved", "in flight", "between tries"])
+async def test_a_load_whose_factory_hands_back_a_net_with_a_firing_not_ended_is_refused_invalid_params(clock, firing_is):
     gate = threading.Event()
 
     def held(x: int) -> int:
+        if firing_is == "between tries":
+            raise RuntimeError("the press is jammed")
         gate.wait(5)
         return x
 
@@ -164,7 +166,9 @@ async def test_a_load_whose_factory_hands_back_a_net_with_a_firing_reserved_or_i
         net = NetOperations.build([
             Place("In", int, [1]), Place("Out", int),
             Transition("Work", held, inputs=[Arcs.take("x", "In")], outputs=[Arcs.output("y", "Out")],
-                       waits_for_launch=not launched),
+                       waits_for_launch=firing_is == "reserved", inline=firing_is == "between tries",
+                       **({"tries": 2, "wait_between_tries": Timings.after(timedelta(minutes=1))}
+                          if firing_is == "between tries" else {})),
         ])
         firing = threading.Thread(target=lambda: asyncio.run(NetOperations.fire(net, "Work")))
         firing.start()
@@ -178,8 +182,10 @@ async def test_a_load_whose_factory_hands_back_a_net_with_a_firing_reserved_or_i
     finally:
         gate.set()
     assert code(lines) == "invalid_params"
-    message = error(lines)["message"]
-    assert "a firing of the net is reserved or in flight" in message and "given to a net at rest" in message
+    assert error(lines)["message"] == (
+        "the clock cannot be given to the net factory 'busy' built: a firing of the net is reserved, in flight or "
+        "between tries, and a clock is given only to a net at rest"
+    )
     assert await clock_of(h) == {"kind": "simulated", "now": AT_NINE, "rate": 0}, "the net loaded before stays"
     assert result(await h.send("get_state"))["net"] == "chain", "the net loaded before stays"
 

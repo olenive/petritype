@@ -16820,10 +16820,10 @@ class NetCheck:
     def ensure_what_is_passed_on_can_be_compared(transition: Transition) -> None:
         """``TypeError`` for a transition whose transition function's return
         annotation passes on (``PassOn[T]``, alone or inside a list or a union) a
-        class that is neither frozen nor comparable and carries no net
-        (``PassingOn.comparable``). A ``T`` that is a union is judged arm by arm;
-        one that names no class, ``Any`` or a parameterised type say, is left to
-        the landing."""
+        class that is neither frozen nor comparable (``PassingOn.comparable``), one
+        whose tokens carry nets judged as any other. A ``T`` that is a union is judged
+        arm by arm; one that names no class, ``Any`` or a parameterised type say, is
+        left to the landing."""
         judged: dict[type, bool] = {}
         for passed in CompareTypes.passed_on_types(_function_type_hints(transition.function).get("return")):
             arms = get_args(passed) if get_origin(passed) in (Union, UnionType) else (passed,)

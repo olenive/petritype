@@ -3215,10 +3215,12 @@ all returns; an inhibitor arc counts only those. Its firing takes (or
 reads) them and leaves every other token where it is, with its
 id, so no `removed` or `added` is emitted for them. On the wire the arc
 carries its `filter` as declared, a parameter named and not evaluated.
-`launched.tokens` lists the tokens each arc took or read, a filter over
-all's in the order it returned them (§5.1). A designer's filter that
-raises, and a filter over all that returns a token it was not handed or one
-token twice, is an error, as a guard that raises is (§5.2).
+`launched.tokens` lists the tokens each arc took or read, each arc's
+oldest first, whatever order a filter over all or a binding function
+returned them in, and in a batch firing each time's so, in the order of
+the times (§5.1). A designer's filter that raises, and a filter over all
+that returns a token it was not handed or one token twice, is an error, as
+a guard that raises is (§5.2).
 
 A transition's **guard** is asked of each candidate binding (§5.2). It is
 handed the tokens of the arcs it reads and the net's parameters it asks for,

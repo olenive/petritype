@@ -49,8 +49,8 @@ class Level(BaseModel):
     It is handed as the arcs the engine picks leave the place: what they take gone
     from ``amount``, the room it held given back, and the room the transition's
     output arcs of a fixed number reserve there counted as ``coming``. So
-    ``available`` is the most the function may take there and ``room`` the most it
-    may send there, as far as the engine's own picks go. Neither is below 0. A
+    ``available`` is the most the function may take there, and it may send there
+    ``room`` and as many more as it takes from there itself. Neither is below 0. A
     frozen value.
 
     A designer may make one to test a binding function without a net. Figures no
