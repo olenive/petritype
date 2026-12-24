@@ -2148,14 +2148,17 @@ def _stopped(ctx: RunContext) -> bool:
     return ctx.stop is not None and ctx.stop.is_set()
 
 
-def _take_input(ctx: RunContext, held: list[Command], limit: Optional[int], at_start: int) -> int:
+def _take_input(
+    ctx: RunContext, held: list[Command], limit: Optional[int], at_start: int, goes_on: Optional[Callable[[int], bool]],
+) -> int:
     """A round's input: the command a blocked wait took from the inbox
     (``_wait_for_a_change``), then every command queued, applied in the order they
-    came (``_apply_command``); a ``Fire`` launches here. Once the run's limit on launches
+    came (``_apply_command``); a ``Fire`` launches here, and an inline firing a command
+    launches has landed before the next is applied (``_land_input``). Once the run's limit on launches
     is spent (``_launches_left``), by a command's launch too, none is taken: the rest wait
-    for the next run. The input is a change of its
-    own: the keys it leaves to work out are worked out then, and one that fails ends
-    the run before it chooses anything (``_KeptKeys.settled``). Returns how many were
+    for the next run. A failure met here, or a key left to work out that fails, ends the run
+    once the whole input is applied and before it chooses anything
+    (``_ends_on_a_failure``). ``goes_on`` is as for ``_launch_due``. Returns how many were
     taken, applied or dropped."""
     taken = 0
     inbox = ctx.inbox
@@ -2170,24 +2173,24 @@ def _take_input(ctx: RunContext, held: list[Command], limit: Optional[int], at_s
             except asyncio.QueueEmpty:
                 break
         _apply_command(ctx, cmd)
+        if isinstance(cmd, (Fire, Launch)):
+            _land_input(ctx, goes_on)
         taken += 1
-    change = ctx._change
-    if change is not None and (change.carriers or change.failures):
-        _KeptKeys.settled(change)
+    if taken:
+        _ends_on_a_failure(ctx)
     return taken
 
 
-def _land_input(ctx: RunContext) -> list[_Flight]:
-    """Land each inline firing the round's input launched (``_take_input``), whose
-    function has run, before the round launches anything (``rules/firing.md`` 2). Hands
-    them back, for ``_launch_due`` to try again first those whose next try is due at
-    once."""
-    landed = [flight for flight in _started(ctx.net) if flight.transition.inline and flight.done is not None]
-    for flight in landed:
-        _land_one(ctx, flight, None)
-    if landed:
+def _land_input(ctx: RunContext, goes_on: Optional[Callable[[int], bool]]) -> None:
+    """Land the inline firing a ``Fire`` or a ``Launch`` of the round's input launched, whose
+    function has run, and make at once each next try of it due then, as the program's own
+    call does by the time it answers (``rules/firing.md`` 2, 27). A failure is told, and
+    ends the run only once the input is applied (``_take_input``)."""
+    assert ctx.thread_limit is not None
+    for flight in [flight for flight in _started(ctx.net) if flight.transition.inline and flight.done is not None]:
+        _land(ctx, flight)
+        Flights.try_again(flight, ctx.thread_limit, goes_on=goes_on)
         _held_past(ctx)
-    return landed
 
 
 async def _wait_for_a_change(
@@ -2332,7 +2335,8 @@ class Runner:
         transition here (``_fire_now``) and returns at launch: its firing lands at the
         next call that lands on a net of its tree (``NetOperations.wait``,
         ``catch_up``, a ``fire``, a ``step`` or a run); one refused is not counted.
-        Being synchronous, it lands nothing itself before it judges a launch."""
+        Being synchronous, it lands nothing, not even an inline firing: a command after
+        a ``Fire`` does not find what that firing gives, where in a run it does."""
         if ctx.inbox is None:
             return 0
         applied = 0
@@ -2590,8 +2594,8 @@ class Runner:
         after each landing and each wait; then lands what has returned, and fails what
         is out of time, in every net of the tree the net is in, from the outermost
         down (``_land_returned`` with ``first``), before it reads its thread limit;
-        then takes the input that has arrived, landing each inline firing it launched
-        (``_land_input``); then launches the tries due in every net of that tree, the
+        then takes the input that has arrived, landing each inline firing a command
+        launches before the next command (``_take_input``); then launches the tries due in every net of that tree, the
         earliest due first (``_launch_due``); then, when
         nothing of the net is in flight and the limit is not reached
         (``_launches_left``, the input's launches counted; once it is, the run carries on
@@ -2653,12 +2657,12 @@ class Runner:
                 # The last round's launch phase, however late it begins, launches what was due by then.
                 due_by = math.ceil(until) if last and until is not None else None
                 ctx.thread_limit = Launching.thread_limit(net, threads)
-                took = _take_input(ctx, held, stop_after_n_firings, at_start)
-                ran = _land_input(ctx) if took else ()
+                may_try = goes_on if due_by is None else _was_due_by(due_by)
+                took = _take_input(ctx, held, stop_after_n_firings, at_start, may_try)
                 waiting_on = _abandoned_waited_for(ctx, stop_after_n_firings, at_start)
                 ctx._inside = net._inside is not None
                 if not waiting_on:
-                    took += _launch_due(ctx, goes_on if due_by is None else _was_due_by(due_by), ran)
+                    took += _launch_due(ctx, may_try)
                 fired = chose = False
                 net_held = ctx._inside and _net_held(net)
                 if not waiting_on and not net_held and not Flights.in_flight(net) and (goes_on is None or goes_on()) \
@@ -2745,7 +2749,7 @@ class Runner:
         returned, and fail what is out of time, in every net of the tree the net is in,
         from the outermost down (``_land_returned`` with ``first``), before it reads its
         thread limit; take the input that has arrived (a ``Fire`` launches here, and an
-        inline firing it launched lands, ``_land_input``); the
+        inline firing lands before the next command, ``_take_input``); the
         launch phase, the tries due in every net of that tree, the earliest due
         first (``_launch_due``), then, unless a firing around the net holds it
         (``_net_held``), an inner firing ahead of the outer net's turn if
@@ -2818,8 +2822,8 @@ class Runner:
                 # The last round's launch phase, however late it begins, launches what was due by then.
                 due_by = math.ceil(until) if last and until is not None else None
                 ctx.thread_limit = Launching.thread_limit(net, threads)
-                took = _take_input(ctx, held, stop_after_n_firings, at_start)
-                ran = _land_input(ctx) if took else ()
+                may_try = goes_on if due_by is None else _was_due_by(due_by)
+                took = _take_input(ctx, held, stop_after_n_firings, at_start, may_try)
 
                 # The launch phase, once the input's launches are counted.
                 chosen = 0
@@ -2827,7 +2831,7 @@ class Runner:
                 waiting_on = _abandoned_waited_for(ctx, stop_after_n_firings, at_start)
                 ctx._inside = net._inside is not None
                 if not waiting_on:
-                    took += _launch_due(ctx, goes_on if due_by is None else _was_due_by(due_by), ran)  # the tries due first, before anything new is chosen
+                    took += _launch_due(ctx, may_try)  # the tries due first, before anything new is chosen
                 net_held = ctx._inside and _net_held(net)
                 if not waiting_on and not net_held and (goes_on is None or goes_on()) \
                         and _launches_left(ctx, stop_after_n_firings, at_start) != 0:
