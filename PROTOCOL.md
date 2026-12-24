@@ -1663,6 +1663,13 @@ holds a token there, are changes of the port place, told so.
 | `load_progress` | `{step, message}` | during `load` |
 | `nested` | `{path, nested_id, event: {method, params}}` | a notification of an inner net, an event in it or a `held`, wrapped (§12.4); moves the inner net's stamp, carried inside `event`, and moves the loaded net's, carried by the wrapper, only when the event changed one of the loaded net's port places (§12.7) |
 
+A started net's turn, and a request's own call, tell each net's `enabled` once,
+after the last change they make, never after each change within them: a turn that
+launches a due try and then fires something new tells one, and so does a turn
+that changes the net and then ends early with a failure, before its stop. What
+the runner lands or launches at a wake comes before the turn, with an `enabled`
+of its own (§6.3).
+
 A net's first `enabled` is compared with its baseline, its transitions as
 they stood when the runtime first knew of the net: for the outer net at `load` or
 `reset`, which `reloaded` already tells, and for an inner net as §12.3 says.
