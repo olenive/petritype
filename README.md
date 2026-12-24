@@ -517,9 +517,9 @@ alone; loading replaces them all. To save a net, register its
 factory with `@Templates.template("Cabin")`, then
 `NetJson.save(net)` and `NetJson.restore(saved)`. Data must have a JSON
 form. A save puts unfinished firings' inputs back; the live net runs on.
-A restored net numbers its firings after those landed or failed.
-Add a net's new parameter or transition to its stored saves: one
-without it is refused.
+A restored net numbers firings after those landed or failed.
+Add a net's new parameter, transition or subnet place to its stored
+saves: one without is refused.
 See [writes, events and saves](https://github.com/olenive/petritype/blob/main/rules/from-outside.md).
 
 ### Visualisation

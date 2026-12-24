@@ -2,7 +2,7 @@
 
 from typing import Any, Optional
 
-from petritype import Net
+from petritype import Net, SubnetPlace
 from petritype.core.serialisation import JsonForm
 
 
@@ -15,4 +15,14 @@ def saved_form(net: Net, marking: Any, *, params: Optional[dict] = None, switche
         "params": {**{name: JsonForm.param(value) for name, value in net.params.items()}, **(params or {})},
         "switched_on": {**{each.name: each.name not in net.switched_off for each in net.transitions}, **(switched_on or {})},
         **parts,
+    }
+
+
+def with_subnets(net: Net, marking: dict) -> dict:
+    """``marking`` with an entry for each subnet place of ``net`` it does not name, a form
+    of its subnet with every place empty."""
+    return {
+        **{place.name: [saved_form(place.subnet, with_subnets(place.subnet, {}))]
+           for place in net.places if isinstance(place, SubnetPlace)},
+        **marking,
     }

@@ -94,7 +94,7 @@ def scenes(draw: Any) -> dict[str, Any]:
     return {
         "yard": side(draw),
         "south": side(draw, "template", "marking"),
-        "south_given": draw(st.booleans()),
+        "south_given": draw(st.booleans()),  # left out, it is a reason in a saved form and none in a marking alone
         "bins": draw(st.lists(st.sampled_from(["Plain Bin", "Tight Bin", "Short Bin"]), max_size=2)),  # a short one leaves out a switch
         "carried": draw(st.integers(0, 2)),  # how many firings wait in the net the token in Bins carries
         "whole": draw(st.booleans()),  # a saved form, or a marking alone
@@ -217,6 +217,8 @@ class Scene:
             }
             if any(parts.values()):
                 found[("South",) if south else ()] = {part: names for part, names in parts.items() if names}
+        if self.whole and not self.south_given and "marking" not in self.yard["left out"]:
+            found.setdefault((), {})["marking"] = ("South",)
         return found
 
     def told_alone(self) -> bool:
@@ -275,7 +277,11 @@ class Scene:
         reckoned says."""
         kind, *which = reason
         if kind is IncompleteSaveError:  # one thing left out of one form
-            next(of["left out"] for _act, of, whole in self.sides() if whole and of["left out"]).pop()
+            short = [of["left out"] for _act, of, whole in self.sides() if whole and of["left out"]]
+            if short:
+                short[0].pop()
+            else:
+                self.south_given = True
             return
         if kind is TypeMismatchError and which[1] == "Bins":
             self.bins[self.bins.index("Short Bin")] = "Plain Bin"

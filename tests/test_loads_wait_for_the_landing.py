@@ -32,7 +32,7 @@ from petritype.runner.owner import Owner
 from petritype.runner.registry import Registry
 from petritype.runtime import ExecutionMode, RunContext, Runner
 from firing_helpers import fire_and_land
-from saved_form_helpers import saved_form
+from saved_form_helpers import saved_form, with_subnets
 
 construct = NetOperations.build
 
@@ -57,7 +57,7 @@ def worker(gate: Gate, template: str = "Test Worker", **settings) -> Net:
 
 LOADS = {
     "import_marking": lambda net, marking: net.import_marking(marking),
-    "load_into": lambda net, marking: NetJson.load_into(net, saved_form(net, marking)),
+    "load_into": lambda net, marking: NetJson.load_into(net, saved_form(net, with_subnets(net, marking))),
 }
 
 

@@ -177,7 +177,7 @@ def test_the_loaded_counts_are_summed_over_the_transitions_and_a_marking_alone_m
 
 
 def test_each_net_inside_a_net_loaded_into_goes_on_by_its_own():
-    """The subnet that lives by the larger, one the marking leaves out as it was, and the
+    """The subnet that lives by the larger, one a marking alone leaves out as it was, and the
     net a loaded token carries, a new net, by the counts of its save."""
     net = Templates.build("Numbered Street")
     corner = net.subnet("Corner")
@@ -194,7 +194,7 @@ def test_each_net_inside_a_net_loaded_into_goes_on_by_its_own():
     assert [fired(net, "Tick"), fired(corner, "Sell"), fired(net.place("Shops").tokens[0], "Sell")] == [6, 3, 10]
     NetJson.load_into(net, loaded(6))
     assert [fired(net, "Tick"), fired(corner, "Sell")] == [7, 7]
-    NetJson.load_into(net, saved_form(net, {}))
+    net.import_marking({})
     assert corner._next_firing_id == 8, "left out, its counts and its number stay"
 
 

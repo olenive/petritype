@@ -20,7 +20,7 @@ from petritype import (
     SubnetNotSavedError, SubnetPlace, Templates, Transition,
 )
 from petritype.core.net_components import Questions
-from saved_form_helpers import saved_form
+from saved_form_helpers import saved_form, with_subnets
 
 
 ASKED: list[Any] = []
@@ -107,7 +107,8 @@ def bin_form(template: str = "Bin", marking: Any = None) -> dict:
 
 
 def yard_form(marking: Any, **parts: Any) -> dict:
-    return saved_form(yard(), marking, **parts)
+    """With each bay ``marking`` does not name empty."""
+    return saved_form(yard(), with_subnets(yard(), marking), **parts)
 
 
 def fire(net: Net, transition: str) -> None:
@@ -286,6 +287,8 @@ def test_a_malformed_part_is_told_beside_what_else_is_wrong(saved, words):
     net = yard()
     fire(net, "Pick")
     form = saved if not isinstance(saved, dict) else {**yard_form({}), **saved}
+    if isinstance(saved, dict) and isinstance(saved.get("marking"), dict):
+        form["marking"] = with_subnets(net, saved["marking"])
     refusal = refused(lambda: NetJson.load_into(net, form))
     assert isinstance(refusal, MalformedSaveError) and isinstance(refusal, TypeError) and isinstance(refusal, ValueError)
     assert kinds(refusal) == ["MalformedSaveError", "HeldByFiringError"]
@@ -307,7 +310,7 @@ def test_a_failed_firing_names_a_malformed_form_s_error():
 
 def test_the_malformed_parts_of_a_form_are_told_each_after_what_is_given():
     refusal = refused(lambda: NetJson.load_into(yard(), {
-        "marking": {"Shelf": 5}, "params": 1, "switched_on": {"Pick": 1, "Open": 0, "Call": True}, "counts": {"Pick": {}, "Open": {}},
+        "marking": with_subnets(yard(), {"Shelf": 5}), "params": 1, "switched_on": {"Pick": 1, "Open": 0, "Call": True}, "counts": {"Pick": {}, "Open": {}},
     }))
     assert [each.what for each in told(refusal)] == ["Shelf", "params", "switched_on", "switched_on", "counts", "counts"]
 

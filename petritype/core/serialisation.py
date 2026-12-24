@@ -20,7 +20,8 @@ the saved form of a net that a nested token carries (nets as tokens, R5).
        "counts": {"Sit": {"landed": 2, "failed": 0}, "Stand": {"landed": 1, "failed": 1}, ...}}
 
   A saved form never takes a value from the template, which may have changed since: it
-  gives every parameter and every switch, or is refused (``IncompleteSaveError``).
+  gives every parameter, every switch and an entry for every subnet place, or is refused
+  (``IncompleteSaveError``).
   ``counts`` holds the landed and failed firings of each
   transition that has any (``FiringCounts``), a transition left out having none; a
   net loaded from it has launched as their sum, since a save holds no firing in
@@ -41,9 +42,9 @@ the saved form of a net that a nested token carries (nets as tokens, R5).
   in its subnet's marking. A subnet built without a template has no saved form,
   so a net that holds one cannot be saved, and the error names the subnet place.
   Loading fills the subnet the outer net already holds, which its own template
-  built; a subnet place missing from a marking loads its subnet's marking empty
-  and leaves its parameters and switches as they are. Stepping rules are part
-  of the definition and are not saved.
+  built; a subnet place missing from a marking given alone (``import_marking``)
+  loads its subnet's marking empty and leaves its parameters and switches as they
+  are. Stepping rules are part of the definition and are not saved.
 """
 
 from __future__ import annotations
@@ -661,8 +662,12 @@ class NetJson:
     @staticmethod
     def _left_out(within: tuple[str, ...], left_out: dict[str, tuple[str, ...]]) -> list[str]:
         """``left_out``, what one form of ``_NotThere.missing`` leaves out, in words: every key,
-        and of the parameters and of the transitions the first three and how many more."""
-        verbs = {"keys": "leaves out", "params": "gives no parameter", "switched_on": "gives no switch for transition"}
+        and of the parameters, the transitions and the subnet places the first three and how
+        many more."""
+        verbs = {
+            "keys": "leaves out", "params": "gives no parameter", "switched_on": "gives no switch for transition",
+            "marking": "gives no entry for subnet place",
+        }
         said = []
         for part, names in left_out.items():
             shown = names if part == "keys" else names[:3]
@@ -676,8 +681,9 @@ class NetJson:
         subnet places ``within``: a form saved from another template than built its net, of
         which only the keys are then looked at, the names it gives of what the net lacks,
         and what it leaves out: of ``needed``, the keys it must give, and of the net's
-        parameters and transitions where those are among them. A part of a form that is malformed
-        names nothing and leaves nothing out (``_load_plan``)."""
+        parameters and transitions where those are among them, and of its subnet places, but
+        of a marking alone. A part of a form that is malformed names nothing and leaves nothing
+        out, and a subnet with no saved form is refused as that (``_load_plan``)."""
         if not isinstance(saved, dict):
             return
 
@@ -708,8 +714,11 @@ class NetJson:
             given = saved.get(part, {})
             if part in needed and isinstance(given, dict):
                 leaves_out(**{part: tuple(name for name in there if name not in given)})
-        for place in net.places:
-            if isinstance(place, SubnetPlace) and place.subnet.template is not None and place.name in names(marking):
+        subnets = [each for each in net.places if isinstance(each, SubnetPlace) and each.subnet.template is not None]
+        if needed and isinstance(marking, dict):
+            leaves_out(marking=tuple(place.name for place in subnets if place.name not in marking))
+        for place in subnets:
+            if place.name in names(marking):
                 entry = NetJson._subnet_form(marking[place.name])
                 NetJson._not_there(place.subnet, entry, (*within, place.name), ENTRY_KEYS, found)
 
@@ -866,7 +875,7 @@ class NetJson:
         parameters (every one the net declares and no other, decoded to its kind and
         refused when not of it, ``JsonForm._as_param``), the switch of every transition and
         its counts (each must name a transition), its subnets' saved forms included. One
-        that leaves out a parameter or a switch is an ``IncompleteSaveError``. Checked at every
+        that leaves out a parameter, a switch or a subnet place is an ``IncompleteSaveError``. Checked at every
         depth before anything is changed, and refused with every reason, as
         ``import_marking`` is; a part of the form that is malformed is a
         ``MalformedSaveError``. The net's next firing is numbered the larger of its own next number and

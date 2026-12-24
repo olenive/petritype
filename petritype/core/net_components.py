@@ -881,8 +881,8 @@ class MalformedSaveError(PetritypeError, TypeError, ValueError):
 
 
 class IncompleteSaveError(PetritypeError, KeyError):
-    """A saved form that does not give every parameter its net declares and the switch of every
-    transition it has, or a subnet place's entry with no template or marking
+    """A saved form that does not give every parameter its net declares, the switch of every
+    transition and an entry for every subnet place, or such an entry with no template or marking
     (``NetJson.load_into``, ``NetJson.restore``, ``NetJson.import_marking``): a load takes
     nothing from the template, which may have changed since the save. Nothing changed. The
     message also tells the names the form gives that are not there.
@@ -890,8 +890,8 @@ class IncompleteSaveError(PetritypeError, KeyError):
     Attributes:
         missing: What is left out of each form, by the subnet places its net is inside, the
             outermost first, ``()`` for the net loaded: under ``"keys"`` the keys of the
-            form, under ``"params"`` the parameters and under ``"switched_on"`` the
-            transitions, in the order declared, each where any is.
+            form, under ``"params"`` the parameters, under ``"switched_on"`` the transitions
+            and under ``"marking"`` the subnet places, in the order declared, each where any is.
         act: What was refused, in a few words: the load.
     """
 

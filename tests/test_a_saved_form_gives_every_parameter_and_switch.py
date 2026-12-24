@@ -12,7 +12,7 @@ import pytest
 from pydantic import BaseModel
 
 from petritype import (
-    Arcs, IncompleteSaveError, MalformedSaveError, Net, NetJson, NetOperations, Place, SubnetPlace, Templates, Transition,
+    Arcs, IncompleteSaveError, MalformedSaveError, NestedNets, Net, NetJson, NetOperations, Place, SubnetPlace, Templates, Transition,
     petri_net,
 )
 from petritype.runner.owner import Owner
@@ -99,6 +99,7 @@ SHORT = {
                           {("Kiln",): {"switched_on": ("Fire",)}}),
     "a subnet's template": ((*ENTRY, "template"), "in subnet place 'Kiln': the saved net leaves out 'template'",
                             {("Kiln",): {"keys": ("template",)}}),
+    "a subnet place": (ENTRY[:2], "the saved net gives no entry for subnet place 'Kiln'", {(): {"marking": ("Kiln",)}}),
     "a subnet's marking": ((*ENTRY, "marking"), "in subnet place 'Kiln': the saved net leaves out 'marking'",
                            {("Kiln",): {"keys": ("marking",)}}),
 }
@@ -114,7 +115,7 @@ def test_a_form_that_leaves_something_out_is_refused_and_changes_nothing(path, w
         Net.model_validate(form)
     assert f"not a saved net: a load is refused: {words}" in str(raised.value)
     assert NetJson.save(net) == whole()
-    if path[0] == "marking":
+    if path[0] == "marking" and path != ENTRY[:2]:
         assert told(lambda: net.import_marking(form["marking"]), words).missing == missing, "a marking holds its subnets' forms"
 
 
@@ -178,6 +179,38 @@ def test_an_entry_whose_template_is_nothing_leaves_it_out():
     form = whole()
     form["marking"]["Kiln"][0]["template"] = None
     told(lambda: NetJson.load_into(pottery(), form), "in subnet place 'Kiln': the saved net leaves out 'template'")
+
+
+def test_a_subnet_place_left_out_at_any_depth_is_told_with_the_rest():
+    Templates.register("Yard", lambda: NetOperations.build([
+        SubnetPlace("Pottery", Templates.build("Pottery")), SubnetPlace("Shed", Templates.build("Kiln")),
+    ], template="Yard"))
+    try:
+        form = NetJson.save(Templates.build("Yard"))
+        del form["marking"]["Shed"], form["marking"]["Pottery"][0]["marking"]["Kiln"], form["params"]
+        refusal = told(
+            lambda: NetJson.restore(form),
+            "the saved net leaves out 'params'; the saved net gives no entry for subnet place 'Shed'; "
+            "in subnet place 'Pottery': the saved net gives no entry for subnet place 'Kiln'",
+        )
+        assert refusal.missing == {(): {"keys": ("params",), "marking": ("Shed",)}, ("Pottery",): {"marking": ("Kiln",)}}
+        entry = {"Pottery": form["marking"]["Pottery"]}
+        told(lambda: Templates.build("Yard").import_marking(entry),
+             "in subnet place 'Pottery': the saved net gives no entry for subnet place 'Kiln'")
+    finally:
+        Templates.forget("Yard")
+
+
+def test_a_subnet_place_left_out_of_a_marking_alone_is_emptied_and_keeps_its_parameters_and_switches():
+    net = NetOperations.build([SubnetPlace("Kiln", Templates.build("Kiln"))], exposed=True)
+    inside = net.subnet("Kiln")
+    assert inside is not None
+    inside.import_marking({"In": [7]})
+    NestedNets.set_param(inside, "heat", 5)
+    NetOperations.switch_off(inside, "Cool")
+    net.import_marking({})
+    assert inside.place("In").tokens == []
+    assert inside.params == {"heat": 5, "hours": 8} and inside.switched_off == {"Cool"}
 
 
 def test_a_whole_form_loads_and_so_does_one_without_counts_or_a_place():

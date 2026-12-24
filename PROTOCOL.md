@@ -2645,11 +2645,11 @@ each inner net, that net's state:
   `switched_on` its transition switches, and `counts` the landed and failed
   firings of each transition that has any (§5.2); a loaded net's launched are
   their sum. Token ids are not preserved: a loaded inner net numbers its
-  tokens afresh. A place missing from `marking` loads empty, and a form without
-  `counts` loads every count zero; nothing else may be left out: `params` gives
-  every parameter and `switched_on` every transition, `{}` where the net has
-  none. A form that leaves one out, an unknown name, key or template, or a
-  token that does not decode is `invalid_token`. The message tells every
+  tokens afresh. A place missing from `marking` loads empty, and without `counts`
+  every count is zero; nothing else may be left out: `params` gives every
+  parameter, `switched_on` every transition, `{}` where there is none, and
+  `marking` every subnet place (§12.7). A form that leaves one out, an unknown name,
+  key or template, or a token that does not decode is `invalid_token`. The message tells every
   reason, in the order of §3; the unknown names, those left out and a subnet's
   form saved from another template are told alone (since 2026-12-24).
 - `inject` into a nested place takes this form, builds the inner nets from
