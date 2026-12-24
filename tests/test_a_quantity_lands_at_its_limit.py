@@ -211,6 +211,16 @@ def test_a_set_below_the_minimum_may_raise_a_place_that_stands_lower():
     assert QuantityWrites.set_to(limits("whole", 5), 2, (), 1) == refused(("below_minimum", 1, 5))
 
 
+def test_a_set_to_what_is_present_is_done_though_that_shows_a_step_below_the_minimum():
+    """What is present may show a step past a limit while a firing is out, and a set to it is
+    not less than before."""
+    place, out = limits("real", -0.1, 1), of_firing("real", take=0.30000000000000004)
+    assert QuantityJudging.take(standing(place, 0.2), 0.30000000000000004) == ()
+    assert level(place, 0.2, [out]).amount == -0.10000000000000003
+    assert QuantityWrites.set_to(place, 0.2, [out], -0.10000000000000003) == done(-0.10000000000000003)
+    assert QuantityNumbers.landed(place, 0.2, out) == -0.1
+
+
 def test_what_comes_back_after_a_set_ends_at_the_capacity():
     place = limits("real", 0, 0.9)
     taken = QuantityHolds.as_a_set_leaves([of_firing("real", take=0.6000000000000001)])
