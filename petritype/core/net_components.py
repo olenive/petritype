@@ -11443,7 +11443,7 @@ class TimedTransitions:
             raise refusal
 
     @staticmethod
-    def earliest(net: Net, after: int, passive: bool = False) -> Optional["_Next"]:
+    def earliest(net: Net, after: int, passive: bool = False, fires: bool = True) -> Optional["_Next"]:
         """What is first due later than ``after`` (``_Next``): the due instant of a
         timed transition noted enabled, ``"due"``, or the deadline, ``"deadline"``, or
         the next try, ``"try"``, of a firing between tries (``Retries``), in ``net`` or
@@ -11462,10 +11462,11 @@ class TimedTransitions:
         the one the order gives. With ``after`` the clock's reading: what the net
         waits for. With ``passive``, what a run waits for: the tries and deadlines in
         the nets of passive places too, at any depth, which a run launches and fails
-        though it fires nothing there, but for a net a firing holds (``members``)."""
+        though it fires nothing there, but for a net a firing holds (``members``). Without
+        ``fires``, the tries and deadlines alone, which asks no function of a designer's."""
 
         def enters(inner: Net) -> bool:
-            return KeptAnswers.tree(inner).timed or KeptAnswers.tree(inner).between
+            return fires and KeptAnswers.tree(inner).timed or KeptAnswers.tree(inner).between
 
         entered = KeptAnswers.depth_first(
             net,
@@ -11479,7 +11480,7 @@ class TimedTransitions:
         swept: list[tuple[tuple[int, int, int, int], _Next]] = []
         fired: list[_Next] = []
         for walked, current in enumerate(entered):
-            if not passive or not NestedNets.in_passive(current, net):
+            if fires and (not passive or not NestedNets.in_passive(current, net)):
                 TimedTransitions.settled(current)
                 for transition in current.transitions:
                     state = current._timed.get(transition.name)

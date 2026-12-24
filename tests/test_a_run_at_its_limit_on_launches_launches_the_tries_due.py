@@ -232,8 +232,13 @@ def test_a_firing_that_holds_the_run_past_its_instant_leaves_no_last_round(insid
     """``Mix`` runs as the clock passes the minute at which ``Work``'s next try is due, and the
     instant: the try is named, and does not launch (rules/time.md 21)."""
     async def go() -> None:
-        gate = threading.Event()
-        mixing = [Place("Bowls", int, [1]), Transition("Mix", lambda x: gate.wait(5) and None, inputs=[Arcs.take("x", "Bowls")])]
+        gate, threads = threading.Event(), []
+
+        def mix(x: int) -> None:
+            threads.append(threading.current_thread())
+            assert gate.wait(5)
+
+        mixing = [Place("Bowls", int, [1]), Transition("Mix", mix, inputs=[Arcs.take("x", "Bowls")])]
         bench = Bench(2, inside=inside, rate=1, wait=MINUTE, inline=True, more=mixing)
         await NetOperations.fire(bench.at, "Work")
         await NetOperations.fire(bench.at, "Mix")
@@ -242,6 +247,7 @@ def test_a_firing_that_holds_the_run_past_its_instant_leaves_no_last_round(insid
             await asyncio.sleep(0)
         bench.source.move_on(2 * MINUTE)
         gate.set()
+        threads[0].join(5)  # ``Mix`` has returned, past the instant, before the run looks
         summary = await run
         assert bench.ended() == (0, 1, 0) and isinstance(summary.waiting, ClockWaiting)
         assert (summary.waiting.what, summary.waiting.at) == ("try", NINE + MINUTE)

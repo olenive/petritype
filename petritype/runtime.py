@@ -2152,9 +2152,10 @@ async def _at_its_limit(
     (``_launches_left``): it chooses nothing and takes no input, and carries on the
     firings under way, a later try being its firing carrying on and no new launch
     (``rules/firing.md`` 27). It lands what is in flight in its tree, whoever launched it,
-    waiting for each, and launches the tries due (``_launch_due``), until nothing is
+    waiting for each, and launches the tries due (``_launch_due``), those that come due as
+    it waits too (``_wait_for_a_change``), until nothing is
     in flight and none is due that can launch, as a concurrent run's rounds do: one due
-    later is left, and so is one held up. A failure told meanwhile ends the run
+    after that is left, and so is one held up. A failure told meanwhile ends the run
     (``_ends_on_a_failure``). Given an instant (``until``) on a clock that moves, no try
     launches once it has passed, but those due by it in the round that begins then, and the
     run then ends as at its instant, its limit spent (``_at_until``); else ``False`` with no
@@ -2162,7 +2163,9 @@ async def _at_its_limit(
     net = ctx.net
     while not Flights.nothing_to_land(net) or _until_reached(net, until):
         last = _until_reached(net, until)
-        ctx._over = last and until is not None and Flights.returned_after(net, until)
+        ctx._looked_at = ClockStates.reading(net._clock)
+        ctx._over = ctx._over or last and until is not None and Flights.returned_after(net, until)
+        net_held = net._inside is not None and _net_held(net)
         moved = await _land_returned(ctx, first=True)
         if not ctx._over:
             ctx.thread_limit = Launching.thread_limit(net, threads)
@@ -2173,9 +2176,11 @@ async def _at_its_limit(
         _ends_on_a_failure(ctx)
         if last or ctx._over:
             return await _at_until(ctx, maps, [], True, [])
-        flying = _started_in_tree(net)
-        if flying:
-            await Flights.until_any_returns_or_starts(net, flying)
+        if _started_in_tree(net):
+            own = bool(_started(net))  # one of its own net holds the run past its instant, which then takes no last round
+            await _wait_for_a_change(ctx, [], stoppable=False, net_held=net_held, chooses=False)
+            if own:
+                _held_past(ctx)
             _ends_on_a_failure(ctx)
         elif not moved:
             break
@@ -2271,7 +2276,7 @@ def _land_input(ctx: RunContext) -> list[_Flight]:
 
 async def _wait_for_a_change(
     ctx: RunContext, held: list[Command], *, stoppable: bool, at: Optional[int] = None,
-    returns: Sequence[AbandonedFunction] = (), net_held: bool = False, takes_input: bool = True,
+    returns: Sequence[AbandonedFunction] = (), net_held: bool = False, chooses: bool = True,
 ) -> None:
     """Block a run whose round changed nothing until one of these: a transition function
     running in the net or a net inside it returns, whoever launched it
@@ -2297,9 +2302,11 @@ async def _wait_for_a_change(
     earliest instant, however many wait. No polling: with none of these to wait on,
     only a cancellation ends the wait. A command the wait takes from the inbox is put
     in ``held``, for the next round to take first, or back in the inbox if the run ends
-    first (``_give_back``). A run whose limit on launches is spent takes none
-    (``takes_input``), and none wakes it."""
-    inbox, stop = ctx.inbox if takes_input else None, ctx.stop if stoppable else None
+    first (``_give_back``). A run that chooses nothing new until then, ``chooses`` false,
+    its limit on launches spent or a firing of a sequential run's own net in flight, only
+    carries on what is under way: a command does not wake it, nor a timed transition, and
+    a try and the deadline of a firing between tries do."""
+    inbox, stop = ctx.inbox if chooses else None, ctx.stop if stoppable else None
     if (inbox is not None and not inbox.empty()) or (stop is not None and stop.is_set()) or ctx._failures:
         return
     if any(record.returned.is_set() for record in returns):
@@ -2334,7 +2341,7 @@ async def _wait_for_a_change(
     if recheck is not None and reading >= recheck:
         ctx._rechecked_at = recheck
         return
-    timed = TimedTransitions.earliest(ctx.net, after=ctx._looked_at, passive=True)
+    timed = TimedTransitions.earliest(ctx.net, after=ctx._looked_at, passive=True, fires=chooses)
     wake = min((each for each in (recheck, timed.at if timed is not None else None, at, *ends) if each is not None),
                default=None)
     if wake is not None and wake != recheck and reading >= wake:
@@ -2676,7 +2683,7 @@ class Runner:
         the nets inside it, whoever launched it, and then launches the tries due
         (``_land_returned``), and waits for every firing of the net in flight, its own
         and those the program or a ``Fire`` launched, landing what returns meanwhile
-        there and inside.
+        there and inside, and launching each try as it comes due.
 
         A round that took input, launched or landed anything is followed by the next at
         once (``_between_rounds``), unless the run ``ends``, the round launched nothing
@@ -2754,11 +2761,19 @@ class Runner:
                         elif found.observer_error is not None:
                             raise found.observer_error
                 after = await _land_returned(ctx)
+                landed += after
                 while _started(net):
                     _ends_on_a_failure(ctx)
-                    await Flights.until_any_returns_or_starts(net, _started_in_tree(net))
+                    index = net._index
+                    if ctx._inside or index is None or index.holds_nets or index.tries_again:  # else no try can come due
+                        # A try that comes due meanwhile launches, one of a firing that holds the net too.
+                        await _wait_for_a_change(ctx, held, stoppable=False, net_held=net_held, chooses=False)
+                        net_held = ctx._inside and _net_held(net)
+                        ctx._looked_at = ClockStates.reading(clock)
+                    else:
+                        await Flights.until_any_returns_or_starts(net, _started_in_tree(net))
                     after += await _land_returned(ctx)
-                landed += after
+                    landed += 1  # what came due as it waited is looked at next, whoever landed what it waited for
                 if after and until is not None:
                     _held_past(ctx)
                 _ends_on_a_failure(ctx)
@@ -2949,7 +2964,7 @@ class Runner:
                     else:
                         await _wait_for_a_change(
                             ctx, held, stoppable=not ends, at=_until_wake(net, until), returns=waiting_on,
-                            net_held=net_held, takes_input=_launches_left(ctx, stop_after_n_firings, at_start) != 0,
+                            net_held=net_held, chooses=_launches_left(ctx, stop_after_n_firings, at_start) != 0,
                         )
                 elif ends and chose and not chosen and not inner_turn and not after \
                         and _ends_with_its_round(ctx, held):

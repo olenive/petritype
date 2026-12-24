@@ -117,6 +117,7 @@ No status raises for a designer's function that fails. A guard or a filter that 
 
 ### Fixes
 
+- A sequential run that waits for a firing in flight wakes as a try comes due, or as a firing between tries reaches its deadline, in its net, a net inside it, or a net around whose firing holds it, at its limit on launches too, as a concurrent run does. It waited for the firing to land, so that one whose function waited for that try ran until its real-time limit (`rules/time.md` 21).
 - A wait answers as soon as another call cancels its firing, waits for a try that comes due as it looks, and waits for the thread a due try needs; so does the runner's wait.
 - A run's cancel fails a firing that ran out of its limit or passed its deadline by that, not as cancelled.
 - A function that fails as its firing is cancelled is told, after the cancel. A function that has returned is never abandoned, nor is an async function that ended just before a call found its limit, whose end is judged as it ends.
