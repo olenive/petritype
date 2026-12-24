@@ -5,6 +5,7 @@ program's own."""
 
 import asyncio
 import datetime
+import logging
 import pickle
 import threading
 from collections.abc import Callable
@@ -547,3 +548,35 @@ def test_an_observer_of_a_net_a_firing_used_up_changes_not_the_net_it_was_taken_
     heard = hears(yard, lambda *_told: None)
     asyncio.run(NetOperations.fire(yard, "Scrap", wait=True))
     assert met == ["Yard"] and heard == [("Launched", 1), ("Landed", 1)]
+
+
+# --- a log handler ---
+
+
+@pytest.mark.parametrize("act", ["put", "fire by name", "cancel_in_flight"])
+def test_a_log_handler_called_for_an_observer_s_failure_changes_no_net_either(act: str):
+    """It is called within the call to the observer, in the middle of the change told of."""
+    met: list[Optional[Exception]] = []
+
+    class Handler(logging.Handler):
+        def emit(self, _record: logging.LogRecord) -> None:
+            try:
+                CHANGES[act](town.world)
+            except ReadOnlyError as refusal:
+                met.append(refusal)
+            else:
+                met.append(None)
+
+    def fails(_event: Any, _path: Any, _net: Net) -> None:
+        raise ValueError("stop")
+
+    town, handler, log = Town(), Handler(), logging.getLogger("petritype.core.net_components")
+    NetOperations.observe(town.world, fails)
+    NetOperations.observe(town.world, lambda event, _path, net: town.told.append((type(event).__name__, net.template)))
+    log.addHandler(handler)
+    try:
+        NestedNets.put(town.world, "Never", [5, 6])
+    finally:
+        log.removeHandler(handler)
+    assert [type(each) for each in met] == [ReadOnlyError] * 2
+    assert town.told == [("Added", "World")] * 2 and town.world.place("Spare").tokens == [7]
