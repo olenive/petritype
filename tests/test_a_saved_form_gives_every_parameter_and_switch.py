@@ -84,6 +84,8 @@ ENTRY = ("marking", "Kiln", 0)
 SHORT = {
     "no params": (("params",), "the saved net leaves out 'params'; the saved net gives no parameter 'clay'",
                   {(): {"keys": ("params",), "params": ("clay",)}}),
+    "no marking": (("marking",), "the saved net leaves out 'marking'; the saved net gives no entry for subnet place 'Kiln'",
+                   {(): {"keys": ("marking",), "marking": ("Kiln",)}}),
     "no switches": (("switched_on",),
                     "the saved net leaves out 'switched_on'; the saved net gives no switch for transition 'Throw', 'Glaze'",
                     {(): {"keys": ("switched_on",), "switched_on": ("Throw", "Glaze")}}),
@@ -112,10 +114,10 @@ def test_a_form_that_leaves_something_out_is_refused_and_changes_nothing(path, w
     for load in (lambda: NetJson.load_into(net, form), lambda: NetJson.restore(form)):
         assert told(load, words).missing == missing
     with pytest.raises(ValueError) as raised:
-        Net.model_validate(form)
-    assert f"not a saved net: a load is refused: {words}" in str(raised.value)
+        Net.model_validate(form)  # with no marking, it is not taken for a saved form
+    assert path == ("marking",) or f"not a saved net: a load is refused: {words}" in str(raised.value)
     assert NetJson.save(net) == whole()
-    if path[0] == "marking" and path != ENTRY[:2]:
+    if path[:2] == ENTRY[:2] and path != ENTRY[:2]:
         assert told(lambda: net.import_marking(form["marking"]), words).missing == missing, "a marking holds its subnets' forms"
 
 
@@ -164,7 +166,8 @@ def test_many_left_out_are_three_in_the_words_and_all_in_the_fields():
     assert refusal.missing == {(): {"params": tuple("abcd"), "switched_on": names}}
 
 
-def test_a_net_that_declares_nothing_still_gives_both():
+def test_a_net_that_declares_nothing_still_gives_every_key():
+    told(lambda: NetJson.load_into(bare(), {}), "the saved net leaves out 'marking', 'params', 'switched_on'")
     told(lambda: NetJson.load_into(bare(), {"marking": {}}), "the saved net leaves out 'params', 'switched_on'")
     NetJson.load_into(bare(), {"marking": {}, "params": {}, "switched_on": {}})
 
@@ -225,7 +228,7 @@ def test_a_whole_form_loads_and_so_does_one_without_counts_or_a_place():
 
 
 def test_a_net_a_token_carries_is_refused_and_tells_what_it_leaves_out():
-    for path, words, _missing in (each for name, each in SHORT.items() if "subnet" not in name):
+    for path, words, _missing in (each for name, each in SHORT.items() if "subnet" not in name and name != "no marking"):
         path = tuple({"clay": "heat", "Glaze": "Cool"}.get(step, step) for step in path)
         words = words.replace("'clay'", "'heat'" if path[-1] == "heat" else "'heat', 'hours'")
         words = words.replace("'Throw', 'Glaze'", "'Fire', 'Cool'").replace("'Glaze'", "'Cool'")

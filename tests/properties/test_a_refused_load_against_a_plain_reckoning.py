@@ -92,7 +92,7 @@ def side(draw: Any, *left_out: str) -> dict[str, Any]:
 @st.composite
 def scenes(draw: Any) -> dict[str, Any]:
     return {
-        "yard": side(draw),
+        "yard": side(draw, "marking"),
         "south": side(draw, "template", "marking"),
         "south_given": draw(st.booleans()),  # left out, it is a reason in a saved form and none in a marking alone
         "bins": draw(st.lists(st.sampled_from(["Plain Bin", "Tight Bin", "Short Bin"]), max_size=2)),  # a short one leaves out a switch
@@ -114,6 +114,8 @@ class Scene:
         for each in (self.yard, self.south):
             each["tokens"], each["left out"] = list(each["tokens"]), list(each["left out"])
         self.whole: bool = drawn["whole"]
+        if not self.whole:  # a marking alone is there
+            self.yard["left out"] = [each for each in self.yard["left out"] if each != "marking"]
         self.south_given: bool = drawn["south_given"]
         self.bins, self.carried = list(drawn["bins"]), drawn["carried"]
         self.around_kind, self.around_exposed = drawn["around"], drawn["around_exposed"]
@@ -199,7 +201,8 @@ class Scene:
         """The act of each net's load, what is given to it, and whether parameters, switches
         and counts are among it."""
         yard = [("a load", self.yard, self.whole)]
-        return yard + ([("a load" + SOUTH, self.south, True)] if self.south_given else [])
+        given = self.south_given and not (self.whole and "marking" in self.yard["left out"])
+        return yard + ([("a load" + SOUTH, self.south, True)] if given else [])
 
     def absent(self) -> bool:
         return any(of["absent"] for _act, of, _whole in self.sides())
@@ -217,7 +220,7 @@ class Scene:
             }
             if any(parts.values()):
                 found[("South",) if south else ()] = {part: names for part, names in parts.items() if names}
-        if self.whole and not self.south_given and "marking" not in self.yard["left out"]:
+        if self.whole and (not self.south_given or "marking" in self.yard["left out"]):
             found.setdefault((), {})["marking"] = ("South",)
         return found
 

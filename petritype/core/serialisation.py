@@ -20,7 +20,7 @@ the saved form of a net that a nested token carries (nets as tokens, R5).
        "counts": {"Sit": {"landed": 2, "failed": 0}, "Stand": {"landed": 1, "failed": 1}, ...}}
 
   A saved form never takes a value from the template, which may have changed since: it
-  gives every parameter, every switch and an entry for every subnet place, or is refused
+  gives its marking, every parameter, every switch and an entry for every subnet place, or is refused
   (``IncompleteSaveError``).
   ``counts`` holds the landed and failed firings of each
   transition that has any (``FiringCounts``), a transition left out having none; a
@@ -94,8 +94,8 @@ JSON_SCALARS = (bool, int, float, str)
 
 SAVED_KEYS = ("template", "marking", "params", "switched_on", "counts")
 # The keys a form must give: a saved one, and one in a subnet place's entry. A marking alone is neither.
-NEEDED_KEYS = ("params", "switched_on")
-ENTRY_KEYS = ("template", "marking", *NEEDED_KEYS)
+NEEDED_KEYS = ("marking", "params", "switched_on")
+ENTRY_KEYS = ("template", *NEEDED_KEYS)
 
 
 @functools.lru_cache(maxsize=None)
@@ -583,7 +583,7 @@ class NetJson:
         fresh ids; each place records ``Resynced``, since the
         events cannot describe a marking replaced wholesale. A subnet place's
         entry, a list of one saved form, complete as ``load_into`` asks and with its
-        template and marking, is loaded into the subnet the place holds, by the subnet,
+        template, is loaded into the subnet the place holds, by the subnet,
         and checked with the rest before anything changes; a subnet place not listed
         has its subnet's marking emptied. A whole-state act, the program's: a running
         transition function is refused it on a net it holds, and everyone on a net inside
@@ -875,8 +875,8 @@ class NetJson:
         parameters (every one the net declares and no other, decoded to its kind and
         refused when not of it, ``JsonForm._as_param``), the switch of every transition and
         its counts (each must name a transition), its subnets' saved forms included. One
-        that leaves out a parameter, a switch or a subnet place is an ``IncompleteSaveError``. Checked at every
-        depth before anything is changed, and refused with every reason, as
+        that leaves out its marking, a parameter, a switch or a subnet place is an
+        ``IncompleteSaveError``. Checked at every depth before anything is changed, and refused with every reason, as
         ``import_marking`` is; a part of the form that is malformed is a
         ``MalformedSaveError``. The net's next firing is numbered the larger of its own next number and
         one more than the firings the loaded counts record, and so is each subnet's
@@ -918,7 +918,7 @@ class NetJson:
                 if not isinstance(on, bool):
                     found.add(found.counts, within, MalformedSaveError("switched_on", f"{said}, not {on!r} for {name!r}", act))
         ended = NetJson._counts_plan(counts, within, found)
-        return NetJson._marking_plan(net, saved.get("marking", {}), within, found), params, switched_on, ended
+        return NetJson._marking_plan(net, saved["marking"], within, found), params, switched_on, ended
 
     @staticmethod
     def _counts_plan(counts: Any, within: tuple[str, ...], found: "_Found") -> dict[str, tuple[int, int]]:

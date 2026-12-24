@@ -326,7 +326,7 @@ def test_malformed_switches_and_counts_are_two_reasons_in_the_words_each_the_fir
     net = NetOperations.build([
         Place("In", int), *(Transition(name, lambda n: None, inputs=[Arcs.take("n", "In")]) for name in names),
     ])
-    saved = {"params": {}, "switched_on": dict.fromkeys(names, "no"), "counts": dict.fromkeys(names, 1)}
+    saved = {"marking": {}, "params": {}, "switched_on": dict.fromkeys(names, "no"), "counts": dict.fromkeys(names, 1)}
     said = str(refused(lambda: NetJson.load_into(net, saved))).split("; also, ")
     assert ["counts must" in each for each in said] == [False] * 3 + [True] * 3
     assert said[2].endswith("'no' for 'Pick 2', and 1 more") and said[5].endswith("1 for 'Pick 2', and 1 more")

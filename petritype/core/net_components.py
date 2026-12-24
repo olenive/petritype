@@ -881,8 +881,8 @@ class MalformedSaveError(PetritypeError, TypeError, ValueError):
 
 
 class IncompleteSaveError(PetritypeError, KeyError):
-    """A saved form that does not give every parameter its net declares, the switch of every
-    transition and an entry for every subnet place, or such an entry with no template or marking
+    """A saved form that does not give its marking, every parameter its net declares, the
+    switch of every transition and an entry for every subnet place, or such an entry with no template
     (``NetJson.load_into``, ``NetJson.restore``, ``NetJson.import_marking``): a load takes
     nothing from the template, which may have changed since the save. Nothing changed. The
     message also tells the names the form gives that are not there.
