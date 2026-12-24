@@ -1,0 +1,109 @@
+"""A net whose shape follows its parameters, held to a plain reckoning of what it was built
+with and what it was set to since (``rules/from-outside.md`` 6, 10, 15).
+
+``Rack`` has one transition for each of ``pumps`` and a place for spares where ``label`` is
+given. A drawn rack is a net of its own, carried by a token of a yard, and the subnet of the
+yard, built with values drawn. Then parameters are set, and the yard or a rack replaced by a
+restore of its save, a duplicate or a pickle, in an order drawn. The reckoning is two dicts a
+rack: the shape is worked out from the first, the values are the second, and a save says
+``built_with`` where the two differ."""
+
+import json
+import pickle
+from collections.abc import Iterator
+from typing import Any, Callable, Optional
+
+import pytest
+from hypothesis import given
+from hypothesis import strategies as st
+
+from petritype import Arcs, NestedNets, Net, NetJson, NetOperations, Place, SubnetPlace, Templates, Transition
+
+pytestmark = pytest.mark.property
+
+VALUES = {
+    "pumps": st.integers(0, 3), "label": st.sampled_from([None, "", "a"]), "rate": st.sampled_from([0.5, 1.0, 2.0]),
+    "pair": st.sampled_from([(1, 2), (2, 1)]),
+}
+
+
+def nothing(n: int) -> None:
+    return None
+
+
+def made(template: str, **values: Any) -> Net:
+    """A net of ``template``'s factory called with ``values``, as a program calls it."""
+    factory = Templates.get(template)
+    assert factory is not None
+    return factory(**values)
+
+
+def rack(pumps: int = 2, label: Optional[str] = None, rate: float = 1.0, pair: tuple[int, int] = (1, 2)) -> Net:
+    return NetOperations.build([
+        Place("In", int), *([] if label is None else [Place("Spares", int)]),
+        *(Transition(f"Pump {number}", nothing, inputs=[Arcs.take("n", "In")]) for number in range(pumps)),
+    ], params={"pumps": pumps, "label": label, "rate": rate, "pair": pair}, template="Rack", exposed=True)
+
+
+def yard(pumps: int = 2, label: Optional[str] = None, rate: float = 1.0, pair: tuple[int, int] = (1, 2)) -> Net:
+    """A yard that builds the rack in its subnet place with the parameters of its own."""
+    given: dict[str, Any] = {"pumps": pumps, "label": label, "rate": rate, "pair": pair}
+    return NetOperations.build([
+        Place("Racks", Net, nested=True, stepping="passive"), SubnetPlace("Rack", made("Rack", **given)),
+    ], params=given, template="Yard", exposed=True)
+
+
+@pytest.fixture(scope="module", autouse=True)
+def templates() -> Iterator[None]:
+    Templates.register("Rack", rack)
+    Templates.register("Yard", yard)
+    yield
+    Templates.forget("Rack")
+    Templates.forget("Yard")
+
+
+REMAKES: dict[str, Callable[[Net], Net]] = {
+    "restore": lambda net: NetJson.restore(json.loads(json.dumps(NetJson.save(net)))),
+    "duplicate": NestedNets.duplicate, "pickle": lambda net: pickle.loads(pickle.dumps(net)),
+}
+WHERE = ("yard", "subnet", "carried")
+PARTS = st.fixed_dictionaries(VALUES)
+SETTINGS = st.sampled_from(sorted(VALUES)).flatmap(lambda name: st.tuples(st.sampled_from(WHERE), st.just(name), VALUES[name]))
+STEPS = st.lists(st.one_of(SETTINGS, st.sampled_from(sorted(REMAKES))), max_size=8)
+
+
+def nets(outer: Net) -> dict[str, Net]:
+    subnet = outer.subnet("Rack")
+    assert subnet is not None
+    return {"yard": outer, "subnet": subnet, "carried": outer.place("Racks").tokens[0]}
+
+
+def ensure_as_reckoned(outer: Net, built: dict[str, dict], present: dict[str, dict]) -> None:
+    for where, net in nets(outer).items():
+        saved = NetJson.save(net)
+        assert net.built_with == built[where] and net.params == present[where]
+        said = {**built[where], "pair": list(built[where]["pair"])}
+        assert saved.get("built_with") == (None if built[where] == present[where] else said)
+        if where != "yard":
+            assert [each.name for each in net.transitions] == [f"Pump {number}" for number in range(built[where]["pumps"])]
+            assert [each.name for each in net.places] == ["In"] + ["Spares"] * (built[where]["label"] is not None)
+
+
+@given(PARTS, PARTS, STEPS)
+def test_a_net_with_any_parameters_set_after_its_build_comes_back_with_its_shape_and_its_values(whole, carried, steps):
+    outer = made("Yard", **whole)
+    NestedNets.put(outer, "Racks", [made("Rack", **carried)])
+    built = {"yard": whole, "subnet": whole, "carried": carried}
+    present = {where: dict(values) for where, values in built.items()}
+    for step in steps:
+        if isinstance(step, str):
+            outer = REMAKES[step](outer)
+        else:
+            where, name, value = step
+            NestedNets.set_param(nets(outer)[where], name, value)
+            present[where][name] = value
+        ensure_as_reckoned(outer, built, present)
+    for remake in REMAKES.values():
+        remade = remake(outer)
+        ensure_as_reckoned(remade, built, present)
+        assert NetJson.save(remade) == NetJson.save(outer)

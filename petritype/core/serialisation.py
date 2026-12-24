@@ -19,6 +19,9 @@ the saved form of a net that a nested token carries (nets as tokens, R5).
        "switched_on": {"Sit": true, "Stand": true, ...},
        "counts": {"Sit": {"landed": 2, "failed": 0}, "Stand": {"landed": 1, "failed": 1}, ...}}
 
+  Where a parameter has been set since the net was built, ``built_with`` follows ``params``:
+  every parameter with the value the net was built with (``Net.built_with``), which its
+  template is handed to build it again, with the shape it had, before ``params`` are set.
   A saved form never takes a value from the template, which may have changed since: it
   gives its marking, every parameter, every switch and an entry for every subnet place, or is refused
   (``IncompleteSaveError``).
@@ -50,11 +53,14 @@ the saved form of a net that a nested token carries (nets as tokens, R5).
 from __future__ import annotations
 
 import bisect
+import copy
 import datetime
 import functools
+import inspect
 import json
 import math
 import re
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Callable, Optional, get_origin
 
@@ -86,15 +92,19 @@ from petritype.core.net_components import (
     _KeptKeys,
     _Refusals,
     _Writers,
+    _declared_kind,
+    _of_param_kind,
 )
 from petritype.core.outside_writes import OutsideWrites
 
 JSON_SCALARS = (bool, int, float, str)
 
-SAVED_KEYS = ("template", "marking", "params", "switched_on", "counts")
+SAVED_KEYS = ("template", "marking", "params", "built_with", "switched_on", "counts")
 # The keys a form must give: a saved one, and one in a subnet place's entry. A marking alone is neither.
 NEEDED_KEYS = ("marking", "params", "switched_on")
 ENTRY_KEYS = ("template", *NEEDED_KEYS)
+# What begins a refusal of a part of ``built_with``, which is worded as of the same in ``params``.
+_IN_BUILT_WITH = "in 'built_with': "
 
 
 @functools.lru_cache(maxsize=None)
@@ -305,6 +315,30 @@ class JsonForm:
         return json.loads(json.dumps(WrittenTimes.written(value), allow_nan=False))
 
     @staticmethod
+    def as_argument(parameter: inspect.Parameter, written: Any) -> tuple[Any, bool]:
+        """``written``, a parameter's value as a save holds it, as the argument ``parameter``
+        of a net's factory, and whether it is one: of the class it is annotated with, that
+        or ``None``; else of its default's type; else as pydantic reads its annotation, or,
+        where it has neither, as it is written."""
+        annotation, default = parameter.annotation, parameter.default
+        told = not (annotation is parameter.empty or annotation is Any or isinstance(annotation, str))
+        declared = _declared_kind(annotation) if told else None
+        if declared is not None:
+            value = JsonForm._as_param(*declared, written)
+            return value, _of_param_kind(value, *declared)
+        by_default = not (default is parameter.empty or default is None)
+        if by_default:
+            value = JsonForm._as_param(type(default), False, written)
+            if _of_param_kind(value, type(default), False):
+                return value, True
+        if not told:
+            return written, not by_default
+        try:
+            return JsonForm.validate(TypeAdapter(annotation), written), True
+        except (TypeError, ValueError):  # no JSON form, or not one of the annotation
+            return None, False
+
+    @staticmethod
     def unsaved_type(kind: Any) -> bool:
         """Whether no value of the type ``kind``, a class or another annotation, has a form
         a save writes a parameter in (``param``): a function's, and a class that is none of
@@ -428,10 +462,10 @@ class JsonForm:
 
 class Templates:
     """A process-wide registry of named net factories: what rebuilds an inner
-    net from its saved form. A factory is called with no arguments and must
-    return a ``Net``; the saved parameters, marking and switches
-    are then loaded into it, so a factory's own arguments, if any, need
-    defaults. ``register`` or the ``template`` decorator stamp the name on the
+    net from its saved form. A factory must return a ``Net``. Its arguments, if any, need
+    defaults, and one named as a parameter of its net is handed the value the saved net was
+    built with (``build``); the saved parameters, marking and switches are then loaded into
+    the net. ``register`` or the ``template`` decorator stamp the name on the
     nets the factory builds (``Net.template``) when the factory
     did not set one itself."""
 
@@ -476,12 +510,34 @@ class Templates:
         return tuple(Templates._factories)
 
     @staticmethod
-    def build(name: str) -> Net:
-        """A fresh net from the template ``name``; ``LookupError`` if none is registered."""
+    def build(name: str, params: Optional[Mapping[str, Any]] = None) -> Net:
+        """A fresh net from the template ``name``; ``LookupError`` if none is registered. Its
+        factory is handed each of ``params``, by name and as a saved form writes them, that it
+        takes by that name, decoded (``JsonForm.as_argument``); any it does not take, or whose
+        value is not of the argument, is left to its default."""
         factory = Templates._factories.get(name)
         if factory is None:
             raise LookupError(f"no template named {name!r} is registered (known: {sorted(Templates._factories)})")
-        return factory()
+        return factory(**Templates._arguments(factory, params)) if params else factory()
+
+    @staticmethod
+    def _arguments(factory: Callable[..., Net], params: Mapping[str, Any]) -> dict[str, Any]:
+        """``params`` as ``build`` hands them to ``factory``."""
+        try:
+            signature = inspect.signature(factory)
+        except (TypeError, ValueError):  # it tells none
+            return {}
+        try:
+            signature = inspect.signature(factory, eval_str=True)
+        except Exception:  # an annotation names what the module does not define: as if not annotated
+            pass
+        arguments: dict[str, Any] = {}
+        for name, parameter in signature.parameters.items():
+            if name in params and parameter.kind in (parameter.POSITIONAL_OR_KEYWORD, parameter.KEYWORD_ONLY):
+                value, fits = JsonForm.as_argument(parameter, copy.deepcopy(params[name]))
+                if fits:
+                    arguments[name] = value
+        return arguments
 
     @staticmethod
     def forget(name: str) -> None:
@@ -511,8 +567,8 @@ class _Found:
 @dataclass(eq=False)
 class _NotThere:
     """What ``NetJson._ensure_named`` refuses, at every depth: in words, each form saved from
-    ``others``, templates that did not build its net, and the names each form gives that are
-    ``unknown``; and what each leaves out, ``missing`` as ``IncompleteSaveError`` tells it."""
+    ``others``, a template that did not build its net or a net built otherwise, and the names
+    each form gives that are ``unknown``; and what each leaves out, ``missing`` as ``IncompleteSaveError`` tells it."""
 
     others: list[str] = field(default_factory=list)
     unknown: list[str] = field(default_factory=list)
@@ -641,7 +697,7 @@ class NetJson:
         """Refuse a saved form that names what is not there or leaves out what it must give,
         every name at every depth in one refusal: an ``IncompleteSaveError`` where anything is
         left out, else a ``KeyError``, or, where all that is wrong is that a form was saved
-        from another template than built its net, a ``ValueError``."""
+        from another template than built its net, or from a net built otherwise, a ``ValueError``."""
         found = _NotThere()
         NetJson._not_there(net, saved, (), needed, found)
         told = [*found.others, *found.unknown]
@@ -664,21 +720,27 @@ class NetJson:
         and of the parameters, the transitions and the subnet places the first three and how
         many more."""
         verbs = {
-            "keys": "leaves out", "params": "gives no parameter", "switched_on": "gives no switch for transition",
-            "marking": "gives no entry for subnet place",
+            "keys": "leaves out", "params": "gives no parameter", "built_with": "gives no parameter",
+            "switched_on": "gives no switch for transition", "marking": "gives no entry for subnet place",
         }
         said = []
         for part, names in left_out.items():
-            shown = names if part == "keys" else names[:3]
-            more = f", and {len(names) - len(shown)} more" if len(names) > len(shown) else ""
-            said.append(f"{NetJson._within(within)}the saved net {verbs[part]} {', '.join(map(repr, shown))}{more}")
+            listed = ", ".join(map(repr, names)) if part == "keys" else NetJson._first_three(names)
+            where = NetJson._within(within) + (_IN_BUILT_WITH if part == "built_with" else "")
+            said.append(f"{where}the saved net {verbs[part]} {listed}")
         return said
+
+    @staticmethod
+    def _first_three(names: Sequence[str]) -> str:
+        more = f", and {len(names) - 3} more" if len(names) > 3 else ""
+        return ", ".join(map(repr, names[:3])) + more
 
     @staticmethod
     def _not_there(net: Net, saved: Any, within: tuple[str, ...], needed: tuple[str, ...], found: "_NotThere") -> None:
         """Add to ``found`` what ``_ensure_named`` refuses of ``saved``, a form of ``net`` in the
-        subnet places ``within``: a form saved from another template than built its net, of
-        which only the keys are then looked at, the names it gives of what the net lacks,
+        subnet places ``within``: a form saved from another template than built its net, or
+        from a net built otherwise (``_built_otherwise``), of which only the keys and the names
+        in ``built_with`` are then looked at, the names it gives of what the net lacks,
         and what it leaves out: of ``needed``, the keys it must give, and of the net's
         parameters and transitions where those are among them, and of its subnet places, but
         of a marking alone. A part of a form that is malformed names nothing and leaves nothing
@@ -689,10 +751,9 @@ class NetJson:
         def names(of: Any) -> list[Any]:
             return list(of) if isinstance(of, dict) else []
 
-        def lacking(given: list[Any], there: Any, what: str) -> None:
+        def lacking(given: list[Any], there: Any, what: str) -> list[str]:
             missing = sorted(set(given) - set(there), key=str)
-            if missing:
-                found.unknown.append(f"{NetJson._within(within)}{what} {', '.join(map(repr, missing))}")
+            return [f"{NetJson._within(within)}{what} {', '.join(map(repr, missing))}"] if missing else []
 
         def leaves_out(**parts: tuple[str, ...]) -> None:
             for part, left_out in parts.items():
@@ -700,19 +761,36 @@ class NetJson:
                     found.missing.setdefault(within, {})[part] = left_out
 
         template, marking = saved.get("template"), saved.get("marking", {})
-        lacking(names(saved), SAVED_KEYS, "a saved net has no key")
+        found.unknown += lacking(names(saved), SAVED_KEYS, "a saved net has no key")
         leaves_out(keys=tuple(key for key in needed if key not in saved or (key == "template" and template is None)))
         if template is not None and net.template is not None and template != net.template:
             found.others.append(f"{NetJson._within(within)}the saved net is a {template!r}, this net a {net.template!r}")
             return
+        built_with = saved.get("built_with")
+        unknown = lacking(names(built_with), net.params, f"{_IN_BUILT_WITH}the net declares no parameter")
+        unbuilt = tuple(name for name in net.params if name not in built_with) if isinstance(built_with, dict) else ()
+        otherwise = [name for name in net.params if name in names(built_with)
+                     and NetJson._built_otherwise(net, name, built_with[name], NetJson._act(within))[0]]
+        if otherwise:
+            found.others.append(
+                f"{NetJson._within(within)}the saved net was built with another value of parameter "
+                f"{NetJson._first_three(otherwise)} than this net"
+            )
+            found.unknown += unknown
+            leaves_out(built_with=unbuilt)
+            return
+        found.unknown += lacking(names(saved.get("params")), net.params, "the net declares no parameter")
+        found.unknown += unknown
         transitions = [each.name for each in net.transitions]
-        lacking(names(saved.get("params")), net.params, "the net declares no parameter")
-        lacking(names(saved.get("switched_on")) + names(saved.get("counts")), transitions, "the net has no transition")
-        lacking(names(marking), [place.name for place in net.places], "the net has no place")
+        switched = names(saved.get("switched_on")) + names(saved.get("counts"))
+        found.unknown += lacking(switched, transitions, "the net has no transition")
+        found.unknown += lacking(names(marking), [place.name for place in net.places], "the net has no place")
         for part, there in (("params", net.params), ("switched_on", transitions)):
             given = saved.get(part, {})
             if part in needed and isinstance(given, dict):
                 leaves_out(**{part: tuple(name for name in there if name not in given)})
+            if part == "params":
+                leaves_out(built_with=unbuilt)
         subnets = [each for each in net.places if isinstance(each, SubnetPlace) and each.subnet.template is not None]
         if needed and isinstance(marking, dict):
             leaves_out(marking=tuple(place.name for place in subnets if place.name not in marking))
@@ -720,6 +798,29 @@ class NetJson:
             if place.name in names(marking):
                 entry = NetJson._subnet_form(marking[place.name])
                 NetJson._not_there(place.subnet, entry, (*within, place.name), ENTRY_KEYS, found)
+
+    @staticmethod
+    def _built_otherwise(net: Net, name: str, given: Any, act: str) -> tuple[bool, Optional[PetritypeError]]:
+        """Whether ``given``, what a form says parameter ``name`` was built with, is another
+        value than ``net`` was built with, both as a save writes them, and what refuses it
+        where it is no value of that parameter (``NetParams.taken``)."""
+        built = NetJson._text(net, name, net._built_with[name])
+        if NetJson._text(net, name, given) == built:
+            return False, None
+        value, unfit = NetParams.taken(net, name, JsonForm._as_param(*net._param_kinds[name], given), act)
+        return (unfit is None and NetJson._text(net, name, value) != built), unfit
+
+    @staticmethod
+    def _text(net: Net, name: str, value: Any) -> Optional[str]:
+        """``value`` of parameter ``name`` as the text a save writes, by which two are the
+        same, a whole number as the number with a fraction it serves for; ``None`` where it
+        has none."""
+        if type(value) is int and net._param_kinds[name][0] is float:
+            value = float(value)
+        try:
+            return json.dumps(JsonForm.param(value), sort_keys=True, allow_nan=False)
+        except (TypeError, ValueError):
+            return None
 
     @staticmethod
     def _subnet_form(entry: Any) -> Optional[dict]:
@@ -843,7 +944,9 @@ class NetJson:
 
     @staticmethod
     def save(net: Net) -> dict:
-        """The saved form: ``{template?, marking, params, switched_on, counts}``. ``template``
+        """The saved form: ``{template?, marking, params, built_with?, switched_on, counts}``.
+        ``built_with`` gives every parameter of a net built from a template with the value it
+        was built with, where any now has another. ``template``
         is left out when the net records none (a top-level net built by a
         factory); ``restore`` then cannot rebuild it, but ``load_into`` can load
         it into a net built the same way. Each subnet is saved inside its subnet
@@ -861,6 +964,10 @@ class NetJson:
             saved["template"] = net.template
         saved["marking"] = NetJson.export_marking(net)
         saved["params"] = params
+        if net.template is not None:
+            built_with = {name: JsonForm.param(value) for name, value in net._built_with.items()}
+            if any(NetJson._text(net, name, params[name]) != NetJson._text(net, name, built_with[name]) for name in params):
+                saved["built_with"] = built_with
         saved["switched_on"] = {t.name: t.name not in net.switched_off for t in net.transitions}
         saved["counts"] = {
             name: {"landed": counts.landed, "failed": counts.failed}
@@ -875,8 +982,10 @@ class NetJson:
         refused when not of it, ``JsonForm._as_param``), the switch of every transition and
         its counts (each must name a transition), its subnets' saved forms included. One
         that leaves out its marking, a parameter, a switch or a subnet place is an
-        ``IncompleteSaveError``. Checked at every depth before anything is changed, and refused with every reason, as
-        ``import_marking`` is; a part of the form that is malformed is a
+        ``IncompleteSaveError``, and so is a ``built_with`` that leaves out a parameter; one that
+        gives another value than ``net`` was built with is refused as a form saved from another
+        template is, with a ``ValueError``. Checked at every depth before anything is changed,
+        and refused with every reason, as ``import_marking`` is; a part of the form that is malformed is a
         ``MalformedSaveError``. The net's next firing is numbered the larger of its own next number and
         one more than the firings the loaded counts record, and so is each subnet's
         (``FiringIds.loaded``). Returns the net. A whole-state act,
@@ -908,6 +1017,16 @@ class NetJson:
             params[name], unfit = NetParams.taken(net, name, JsonForm._as_param(*net._param_kinds[name], value), act)
             if unfit is not None:
                 found.add(found.params, within, unfit)
+        built_with = saved.get("built_with", {})
+        if not isinstance(built_with, dict):
+            found.add(found.params, within, MalformedSaveError("built_with", "built_with must be an object", act))
+        else:
+            for name, value in built_with.items():
+                unfit = NetJson._built_otherwise(net, name, value, act)[1]
+                if unfit is not None:
+                    unfit._reason = f"{_IN_BUILT_WITH}{unfit._reason}"
+                    unfit.args = (_Refusals.refused_words(act, unfit._reason),)
+                    found.add(found.params, within, unfit)
         switched_on, counts = saved.get("switched_on", {}), saved.get("counts", {})
         said = "switched_on must be an object of transition name to boolean"
         if not isinstance(switched_on, dict):
@@ -965,12 +1084,15 @@ class NetJson:
 
     @staticmethod
     def restore(saved: dict) -> Net:
-        """A net rebuilt from its saved form: ``Templates.build(saved["template"])``
-        then ``load_into``, a new net with nothing to tell, refused as that is.
+        """A net rebuilt from its saved form: by its template, handed what the saved net was
+        built with, ``built_with``, or else its ``params`` (``Templates.build``), then
+        ``load_into``, a new net with nothing to tell, refused as that is.
         ``LookupError`` when the template is unknown or the form names none, told alone."""
         if not isinstance(saved, dict) or not isinstance(saved.get("template"), str):
             raise LookupError("a saved net names the template that rebuilds it")
-        net = NetJson.load_into(Templates.build(saved["template"]), saved)
+        built_with = saved.get("built_with", saved.get("params"))
+        net = Templates.build(saved["template"], built_with if isinstance(built_with, dict) else None)
+        NetJson.load_into(net, saved)
         NetJson._forget_setup(net)
         return net
 

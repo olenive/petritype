@@ -71,7 +71,7 @@ are out of scope.
   durations are `duration_ms` as a JSON number.
 - **Unknown fields are ignored and unknown notifications are skipped.** That
   is what lets a version grow without a bump (§10). A saved net (§12.5) is
-  the exception: a key it does not have is refused, and so is one left out.
+  the exception: an unknown key is refused, and so is one left out.
 - Optional fields are marked `?` below and are omitted, never `null`, unless
   stated otherwise. That is what a runtime writes; what it reads is more
   forgiving: `null` for an optional field of a request counts as the field's
@@ -1911,10 +1911,11 @@ enforces that by its own means (§13.4).
   beside `running`, and every result but those of `describe` and `shutdown`
   carries both (§4, §6, §7); an entry of `nets`, a subnet place's `subnet`
   and the answer to `get_token` carry `marking_stamp` (§6.5, §12.2, §12.7);
-  and a driving request may carry `viewer` and `request_number`, and is
-  refused `overtaken` where a later one was applied first (§3, §6.7); and
+  a driving request may carry `viewer` and `request_number`, and is
+  refused `overtaken` where a later one was applied first (§3, §6.7);
   the error of a write refused for several reasons tells the others in
-  `data` (§3). A reader of version 4 does not read version 3.
+  `data` (§3); and a saved net may give `built_with` (§12.5). A reader of
+  version 4 does not read version 3.
 - Version 3 differs from version 2 in these points. Most are names, each
   now the Petri net literature's term or plain words:
   - `edges` and `edge`, as keys and values, are `arcs` and `arc`
@@ -2637,23 +2638,26 @@ each inner net, that net's state:
 
 - `template` names the factory, registered by name with the runtime, that
   built the inner net and rebuilds it on `inject` or load. `marking` lists
-  each place's tokens oldest first, each in the JSON form of its place, so
-  every place of the inner net must be `serializable` for the token to have
-  a JSON form (a nested place whose inner nets cannot be serialised is not
-  `serializable`). `params` are the inner net's parameters by name, a length
+  each place's tokens oldest first, in the JSON form of its place, so a net
+  with a place that is not `serializable` has no JSON form, nor has a token
+  that holds it. `params` are the inner net's parameters by name, a length
   as its seconds and an instant as its text, as `set_param` takes them,
   `switched_on` its transition switches, and `counts` the landed and failed
   firings of each transition that has any (§5.2); a loaded net's launched are
-  their sum. Token ids are not preserved: a loaded inner net numbers its
-  tokens afresh. A place missing from `marking` loads empty, and without `counts`
-  every count is zero; nothing else may be left out: `params` gives every
-  parameter, `switched_on` every transition, `{}` where there is none, and
-  `marking` every subnet place (§12.7). A form that leaves one out, an unknown name,
-  key or template, or a token that does not decode is `invalid_token`. The message tells every
-  reason, in the order of §3; the unknown names, those left out and a subnet's
-  form saved from another template are told alone (since 2026-12-24).
-- `inject` into a nested place takes this form, builds the inner nets from
-  their templates and imports their markings, parameters and switches, then
+  their sum. A loaded net numbers its tokens afresh.
+- `built_with`, beside `params` and only where a parameter's value has changed
+  since the net was built, gives every parameter the value it was built with:
+  `"params": {"pumps": 3}, "built_with": {"pumps": 2}` (since 2026-12-24). The
+  template builds the net with it, or else with `params`, which are then set.
+- A place missing from `marking` loads empty, and without `counts` every count
+  is zero; nothing else may be left out: `params`, and `built_with` where
+  given, give every parameter, `switched_on` every transition, `{}` where there
+  is none, and `marking` every subnet place (§12.7). A form that leaves one
+  out, an unknown name, key or template, or a value that does not decode is
+  `invalid_token`. The message tells every reason, in the order of §3; told
+  alone are the unknown names, those left out, and a form of another template
+  or of a net built with other values (since 2026-12-24).
+- `inject` into a nested place takes this form, builds the inner nets, then
   appends the token and emits `added` for it alone: the inner tokens arrived
   with it and are read with it. Its nets are known from then on (§12.3,
   baselines). An `inject` addressed to an inner net, of this form or any
@@ -2661,10 +2665,9 @@ each inner net, that net's state:
   (§12.3).
 - An inner net may hold subnet places of its own (§12.7). In its `marking`,
   a subnet place's entry is a list of one: its subnet in this same form,
-  `{template, marking, params, switched_on, counts}`. A port place's tokens are written
-  once, in the subnet's `marking`. A subnet built without a template has no
-  such form, so a net that holds one has none either, and a nested place
-  whose tokens hold such nets is not `serializable`.
+  `{template, marking, params, built_with?, switched_on, counts}`. A port
+  place's tokens are written once, in the subnet's `marking`. A subnet built
+  without a template has no such form, so neither has a net that holds one.
 
 ### 12.6 Lifetime
 

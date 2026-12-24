@@ -869,7 +869,7 @@ class MalformedSaveError(PetritypeError, TypeError, ValueError):
 
     Attributes:
         what: The part: the place whose entry it is, or else ``"a saved form"``,
-            ``"marking"``, ``"params"``, ``"switched_on"`` or ``"counts"``.
+            ``"marking"``, ``"params"``, ``"built_with"``, ``"switched_on"`` or ``"counts"``.
         act: What was refused, in a few words: the load, of the net or of a subnet place.
     """
 
@@ -881,8 +881,9 @@ class MalformedSaveError(PetritypeError, TypeError, ValueError):
 
 
 class IncompleteSaveError(PetritypeError, KeyError):
-    """A saved form that does not give its marking, every parameter its net declares, the
-    switch of every transition and an entry for every subnet place, or such an entry with no template
+    """A saved form that does not give its marking, every parameter its net declares, in
+    ``built_with`` too where it has one, the switch of every transition and an entry for every
+    subnet place, or such an entry with no template
     (``NetJson.load_into``, ``NetJson.restore``, ``NetJson.import_marking``): a load takes
     nothing from the template, which may have changed since the save. Nothing changed. The
     message also tells the names the form gives that are not there.
@@ -890,7 +891,8 @@ class IncompleteSaveError(PetritypeError, KeyError):
     Attributes:
         missing: What is left out of each form, by the subnet places its net is inside, the
             outermost first, ``()`` for the net loaded: under ``"keys"`` the keys of the
-            form, under ``"params"`` the parameters, under ``"switched_on"`` the transitions
+            form, under ``"params"`` the parameters, under ``"built_with"`` those it does not
+            say the value built with of, under ``"switched_on"`` the transitions
             and under ``"marking"`` the subnet places, in the order declared, each where any is.
         act: What was refused, in a few words: the load.
     """
@@ -4887,7 +4889,8 @@ class Net(BaseModel):
             protocol's ``set_param`` go through it. An inner net's parameters
             are the program's and the runner's to set (a capacity); a
             transition function of the net around it reads them and may not set
-            them (``EncapsulatedNets``).
+            them (``EncapsulatedNets``). What a net built from a template was built
+            with is ``built_with``, which setting one does not change.
         net_id: This net's own id, minted from a counter shared by every net
             built in the process. It is what names an inner net stably across the
             moves of the token that holds it (``Nested.nested_id``): an outer token
@@ -4933,7 +4936,7 @@ class Net(BaseModel):
     the library's own functions, the runtime's commands and the runner.
 
     JSON form: a net dumps (in JSON mode) as, and validates from, its saved form
-    ``{template, marking, params, switched_on}`` (``petritype.core.serialisation``),
+    ``{template, marking, params, built_with?, switched_on, counts}`` (``petritype.core.serialisation``),
     so a pydantic token type with a ``Net`` field has the JSON form
     of a nested token (PROTOCOL.md §12.5) with no further work; validating one
     needs the template registered. A deep copy of a net is a new net with its
@@ -5018,6 +5021,9 @@ class Net(BaseModel):
     # (``NetParams._kept_kind``): a type, and whether ``None`` serves too; the type
     # ``NoneType`` for a parameter built as ``None`` with no declared kind, which takes any.
     _param_kinds: dict[str, tuple[type, bool]] = PrivateAttr(default_factory=dict)
+    # The value each parameter was built with, which nothing changes; a copy and a pickle
+    # keep it. ``built_with`` reads it, and a save writes it where a value has changed.
+    _built_with: ReadOnlyParams = PrivateAttr(default_factory=ReadOnlyParams)
     # The token counter as the net's building left it: a restore of its save, and so a
     # copy, numbers its tokens from here (``TokenIds._renumber``).
     _counter_at_build: int = PrivateAttr(default=1)
@@ -5147,6 +5153,10 @@ class Net(BaseModel):
                 return NetJson.restore(value)
             except (LookupError, KeyError, TypeError, ValueError) as error:
                 raise ValueError(f"not a saved net: {error}") from error
+            except PetritypeError:
+                raise
+            except Exception as error:  # its template's factory failed at what it was handed
+                raise ValueError(f"not a saved net: {type(error).__name__}: {error}") from error
         return handler(value)
 
     @model_serializer(mode="wrap")
@@ -5166,13 +5176,15 @@ class Net(BaseModel):
         return {
             "title": cls.__name__,
             "description": "A net in its saved form: the template that rebuilds it, its marking by "
-                           "place, its parameters, its transition switches and each transition's landed and "
+                           "place, its parameters, what it was built with where they differ, what it was built with where they differ, its "
+                           "transition switches and each transition's landed and "
                            "failed firings (PROTOCOL.md §12.5).",
             "type": "object",
             "properties": {
                 "template": {"type": "string"},
                 "marking": {"type": "object", "additionalProperties": {"type": "array"}},
                 "params": {"type": "object"},
+                "built_with": {"type": "object"},
                 "switched_on": {"type": "object", "additionalProperties": {"type": "boolean"}},
                 "counts": {
                     "type": "object",
@@ -5423,6 +5435,14 @@ class Net(BaseModel):
         return self._observer_failures
 
     @property
+    def built_with(self) -> Optional[dict[str, Any]]:
+        """The value each of the net's parameters had as its template built it, by name, a
+        copy; ``None`` for a net built without a template. Setting a parameter changes
+        ``params`` alone: a net whose shape follows a parameter keeps the shape it was built
+        with, and is built with these values again by a restore of its save (``NetJson``)."""
+        return None if self.template is None else dict(self._built_with)
+
+    @property
     def is_encapsulated(self) -> bool:
         """Whether the net is encapsulated: every net is, unless its definition declares
         it ``exposed``. From outside an encapsulated net, tokens are put, taken and replaced
@@ -5459,6 +5479,7 @@ class Net(BaseModel):
         self._param_kinds = {name: (type(value), value is None) for name, value in self.params.items()}
         for name in self.params:
             NetParams._ensure_saved(self, name)
+        self._built_with = deepcopy(typing.cast(ReadOnlyParams, self.params))
         TimedTransitions.start_over(self)
         # What its building did is no change: a net is told up to here (``NetEvents``).
         self._version = 0

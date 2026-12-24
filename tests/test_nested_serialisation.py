@@ -164,6 +164,7 @@ class TestSavedForm:
             "marking": {"Door": ["Ada", "Bram"], "Seats": [], "Standing": [], "Announcements": [],
                         "Doors Open": ["Front"], "Doors Closed": []},
             "params": {"seats": 3, "capacity": 6},
+            "built_with": {"seats": 2, "capacity": 6},
             "switched_on": {"Sit": True, "Stand": False, "Go To Door": True, "Go To Door From Standing": True,
                         "Close Doors": True, "Clear Announcement": True},
             "counts": {},
