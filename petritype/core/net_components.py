@@ -19341,9 +19341,10 @@ class _Accepted:
     first, found only as far as they are asked for: the first candidate costs what
     finding it costs, and each token is asked of the filter once, in a search and in
     every stage that shares it through the notes (``_Asks.accepted``), a designer's as
-    ``_Asks.once`` asks it of ``asked``."""
+    ``_Asks.once`` asks it of ``asked``. ``apart`` is what the filter answered of tokens
+    asked of out of that order, for an arc paired by a key (``_OfKey``)."""
 
-    __slots__ = ("place", "filter", "params", "asked", "found", "scanned", "members")
+    __slots__ = ("place", "filter", "params", "asked", "found", "scanned", "members", "apart")
 
     def __init__(self, arc: InputArc, place: Place, params: Mapping[str, Any], asked: Optional[dict] = None) -> None:
         self.place = place
@@ -19353,6 +19354,7 @@ class _Accepted:
         self.found: list[int] = []
         self.scanned = 0
         self.members: Optional[set[int]] = None
+        self.apart: dict[int, bool] = {}
 
     def at(self, position: int) -> Optional[int]:
         """The index of the ``position``-th token the filter accepts, or ``None``
@@ -19368,14 +19370,27 @@ class _Accepted:
             from petritype.core.keys import Filtering, Keys  # the module imports this one
         while len(found) <= position and self.scanned < len(tokens):
             index = self.scanned
-            token = tokens[index]
-            if Filtering.keeps(
-                filter, place, token, self.params, Keys.kept_at(place, index, token),
-                None if filter.call is None and filter.filters is None else _Asks.once(self.asked, place, (index,)),
-            ):
+            accepts = self.apart.get(index) if self.apart else None
+            if accepts is None:
+                token = tokens[index]
+                accepts = Filtering.keeps(
+                    filter, place, token, self.params, Keys.kept_at(place, index, token),
+                    None if filter.call is None and filter.filters is None else _Asks.once(self.asked, place, (index,)),
+                )
+            if accepts:
                 found.append(index)
             self.scanned = index + 1  # once answered: a token whose filter raised is asked again
         return found[position] if position < len(found) else None
+
+    def answered(self, index: int) -> Optional[bool]:
+        """Whether the filter accepts the token at ``index``, as far as it has been asked:
+        ``None`` where it has not been asked of it."""
+        if self.filter is None:
+            return True
+        if index < self.scanned:
+            position = bisect_left(self.found, index)
+            return position < len(self.found) and self.found[position] == index
+        return self.apart.get(index)
 
     def complete(self) -> bool:
         """Whether every token has been asked of the filter, or there is none to ask."""
@@ -19390,11 +19405,13 @@ class _Accepted:
 
     def holds(self, index: int) -> bool:
         """Whether the filter accepts the token at ``index``."""
-        if self.filter is None:
-            return index < len(self.place._tokens)
+        return index < len(self.place._tokens) if self.filter is None else index in self.every_one()
+
+    def every_one(self) -> set[int]:
+        """``every`` as a set, made once."""
         if self.members is None:
             self.members = set(self.every())
-        return index in self.members
+        return self.members
 
     def left(self, gone: Optional["_Aside"], refused: Optional["_RefusedAlone"] = None) -> Iterator[int]:
         """The index of each token the filter accepts, oldest first, but those of
@@ -19402,6 +19419,96 @@ class _Accepted:
         if refused is not None:
             return _Aside.left(gone, refused, self.at, refused)
         return _Aside.left(gone, self.place if self.filter is None else self, self.at)
+
+
+class _OfKey:
+    """The tokens an arc paired by ``same_key`` is offered beside one token of the arc it is
+    paired with: ``listed``, the indices of those with its key, oldest first, that the arc's
+    filter accepts (``accepted``), which is asked of those alone, each as it is come to and
+    once, as in ``_Accepted``, whose names these are. ``names_keys`` says that a standard
+    part of the filter reads the token's keys."""
+
+    __slots__ = ("accepted", "listed", "names_keys", "found", "scanned", "members")
+
+    def __init__(self, accepted: _Accepted, listed: Sequence[int], names_keys: bool) -> None:
+        self.accepted = accepted
+        self.listed = listed
+        self.names_keys = names_keys
+        self.found: list[int] = []
+        self.scanned = 0
+        self.members: Optional[set[int]] = None
+
+    def at(self, position: int) -> Optional[int]:
+        accepted, listed, found = self.accepted, self.listed, self.found
+        filter = accepted.filter
+        if filter is None:
+            return listed[position] if position < len(listed) else None
+        if position >= len(found) and self.scanned < len(listed):
+            from petritype.core.keys import Filtering, Keys  # the module imports this one
+
+            place, tokens, apart = accepted.place, accepted.place._tokens, accepted.apart
+            designers = filter.call is not None or filter.filters is not None
+        while len(found) <= position and self.scanned < len(listed):
+            index = listed[self.scanned]
+            accepts = apart.get(index)
+            if accepts is None and accepted.scanned:
+                accepts = accepted.answered(index)
+            if accepts is None:
+                token = tokens[index]
+                ask = _Asks.once(accepted.asked, place, (index,)) if designers else None
+                if self.names_keys:
+                    accepts = Filtering.keeps(filter, place, token, accepted.params, Keys.kept_at(place, index, token), ask)
+                else:
+                    accepts = Filtering.accepts(filter, token, {}, accepted.params, ask)
+                apart[index] = accepts
+            if accepts:
+                found.append(index)
+            self.scanned += 1  # once answered: a token whose filter raised is asked again
+        return found[position] if position < len(found) else None
+
+    def complete(self) -> bool:
+        return self.accepted.filter is None or self.scanned >= len(self.listed)
+
+    def every(self) -> Sequence[int]:
+        if self.accepted.filter is None:
+            return self.listed
+        self.at(len(self.listed))
+        return self.found
+
+    def every_one(self) -> set[int]:
+        if self.members is None:
+            self.members = set(self.every())
+        return self.members
+
+
+class _ByKey:
+    """The tokens of a place by the values of some of its keys, for an arc that
+    ``same_key`` pairs by them: ``listed``, the index of each token that has them all,
+    oldest first, by those values, each with its type so that ``1`` is not ``True``, made in
+    one pass that asks no filter; and ``offered``, by the same, what the arc is offered
+    (``_OfKey``), made as the search comes to it."""
+
+    __slots__ = ("accepted", "names_keys", "listed", "offered")
+
+    def __init__(self, accepted: _Accepted, keys: list[str]) -> None:
+        from petritype.core.keys import Keys  # the module imports this one
+
+        place = accepted.place
+        self.accepted = accepted
+        self.names_keys = accepted.filter is not None and bool(accepted.filter.keys_named)
+        self.listed: dict[tuple, list[int]] = {}
+        self.offered: dict[tuple, _OfKey] = {}
+        for index, token in enumerate(place._tokens):
+            values = _paired_values(place, index, token, keys, Keys)
+            if values is not None:
+                self.listed.setdefault(values, []).append(index)
+
+    def of(self, values: tuple) -> _OfKey:
+        """What the arc is offered of the tokens with ``values``."""
+        found = self.offered.get(values)
+        if found is None:
+            found = self.offered[values] = _OfKey(self.accepted, self.listed.get(values, ()), self.names_keys)
+        return found
 
 
 class _Aside(set[int]):
@@ -19633,11 +19740,14 @@ class _Node:
     chosen (``Bindings._search``). ``blocking`` is what last held an arc that takes
     all back: the tokens of its set in use, none where it was given too few. ``refused``
     is the tokens the first ``alone`` of its ``checks``, asked of its token alone, refused
-    before (``_RefusedAlone``), ``None`` where there is no such guard."""
+    before (``_RefusedAlone``), ``None`` where there is no such guard. ``offered`` is the
+    tokens its filter accepts that it may choose among, as far as asked: every one of its
+    place (``accepted``), or, once the arc it is paired with has chosen, those with that
+    token's key (``_OfKey``), of ``lookup``."""
 
     __slots__ = (
         "arc", "place", "accepted", "sharers", "transition", "source", "keys", "checks", "lookup", "read", "busy",
-        "reserved", "gone", "bound", "left", "room", "only", "fits", "blocking", "accepted_set", "answers",
+        "reserved", "gone", "bound", "left", "room", "only", "fits", "blocking", "offered", "answers",
         "carriers", "narrow", "limit", "refused", "alone",
     )
 
@@ -19660,7 +19770,7 @@ class _Node:
         self.source: Optional[int] = None
         self.keys: list[tuple[str, str]] = []
         self.checks: list[tuple[Guard, tuple[int, ...]]] = []
-        self.lookup: Optional[dict[tuple, list[int]]] = None
+        self.lookup: Optional[_ByKey] = None
         self.read: Optional[AbstractSet[int]] = (held.get(id(place)) or None) if held and arc.does == "take" else None
         self.busy = held is not None and place.nested
         self.reserved = self.busy and arc.does == "take" and not whole and not arc.cancels_reserved
@@ -19671,7 +19781,7 @@ class _Node:
         self.only = only
         self.fits: Optional[Callable[[dict[int, Sequence[int]]], bool]] = None
         self.blocking: tuple[int, ...] = ()
-        self.accepted_set: Optional[set[int]] = None
+        self.offered: Union[_Accepted, _OfKey] = self.accepted
         self.carriers: tuple[int, ...] = ()
         self.narrow: Optional[Callable[[Mapping[int, Sequence[int]]], Optional[_Bound]]] = None
         self.limit: Optional[_Bound] = None
@@ -19739,8 +19849,8 @@ class _Node:
         arc = self.arc
         if self.source is not None:
             if paired is not None:
-                listed = self._looked_up().get(paired, [])
-                for index in _Aside.left(self.gone, listed, lambda at: listed[at] if at < len(listed) else None):
+                self.offered = offered = self._looked_up().of(paired)
+                for index in _Aside.left(self.gone, offered, offered.at):
                     if index not in taken and not self.passes_over(index):
                         yield (index,)
             return
@@ -19808,29 +19918,18 @@ class _Node:
         if len(every) >= arc.at_least:
             yield every
 
-    def _looked_up(self) -> dict[tuple, list[int]]:
-        """For an arc paired by ``same_key``: the tokens its filter accepts, by the
-        values of its paired keys, each with its type so that ``1`` is not
-        ``True``, oldest first; made once in one pass over its place, in a search or,
-        where the arc has working notes, in every stage that shares them (``_Asks``). A
-        token without a value for one of those keys is never paired, so it is not
-        there."""
-        key = ("looked up", id(self.accepted.filter), id(self.place), *[mine for _theirs, mine in self.keys])
-        if self.lookup is None and self.answers is not None:
-            self.lookup = self.answers.get(key)
+    def _looked_up(self) -> _ByKey:
+        """For an arc paired by ``same_key``: the tokens of its place by its paired keys,
+        made once in a search or, where the arc has working notes, in every stage that
+        shares them (``_Asks``)."""
         if self.lookup is None:
-            from petritype.core.keys import Keys  # the module imports this one
-
-            lookup: dict[tuple, list[int]] = {}
-            for index in self.accepted.every():
-                values = _paired_values(
-                    self.place, index, self.place._tokens[index], [key for _theirs, key in self.keys], Keys,
-                )
-                if values is not None:
-                    lookup.setdefault(values, []).append(index)
-            self.lookup = lookup
-            if self.answers is not None:
-                self.answers[key] = lookup
+            keys = [mine for _theirs, mine in self.keys]
+            key = ("looked up", id(self.accepted.filter), id(self.place), *keys)
+            self.lookup = self.answers.get(key) if self.answers is not None else None
+            if self.lookup is None:
+                self.lookup = _ByKey(self.accepted, keys)
+                if self.answers is not None:
+                    self.answers[key] = self.lookup
         return self.lookup
 
     def handed(self, indices: Sequence[int]) -> Any:
@@ -19861,8 +19960,8 @@ class _Node:
         given too few beside a reset arc that no limit cuts short is left the tokens
         the reset arc's filter refuses, and is judged so. Every arc that shares its
         place where one before it takes or reads all, or its filter is over all;
-        and, where its token is paired, every one that took a token its filter
-        accepts."""
+        and, where its token is paired, every one that took a token of its key
+        that its filter accepts."""
         why = _Blame({*self.carriers, *(() if self.source is None else (self.source,))})
         if not self.sharers:
             return why
@@ -19902,34 +20001,45 @@ class _Node:
         return why
 
     def _accepted(self) -> set[int]:
-        """The indices of every token this arc's filter accepts, worked out once."""
-        if self.accepted_set is None:
-            self.accepted_set = set(self.accepted.every())
-        return self.accepted_set
+        """The indices of every token this arc's filter accepts, of those it is offered."""
+        return self.offered.every_one()
 
     def could_take(self, index: int) -> bool:
         """Whether this arc could be given the token at ``index`` as other arcs
-        choose: its filter accepts it and it does not pass it over."""
+        choose, but for the one it is paired with: its filter accepts it and it does not
+        pass it over."""
         return index in self._accepted() and not self.passes_over(index)
 
     def could_choose(self, wanted: Callable[[int], bool], ask: bool = False) -> Optional[bool]:
-        """Whether this arc could choose a token that is ``wanted``, one its filter
-        accepts and it does not pass over. As far as its filter has answered,
-        ``None`` where only a token it has not been asked of could say; with ``ask``
-        it is asked on, of one token after another, until one says."""
-        accepted = self.accepted
-        if accepted.complete():
-            return any(wanted(index) and not self.passes_over(index) for index in accepted.every())
-        if any(wanted(index) and not self.passes_over(index) for index in accepted.found):
+        """Whether this arc could choose a token that is ``wanted``, one of those it is
+        offered that its filter accepts and it does not pass over. As far as its filter has
+        answered, ``None`` where only a token it has not been asked of could say; with
+        ``ask`` it is asked on, of one token after another, until one says."""
+        offered = self.offered
+        if offered.complete():
+            return any(wanted(index) and not self.passes_over(index) for index in offered.every())
+        if any(wanted(index) and not self.passes_over(index) for index in offered.found):
             return True
         if not ask:
             return None
-        position = len(accepted.found)
-        while (index := accepted.at(position)) is not None:
+        position = len(offered.found)
+        while (index := offered.at(position)) is not None:
             if wanted(index) and not self.passes_over(index):
                 return True
             position += 1
         return False
+
+    def could_with_another_key(self, wanted: Callable[[int], bool]) -> bool:
+        """Whether this arc, paired by ``same_key``, might choose a token that is ``wanted``
+        were the token it is paired with one of another key: one its filter accepts, or has
+        not been asked of."""
+        if self.lookup is None:
+            return False
+        return any(
+            wanted(index) and self.accepted.answered(index) is not False and not self.passes_over(index)
+            for values, listed in self.lookup.listed.items() if self.lookup.offered.get(values) is not self.offered
+            for index in listed
+        )
 
 
 class _Blame:
@@ -19937,7 +20047,9 @@ class _Blame:
     choice depends on: ``on``, those that could change it by choosing otherwise, and
     ``perhaps``, those of which only tokens their filters have not been asked of could
     say, each with what it would have to be able to choose: one of some tokens, or one
-    that an arc which found too few could not use, by that arc. Such an arc is judged
+    that an arc which found too few could not use, by that arc. An arc paired by ``same_key``
+    is judged by the tokens of the key it is offered, and the arc it is paired with by
+    those of the others. Such an arc is judged
     once the search has come back to it (``holds``), where it would look at its next
     tokens anyway, so no filter is asked of a token the search has not come to, and
     the search goes back as far as if each had been."""
@@ -19951,13 +20063,15 @@ class _Blame:
     def if_it_could_take(self, position: int, node: _Node, tokens: Collection[int]) -> None:
         """Blame ``node``, the arc at ``position``, if it could take one of ``tokens``."""
         could = (
-            any(node.could_take(index) for index in tokens) if node.accepted.complete()
+            any(node.could_take(index) for index in tokens) if node.offered.complete()
             else node.could_choose(tokens.__contains__)
         )
         if could:
             self.on.add(position)
-        elif could is None:
+            return
+        if could is None:
             self.perhaps.setdefault(position, (set(), {}))[0].update(tokens)
+        self._or_its_partner(node, tokens.__contains__)
 
     def unless_all_usable(self, position: int, node: _Node, short: _Node, usable: Callable[[int], bool]) -> None:
         """Blame ``node``, the arc at ``position``, if it could choose a token that is not
@@ -19965,8 +20079,17 @@ class _Blame:
         could = node.could_choose(lambda index: not usable(index))
         if could:
             self.on.add(position)
-        elif could is None:
+            return
+        if could is None:
             self.perhaps.setdefault(position, (set(), {}))[1][short] = usable
+        self._or_its_partner(node, lambda index: not usable(index))
+
+    def _or_its_partner(self, node: _Node, wanted: Callable[[int], bool]) -> None:
+        """Blame the arc that ``node``, not known to be able to choose a token that is
+        ``wanted``, is paired with, if with another key it might. ``node`` itself, once
+        blamed, blames that arc as its candidates are spent (``_Node.blocked_by``)."""
+        if node.source is not None and node.source not in self.on and node.could_with_another_key(wanted):
+            self.on.add(node.source)
 
     def add(self, other: "_Blame") -> None:
         """Blame those ``other`` blames too."""
@@ -19995,9 +20118,11 @@ def _paired_values(place: Place, index: int, token: Any, keys: list[str], keys_o
     """The values of ``keys`` of ``token``, resting at ``index`` of ``place``, each
     with its type, or ``None`` when it lacks one: a missing key never pairs."""
     kept = keys_of.kept_at(place, index, token)
+    if kept is not None:
+        kept = keys_of._as_kept(place, token, kept)
     values = []
     for key in keys:
-        value = keys_of.one(place, token, key, kept)
+        value = keys_of.one(place, token, key) if kept is None else kept.get(key)
         if value is None:
             return None
         values.append((type(value), value))

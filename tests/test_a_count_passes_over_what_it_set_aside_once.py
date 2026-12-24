@@ -115,6 +115,19 @@ def one(transition: Callable[..., Any], *arcs: Any, halves: bool = False, **more
     return built
 
 
+def of_one_key(tokens: int) -> Net:
+    """``T`` pairs ``S`` with ``R``, whose tokens all have one key, by it, and a filter refuses
+    the older half of ``R``."""
+    places = [
+        Place(place.name, int, place.tokens, keys={"n": Key(lambda token: 1, int)})
+        for place in (stock("S", tokens), stock("R", tokens, halves=True))
+    ]
+    late = Arcs.take("y", "R", filter=Filters.function(the_younger_half))
+    return NetOperations.build([
+        *places, Transition("T", eat_two, inputs=[X, late], guard=PAIR, inline=True, auto_concurrency=tokens),
+    ])
+
+
 X, Y = Arcs.take("x", "S"), Arcs.take("y", "R")
 X_EACH, Y_EACH = Arcs.take("x", "S", list_of=1), Arcs.take("y", "R", list_of=1)
 PAIR = Guards.same_key(("x", "n"), ("y", "n"))
@@ -131,6 +144,10 @@ CASES = {
     "a degree, the oldest token never taken": (one(eat, X, guard=Guards.function(not_the_oldest)), FEW - 1),
     "a degree, two arcs on one place": (one(eat_two, X, Arcs.take("y", "S")), FEW // 2),
     "a degree, pairs by a key": (one(eat_two, X, Y, guard=PAIR), FEW),
+    "a degree, pairs by a key, a filter": (
+        one(eat_two, X, Arcs.take("y", "R", filter=Filters.function(lawful)), guard=PAIR), FEW,
+    ),
+    "a degree, pairs by one key, a filter that refuses the older half": (of_one_key, FEW // 2),
     "a degree, a guard that refuses the older half": (
         one(eat, X, guard=Guards.function(the_younger_half), halves=True), FEW // 2,
     ),
