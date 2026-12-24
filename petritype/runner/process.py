@@ -257,6 +257,8 @@ class Reading:
             value = json.loads(text)
         except ValueError as error:
             return Malformed("", f"a request line must be JSON: {error}")
+        except RecursionError:
+            return Malformed("", "a request line is nested too deep to be read")
         return Requests.parse(value)
 
 
@@ -320,14 +322,14 @@ class ProtocolStream:
         False once the stream is broken (the host has gone).
 
         A line that will not encode as JSON (``Frames.encode`` refuses a NaN or an
-        infinity, and anything ``json`` cannot write) costs that line and not the
+        infinity, and anything ``json`` cannot write, nested too deep say) costs that line and not the
         process: an answer is written as an ``internal`` error to its request, and
         a notification is left out, which a host meets as a gap in the stamp
         (PROTOCOL.md §4) if it moved one. Either is reported on stderr. The owner
         keeps such values off its lines; this is for the one it missed."""
         try:
             data = Frames.encode(lines) if lines else b""
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, RecursionError):
             data = b"".join(ProtocolStream._encoded(line) for line in lines)
         with self._lock:
             if gauges is not None:
@@ -339,7 +341,7 @@ class ProtocolStream:
         """One line's bytes, or what stands in for a line that will not encode."""
         try:
             return Frames.encode([line])
-        except (TypeError, ValueError) as error:
+        except (TypeError, ValueError, RecursionError) as error:
             request_id = line.get("id") if isinstance(line, dict) else None
             if isinstance(request_id, str) and ("result" in line or "error" in line):
                 print(f"petritype.runner: the answer to request {request_id!r} is not JSON ({error}); "

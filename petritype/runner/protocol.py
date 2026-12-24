@@ -216,6 +216,10 @@ class Requests:
         request_id = raw.get("id")
         if not isinstance(request_id, str):
             return Malformed("", 'a request needs a string "id"')
+        try:
+            request_id.encode()
+        except UnicodeEncodeError:  # a surrogate on its own, from an escape: no line can carry it back
+            return Malformed("", 'the "id" of a request holds half a character')
         method = raw.get("method")
         if not isinstance(method, str):
             return Malformed(request_id, 'a request needs a string "method"')

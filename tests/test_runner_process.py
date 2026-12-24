@@ -398,6 +398,54 @@ def test_a_line_over_the_cap_gets_invalid_params_and_the_runner_keeps_serving(sp
     assert runner.finish() == 0
 
 
+@pytest.mark.parametrize("line", [
+    b'{"id": "9", "method": "inject", "params": {"place": "In", "token": ' + b"[" * 1_000_000 + b"]" * 1_000_000 + b"}}",
+    b"[" * 1_000_000,
+    b'{"id": ' * 500_000,
+], ids=["a request", "a list left open", "objects left open"])
+def test_a_line_nested_too_deep_to_read_gets_invalid_params_and_the_runner_keeps_serving(spawn, line):
+    """The error Python raises for it ended the thread that reads, and the runner answered
+    nothing more, its heartbeats going on."""
+    runner = spawn("--module=runner_process_nets", heartbeat_ms=60_000)  # none to be taken for a sign of an answer
+    runner.request("load", {"net": "greeter"})
+    runner.send_raw(line + b"\n")
+    [answer] = runner.answer("")
+    assert answer["error"] == {"code": "invalid_params", "message": "a request line is nested too deep to be read"}
+    assert kinds(runner.request("step", {"wait": True}))[-1] == "result"
+    runner.process.stdin.close()
+    assert runner.finish() == 0
+
+
+def test_a_request_nested_as_deep_as_can_be_read_is_answered(spawn):
+    """How deep that is depends on the Python: one it cannot read is told as above."""
+    runner = spawn("--module=runner_process_nets", heartbeat_ms=60_000)
+    runner.request("load", {"net": "greeter"})
+    for depth in (100, 1_000, 10_000, 100_000):
+        token = b"[" * depth + b"]" * depth
+        runner.send_raw(b'{"id": "9", "method": "inject", "params": {"place": "In", "token": ' + token + b"}}\n")
+        [answer] = [line for line in runner.until(lambda line: line.get("id") in ("", "9")) if "id" in line]
+        assert (answer["id"], answer["error"]["code"]) in (("9", "invalid_token"), ("", "invalid_params")), answer
+    assert kinds(runner.request("describe")) == ["result"]
+
+
+@pytest.mark.parametrize("line", [
+    rb'{"id": "\ud800", "method": "describe"}', rb'{"id": "\udc00", "method": "describe"}', rb'{"id": "a\ud83d"}',
+    rb'{"id": "\ude00\ud83d", "method": "nothing"}',
+], ids=["a first half", "a second half", "no method", "the halves the wrong way round"])
+def test_an_id_that_holds_half_a_character_gets_invalid_params_and_the_runner_keeps_serving(spawn, line):
+    """No line in UTF-8 can carry it, so no answer can echo it: writing one ended the
+    process."""
+    runner = spawn()
+    runner.send_raw(line + b"\n")
+    answer = runner.next_line()
+    assert answer["id"] == "" and answer["error"]["code"] == "invalid_params"
+    assert "half a character" in answer["error"]["message"]
+    runner.send_raw(rb'{"id": "\ud83d\ude00", "method": "describe"}' + b"\n")
+    assert runner.next_line()["id"] == "\U0001F600", "both halves are one character"
+    runner.process.stdin.close()
+    assert runner.finish() == 0
+
+
 def test_prints_at_import_go_to_stderr(spawn):
     runner = spawn("--module", "runner_noisy_import")
     assert [net["name"] for net in runner.request("describe")[0]["result"]["nets"]] == ["greeter", "noisy"]
@@ -653,6 +701,22 @@ def test_a_notification_that_is_not_json_is_left_out_and_the_rest_is_written(cap
     # The stream is not broken by it: the next batch is written as any is.
     assert stream.write([{"id": "4", "result": {}}])
     assert json.loads(sink.getvalue().splitlines()[-1]) == {"id": "4", "result": {}}
+
+
+def test_an_answer_nested_too_deep_to_write_becomes_an_internal_error_and_the_rest_is_written(capsys):
+    deep: list = []
+    for _ in range(1_000_000):
+        deep = [deep]
+    raw = Recording()
+    assert ProtocolStream(raw).write([
+        {"id": "1", "result": deep}, {"method": "added", "params": {"label": deep}}, {"id": "2", "result": {}},
+    ])
+    first, second = [json.loads(line) for line in raw.getvalue().splitlines()]
+    assert first["id"] == "1" and first["error"]["code"] == "internal"
+    assert second == {"id": "2", "result": {}}
+    assert "request '1' is not JSON" in capsys.readouterr().err
+    while deep:  # let go of a level at a time
+        deep = deep[0]
 
 
 def test_frames_encode_one_object_per_line():
