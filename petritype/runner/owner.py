@@ -123,7 +123,7 @@ from typing import Any, Awaitable, Callable, Coroutine, Optional, Sequence, Unio
 from pydantic import TypeAdapter
 
 from petritype.core import events as core_events
-from petritype.core.characters import Characters, HalfCharacterError, JsonWords
+from petritype.core.characters import Characters, JsonWords
 from petritype.core.clock import LAST_WORDS, Clock, ClockStates, RealTime
 from petritype.core.events import CarriedPlace, LaunchedToken, LeftBehind, PlaceKey, Port
 from petritype.core.firings import _OwnChange, Firing, Flights, Launching
@@ -2146,12 +2146,6 @@ class Owner:
             # alone selects nothing, since it holds no tokens (§12.7).
             places = WireFilters.places(places, self._place_names(record), '"places"')
         values = Query.distinct(record.net, key, places)
-        for value in values:
-            try:
-                Characters.ensure_whole(value, "it")
-            except HalfCharacterError as error:
-                place, token = _first_with(record, key, value)
-                raise _unwritten(f"key {key!r} of token '{token}'", place, error) from error
         out.lines.append(Lines.result(request_id, wire.DistinctResult(
             marking_stamp=record.marking_stamp, **self._run_told(), key=key, values=values,
         )))
@@ -4392,24 +4386,10 @@ def _as_json(token: Any, token_id: str, place: PlaceKey) -> Any:
         return Tokens.json_value(token)
     except Exception as error:
         if Characters.half_behind(error):
-            raise _unwritten(f"token {token_id!r}", place, error) from error
+            raise ProtocolError(
+                ErrorCode.INTERNAL, f"token {token_id!r} of {_place_words(place)} will not encode as JSON: {error}",
+            ) from error
         return _MISSING
-
-
-def _first_with(record: _NetRecord, key: str, value: Any) -> tuple[PlaceKey, int]:
-    """The place and the id of the first token whose ``key`` is ``value``, which ``Query.distinct``
-    gave of the net."""
-    return next(
-        (place, node.token_ids[index]) for place, node in record.place_nodes.items()
-        if isinstance(node, Place) and key in (node.keys or {}) for index, token in enumerate(node.tokens)
-        if Keys.one(node, token, key, Keys.kept_at(node, index, token)) == value
-    )
-
-
-def _unwritten(what: str, place: PlaceKey, error: Exception) -> ProtocolError:
-    """``internal`` for an answer that would hold ``what``, of ``place``, which ``error`` keeps
-    from being written as JSON."""
-    return ProtocolError(ErrorCode.INTERNAL, f"{what} of {_place_words(place)} will not encode as JSON: {error}")
 
 
 # --- the coroutines handed out ---

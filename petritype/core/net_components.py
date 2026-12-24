@@ -1418,11 +1418,11 @@ class NotCarriedError(PetritypeError, RuntimeError):
 
 class KeyFailedError(PetritypeError, ValueError):
     """A key that cannot be read (``Place.keys``), its function raising, its error the
-    cause, or answering a value not of its kind or not finite, the check of it the
-    cause, a ``TypeError`` or a ``ValueError``: as its token lands, which refuses the
-    token, and a firing that would land it fails; and as a net its token carries
-    changes, at any depth, once the change is whole, where the change stands and the
-    token rests without keys until a later change gives it lawful ones
+    cause, or answering a value not of its kind, not finite or that holds half a
+    character, the check of it the cause, a ``TypeError`` or a ``ValueError``: as its
+    token lands, which refuses the token, and a firing that would land it fails; and as
+    a net its token carries changes, at any depth, once the change is whole, where the
+    change stands and the token rests without keys until a later change gives it lawful ones
     (``rules/nets-and-tokens.md`` 12).
 
     Attributes:
@@ -13371,7 +13371,7 @@ class _KeptKeys:
         call's change is whole, the keys of each token whose net it changed, at any
         depth, are worked out again, the innermost first, each once
         (``petritype.core.keys.Keys._worked_out_again``). A token whose keys cannot be,
-        its key function raising or answering a key not of its kind or not finite,
+        its key function raising or answering an unlawful key (``Keys.checked``),
         rests without keys (``_Keyless``) until a later change gives it lawful ones;
         the change stands, and the call raises the first such error, with a note for
         each other, or notes each on the error it raises itself (``ended``). Within

@@ -3131,9 +3131,9 @@ implement this section.
   turn's; or by the first read before that. Those of a token a firing holds
   are worked out as a state first shows them, and one that fails there is told
   as that firing ends. Where one cannot be, its function raising or answering
-  a value not of its kind or not finite, the change stands and the token rests
-  without keys, a token entry carrying `keys: {}`, until a later change gives
-  it lawful ones. A request whose change it was, an `inject`, a `press`, a
+  a value not of its kind, not finite or that holds half a character, the
+  change stands and the token rests without keys, a token entry carrying
+  `keys: {}`, until a later change gives it lawful ones. A request whose change it was, an `inject`, a `press`, a
   `fire`, `step`, `launch` or `cancel` among them, has its notifications
   written as usual and is answered `key_failed` (§3), in place of its result
   or of the answer that would wait for its firings: `data` is `{key, place,

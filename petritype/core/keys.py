@@ -41,7 +41,7 @@ import typing
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterator, Mapping, Optional, Sequence
 
-from petritype.core.characters import JsonWords
+from petritype.core.characters import Characters, JsonWords
 from petritype.core.events import PlaceKey, Port
 from petritype.core.filters import COMPARISONS, EQUALITIES, ORDERS, STANDARD, Filter, KeyValue
 from petritype.core.net_components import (
@@ -76,8 +76,8 @@ class Keys:
         when the key may be absent and the token has no value for it:
         ``TypeError`` for a value of another kind (``None`` for a key that always
         has a value), ``ValueError`` for a number with a fraction that is not
-        finite. A whole number is taken as its ``float`` for a key with a
-        fraction; ``True`` is not."""
+        finite and for text that holds half a character. A whole number is taken as
+        its ``float`` for a key with a fraction; ``True`` is not."""
         value, unlawful = Keys._lawful(key, value)
         if unlawful is not None:
             kind, said = unlawful
@@ -99,6 +99,9 @@ class Keys:
             )
         if key.kind is float and not math.isfinite(value):
             return value, (ValueError, f"is {value}; a key with a fraction is a finite number")
+        half = Characters.shown_half(value)
+        if half is not None:  # no state that lists its token could be written
+            return value, (ValueError, f"is {half}")
         return value, None
 
     @staticmethod
@@ -286,8 +289,8 @@ class Keys:
         """The keys of ``token`` in ``place`` worked out again, at a read after a
         net it carries changed, not by the change being made on its thread: a read on
         another thread in the middle of a change, which that change answers for; ``None``
-        where that fails, a key function raising or giving a value not of its kind or
-        not finite, nothing kept, and the read works the keys out as it is made
+        where that fails, a key function raising or giving an unlawful value
+        (``checked``), nothing kept, and the read works the keys out as it is made
         (``of``, ``one``)."""
         try:
             return Keys._now(place, token)
@@ -341,8 +344,8 @@ class Keys:
         and checked against its kind (``checked``), whose failure is raised as a
         landing raises it: a refusal the function met as it is, and else
         ``KeyFailedError``, naming the key, the place and the token, ``token_id``,
-        ``None`` for one landing, its cause the function's error, or for an answer
-        not of its kind or not finite the error ``checked`` raises."""
+        ``None`` for one landing, its cause the function's error, or for an unlawful
+        answer the error ``checked`` raises."""
         try:
             answer = Questions.ask("keys", place.name, key.function, token)
         except Exception as error:

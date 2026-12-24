@@ -25,6 +25,10 @@ def weighed(weight: float) -> float:
     return weight
 
 
+def stamped(weight: float) -> str:
+    return "a\ud83d" if weight == 13 else "stamped"  # half a character
+
+
 def put(shed: Net, tokens: Any, place: str = "Scales") -> None:
     NestedNets.put(shed, place, tokens)
 
@@ -46,6 +50,7 @@ TOKENS: dict[str, tuple[list[Any], str]] = {
     "not of its type": (["heavy"], "heavy"),
     "a key not finite": ([math.nan], "weight"),
     "a key that raises": ([-1.0], "no weight is below 0"),
+    "a key with half a character": ([13.0], "which holds half a character"),
     "one of two": ([1.0, "heavy"], "heavy"),
     "not of its type, and past the most": (["heavy"] * 3, "heavy"),
     "a key not finite, and past the most": ([math.nan] * 3, "weight"),
@@ -58,7 +63,7 @@ class Yard:
 
     def __init__(self, write: Callable[[Net], Any], *, catches: bool = True, tries: int = 1, bad: int = 1, more: Any = ()) -> None:
         self.shed = NetOperations.build([
-            Place("Scales", float, port=True, keys={"weight": Key(weighed, kind=float)}), *more,
+            Place("Scales", float, port=True, keys={"weight": Key(weighed, kind=float), "stamp": stamped}), *more,
         ])
         self.caught: list[Exception] = []
         self.told: list[TryFailed] = []

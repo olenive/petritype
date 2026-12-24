@@ -1,8 +1,9 @@
 """A Python string may hold half a character, a surrogate alone, which UTF-8 cannot write.
 Text of a net's definition that holds one is refused as it is given, and text that a request
-or a saved form brings in as a token where that is decoded. No landing judges a token, so one
-that a transition function makes rests like any other, and what writes it out fails and names
-it: a save, a drawing and the protocol runner's answers and notifications."""
+or a saved form brings in as a token where that is decoded. A key that holds one is refused
+wherever its token would enter a place. No landing judges the token itself, so one that a
+transition function makes rests like any other, and what writes it out fails and names it: a
+save, a drawing and the protocol runner's answers and notifications."""
 
 import contextlib
 import dataclasses
@@ -15,9 +16,10 @@ import pytest
 from pydantic import BaseModel, ConfigDict
 
 from petritype import (
-    Arcs, ExternalState, Filters, Key, NestedNets, Net, NetJson, NetOperations, Place, Templates, Transition, petri_net,
+    Arcs, ExternalState, Filters, Key, KeyFailedError, NestedNets, Net, NetJson, NetOperations, Place, Templates, Transition, petri_net,
 )
 from petritype.core.characters import Characters, HalfCharacterError
+from petritype.core.keys import Query
 from petritype.runner.process import ProtocolStream
 from petritype.runner.registry import NetEntries
 from petritype.runner.translate import Labels
@@ -235,12 +237,84 @@ async def test_so_are_the_text_of_a_press_and_of_a_launch():
     assert r"a launch hands its firing 'a\ud83d', which holds half a character" in lines[-1]["error"]["message"]
 
 
+# --- a key --------------------------------------------------------------------------------------------
+
+
+def shouted(text: str) -> str:
+    """The key of a whole token that is half a character."""
+    return HALF if text == "half" else text
+
+
+def shelf(*tokens: str) -> Net:
+    return NetOperations.build([
+        Place("In", str, ["half"]), Place("Shelf", str, list(tokens), keys={"k": shouted}),
+        Transition("Shelve", lambda x: x, inputs=[Arcs.take("x", "In")], outputs=[Arcs.output("out", "Shelf")], inline=True),
+    ], exposed=True, template="shelf")
+
+
+def key_words(token: str = "a token") -> str:
+    return f"key 'k' of {token} in 'Shelf' is {says_so(HALF)}"
+
+
+def test_no_place_is_built_with_a_token_of_such_a_key():
+    with pytest.raises(ValueError, match=re.escape(key_words())):
+        shelf("half")
+
+
+ENTERING: dict[str, Callable[[Net], Any]] = {
+    "a put": lambda net: NestedNets.put(net, "Shelf", ["b", "half"]),
+    "a replacement": lambda net: NestedNets.replace(net, "Shelf", net.place("Shelf").token_ids[0], "half"),
+    "a marking": lambda net: NetJson.import_marking(net, {**net.export_marking(), "Shelf": ["half"]}),
+}
+
+
+@pytest.mark.parametrize("way", ENTERING)
+def test_a_write_of_a_token_of_such_a_key_is_refused_and_changes_nothing(way):
+    net = shelf("a")
+    with pytest.raises(KeyFailedError) as refused:
+        ENTERING[way](net)
+    assert key_words() in str(refused.value) and refused.value.key == "k"
+    assert type(refused.value.__cause__) is ValueError and str(refused.value.__cause__) == key_words()
+    assert net.place("Shelf").tokens == ["a"]
+
+
+@pytest.mark.asyncio
+async def test_a_firing_that_would_land_one_fails_and_its_line_and_every_state_are_written():
+    runner = Harness(petri_net(name="shelf")(shelf))
+    await runner.loaded("shelf")
+    lines, said = written(await runner.send("fire", {"wait": True}))
+    [failed] = [line["params"] for line in lines if line.get("method") == "failed"]
+    assert failed["kind"] == "result" and failed["error"] == f"KeyFailedError: {key_words()}"
+    [state], more = written(await runner.send("get_state"))
+    assert "error" not in state and said == more == ""
+
+
+@pytest.mark.asyncio
+async def test_an_inject_of_one_is_an_invalid_token():
+    runner = Harness(petri_net(name="shelf")(shelf))
+    await runner.loaded("shelf")
+    [answer], _said = written(await runner.send("inject", {"place": "Shelf", "token": "half"}))
+    assert answer["error"]["code"] == "invalid_token" and key_words() in answer["error"]["message"]
+
+
+def test_one_that_a_change_in_a_carried_net_gives_leaves_its_token_without_keys():
+    """As a number that is not finite does: the change stands and whoever made it meets the error."""
+    bus = Bus(cabin=cabin())
+    net = NetOperations.build([
+        Place("Buses", Bus, [bus], nested=True, keys={"riders": Key(lambda bus: shouted("".join(bus.cabin.place("Seats").tokens)), kind=str)}),
+    ], exposed=True)
+    with pytest.raises(KeyFailedError, match=re.escape(f"key 'riders' of token 1 in 'Buses' is {says_so(HALF)}")):
+        NestedNets.put(bus.cabin, "Seats", ["half"])
+    assert bus.cabin.place("Seats").tokens == ["half"] and Query.distinct(net, "riders") == []
+    NestedNets.put(bus.cabin, "Seats", ["way"])
+    assert Query.distinct(net, "riders") == ["halfway"]
+
+
 # --- a token a transition function makes ------------------------------------------------------------
 
 
 def made(kind: str) -> Callable[[], Net]:
     """The net ``kind``: ``Make`` puts a token that holds half a character into ``Out``."""
-    keys = {"k": Key(lambda text: str(text), kind=str)} if kind == "keyed" else None
     token = TOKENS[kind][0] if kind in TOKENS else Coloured(HALF) if kind == "coloured" else HALF
 
     def function(x: int) -> Any:
@@ -251,7 +325,7 @@ def made(kind: str) -> Callable[[], Net]:
     @petri_net(name=kind)
     def factory() -> Net:
         return NetOperations.build([
-            Place("In", int, [1]), Place("Out", type(token), keys=keys),
+            Place("In", int, [1]), Place("Out", type(token)),
             Transition("Make", function, inputs=[Arcs.take("x", "In")], outputs=[Arcs.output("out", "Out")], inline=True),
         ])
 
@@ -354,12 +428,11 @@ async def test_so_is_one_that_would_give_the_net_of_a_token_that_holds_one(metho
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("kind, at", [("keyed", "['keys']['k']"), ("coloured", "['fill']")])
-async def test_a_line_that_would_tell_its_key_or_its_colour_is_not_written_and_says_which_token_it_is(kind, at):
+async def test_a_line_that_would_tell_its_colour_is_not_written_and_says_which_token_it_is():
     """``landed`` is left out, and told on stderr; each answer is ``internal``. The original error stands in both."""
-    runner = Harness(made(kind))
-    await runner.loaded(kind)
-    told = "surrogates not allowed; token '2' of place 'Out' holds half a character at " + at
+    runner = Harness(made("coloured"))
+    await runner.loaded("coloured")
+    told = "surrogates not allowed; token '2' of place 'Out' holds half a character at ['fill']"
     lines, said = written(await runner.send("fire", {"wait": True}))
     assert "landed" not in [line.get("method") for line in lines]
     assert "a 'landed' notification is not JSON ('utf-8' codec can't encode" in said and said.count(told) == 2
@@ -367,17 +440,6 @@ async def test_a_line_that_would_tell_its_key_or_its_colour_is_not_written_and_s
     for method, params in (("get_state", None), ("get_place_tokens", {"place": "Out"})):
         [answer], said = written(await runner.send(method, params))
         assert answer["error"]["code"] == "internal" and answer["error"]["message"].endswith(told) and told in said
-
-
-@pytest.mark.asyncio
-async def test_distinct_names_the_token_whose_key_it_is():
-    runner = Harness(made("keyed"))
-    await runner.loaded("keyed")
-    await runner.send("fire", {"wait": True})
-    [answer], _said = written(await runner.send("distinct", {"key": "k"}))
-    assert answer["error"] == {
-        "code": "internal", "message": "key 'k' of token '2' of place 'Out' will not encode as JSON: it holds half a character",
-    }
 
 
 @pytest.mark.parametrize("line, told", [
