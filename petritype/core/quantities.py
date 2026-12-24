@@ -533,3 +533,131 @@ class NamedAmounts:
                 bounds.append(QuantityLevels.room(place.standing))
         fits = min(bounds)
         return None if fits < least else fits
+
+
+class QuantityRefusal(BaseModel):
+    """One reason a write is refused: ``reason``, its code; ``asked``, the figure that
+    does not fit; and ``had``, the figure it was compared with, each as the function of
+    ``QuantityWrites`` that answers it says. Frozen."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
+
+    reason: Literal["place_full", "below_minimum", "amount_being_read"]
+    asked: Quantity
+    had: Quantity
+
+
+class QuantityWrite(BaseModel):
+    """The outcome of a write from outside: ``number``, what the place then keeps, or
+    ``None`` where the write is refused whole; and ``refused``, every reason it is, those
+    of the place's own limits first. Frozen."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
+
+    number: Optional[Quantity]
+    refused: tuple[QuantityRefusal, ...] = ()
+
+
+class QuantityNumbers:
+    """Functions of the number a place keeps, as landed work leaves it."""
+
+    @staticmethod
+    def at_rest(limits: QuantityLimits, number: Quantity, taken_from: bool = False) -> Quantity:
+        """``number``, a sum that ends at the place's number, within the place's limits:
+        what rounding alone would carry past a limit is at the limit. It is lifted to the
+        minimum only where an amount was ``taken_from`` the place, since a place may stand
+        below its minimum."""
+        capped = min(number, QuantityLevels.top(limits))
+        return max(capped, limits.minimum) if taken_from else QuantityKinds.within(limits.kind, capped)
+
+    @staticmethod
+    def landed(
+        limits: QuantityLimits, number: Quantity, hold: QuantityHold, put: Optional[Quantity] = None,
+    ) -> Quantity:
+        """The number once the firing of ``hold`` lands and gives ``put`` there: less its take
+        and then plus the put. What it took before a set is no longer in the number, so it only
+        adds its put."""
+        kind = limits.kind
+        zero = QuantityKinds.zero(kind)
+        take = zero if hold.before_set else hold.take
+        left = QuantityKinds.step(kind, number - take)
+        return QuantityNumbers.at_rest(limits, left + (zero if put is None else put), taken_from=take > 0)
+
+    @staticmethod
+    def failed(limits: QuantityLimits, number: Quantity, hold: QuantityHold) -> Quantity:
+        """The number once the firing of ``hold`` fails: untouched, but for what it took before
+        a set, which comes back, added."""
+        return QuantityNumbers.at_rest(limits, number + hold.take) if hold.before_set else number
+
+    @staticmethod
+    def saved(limits: QuantityLimits, number: Quantity, holds: Iterable[QuantityHold]) -> Quantity:
+        """The number a save writes: the number, with the total of what was taken before a set
+        added, and so the exact number where there was no set."""
+        taken = [hold.take for hold in holds if hold.before_set]
+        return QuantityNumbers.at_rest(limits, number + QuantityHolds.total(limits.kind, taken)) if taken else number
+
+
+class QuantityWrites:
+    """Functions of a write from outside, each given the number the place keeps and what
+    firings hold there. A write is refused whole, every reason told, or answers the number
+    after it."""
+
+    @staticmethod
+    def contradiction(kind: QuantityKind, amount: Any) -> Optional[str]:
+        """Why ``amount`` cannot be added or removed, in words, or ``None`` where it can be: a
+        number of the place's kind, above 0."""
+        found = QuantityKinds.contradiction(kind, amount)
+        if found is None and amount <= 0:
+            found = f"the amount is {QuantityKinds.text(kind, amount)}: an amount added or removed is above 0"
+        return found
+
+    @staticmethod
+    def added(
+        limits: QuantityLimits, number: Quantity, holds: Iterable[QuantityHold], amount: Quantity,
+    ) -> QuantityWrite:
+        """Adds ``amount``: ``place_full`` where it is more than the room."""
+        room = QuantityLevels.room(QuantityLevels.standing(limits, number, holds))
+        if amount > room:
+            return QuantityWrites._refused([QuantityRefusal(reason="place_full", asked=amount, had=room)])
+        return QuantityWrite(number=QuantityNumbers.at_rest(limits, number + amount))
+
+    @staticmethod
+    def removed(
+        limits: QuantityLimits, number: Quantity, holds: Iterable[QuantityHold], amount: Quantity,
+    ) -> QuantityWrite:
+        """Removes ``amount``: ``below_minimum`` where it is more than what is present above the
+        minimum, and ``amount_being_read`` where it is more than what is present above the
+        most that is being read."""
+        reasons: dict[str, Any] = {"minimum": "below_minimum", "read": "amount_being_read"}
+        held_back = QuantityJudging.take(QuantityLevels.standing(limits, number, holds), amount)
+        if held_back:
+            return QuantityWrites._refused([
+                QuantityRefusal(reason=reasons[held.by], asked=held.asked, had=held.had) for held in held_back
+            ])
+        return QuantityWrite(number=QuantityNumbers.at_rest(limits, number - amount, taken_from=True))
+
+    @staticmethod
+    def set_to(
+        limits: QuantityLimits, number: Quantity, holds: Iterable[QuantityHold], value: Quantity,
+    ) -> QuantityWrite:
+        """Makes what is present ``value``, the number the place then keeps, what firings had
+        taken staying out beside it (``QuantityHolds.as_a_set_leaves``). ``place_full`` where
+        ``value``, plus what is out, plus what is coming, added in that order, passes the
+        capacity: that sum was asked. ``below_minimum`` where ``value`` is less than is present
+        and less than the minimum. ``amount_being_read`` while any firing reads the place."""
+        kind = limits.kind
+        standing = QuantityLevels.standing(limits, number, holds)
+        top = QuantityLevels.top(limits)
+        whole = value + standing.out + standing.coming
+        refused = []
+        if whole > top:
+            refused.append(QuantityRefusal(reason="place_full", asked=QuantityKinds.within(kind, whole), had=top))
+        if value < standing.amount and value < limits.minimum:
+            refused.append(QuantityRefusal(reason="below_minimum", asked=value, had=limits.minimum))
+        if standing.reading is not None:
+            refused.append(QuantityRefusal(reason="amount_being_read", asked=value, had=standing.reading))
+        return QuantityWrites._refused(refused) if refused else QuantityWrite(number=value)
+
+    @staticmethod
+    def _refused(reasons: list[QuantityRefusal]) -> QuantityWrite:
+        return QuantityWrite(number=None, refused=tuple(reasons))
