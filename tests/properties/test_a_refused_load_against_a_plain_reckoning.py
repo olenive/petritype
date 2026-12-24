@@ -5,12 +5,13 @@ The net loaded, ``Yard``, has a place of numbers with a key and perhaps a capaci
 subnet ``South`` with such a place of its own, and a place of nets, ``Bins``. It may be the
 subnet of a net around it, or rest in a place of one, itself exposed or not. Firings that wait
 for their launch go on in the yard, in the subnet and in a net a token carries, and hold the
-yard. What is given names what is not there or not, and holds tokens of another type, with a
+yard. What is given names what is not there or not, leaves out what a saved form must give or
+not, and holds tokens of another type, with a
 key that cannot be read or whose net an arc could reserve no room in, parameters of another
 kind or that are no data, and counts and switches that are malformed. The reckoning is told
 what was drawn, reads no refusal of the library's, and writes down each reason as the rule
 words it. The library must tell the same ones, in the same order, change nothing, and ask the
-key function of each number that is one once, or, where a name is not there, nothing.
+key function of each number that is one once, or, where a name is not there or left out, nothing.
 
 Then each reason's cause is removed, in an order drawn, the load tried again after each: the
 reasons left are those of the reckoning at every step, and with the last cause gone it lands."""
@@ -26,7 +27,7 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from petritype import (
-    Arcs, EncapsulatedNetError, HeldByFiringError, Key, KeyFailedError, MalformedSaveError, Net, NetJson, NetOperations,
+    Arcs, EncapsulatedNetError, HeldByFiringError, IncompleteSaveError, Key, KeyFailedError, MalformedSaveError, Net, NetJson, NetOperations,
     ParamNotSerializableError, ParamTypeMismatchError, PetritypeError, Place, PlaceFullError, Port, ReachWithoutMostError,
     SubnetHeldError, SubnetPlace, Templates, Transition, TypeMismatchError,
 )
@@ -38,6 +39,7 @@ Reason = tuple[Any, ...]
 BAD_KEY = -1
 SOUTH = " of subnet place 'South'"
 GIVEN = {"wrong": "x", "bad_key": BAD_KEY, "fits": 7}
+KEYS = ("template", "marking", "params", "switched_on")  # what a saved form may leave out whole
 VALUES = {"fits": 2.5, "kind": "fast", "no data": math.inf}
 
 
@@ -71,15 +73,18 @@ def templates() -> Iterator[None]:
     Templates.forget("Tight Bin")
 
 
-def side(draw: Any) -> dict[str, Any]:
-    """What is given to the yard or to its subnet, and what the net is."""
+def side(draw: Any, *left_out: str) -> dict[str, Any]:
+    """What is given to the yard or to its subnet, and what the net is. ``left_out`` is what
+    a form of it may leave out, beside a parameter, a switch or all of either."""
+    may = ["params", "rate", "switched_on", "Wait", *left_out]
     return {
         "tokens": draw(st.lists(st.sampled_from(["fits", "fits", "wrong", "bad_key"]), max_size=3)),
         "capacity": draw(st.sampled_from([None, 1, 2])),
-        "rate": draw(st.sampled_from([None, "fits", "kind", "no data"])),
+        "rate": draw(st.sampled_from(["fits", "fits", "kind", "no data"])),
         "on": draw(st.booleans()),  # whether the switches given are well formed
         "counts": draw(st.booleans()),  # and the counts
         "absent": draw(st.sampled_from([False, False, False, True])),  # whether a name given is not there
+        "left out": draw(st.one_of(st.just([]), st.just([]), st.lists(st.sampled_from(may), unique=True, max_size=3))),
         "firings": draw(st.integers(0, 2)),  # how many wait in the net
     }
 
@@ -88,9 +93,9 @@ def side(draw: Any) -> dict[str, Any]:
 def scenes(draw: Any) -> dict[str, Any]:
     return {
         "yard": side(draw),
-        "south": side(draw),
+        "south": side(draw, "template", "marking"),
         "south_given": draw(st.booleans()),
-        "bins": draw(st.lists(st.sampled_from(["Plain Bin", "Tight Bin"]), max_size=2)),
+        "bins": draw(st.lists(st.sampled_from(["Plain Bin", "Tight Bin", "Short Bin"]), max_size=2)),  # a short one leaves out a switch
         "carried": draw(st.integers(0, 2)),  # how many firings wait in the net the token in Bins carries
         "whole": draw(st.booleans()),  # a saved form, or a marking alone
         "around": draw(st.sampled_from([None, "carried", "subnet"])),
@@ -107,7 +112,7 @@ class Scene:
     def __init__(self, drawn: dict[str, Any]) -> None:
         self.yard, self.south = dict(drawn["yard"]), dict(drawn["south"])
         for each in (self.yard, self.south):
-            each["tokens"] = list(each["tokens"])
+            each["tokens"], each["left out"] = list(each["tokens"]), list(each["left out"])
         self.whole: bool = drawn["whole"]
         self.south_given: bool = drawn["south_given"]
         self.bins, self.carried = list(drawn["bins"]), drawn["carried"]
@@ -156,21 +161,33 @@ class Scene:
 
     # --- the load ---
 
-    def form(self, of: dict[str, Any], marking: dict[str, Any], whole: bool) -> dict[str, Any]:
-        given: dict[str, Any] = {"marking": {**marking, "P": [GIVEN[kind] for kind in of["tokens"]]}}
+    def form(self, of: dict[str, Any], template: str, marking: dict[str, Any], switches: dict[str, Any]) -> dict[str, Any]:
+        """A saved form of the yard or its subnet, without what it is drawn to leave out."""
+        given: dict[str, Any] = {
+            "template": template, "marking": {**marking, "P": [GIVEN[kind] for kind in of["tokens"]]},
+            "params": {"rate": VALUES[of["rate"]]}, "switched_on": {"Wait": of["on"] or "no", **switches},
+            "counts": {"Wait": {"landed": 1, "failed": 0} if of["counts"] else 1},
+        }
         if of["absent"]:
-            given["marking"]["Attic"] = []
-        if whole:
-            given["params"] = {} if of["rate"] is None else {"rate": VALUES[of["rate"]]}
-            given["switched_on"] = {"Wait": of["on"] or "no"}
-            given["counts"] = {"Wait": {"landed": 1, "failed": 0} if of["counts"] else 1}
+            given["marking" if "marking" not in of["left out"] else "counts"]["Attic"] = []
+        for each in of["left out"]:
+            if each == "rate":
+                given.get("params", {}).pop("rate")
+            elif each == "Wait":
+                given.get("switched_on", {}).pop("Wait")
+        for each in KEYS:
+            if each in of["left out"]:
+                del given[each]
         return given
 
     def run(self) -> None:
-        marking: dict[str, Any] = {"Bins": [{"template": name, "marking": {}} for name in self.bins]}
+        marking: dict[str, Any] = {"Bins": [
+            {"template": name.replace("Short", "Plain"), "marking": {}, "params": {},
+             "switched_on": {} if name == "Short Bin" else {"Work": True}} for name in self.bins
+        ]}
         if self.south_given:
-            marking["South"] = [self.form(self.south, {}, True)]
-        given = self.form(self.yard, marking, self.whole)
+            marking["South"] = [self.form(self.south, "South", {}, {})]
+        given = self.form(self.yard, "Yard", marking, {"Tip": True})
         if self.whole:
             NetJson.load_into(self.net, given)
         else:
@@ -187,14 +204,35 @@ class Scene:
     def absent(self) -> bool:
         return any(of["absent"] for _act, of, _whole in self.sides())
 
+    def left_out(self) -> dict[tuple[str, ...], dict[str, tuple[str, ...]]]:
+        """What each saved form leaves out, by the subnet places its net is inside."""
+        found = {}
+        for act, of, whole in self.sides():
+            south, without = act.endswith(SOUTH), of["left out"] if whole else []
+            parts = {
+                "keys": tuple(key for key in KEYS if key in without),
+                "params": ("rate",) if "params" in without or "rate" in without else (),
+                "switched_on": ("Wait",) if south and "switched_on" in without else ("Wait", "Tip")
+                if "switched_on" in without else ("Wait",) if "Wait" in without else (),
+            }
+            if any(parts.values()):
+                found[("South",) if south else ()] = {part: names for part, names in parts.items() if names}
+        return found
+
+    def told_alone(self) -> bool:
+        return self.absent() or bool(self.left_out())
+
     def reckoned(self) -> list[Reason]:
         """Every reason, by the rule's order, from what the scene says alone."""
         sides = self.sides()
+        if self.left_out():
+            return [(IncompleteSaveError, self.left_out(), self.absent())]
         if self.absent():
             return [(KeyError,)]
         found: list[Reason] = []
-        for kind, refusal in (("wrong", TypeMismatchError), ("bad_key", KeyFailedError)):
-            found += [(refusal, act) for act, of, _whole in sides for given in of["tokens"] if given == kind]
+        found += [(TypeMismatchError, act, "P") for act, of, _whole in sides for given in of["tokens"] if given == "wrong"]
+        found += [(TypeMismatchError, "a load", "Bins") for name in self.bins if name == "Short Bin"]
+        found += [(KeyFailedError, act) for act, of, _whole in sides for given in of["tokens"] if given == "bad_key"]
         found += [(ReachWithoutMostError, "a load") for name in self.bins if name == "Tight Bin"]
         for act, of, whole in sides:
             if whole and of["rate"] in ("kind", "no data"):
@@ -213,6 +251,8 @@ class Scene:
     @staticmethod
     def as_reckoned(refusal: Exception) -> Reason:
         """``refusal`` as the reckoning writes a reason."""
+        if isinstance(refusal, IncompleteSaveError):
+            return IncompleteSaveError, refusal.missing, "has no" in str(refusal) and "'Attic'" in str(refusal)
         if isinstance(refusal, KeyError) and not isinstance(refusal, PetritypeError):
             return (KeyError,)
         if isinstance(refusal, EncapsulatedNetError):
@@ -224,6 +264,8 @@ class Scene:
         assert isinstance(refusal, PetritypeError)
         if isinstance(refusal, MalformedSaveError):
             return MalformedSaveError, refusal.act, refusal.what
+        if isinstance(refusal, TypeMismatchError):
+            return TypeMismatchError, refusal.act, refusal.place
         return type(refusal), refusal.act  # type: ignore[attr-defined]
 
     # --- removing a cause ---
@@ -232,6 +274,12 @@ class Scene:
         """Do away with what ``reason`` says, and with nothing that another of the reasons
         reckoned says."""
         kind, *which = reason
+        if kind is IncompleteSaveError:  # one thing left out of one form
+            next(of["left out"] for _act, of, whole in self.sides() if whole and of["left out"]).pop()
+            return
+        if kind is TypeMismatchError and which[1] == "Bins":
+            self.bins[self.bins.index("Short Bin")] = "Plain Bin"
+            return
         of = self.south if which and str(which[0]).endswith(SOUTH) else self.yard
         if kind is KeyError:
             self.yard["absent"] = self.south["absent"] = False
@@ -281,7 +329,7 @@ def told(scene: Scene) -> list[Reason]:
     else:
         assert repr(standing(scene.net)) == before, "a refused load changes nothing"
         found = [scene.as_reckoned(each) for each in (refusal, *getattr(refusal, "also", ()))]
-    assert Counter(scene.tag.asked) == (Counter() if scene.absent() else numbers), "each number is asked once, refused or not"
+    assert Counter(scene.tag.asked) == (Counter() if scene.told_alone() else numbers), "each number is asked once, refused or not"
     return found
 
 
@@ -297,7 +345,7 @@ def test_the_reasons_told_are_those_reckoned_and_without_their_causes_the_load_l
         scene.remove(drawn["order"].choice(reckoned))
         scene.build()
         left = scene.reckoned()
-        assert len(left) < len(reckoned) or reckoned == [(KeyError,)]
+        assert len(left) < len(reckoned) or reckoned[0][0] in (KeyError, IncompleteSaveError)
         assert told(scene) == left
         reckoned = left
     assert not reckoned, "every cause was removed"

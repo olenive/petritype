@@ -71,8 +71,7 @@ are out of scope.
   durations are `duration_ms` as a JSON number.
 - **Unknown fields are ignored and unknown notifications are skipped.** That
   is what lets a version grow without a bump (§10). A saved net (§12.5) is
-  the exception: a key it does not have is refused, as a parameter a net
-  does not declare is (§6.2).
+  the exception: a key it does not have is refused, and so is one left out.
 - Optional fields are marked `?` below and are omitted, never `null`, unless
   stated otherwise. That is what a runtime writes; what it reads is more
   forgiving: `null` for an optional field of a request counts as the field's
@@ -2645,14 +2644,14 @@ each inner net, that net's state:
   as its seconds and an instant as its text, as `set_param` takes them,
   `switched_on` its transition switches, and `counts` the landed and failed
   firings of each transition that has any (§5.2); a loaded net's launched are
-  their sum, and a form without `counts` loads every count zero. Token ids are not preserved: a loaded
-  inner net numbers its tokens afresh. A place missing from `marking` loads
-  empty; an unknown place, an unknown template, a parameter the template
-  does not declare, a key other than these five or a token that does not
-  decode is `invalid_token`. The
-  message tells every reason the inner net does not load, in the order of §3,
-  the names it lacks, and a subnet's form saved from another template, told
-  alone (since 2026-12-24; a runner told the first until then).
+  their sum. Token ids are not preserved: a loaded inner net numbers its
+  tokens afresh. A place missing from `marking` loads empty, and a form without
+  `counts` loads every count zero; nothing else may be left out: `params` gives
+  every parameter and `switched_on` every transition, `{}` where the net has
+  none. A form that leaves one out, an unknown name, key or template, or a
+  token that does not decode is `invalid_token`. The message tells every
+  reason, in the order of §3; the unknown names, those left out and a subnet's
+  form saved from another template are told alone (since 2026-12-24).
 - `inject` into a nested place takes this form, builds the inner nets from
   their templates and imports their markings, parameters and switches, then
   appends the token and emits `added` for it alone: the inner tokens arrived

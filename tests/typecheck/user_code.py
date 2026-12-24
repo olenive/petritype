@@ -67,6 +67,7 @@ from petritype import (
     ManualTime,
     LaunchedToken,
     LongestFiring,
+    IncompleteSaveError,
     MalformedSaveError,
     Mutated,
     OutputArc,
@@ -727,6 +728,9 @@ def save_and_restore() -> None:
     assert tokens_of(copy, "Orders In") == ["Advance"] and copy.net_id != restored.net_id
     try:
         NetJson.load_into(unit, saved)
+    except IncompleteSaveError as incomplete:
+        left_out: tuple[str, ...] = incomplete.missing[()]["params"]
+        print(left_out, incomplete.act)
     except MalformedSaveError as malformed:
         part: tuple[str, str] = (malformed.what, malformed.act)
         print(part, malformed.also)

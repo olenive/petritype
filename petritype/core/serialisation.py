@@ -19,6 +19,8 @@ the saved form of a net that a nested token carries (nets as tokens, R5).
        "switched_on": {"Sit": true, "Stand": true, ...},
        "counts": {"Sit": {"landed": 2, "failed": 0}, "Stand": {"landed": 1, "failed": 1}, ...}}
 
+  A saved form never takes a value from the template, which may have changed since: it
+  gives every parameter and every switch, or is refused (``IncompleteSaveError``).
   ``counts`` holds the landed and failed firings of each
   transition that has any (``FiringCounts``), a transition left out having none; a
   net loaded from it has launched as their sum, since a save holds no firing in
@@ -65,6 +67,7 @@ from petritype.core.net_components import (
     EncapsulatedNets,
     FiringCounts,
     FiringIds,
+    IncompleteSaveError,
     MalformedSaveError,
     Net,
     NetCheck,
@@ -89,6 +92,9 @@ from petritype.core.outside_writes import OutsideWrites
 JSON_SCALARS = (bool, int, float, str)
 
 SAVED_KEYS = ("template", "marking", "params", "switched_on", "counts")
+# The keys a form must give: a saved one, and one in a subnet place's entry. A marking alone is neither.
+NEEDED_KEYS = ("params", "switched_on")
+ENTRY_KEYS = ("template", "marking", *NEEDED_KEYS)
 
 
 @functools.lru_cache(maxsize=None)
@@ -502,6 +508,17 @@ class _Found:
         among += [_Refusals.inside(reason, within) for reason in reasons]
 
 
+@dataclass(eq=False)
+class _NotThere:
+    """What ``NetJson._ensure_named`` refuses, at every depth: in words, each form saved from
+    ``others``, templates that did not build its net, and the names each form gives that are
+    ``unknown``; and what each leaves out, ``missing`` as ``IncompleteSaveError`` tells it."""
+
+    others: list[str] = field(default_factory=list)
+    unknown: list[str] = field(default_factory=list)
+    missing: dict[tuple[str, ...], dict[str, tuple[str, ...]]] = field(default_factory=dict)
+
+
 class NetJson:
     """Functions that save a net as JSON and load one back (the module docstring)."""
 
@@ -564,13 +581,14 @@ class NetJson:
         place given fewer than its minimum takes them (``PlaceLimits``). Tokens get
         fresh ids; each place records ``Resynced``, since the
         events cannot describe a marking replaced wholesale. A subnet place's
-        entry, a list of one saved form, is loaded into the subnet the place
-        holds, by the subnet, and checked with the rest before anything changes;
-        a subnet place not listed has its subnet's marking emptied. A whole-state
-        act, the program's: a running transition function is refused it on a net it
-        holds, and everyone on a net inside an encapsulated net, which is loaded with the
-        net around it (``EncapsulatedNets.ensure_whole_state``)."""
-        plan = NetJson._judged(net, {"marking": marking}, "loading a marking")[0]
+        entry, a list of one saved form, complete as ``load_into`` asks and with its
+        template and marking, is loaded into the subnet the place holds, by the subnet,
+        and checked with the rest before anything changes; a subnet place not listed
+        has its subnet's marking emptied. A whole-state act, the program's: a running
+        transition function is refused it on a net it holds, and everyone on a net inside
+        an encapsulated net, which is loaded with the net around it
+        (``EncapsulatedNets.ensure_whole_state``)."""
+        plan = NetJson._judged(net, {"marking": marking}, "loading a marking", needed=())[0]
         with _KeptKeys.change():
             NetJson._apply_marking(net, plan)
 
@@ -586,13 +604,14 @@ class NetJson:
         return f"subnet place {place.name!r} holds a net built without a template, so {consequence}"
 
     @staticmethod
-    def _judged(net: Net, saved: Any, act: str) -> tuple:
+    def _judged(net: Net, saved: Any, act: str, *, needed: tuple[str, ...]) -> tuple:
         """The plan of a load of ``saved`` into ``net``, checked and decoded at every depth
         with nothing changed (``_load_plan``), or every reason it is refused for, in the order
         of a write's (``OutsideWrites``, ``rules/from-outside.md`` 2):
 
         1. who may load nothing there (``EncapsulatedNets.ensure_whole_state``), then what
-           the form names that the net or a subnet lacks (``_ensure_named``): told alone;
+           the form names that the net or a subnet lacks and what it leaves out
+           (``_ensure_named``): told alone;
         2. what is given cannot stand, at every depth: each token that does not decode, each
            key, the nets carried, each parameter's value, then the switches and the counts;
         3. the net's definition does not let it in: a subnet that has no saved form, then each
@@ -601,9 +620,10 @@ class NetJson:
         5. what a firing holds (``EncapsulatedNets.whole_state_held``).
 
         Within a step the net's places go in the order declared, a subnet's in its place's
-        turn. ``act`` names the load of the net as a whole."""
+        turn. ``act`` names the load of the net as a whole, and ``needed`` are the keys its
+        form must give, none for a marking alone."""
         EncapsulatedNets.ensure_whole_state(net, act)
-        NetJson._ensure_named(net, saved)
+        NetJson._ensure_named(net, saved, needed)
         found = _Found()
         plan = NetJson._load_plan(net, saved, (), found)
         reasons = [
@@ -617,49 +637,81 @@ class NetJson:
         return plan
 
     @staticmethod
-    def _ensure_named(net: Net, saved: Any) -> None:
-        """Refuse a saved form that names what is not there, every such name at every depth
-        in one refusal: a ``KeyError``, or, where all that is wrong is that a form was saved
+    def _ensure_named(net: Net, saved: Any, needed: tuple[str, ...]) -> None:
+        """Refuse a saved form that names what is not there or leaves out what it must give,
+        every name at every depth in one refusal: an ``IncompleteSaveError`` where anything is
+        left out, else a ``KeyError``, or, where all that is wrong is that a form was saved
         from another template than built its net, a ``ValueError``."""
-        others, unknown = NetJson._not_there(net, saved, "")
-        if unknown:
-            raise KeyError("; ".join([*others, *unknown]))
-        if others:
-            raise ValueError("; ".join(others))
+        found = _NotThere()
+        NetJson._not_there(net, saved, (), needed, found)
+        told = [*found.others, *found.unknown]
+        if found.missing:
+            told += [words for within, left_out in found.missing.items() for words in NetJson._left_out(within, left_out)]
+            raise IncompleteSaveError(found.missing, "; ".join(told), NetJson._act(()))
+        if found.unknown:
+            raise KeyError("; ".join(told))
+        if found.others:
+            raise ValueError("; ".join(told))
 
     @staticmethod
-    def _not_there(net: Net, saved: Any, within: str) -> tuple[list[str], list[str]]:
-        """What ``_ensure_named`` refuses, in words that begin with ``within``: each form saved
-        from another template than built its net, whose names are then not looked at, and
-        the names each other form gives of what its net lacks. A part of a form that is
-        malformed names nothing (``_load_plan``)."""
+    def _within(places: tuple[str, ...]) -> str:
+        """The words that begin what is told of the subnet of ``places``, the outermost first."""
+        return "".join(f"in subnet place {place!r}: " for place in places)
+
+    @staticmethod
+    def _left_out(within: tuple[str, ...], left_out: dict[str, tuple[str, ...]]) -> list[str]:
+        """``left_out``, what one form of ``_NotThere.missing`` leaves out, in words: every key,
+        and of the parameters and of the transitions the first three and how many more."""
+        verbs = {"keys": "leaves out", "params": "gives no parameter", "switched_on": "gives no switch for transition"}
+        said = []
+        for part, names in left_out.items():
+            shown = names if part == "keys" else names[:3]
+            more = f", and {len(names) - len(shown)} more" if len(names) > len(shown) else ""
+            said.append(f"{NetJson._within(within)}the saved net {verbs[part]} {', '.join(map(repr, shown))}{more}")
+        return said
+
+    @staticmethod
+    def _not_there(net: Net, saved: Any, within: tuple[str, ...], needed: tuple[str, ...], found: "_NotThere") -> None:
+        """Add to ``found`` what ``_ensure_named`` refuses of ``saved``, a form of ``net`` in the
+        subnet places ``within``: a form saved from another template than built its net, of
+        which only the keys are then looked at, the names it gives of what the net lacks,
+        and what it leaves out: of ``needed``, the keys it must give, and of the net's
+        parameters and transitions where those are among them. A part of a form that is malformed
+        names nothing and leaves nothing out (``_load_plan``)."""
+        if not isinstance(saved, dict):
+            return
+
         def names(of: Any) -> list[Any]:
             return list(of) if isinstance(of, dict) else []
 
-        def lacking(given: list[Any], there: Any, what: str) -> list[str]:
+        def lacking(given: list[Any], there: Any, what: str) -> None:
             missing = sorted(set(given) - set(there), key=str)
-            return [f"{within}{what} {', '.join(map(repr, missing))}"] if missing else []
+            if missing:
+                found.unknown.append(f"{NetJson._within(within)}{what} {', '.join(map(repr, missing))}")
 
-        form = saved if isinstance(saved, dict) else {}
-        unknown = lacking(names(form), SAVED_KEYS, "a saved net has no key")
-        template = form.get("template")
+        def leaves_out(**parts: tuple[str, ...]) -> None:
+            for part, left_out in parts.items():
+                if left_out:
+                    found.missing.setdefault(within, {})[part] = left_out
+
+        template, marking = saved.get("template"), saved.get("marking", {})
+        lacking(names(saved), SAVED_KEYS, "a saved net has no key")
+        leaves_out(keys=tuple(key for key in needed if key not in saved or (key == "template" and template is None)))
         if template is not None and net.template is not None and template != net.template:
-            return [f"{within}the saved net is a {template!r}, this net a {net.template!r}"], unknown
-        marking = form.get("marking", {})
-        unknown += lacking(names(form.get("params")), net.params, "the net declares no parameter")
-        unknown += lacking(
-            names(form.get("switched_on")) + names(form.get("counts")), [each.name for each in net.transitions],
-            "the net has no transition",
-        )
-        unknown += lacking(names(marking), [place.name for place in net.places], "the net has no place")
-        others: list[str] = []
+            found.others.append(f"{NetJson._within(within)}the saved net is a {template!r}, this net a {net.template!r}")
+            return
+        transitions = [each.name for each in net.transitions]
+        lacking(names(saved.get("params")), net.params, "the net declares no parameter")
+        lacking(names(saved.get("switched_on")) + names(saved.get("counts")), transitions, "the net has no transition")
+        lacking(names(marking), [place.name for place in net.places], "the net has no place")
+        for part, there in (("params", net.params), ("switched_on", transitions)):
+            given = saved.get(part, {})
+            if part in needed and isinstance(given, dict):
+                leaves_out(**{part: tuple(name for name in there if name not in given)})
         for place in net.places:
             if isinstance(place, SubnetPlace) and place.subnet.template is not None and place.name in names(marking):
                 entry = NetJson._subnet_form(marking[place.name])
-                inner = NetJson._not_there(place.subnet, entry, f"{within}in subnet place {place.name!r}: ")
-                others += inner[0]
-                unknown += inner[1]
-        return others, unknown
+                NetJson._not_there(place.subnet, entry, (*within, place.name), ENTRY_KEYS, found)
 
     @staticmethod
     def _subnet_form(entry: Any) -> Optional[dict]:
@@ -811,9 +863,10 @@ class NetJson:
     @staticmethod
     def load_into(net: Net, saved: dict) -> Net:
         """Load a saved form into ``net``: its marking (``import_marking``),
-        parameters (each one the net declares, decoded to its kind and refused when
-        not of it, ``JsonForm._as_param``), switches and counts (each
-        must name a transition), its subnets' saved forms included. Checked at every
+        parameters (every one the net declares and no other, decoded to its kind and
+        refused when not of it, ``JsonForm._as_param``), the switch of every transition and
+        its counts (each must name a transition), its subnets' saved forms included. One
+        that leaves out a parameter or a switch is an ``IncompleteSaveError``. Checked at every
         depth before anything is changed, and refused with every reason, as
         ``import_marking`` is; a part of the form that is malformed is a
         ``MalformedSaveError``. The net's next firing is numbered the larger of its own next number and
@@ -821,7 +874,7 @@ class NetJson:
         (``FiringIds.loaded``). Returns the net. A whole-state act,
         the program's, refused to a running transition function on a net it holds, and to
         everyone on a net inside an encapsulated net (``EncapsulatedNets.ensure_whole_state``)."""
-        plan = NetJson._judged(net, saved, "loading a saved form")
+        plan = NetJson._judged(net, saved, "loading a saved form", needed=NEEDED_KEYS)
         with _KeptKeys.change():
             NetJson._apply_load(net, plan)
         return net

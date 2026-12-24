@@ -513,13 +513,13 @@ See [clocks, deadlines and waiting](https://github.com/olenive/petritype/blob/ma
 ### Saving and loading
 
 Use `net.export_marking()` and `net.import_marking(...)` for tokens
-alone. A load replaces the whole marking. To save a whole net, register
-the function that builds it with `@Templates.template("Cabin")`, then use
-`NetJson.save(net)` and `NetJson.restore(saved)`.
-The data must have a JSON representation. In the saved copy, unfinished
-firings' inputs are back in their places. The live net keeps running.
-A restored net numbers its next firing after those that had landed or
-failed.
+alone; loading replaces them all. To save a net, register its
+factory with `@Templates.template("Cabin")`, then
+`NetJson.save(net)` and `NetJson.restore(saved)`. Data must have a JSON
+form. A save puts unfinished firings' inputs back; the live net runs on.
+A restored net numbers its firings after those landed or failed.
+Add a net's new parameter or transition to its stored saves: one
+without it is refused.
 See [writes, events and saves](https://github.com/olenive/petritype/blob/main/rules/from-outside.md).
 
 ### Visualisation

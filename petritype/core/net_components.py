@@ -880,6 +880,28 @@ class MalformedSaveError(PetritypeError, TypeError, ValueError):
         super().__init__(_Refusals.refused_words(act, why))
 
 
+class IncompleteSaveError(PetritypeError, KeyError):
+    """A saved form that does not give every parameter its net declares and the switch of every
+    transition it has, or a subnet place's entry with no template or marking
+    (``NetJson.load_into``, ``NetJson.restore``, ``NetJson.import_marking``): a load takes
+    nothing from the template, which may have changed since the save. Nothing changed. The
+    message also tells the names the form gives that are not there.
+
+    Attributes:
+        missing: What is left out of each form, by the subnet places its net is inside, the
+            outermost first, ``()`` for the net loaded: under ``"keys"`` the keys of the
+            form, under ``"params"`` the parameters and under ``"switched_on"`` the
+            transitions, in the order declared, each where any is.
+        act: What was refused, in a few words: the load.
+    """
+
+    def __init__(self, missing: Mapping[tuple[str, ...], Mapping[str, tuple[str, ...]]], why: str, act: str):
+        self.missing = missing
+        self.act = act
+        self._reason = why
+        super().__init__(_Refusals.refused_words(act, why))
+
+
 class SubnetNotSavedError(PetritypeError, TypeError):
     """A load into a net with a subnet place whose subnet was built without a template, and
     so has no saved form (``NetJson.load_into``, ``NetJson.import_marking``). Nothing changed.
@@ -5137,7 +5159,7 @@ class Net(BaseModel):
                     },
                 },
             },
-            "required": ["marking"],
+            "required": ["marking", "params", "switched_on"],
         }
 
     def __deepcopy__(self, memo=None):
