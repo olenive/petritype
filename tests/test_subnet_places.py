@@ -639,8 +639,8 @@ def test_a_firing_reserved_on_a_port_holds_its_subnet_still_until_it_ends(end):
             pass
     assert (held.value.place, held.value.transition_name, held.value.reserved) == ("Level 3", "Enter", True)
     assert str(held.value) == (
-        "the subnet of 'Level 3' is held still while 'Enter', which has an arc on one of its ports, has a firing "
-        "reserved"
+        f"the subnet of 'Level 3' is held still while firing {enter.id} of transition 'Enter', which has an arc on one "
+        f"of its ports, is reserved"
     )
     if end == "launch":
         landed(run(NetOperations.launch(w, "Enter", wait=True)))

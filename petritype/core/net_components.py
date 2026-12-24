@@ -1540,17 +1540,15 @@ class _Refusals:
     ) -> str:
         """``SubnetHeldError``'s sentence: ``act`` on ``net``, named as first named,
         refused since the subnet of ``place``, the net or one it is ``inside``, is
-        held still; the bare reason without an ``act``. It names ``firing`` where given."""
+        held still; the bare reason without an ``act``. It names ``firing``, whose id an
+        error a program made itself may lack."""
         state = (
-            f"has a firing between tries, {_BETWEEN_TRIES_UNTIL}" if between_tries
-            else "has a firing reserved" if reserved else "is in flight"
+            f"between tries, {_BETWEEN_TRIES_UNTIL}" if between_tries else "reserved" if reserved else "in flight"
         )
-        if firing is not None:
-            state = state.replace("has a firing", "is", 1)
         held = (
             f"the subnet of {place!r}{', which it is inside,' if inside else ''} is held still while "
-            f"{'' if firing is None else f'firing {firing} of transition '}{transition!r}, which has an arc on one of "
-            f"its ports, {state}"
+            f"{'a firing' if firing is None else f'firing {firing}'} of transition {transition!r}, which has an arc on "
+            f"one of its ports, is {state}"
         )
         return held if act is None else f"{act} on {net} is refused: {held}"
 
@@ -2104,7 +2102,7 @@ class _Refusals:
         if isinstance(error, SubnetHeldError) and error._nets:
             return _Refusals.subnet_held_words(
                 error.act if act is None else act, name(error._nets[0], False)[0], error.place, error.transition_name,
-                error.reserved, error._inside, error.between_tries,
+                error.reserved, error._inside, error.between_tries, error.firing,
             )
         if isinstance(error, NetHeldError) and error._nets:
             return _Refusals.net_held_words(
@@ -2269,7 +2267,7 @@ class SubnetHeldError(HeldByFiringError, RuntimeError):
         self._inside = inside
         Exception.__init__(self, _Refusals.subnet_held_words(
             act, _Refusals.library_words(net)[0] if net is not None else "", place, transition_name, reserved, inside,
-            between_tries,
+            between_tries, firing,
         ))
 
 

@@ -109,11 +109,11 @@ class Hold:
         assert NestedNets.held_subnets(self.world) == {}
 
     def said(self) -> str:
-        state = "has a firing reserved" if self.reserved else "is in flight"
+        state = "is reserved" if self.reserved else "is in flight"
         within = ", which it is inside," if self.inside else ""
         return (
-            f"is refused: the subnet of 'Level'{within} is held still while 'Enter', which has an arc on one of its "
-            f"ports, {state}"
+            f"is refused: the subnet of 'Level'{within} is held still while firing {self.enter.id} of transition "
+            f"'Enter', which has an arc on one of its ports, {state}"
         )
 
 

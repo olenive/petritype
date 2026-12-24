@@ -143,8 +143,8 @@ def test_a_load_of_a_subnet_is_refused_while_a_firing_of_the_net_around_on_its_p
         run = asyncio.ensure_future(fire_and_land(world))
         await in_flight(world)
         with pytest.raises(SubnetHeldError, match=(
-            "is refused: the subnet of 'Shop' is held still while 'Work', which has an arc on one of its ports, is in "
-            "flight"
+            "is refused: the subnet of 'Shop' is held still while firing 1 of transition 'Work', which has an arc on "
+            "one of its ports, is in flight"
         )):
             shop.import_marking({"In": [], "Out": [7]})
         gate.release.set()
@@ -247,8 +247,8 @@ def test_a_load_of_a_subnet_is_refused_while_a_reservation_of_the_net_around_on_
         ], exposed=True)
         await NetOperations.fire(world, "Work")
         with pytest.raises(SubnetHeldError, match=(
-            "is refused: the subnet of 'Shop' is held still while 'Work', which has an arc on one of its ports, has a "
-            "firing reserved"
+            "is refused: the subnet of 'Shop' is held still while firing 1 of transition 'Work', which has an arc on "
+            "one of its ports, is reserved"
         )):
             shop.import_marking({"In": [], "Out": [7]})
         assert shop.place("Out").tokens == []

@@ -437,6 +437,14 @@ def test_a_subnet_held_still_by_two_firings():
     room, net = house()
     fire(net, "Enter")
     fire(net, "Enter")
+    leads = reasons(lambda: NestedNets.put(net, Port("Room", "Door"), []))
+    assert [type(each) for each in leads] == [SubnetHeldError, SubnetHeldError]
+    assert str(leads[0]).endswith(
+        " is refused: " + "; also, ".join(
+            f"the subnet of 'Room' is held still while firing {firing} of transition 'Enter', which has an arc on one of "
+            f"its ports, is reserved" for firing in (1, 2)
+        )
+    ), "said alike where it leads and where it follows"
     for write in (
         lambda: NestedNets.put(net, Port("Room", "Door"), ["x", 9]), lambda: NestedNets.put(room, "Door", ["x", 9]),
     ):

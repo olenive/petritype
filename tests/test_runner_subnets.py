@@ -429,6 +429,20 @@ def booked_level() -> Net:
     ], exposed=True)
 
 
+def refuses(hero: Hero) -> Hero:
+    raise ValueError("the door is stuck")
+
+
+@petri_net(name="failing-entry", description="A hero's entry into a level fails and waits for its next try")
+def failing_entry() -> Net:
+    return construct([
+        Place("Door", Hero, [Hero(name="Bo", xp=0, fought=False)]),
+        SubnetPlace("Level 1", level()),
+        Transition("Enter", refuses, inputs=[Arcs.take("hero", "Door")],
+                   outputs=[Arcs.output("hero", Port("Level 1", "Lobby"))], inline=True, tries=2),
+    ], exposed=True)
+
+
 # --- slow transition functions on a port, outside and inside --------------------------------------
 
 
@@ -910,7 +924,7 @@ class TestAHeldLevel:
         h = await loaded(booked_level, net="booked-level")
         await h.send("fire", {"transition": "Enter"})
         cy = {"name": "Cy", "xp": 0, "fought": False}
-        held = "is held still while 'Enter', which has an arc on one of its ports, has a firing reserved"
+        held = "is held still while firing 1 of transition 'Enter', which has an arc on one of its ports, is reserved"
         for method, params in [
             ("inject", {"place": "Lobby", "path": L1, "token": cy}),
             ("inject", {"place": "Level 1", "port": "Lobby", "token": cy}),
@@ -924,6 +938,23 @@ class TestAHeldLevel:
         assert lobby["count"] == 0, "nothing changed, and the read is answered"
         await h.send("launch", {"transition": "Enter", "wait": True})
         assert result(await h.send("inject", {"place": "Lobby", "path": L1, "token": cy}))["status"] == "injected"
+
+
+    @pytest.mark.parametrize("factory, net, path, state", [
+        (slow_door, "slow-door", [{"place": "Level"}], "is in flight"),
+        (failing_entry, "failing-entry", L1, "is between tries, until it lands, fails for good or is cancelled"),
+    ], ids=["in flight", "between tries"])
+    async def test_a_refusal_a_held_level_leads_names_the_firing(self, factory, net, path, state, gate):
+        """Named as where the reason follows another (``rules/nets-inside-nets.md`` 5)."""
+        h = await loaded(factory, net=net)
+        await h.send("fire", {"transition": "Enter"}, land=False)
+        lines = await h.send("launch", {"transition": "Walk In", "path": path}, land=False)
+        assert error(lines) == "held_by_firing"
+        assert lines[-1]["error"]["message"].endswith(
+            f"is held still while firing 1 of transition 'Enter', which has an arc on one of its ports, {state}"
+        )
+        for launch in h.pending:  # not followed: a try waits for a clock no one moves
+            launch.coroutine.close()
 
 
 class TestTwoViews:
