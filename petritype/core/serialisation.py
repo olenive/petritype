@@ -816,7 +816,9 @@ class NetJson:
         must name a transition), its subnets' saved forms included. Checked at every
         depth before anything is changed, and refused with every reason, as
         ``import_marking`` is; a part of the form that is malformed is a ``TypeError`` and a
-        ``ValueError``. Returns the net. A whole-state act,
+        ``ValueError``. The net's next firing is numbered the larger of its own next number and
+        one more than the firings the loaded counts record, and so is each subnet's
+        (``FiringIds.loaded``). Returns the net. A whole-state act,
         the program's, refused to a running transition function on a net it holds, and to
         everyone on a net inside an encapsulated net (``EncapsulatedNets.ensure_whole_state``)."""
         plan = NetJson._judged(net, saved, "loading a saved form")
@@ -894,6 +896,7 @@ class NetJson:
         _Writers.set_switched_off(net, (name for name, on in switched_on.items() if not on))
         NetEvents.changed(net)
         FiringCounts._load(net, counts)
+        FiringIds.loaded(net)
         # A save does not keep which transition landed last, nor the tie-break's
         # and the ring's cursors: a loaded net starts afresh.
         _Writers.field(net, "last_landed", None)

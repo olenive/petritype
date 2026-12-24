@@ -2,7 +2,8 @@
 ``pickle`` each number their next firing one more than the landed and failed firings their
 counts record, summed over the net's transitions, each net inside by its own counts
 (``rules/from-outside.md`` 12, 15). A firing reserved, in flight or between tries as the save
-was made was never made, so its number is given again. A net built in place of another, as
+was made was never made, so its number is given again. A net a save is loaded into goes on from the
+larger of its own next number and that sum's. A net built in place of another, as
 the runner builds one at a reset, goes on where the other stopped."""
 
 import asyncio
@@ -150,6 +151,57 @@ def test_no_number_is_given_twice_by_a_restored_net():
     twin = restored(net)
     given = [fired(twin, "Weigh"), fired(twin, "Sell"), fired(twin, "Weigh"), fired(twin, "Sell")]
     assert given == [4, 5, 6, 7]
+
+
+# --- a load into a net that lives ------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("before, landed, failed, next_number", [(0, 20, 0, 21), (3, 1, 0, 4), (3, 2, 1, 4), (2, 1, 2, 4), (1, 0, 0, 2)])
+def test_a_net_loaded_into_goes_on_from_the_larger(before: int, landed: int, failed: int, next_number: int):
+    """Of its own next number and one more than the landed and the failed it loads."""
+    net = Templates.build("Numbered Shop")
+    for _ in range(before):
+        fired(net, "Sell")
+    saved = {"marking": {"Shelf": [1, 2]}, "counts": {"Sell": {"landed": landed, "failed": failed}}}
+    assert fired(NetJson.load_into(net, saved), "Sell") == next_number
+
+
+def test_the_loaded_counts_are_summed_over_the_transitions_and_a_marking_alone_moves_no_number():
+    net = Templates.build("Numbered Shop")
+    counts = {"Sell": {"landed": 4, "failed": 1}, "Weigh": {"landed": 2, "failed": 0}}
+    NetJson.load_into(net, {"marking": {"Shelf": [1]}, "counts": counts})
+    assert fired(net, "Sell") == 8
+    net.import_marking({"Shelf": [1]})
+    assert fired(net, "Sell") == 9
+
+
+def test_each_net_inside_a_net_loaded_into_goes_on_by_its_own():
+    """The subnet that lives by the larger, one the marking leaves out as it was, and the
+    net a loaded token carries, a new net, by the counts of its save."""
+    net = Templates.build("Numbered Street")
+    corner = net.subnet("Corner")
+    assert corner is not None and [fired(corner, "Sell"), fired(corner, "Sell")] == [1, 2]
+
+    def loaded(corner_landed: int) -> dict:
+        shop_saved = {"template": "Numbered Shop", "marking": {"Shelf": [1, 2]}}
+        return {"counts": {"Tick": {"landed": 5, "failed": 0}}, "marking": {
+            "Days": [1], "Corner": [{**shop_saved, "counts": {"Sell": {"landed": corner_landed, "failed": 0}}}],
+            "Shops": [{**shop_saved, "counts": {"Sell": {"landed": 8, "failed": 1}}}],
+        }}
+
+    NetJson.load_into(net, loaded(1))
+    assert [fired(net, "Tick"), fired(corner, "Sell"), fired(net.place("Shops").tokens[0], "Sell")] == [6, 3, 10]
+    NetJson.load_into(net, loaded(6))
+    assert [fired(net, "Tick"), fired(corner, "Sell")] == [7, 7]
+    NetJson.load_into(net, {"marking": {}})
+    assert corner._next_firing_id == 8, "left out, its counts and its number stay"
+
+
+def test_a_refused_load_moves_no_number():
+    net = Templates.build("Numbered Shop")
+    with pytest.raises(ValueError):
+        NetJson.load_into(net, {"marking": {"Shelf": ["x"]}, "counts": {"Sell": {"landed": 9, "failed": 0}}})
+    assert fired(net, "Sell") == 1
 
 
 # --- a reset ------------------------------------------------------------------------------------------

@@ -6030,8 +6030,10 @@ class FiringIds:
     the count over (``carry_over``). A restored, copied or unpickled net goes on from the
     landed and failed firings its counts record (``go_on``), which is what a save keeps: a
     firing reserved, in flight or between tries in the net it was made from was never made
-    in it, so its id is given again. A newly built net counts from 1, and a load into a net
-    leaves its count as it is."""
+    in it, so its id is given again. A net a saved form is loaded into goes on from the larger
+    of its own next id and one more than the firings the loaded counts record (``loaded``). A
+    newly built net counts from 1, and a load of a marking alone, which has no counts, leaves
+    the net's count as it is."""
 
     @staticmethod
     def give(net: Net) -> int:
@@ -6052,7 +6054,18 @@ class FiringIds:
         """``net`` was just restored, copied or unpickled: its next firing is one more than
         the landed and failed firings its counts record, summed over its transitions. Each
         net inside it goes by its own."""
-        net._next_firing_id = 1 + sum(kept[2] + kept[3] for kept in net._counts.values())
+        net._next_firing_id = FiringIds._after_its_counts(net)
+
+    @staticmethod
+    def loaded(net: Net) -> None:
+        """A save's counts were loaded into ``net``, which lives: its next firing is the larger
+        of its own next id and one more than those counts record, so that no id is given
+        twice in it."""
+        net._next_firing_id = max(net._next_firing_id, FiringIds._after_its_counts(net))
+
+    @staticmethod
+    def _after_its_counts(net: Net) -> int:
+        return 1 + sum(kept[2] + kept[3] for kept in net._counts.values())
 
 
 class Counts(BaseModel):
