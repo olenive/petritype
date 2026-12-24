@@ -169,7 +169,7 @@ changes to what soon does:
 2. what is given cannot stand in the place: a token that does not decode or
    is of another type, then a key that cannot be read, then a net it carries
    that may not enter, `invalid_token`; a parameter's value of another kind,
-   `invalid_params`;
+   or one that has no JSON form it reads back from, `invalid_params`;
 3. the net's definition does not let the write in, `encapsulated_net`: the
    place is not a port, then each encapsulated net around, the nearest first;
 4. the place as it stands: a token it does not hold, `unknown_token`, or else
@@ -1455,6 +1455,11 @@ request when it arrives.
   `destination: str | None = None` takes a string or `null` in either order
   and refuses a number, and an override can be cleared over the wire (since
   2026-10-12).
+- A parameter is data: its value has a JSON form (§12.5) that reads back as
+  the same value, and one that has none is `invalid_params` (the Python
+  runner since 2026-12-24). A live connection is made by a transition
+  function from details held in parameters. A secret is not a parameter's
+  value, since parameters are saved and shown to readers of the wire.
 - `switch_on` and `switch_off` set the switch. Both libraries have it.
 - `set_param` is optional. It sets a net parameter by its declared name
   (Python's are `Net.params`). A transition's constants are fixed when the
@@ -2632,7 +2637,8 @@ each inner net, that net's state:
   each place's tokens oldest first, each in the JSON form of its place, so
   every place of the inner net must be `serializable` for the token to have
   a JSON form (a nested place whose inner nets cannot be serialised is not
-  `serializable`). `params` are the inner net's parameters by name,
+  `serializable`). `params` are the inner net's parameters by name, a length
+  as its seconds and an instant as its text, as `set_param` takes them,
   `switched_on` its transition switches, and `counts` the landed and failed
   firings of each transition that has any (§5.2); a loaded net's launched are
   their sum, and a form without `counts` loads every count zero. Token ids are not preserved: a loaded

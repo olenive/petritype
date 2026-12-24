@@ -150,6 +150,7 @@ from petritype.core.net_components import (
     KeyFailedError,
     NetInTwoPlacesError,
     NoSuchTokenError,
+    ParamNotSerializableError,
     ParamTypeMismatchError,
     PetritypeError,
     ReachWithoutMostError,
@@ -250,7 +251,7 @@ WRITE_REFUSALS: tuple[tuple[Union[type, tuple[type, ...]], ErrorCode], ...] = (
     (PlaceFullError, ErrorCode.PLACE_FULL),
     (BelowMinimumError, ErrorCode.BELOW_MINIMUM),
     (NoSuchTokenError, ErrorCode.UNKNOWN_TOKEN),
-    (ParamTypeMismatchError, ErrorCode.INVALID_PARAMS),
+    ((ParamTypeMismatchError, ParamNotSerializableError), ErrorCode.INVALID_PARAMS),
     ((TypeMismatchError, KeyFailedError, NetInTwoPlacesError, ReachWithoutMostError), ErrorCode.INVALID_TOKEN),
 )
 
@@ -1424,7 +1425,10 @@ class Owner:
                 ErrorCode.LOAD_FAILED,
                 f"factory {entry.name!r} returned {type(net).__name__}, not a Net",
             )
-        NetParams._declare(net, entry.factory)
+        try:
+            NetParams._declare(net, entry.factory)
+        except ValueError as error:
+            raise ProtocolError(ErrorCode.LOAD_FAILED, f"{type(error).__name__}: {self._said(error)}") from error
         try:
             NetOperations.set_clock(net, clock)
         except HeldByFiringError as error:
@@ -3475,7 +3479,12 @@ class Owner:
             value = NetParams._kept_kind(outer.net, param, value)
         except TypeError as error:
             raise ProtocolError(ErrorCode.INVALID_PARAMS, str(error)) from error
-        self._apply(outer, SetParam(param=param, value=value))
+        try:
+            self._apply(outer, SetParam(param=param, value=value))
+        except ParamNotSerializableError as error:
+            refused = self._write_refused(error, error.act or f"setting parameter {param!r}")
+            assert refused is not None
+            raise refused from error
         self._flush(out)
         self._result(request_id, {"marking_stamp": self.marking_stamp}, out)
 

@@ -97,9 +97,9 @@ def test_a_whole_number_serves_for_a_number_with_a_fraction_and_is_kept_as_one()
     assert net.params["p"] == 4.5
 
 
-def test_a_parameter_built_as_none_takes_any_value():
+def test_a_parameter_built_as_none_takes_any_value_plain_json_holds():
     net = net_with(None)
-    for value in ("Ada", 3, True, 2.5, None, [1], Point(x=1)):
+    for value in ("Ada", 3, True, 2.5, None, [1], {"x": 1}):
         NetParams.set(net, "p", value)
         assert net.params["p"] == value and type(net.params["p"]) is type(value)
 

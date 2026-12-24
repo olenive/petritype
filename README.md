@@ -315,7 +315,7 @@ Transition("Enter", moves, inputs=[Arcs.take("hero", "Door")],
            outputs=[Arcs.output("hero", Port("Level 1", "Lobby"), passes_on="hero")])
 ```
 
-A transition function changes no net of its own tree but the nets carried by the tokens its firing took, where what it writes lands with the firing; a write at a place its arc's `reaches` does not name is refused with `UndeclaredReachError`. A net carried by a token is in one place at a time: take it out first, or put a copy, `NestedNets.duplicate(token)`. A net also carries **net parameters** (`build(..., params={"seats": 2})`), handed to a guard or a transition function that names them.
+A transition function changes no net of its own tree but the nets carried by the tokens its firing took, where what it writes lands with the firing; a write at a place its arc's `reaches` does not name is refused with `UndeclaredReachError`. A net carried by a token is in one place at a time: take it out first, or put a copy, `NestedNets.duplicate(token)`. A net also carries **net parameters** (`build(..., params={"seats": 2})`), handed to a guard or a transition function that names them. A parameter is data that a save writes and reads back as it was, which is checked as it is declared and at every set (`ParamNotSerializableError`). A live connection is made by a transition function from details held in parameters, and a secret is no parameter's value, since parameters are saved and shown to readers of the wire.
 
 ### Ports and encapsulated nets
 

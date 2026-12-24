@@ -48,13 +48,16 @@ from __future__ import annotations
 
 import bisect
 import copy
+import datetime
 import functools
 import json
 import math
-from typing import Any, Callable, Optional
+import re
+from typing import Any, Callable, Optional, get_origin
 
 from pydantic import BaseModel, TypeAdapter
 
+from petritype.core.clock import EPOCH
 from petritype.core.events import Resynced
 from petritype.core.net_components import (
     Containment,
@@ -110,8 +113,71 @@ def _unwritable_float(dumped: Any, path: str = "") -> Optional[tuple[str, float]
     return None
 
 
+# An instant as it is written (PROTOCOL.md §2): in UTC, with or without three digits of milliseconds.
+_INSTANT = re.compile(r"(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{3}))?Z")
+
+
+class WrittenTimes:
+    """Instants and lengths as JSON holds them, in a save and on the wire alike
+    (PROTOCOL.md §2): an instant is ISO 8601 in UTC with three digits of milliseconds and
+    ``Z``; a length is a number of seconds, 0 or more. What is read is refused with a
+    ``ValueError`` whose words follow the name of what was given."""
+
+    @staticmethod
+    def iso(moment: datetime.datetime) -> str:
+        """ISO 8601 in UTC with milliseconds and ``Z``; a naive time is taken as UTC."""
+        if moment.tzinfo is None:
+            moment = moment.replace(tzinfo=datetime.timezone.utc)
+        return moment.astimezone(datetime.timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+    @staticmethod
+    def written(value: Any) -> Any:
+        """``value`` as JSON holds it: a length as its seconds, an instant as its text,
+        anything else as it is."""
+        if isinstance(value, datetime.timedelta):
+            return value.total_seconds()
+        if isinstance(value, datetime.datetime):
+            return WrittenTimes.iso(value)
+        return value
+
+    @staticmethod
+    def instant(value: Any) -> datetime.datetime:
+        """An instant from its text, with or without three digits of milliseconds, no
+        earlier than 1970-01-01T00:00:00Z."""
+        found = _INSTANT.fullmatch(value) if isinstance(value, str) else None
+        if found is None:
+            raise ValueError(
+                f"must be an instant, ISO 8601 in UTC such as \"2026-12-12T09:00:00.000Z\", not {value!r}"
+            )
+        year, month, day, hour, minute, second, millisecond = found.groups()
+        try:
+            instant = datetime.datetime(
+                int(year), int(month), int(day), int(hour), int(minute), int(second),
+                int(millisecond or 0) * 1000, tzinfo=datetime.timezone.utc,
+            )
+        except ValueError as error:
+            raise ValueError(f"is no instant: {error}") from error
+        if instant < EPOCH:
+            raise ValueError(f"is no earlier than 1970-01-01T00:00:00Z, not {value!r}")
+        return instant
+
+    @staticmethod
+    def length(value: Any, *, negative: bool = False) -> datetime.timedelta:
+        """A length from its seconds: a number, finite, 0 or more, never a boolean.
+        ``negative``: one below 0 is read too, as a save may hold it, which only what uses
+        the parameter judges."""
+        fits = isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+        if not fits or (value < 0 and not negative):
+            raise ValueError(f"is a length, a number of seconds, 0 or more, not {value!r}")
+        try:
+            return datetime.timedelta(seconds=value)
+        except OverflowError as error:
+            raise ValueError(f"is too long: {value!r} seconds") from error
+
+
 class JsonForm:
-    """Functions that decide and use a place's JSON form."""
+    """Functions that decide and use the JSON form of a place's tokens and of a net's
+    parameters."""
 
     @staticmethod
     def scalar(place_type: Any) -> Optional[type]:
@@ -199,18 +265,110 @@ class JsonForm:
     def _as_param(kind: type, nothing: bool, value: Any) -> Any:
         """``value``, plain JSON, decoded to a parameter's kind (``NetParams._kept_kind``),
         ``kind`` and whether ``None`` serves: a model or a subclass of a scalar as a token
-        of that type decodes (``decode``), anything else strictly as pydantic reads JSON,
+        of that type decodes (``decode``), a length and an instant as they are written
+        (``WrittenTimes``), anything else strictly as pydantic reads JSON,
         so a tuple from an array and an enumeration's member from its value. As given
         where it does not decode, for the kind's check to refuse, and where the kind
         takes any value."""
         if kind is type(None) or (value is None and nothing):
             return value
         try:
+            if kind is datetime.timedelta:
+                return WrittenTimes.length(value, negative=True)
+            if kind is datetime.datetime:
+                return WrittenTimes.instant(value)
             if JsonForm.scalar(kind) is not None or issubclass(kind, BaseModel):
                 return JsonForm.decode(kind, value)
             return JsonForm.validate(TypeAdapter(kind), value)
         except (TypeError, ValueError):  # no JSON form, or not one of the kind
             return value
+
+    @staticmethod
+    def param(value: Any) -> Any:
+        """A parameter's value as a save writes it, plain JSON: a model as a token
+        (``encode``), a length as its seconds and an instant as its text (``WrittenTimes``),
+        anything else as ``json`` writes it. Raises where it has no such form."""
+        if isinstance(value, BaseModel):
+            return JsonForm.encode(value)
+        return json.loads(json.dumps(WrittenTimes.written(value), allow_nan=False))
+
+    @staticmethod
+    def unsaved_type(kind: Any) -> bool:
+        """Whether no value of the type ``kind``, a class or another annotation, has a form
+        a save writes a parameter in (``param``): a function's, and a class that is none of
+        JSON's types, a subclass of one or a class one is of, a model, a length or an
+        instant. An annotation it cannot tell of, ``Any`` say, is not one."""
+        origin = get_origin(kind)
+        if origin is not None:
+            kind = origin
+        if not isinstance(kind, type) or kind in (type(None), Any):
+            return False
+        if kind in (datetime.timedelta, datetime.datetime):
+            return False
+        if issubclass(kind, BaseModel):
+            return not _model_has_json_schema(kind)
+        written = (*JSON_SCALARS, list, tuple, dict)
+        try:
+            return not issubclass(kind, written) and not any(issubclass(each, kind) for each in written)
+        except TypeError:  # a protocol that tells no instance
+            return True
+
+    @staticmethod
+    def param_problem(kind: type, nothing: bool, value: Any) -> Optional[tuple[str, Optional[Exception]]]:
+        """Why ``value`` cannot be a parameter's of ``kind`` (and ``nothing``, whether
+        ``None`` serves): it is written into no save (``param``), or is not read back as
+        itself (``_as_param``), in words that do not tell the value, with the error met, if
+        any. ``None`` where a save keeps it."""
+        named = f"a value of type {type(value).__name__}"
+        if isinstance(value, Net) or (isinstance(value, BaseModel) and Containment.carried(value)):
+            return f"{named} holds a net, which a token or a subnet place carries", None
+        try:
+            written = JsonForm.param(value)
+        except Exception as error:
+            return f"{named} has no saved form: {type(error).__name__}: {error}", error
+        if type(value) is int and kind is float:
+            value = float(value)  # a whole number serves for a number with a fraction, and is read as one
+        lost = JsonForm._lost(value, JsonForm._as_param(kind, nothing, written))
+        return None if lost is None else (f"{named} is written as JSON and {lost}", None)
+
+    @staticmethod
+    def _lost(value: Any, back: Any, at: str = "") -> Optional[str]:
+        """What ``back``, read from what ``value`` was written as, has lost of it, in words,
+        or ``None``: a type, at any depth, an attribute, or the value. ``at`` is the path to
+        the two."""
+        where = f" at {at}" if at else ""
+        if value is back:
+            return None
+        if type(value) is not type(back):
+            return f"reads back{where} as a value of type {type(back).__name__}" + (
+                f", not {type(value).__name__}" if at else ""
+            )
+        if isinstance(value, dict):
+            if list(value) != list(back):
+                return f"reads back{where} with other keys"
+            pairs = [(f"{at}[{key!r}]", item, back[key]) for key, item in value.items()]
+        elif isinstance(value, (list, tuple)):
+            if len(value) != len(back):
+                return f"reads back{where} with another length"
+            pairs = [(f"{at}[{index}]", *both) for index, both in enumerate(zip(value, back))]
+        elif isinstance(value, datetime.datetime):
+            same = value == back and value.utcoffset() == back.utcoffset() and value.tzname() == back.tzname()
+            return None if same else f"reads back{where} as another instant or in another time zone: a save keeps whole milliseconds, in UTC"
+        elif isinstance(value, BaseModel):
+            pairs = []
+        elif value != back:
+            return f"reads back{where} as another value"
+        else:
+            pairs = []
+        held, read = getattr(value, "__dict__", {}), getattr(back, "__dict__", {})
+        if held.keys() != read.keys():
+            return f"reads back{where} with other attributes"
+        pairs += [(f"{at}.{name}" if at else name, item, read[name]) for name, item in held.items()]
+        for path, item, other in pairs:
+            found = JsonForm._lost(item, other, path)
+            if found is not None:
+                return found
+        return None if value == back else f"reads back{where} as another value"
 
     @staticmethod
     def decode(place_type: Any, payload: Any) -> Any:
@@ -490,7 +648,7 @@ class NetJson:
         counts are not yet landed or failed (``export_marking``)."""
         EncapsulatedNets.ensure_may_read(net, "saving it")
         try:
-            params = json.loads(json.dumps(dict(net.params), allow_nan=False))
+            params = {name: JsonForm.param(value) for name, value in net.params.items()}
         except (TypeError, ValueError) as error:
             raise ValueError(f"a net parameter will not encode as JSON: {error}") from error
         saved: dict = {}
@@ -539,10 +697,12 @@ class NetJson:
         undeclared = sorted(set(params) - set(net.params))
         if undeclared:
             raise KeyError(f"the net declares no parameter {', '.join(map(repr, undeclared))}")
-        params = {
-            name: NetParams._kept_kind(net, name, JsonForm._as_param(*net._param_kinds[name], value))
-            for name, value in params.items()
-        }
+        kept = {}
+        for name, value in params.items():
+            kept[name], unfit = NetParams.taken(net, name, JsonForm._as_param(*net._param_kinds[name], value))
+            if unfit is not None:
+                raise unfit
+        params = kept
         switched_on = saved.get("switched_on", {})
         if not isinstance(switched_on, dict) or not all(isinstance(on, bool) for on in switched_on.values()):
             raise TypeError("switched_on must be an object of transition name to boolean")

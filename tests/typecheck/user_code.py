@@ -97,6 +97,7 @@ from petritype import (
     Place,
     PlaceFullError,
     PlaceStyle,
+    ParamNotSerializableError,
     ParamTypeMismatchError,
     PetritypeError,
     RealTime,
@@ -579,6 +580,9 @@ def every_reason_of_a_refused_write(net: Net) -> list[Exception]:
         found: type = other.found
         print(other.expected, found)
         return [other, *other.also]
+    except ParamNotSerializableError as unsaved:
+        whose: tuple[str, str, Optional[str]] = (unsaved.net, unsaved.parameter, unsaved.act)
+        print(whose, unsaved.why)
     except BeingReadError as read:
         reader: tuple[Optional[int], Optional[int], Optional[str]] = (read.token, read.firing, read.transition)
         print(read.place, reader)

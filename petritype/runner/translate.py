@@ -12,18 +12,16 @@ from __future__ import annotations
 
 import inspect
 import json
-import math
 import re
 import types
 import typing
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from typing import Any, Callable, Literal, Mapping, Optional, Union
 
 from pydantic import BaseModel
 
 from petritype.core import serialisation as _serialisation
-from petritype.core.clock import EPOCH
 from petritype.core.events import LaunchValue, PathStep, PlaceKey, Port
 from petritype.core.async_functions import AsyncFunctions
 from petritype.core.binding_functions import BindingFunction, BindingFunctions
@@ -72,11 +70,6 @@ KINDS_WITH_INITIAL = frozenset({"toggle", "slider", "select"})
 KEY_KIND_WORDS: dict[type, wire.KeyKindWord] = {str: "string", int: "whole", bool: "boolean", float: "real"}
 
 
-# An instant as the wire writes it (§2), which a request may give back: in UTC, with or
-# without three digits of milliseconds.
-_INSTANT = re.compile(r"(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{3}))?Z")
-
-
 class WireTimes:
     """Instants and lengths as the wire writes and reads them (§2): an instant is ISO
     8601 in UTC with three digits of milliseconds and ``Z``; a length is a number of
@@ -87,54 +80,32 @@ class WireTimes:
     @staticmethod
     def iso(moment: datetime) -> str:
         """ISO 8601 in UTC with milliseconds and ``Z``; a naive time is taken as UTC."""
-        if moment.tzinfo is None:
-            moment = moment.replace(tzinfo=timezone.utc)
-        return moment.astimezone(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+        return _serialisation.WrittenTimes.iso(moment)
 
     @staticmethod
     def instant(value: Any, key: str) -> datetime:
         """An instant a request gives, ISO 8601 in UTC with ``Z``, with or without three
         digits of milliseconds, no earlier than 1970-01-01T00:00:00Z, and nothing else;
         anything else is ``invalid_params``, naming ``key``."""
-        found = _INSTANT.fullmatch(value) if isinstance(value, str) else None
-        if found is None:
-            raise ProtocolError(
-                ErrorCode.INVALID_PARAMS,
-                f"{key} must be an instant, ISO 8601 in UTC such as \"2026-12-12T09:00:00.000Z\", not {value!r}",
-            )
-        year, month, day, hour, minute, second, millisecond = found.groups()
         try:
-            instant = datetime(
-                int(year), int(month), int(day), int(hour), int(minute), int(second),
-                int(millisecond or 0) * 1000, tzinfo=timezone.utc,
-            )
+            return _serialisation.WrittenTimes.instant(value)
         except ValueError as error:
-            raise ProtocolError(ErrorCode.INVALID_PARAMS, f"{key} is no instant: {error}") from error
-        if instant < EPOCH:
-            raise ProtocolError(ErrorCode.INVALID_PARAMS, f"{key} is no earlier than 1970-01-01T00:00:00Z, not {value!r}")
-        return instant
+            raise ProtocolError(ErrorCode.INVALID_PARAMS, f"{key} {error}") from error
 
     @staticmethod
     def length(value: Any, key: str) -> timedelta:
         """A length a request gives: a number of seconds, finite, 0 or more; anything
         else, a boolean and a text among them, is ``invalid_params``, naming ``key``."""
-        fits = isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and value >= 0
-        if not fits:
-            raise ProtocolError(ErrorCode.INVALID_PARAMS, f"{key} is a length, a number of seconds, 0 or more, not {value!r}")
         try:
-            return timedelta(seconds=value)
-        except OverflowError as error:
-            raise ProtocolError(ErrorCode.INVALID_PARAMS, f"{key} is too long: {value!r} seconds") from error
+            return _serialisation.WrittenTimes.length(value)
+        except ValueError as error:
+            raise ProtocolError(ErrorCode.INVALID_PARAMS, f"{key} {error}") from error
 
     @staticmethod
     def to_wire(value: Any) -> Any:
         """``value`` as the wire writes it: a length as its seconds, an instant as its
         text, anything else as it is."""
-        if isinstance(value, timedelta):
-            return value.total_seconds()
-        if isinstance(value, datetime):
-            return WireTimes.iso(value)
-        return value
+        return _serialisation.WrittenTimes.written(value)
 
     @staticmethod
     def decoder(annotation: Any) -> Optional[Callable[[Any, str], Any]]:

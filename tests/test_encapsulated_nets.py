@@ -1766,11 +1766,20 @@ def post_keeping(params: dict | None = None, kwargs: dict | None = None) -> Net:
     ], params={"speed": 1, **(params or {})}, template="Test Post")
 
 
+def post_holding(value: Any) -> Net:
+    """A post whose parameter ``knob`` holds ``value``, whatever it is. A parameter is
+    declared and set as data that can be saved, but a program can still change a list or a
+    dict of one in place, unseen, so the record of the knobs judges any value."""
+    unit = post_keeping(params={"knob": None})
+    unit.params._values["knob"] = value
+    return unit
+
+
 # Where a knob's value is kept that a transition function holding the post can change: how
 # to make a post with it there, and how the transition function reaches it. A transition's
 # constants are no such place, being read-only (``TestTheConstantsOfANetItHolds``).
 KNOBS = {
-    "params": (lambda value: post_keeping(params={"knob": value}), lambda net: net.params["knob"]),
+    "params": (post_holding, lambda net: net.params["knob"]),
 }
 
 
@@ -1904,9 +1913,9 @@ class TestTheRecordOfItsKnobs:
             return top, bottom
 
         top, _bottom = nest(5000)
-        run(held(post_keeping(params={"knob": top}), lambda net: None))
+        run(held(post_holding(top), lambda net: None))
         top, bottom = nest(5000)
-        fails_with(held(post_keeping(params={"knob": top}), lambda net: bottom.append("deep")), HeldByFiringError)
+        fails_with(held(post_holding(top), lambda net: bottom.append("deep")), HeldByFiringError)
 
     @pytest.mark.parametrize("where", KNOBS)
     def test_a_value_put_in_place_of_another_is_found_and_an_equal_one_is_not(self, where):

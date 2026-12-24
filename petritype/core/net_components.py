@@ -293,6 +293,12 @@ _FIXED_AT_BUILD: dict[str, str] = {
 }
 
 
+_PARAM_IS_DATA = (
+    "A parameter is data, written into a save and read back as it was; a connection, a client, an open file or a "
+    "function is made by a transition function from details held in parameters"
+)
+
+
 def _in_flight_words(act: str) -> str:
     return (
         f"a net's firings in flight change only as they launch and end, so {act}: launch one with "
@@ -776,6 +782,31 @@ class ParamTypeMismatchError(PetritypeError, TypeError, ValueError):
         self.act = act
         self._reason = why
         super().__init__(_Refusals.refused_words(act, why))
+
+
+class ParamNotSerializableError(PetritypeError, ValueError):
+    """A net parameter whose type or value cannot be written into a save and read back
+    as itself (``JsonForm.param_problem``): as the net is built, or as its factory's
+    annotation declares it, and at every set, ``NetParams.set``, the runtime's
+    ``SetParam`` and a load, of which nothing changed. A parameter is data. A live thing, a
+    connection, a client, an open file or a function, is none: a transition function
+    makes it from details held in parameters. Neither the message nor a field tells the
+    value.
+
+    Attributes:
+        net: The net, by the template that built it, or ``#`` and its ``net_id``.
+        parameter: The parameter's name.
+        why: Why it cannot be saved, in words.
+        act: What was refused, in a few words; ``None`` for a parameter being declared.
+    """
+
+    def __init__(self, net: str, parameter: str, why: str, act: Optional[str] = None):
+        self.net = net
+        self.parameter = parameter
+        self.why = why
+        self.act = act
+        self._reason = f"parameter {parameter!r} cannot be saved: {why}. {_PARAM_IS_DATA}"
+        super().__init__(_Refusals.refused_words(act, self._reason))
 
 
 class ReachWithoutMostError(PetritypeError, ValueError):
@@ -5314,6 +5345,8 @@ class Net(BaseModel):
         TokenIds._seed(self)
         self._counter_at_build = self.next_token_id
         self._param_kinds = {name: (type(value), value is None) for name, value in self.params.items()}
+        for name in self.params:
+            NetParams._ensure_saved(self, name)
         TimedTransitions.start_over(self)
         # What its building did is no change: a net is told up to here (``NetEvents``).
         self._version = 0
@@ -14381,7 +14414,8 @@ class NetParams:
         part of what a net is, not a free store. A transition function of the net
         around a net, holding it, is refused with ``HeldByFiringError``
         (``EncapsulatedNets``), and a value of another kind than the parameter's
-        with ``TypeError`` (``_kept_kind``)."""
+        with ``TypeError`` (``_kept_kind``), and one a save cannot write and read back
+        with ``ParamNotSerializableError``."""
         act = f"setting parameter {name!r}"
         from petritype.core.outside_writes import OutsideWrites  # the module imports this one
         if not OutsideWrites.judges(net):
@@ -14399,16 +14433,51 @@ class NetParams:
         net: Net, name: str, value: Any, act: str, by_control: Optional[str] = None,
     ) -> tuple[Any, list[PetritypeError]]:
         """``value`` as the declared parameter ``name`` takes it, for ``act``, a setting
-        from outside a firing, and every reason it is refused for, in order: its kind, then
+        from outside a firing, and every reason it is refused for, in order: its kind or
+        that it cannot be saved (``taken``), then
         each firing that holds the net or its subnet still (``OutsideWrites.held``)."""
         from petritype.core.outside_writes import OutsideWrites  # the module imports this one
-        found: list[PetritypeError] = []
+        value, unfit = NetParams.taken(net, name, value, act)
+        found: list[PetritypeError] = [] if unfit is None else [unfit]
+        found += OutsideWrites.held(net, act, knob=True, by_control=by_control)
+        return value, found
+
+    @staticmethod
+    def taken(
+        net: Net, name: str, value: Any, act: Optional[str] = None,
+    ) -> tuple[Any, Union[None, ParamTypeMismatchError, ParamNotSerializableError]]:
+        """``value`` as the declared parameter ``name`` takes it (``_kept_kind``), and what
+        refuses it, if anything: it is of another kind, or a save cannot write it and read
+        it back as itself."""
         try:
             value = NetParams._kept_kind(net, name, value, act)
         except ParamTypeMismatchError as refusal:
-            found.append(refusal.with_traceback(None))
-        found += OutsideWrites.held(net, act, knob=True, by_control=by_control)
-        return value, found
+            return value, refusal.with_traceback(None)
+        return value, NetParams._unsaved(net, name, net._param_kinds[name], value, act)
+
+    @staticmethod
+    def _unsaved(
+        net: Net, name: str, kind: tuple[type, bool], value: Any, act: Optional[str] = None,
+    ) -> Optional[ParamNotSerializableError]:
+        """Why a save cannot write ``value``, of parameter ``name``, and read it back as one of
+        ``kind`` (``JsonForm.param_problem``), the error met its cause; ``None`` where it can."""
+        from petritype.core.serialisation import JsonForm  # the module imports this one
+        problem = JsonForm.param_problem(*kind, value)
+        if problem is None:
+            return None
+        why, cause = problem
+        refusal = ParamNotSerializableError(EncapsulatedNets.label(net), name, why, act)
+        refusal.__cause__ = cause
+        return refusal
+
+    @staticmethod
+    def _ensure_saved(net: Net, name: str) -> None:
+        """Refuse with ``ParamNotSerializableError`` the parameter ``name``, as ``net`` is
+        built or its factory declares its kind, where a save cannot write its value and
+        read it back."""
+        refusal = NetParams._unsaved(net, name, net._param_kinds[name], net.params[name])
+        if refusal is not None:
+            raise refusal
 
     @staticmethod
     def _set(net: Net, name: str, value: Any) -> None:
@@ -14430,8 +14499,8 @@ class NetParams:
         built with: a string, a whole number, true or false, or a number with a
         fraction takes only that kind, a whole number serving, as a number with a
         fraction, for the last; another type takes only that type; ``None`` serves
-        where declared, and a parameter built as ``None`` with no declared kind takes
-        any value. A build checks a parameter's value only where a filter compares a
+        where declared, and a parameter built as ``None`` with no declared kind is of
+        any kind, and takes what plain JSON holds (``taken``). A build checks a parameter's value only where a filter compares a
         key with it, and admits there only a value of the key's kind, so it refuses
         nothing this does not."""
         kind, nothing = net._param_kinds[name]
@@ -14452,7 +14521,10 @@ class NetParams:
         as its kind (``_kept_kind``), where the annotation is a class, or a class or
         ``None``, and the value the net was built with is of it. Any other annotation,
         a union of several classes, a generic such as ``list[int]``, ``Any`` or one
-        that does not evaluate, leaves the kind of the value built with."""
+        that does not evaluate, leaves the kind of the value built with. A declared type
+        that has no saved form, a client perhaps ``None``, is refused with
+        ``ParamNotSerializableError``, whatever the value built with, and so is a value
+        that does not read back as one of the declared kind."""
         try:
             signature = inspect.signature(factory, eval_str=True)
         except Exception:  # an annotation that does not evaluate, or no signature to read
@@ -14460,12 +14532,29 @@ class NetParams:
         for parameter in signature.parameters.values():
             if parameter.name not in net._param_kinds:
                 continue
+            if net.params[parameter.name] is None:
+                NetParams._ensure_type_saved(net, parameter.name, parameter.annotation)
             declared = _declared_kind(parameter.annotation)
             if declared is not None and (
                 _of_param_kind(net.params[parameter.name], *declared)
                 or (declared[0] is float and type(net.params[parameter.name]) is int)
             ):
                 net._param_kinds[parameter.name] = declared
+                NetParams._ensure_saved(net, parameter.name)
+
+    @staticmethod
+    def _ensure_type_saved(net: Net, name: str, annotation: Any) -> None:
+        """Refuse with ``ParamNotSerializableError`` the parameter ``name``, built as
+        ``None``, where ``annotation`` lets it be ``None`` or a type that has no saved form
+        (``JsonForm.unsaved_type``): no value of it could ever be set."""
+        from petritype.core.serialisation import JsonForm  # the module imports this one
+        if get_origin(annotation) not in (Union, UnionType) or type(None) not in get_args(annotation):
+            return
+        for member in get_args(annotation):
+            if JsonForm.unsaved_type(member):
+                raise ParamNotSerializableError(
+                    EncapsulatedNets.label(net), name, f"it is declared {_spelt(member)}, a type that has no saved form",
+                )
 
 
 def _of_param_kind(value: Any, kind: type, nothing: bool) -> bool:
@@ -22491,7 +22580,9 @@ class NetOperations:
         that declares none does when it fails (``Retries``). ``transition_selector`` is
         the net's one selector (``Selectors``), and ``tie_break`` chooses without one.
         ``clock`` is the clock the net and every net inside it go by (``Clock``), the
-        real clock unless given; a net built inside another goes by that net's."""
+        real clock unless given; a net built inside another goes by that net's.
+        A parameter that is no data a save can hold is refused with
+        ``ParamNotSerializableError``."""
         places, transitions = [], []
         for node in nodes:
             if isinstance(node, (Place, SubnetPlace)):
@@ -22506,13 +22597,20 @@ class NetOperations:
         if clock is not None and not isinstance(clock, Clock):
             raise TypeError(f"a net's clock is a Clock (Clock.real(), Clock.simulated(...)), not {type(clock).__name__}")
         with TimedTransitions.event():  # its timed transitions noted once, on the clock it goes by
-            net = Net(
-                places=places, transitions=transitions,
-                tie_break=tie_break, transition_selector=transition_selector,
-                record_events=record_events, params=ReadOnlyParams(params), template=template, exposed=exposed,
-                real_time_limit=real_time_limit, tries=tries, wait_between_tries=wait_between_tries,
-                switched_off_when_failed=switched_off_when_failed,
-            )
+            try:
+                net = Net(
+                    places=places, transitions=transitions,
+                    tie_break=tie_break, transition_selector=transition_selector,
+                    record_events=record_events, params=ReadOnlyParams(params), template=template, exposed=exposed,
+                    real_time_limit=real_time_limit, tries=tries, wait_between_tries=wait_between_tries,
+                    switched_off_when_failed=switched_off_when_failed,
+                )
+            except ValidationError as error:
+                for detail in error.errors(include_input=False, include_url=False):
+                    refusal = detail.get("ctx", {}).get("error")
+                    if isinstance(refusal, ParamNotSerializableError):
+                        raise refusal from refusal.__cause__  # itself, as a factory's annotation has it refused
+                raise
             if clock is not None:
                 NetClocks.choose(net, clock)
         # Declares "this net is a DAG" at build time; an accidental cycle then
