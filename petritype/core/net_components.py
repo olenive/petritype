@@ -590,8 +590,8 @@ class HeldByFiringError(PetritypeError, ValueError):
     (``EncapsulatedNets``): setting a parameter (``NetParams.set``,
     ``NestedNets.set_param``), the runtime's ``SetParam``, ``SwitchOn``, ``SwitchOff``
     and ``Fire``, ``NetOperations.switch_on`` and ``switch_off``, or, found when the
-    function returns, a change it made past the library to a parameter's value, a
-    stepping rule or a transition (``EncapsulatedNets.record``). Refused on every net
+    function returns, a change it made past the library to a stepping rule
+    (``EncapsulatedNets.record``). Refused on every net
     a firing holds, exposed or encapsulated. Also a transition function's whole-state
     act (``NetJson.import_marking``, ``NetJson.load_into``) on a net it holds or a net
     inside one. The program, its drivers and the runner keep all of them on every net.
@@ -3980,14 +3980,37 @@ class ReadOnlyParams(Mapping[str, Any]):
     to any mapping with the same items. Setting one, deleting one, ``update``,
     ``clear``, ``pop``, ``popitem``, ``setdefault`` and ``|=`` are refused with
     ``TypeError``, and assigning ``net.params`` with ``AttributeError`` (``Net``):
-    a parameter is set with ``NetParams.set``. A value is handed as it is, not
-    copied: a change made inside one, a list appended to, is not seen, as a change
-    inside a token is not."""
+    a parameter is set with ``NetParams.set``.
 
-    __slots__ = ("_values",)
+    It keeps values of its own, copies of those given, and a value read from it is a
+    copy too, so a change made to either, a list appended to, changes nothing in the
+    net. The engine hands every function of the net its parameters from here. A value
+    that cannot change (``Copies.frozen``) is kept and handed as itself, judged once,
+    as it is given."""
+
+    __slots__ = ("_values", "_copied")
 
     def __init__(self, values: Optional[Mapping[str, Any]] = None) -> None:
-        self._values: dict[str, Any] = dict(values or {})
+        self._values: dict[str, Any] = {}
+        # The names of the values that can change, each read as a copy.
+        self._copied: set[str] = set()
+        for name, value in (values or {}).items():
+            self._set(name, ReadOnlyParams._own(value))
+
+    @staticmethod
+    def _own(value: Any) -> Any:
+        """``value`` for the net to keep: itself where it cannot change, else a deep copy."""
+        return value if Copies.frozen(value, {}) else deepcopy(value)
+
+    def _set(self, name: str, value: Any) -> None:
+        """Keep ``value``, the net's own (``_own``), as ``name``. No reader on another
+        thread is handed a value that can change without a copy."""
+        if Copies.frozen(value, {}):
+            self._values[name] = value
+            self._copied.discard(name)
+        else:
+            self._copied.add(name)
+            self._values[name] = value
 
     @classmethod
     def __get_pydantic_core_schema__(cls, source: Any, handler: GetCoreSchemaHandler) -> core_schema.CoreSchema:
@@ -4008,7 +4031,8 @@ class ReadOnlyParams(Mapping[str, Any]):
         return cls(values._values if isinstance(values, ReadOnlyParams) else values)
 
     def __getitem__(self, name: str) -> Any:
-        return self._values[name]
+        value = self._values[name]
+        return deepcopy(value) if name in self._copied else value
 
     def __iter__(self) -> Iterator[str]:
         return iter(self._values)
@@ -4024,6 +4048,9 @@ class ReadOnlyParams(Mapping[str, Any]):
 
     def __reduce__(self) -> tuple[Any, ...]:
         return ReadOnlyParams, (self._values,)
+
+    def __deepcopy__(self, memo: Optional[dict[int, Any]] = None) -> "ReadOnlyParams":
+        return ReadOnlyParams(self._values)
 
     def __setitem__(self, name: str, value: Any) -> NoReturn:
         raise TypeError(_params_words(f"{name!r} cannot be set here"))
@@ -13695,8 +13722,8 @@ class _Writers:
 
     @staticmethod
     def set_param(net: Net, name: str, value: Any) -> None:
-        """Set the parameter ``name`` of ``net`` to ``value``."""
-        typing.cast(ReadOnlyParams, net.params)._values[name] = value
+        """Set the parameter ``name`` of ``net`` to ``value``, the net's own (``NetParams.taken``)."""
+        typing.cast(ReadOnlyParams, net.params)._set(name, value)
         KeptAnswers.param(net, name)
 
     @staticmethod
@@ -14544,14 +14571,24 @@ class NetParams:
     def taken(
         net: Net, name: str, value: Any, act: Optional[str] = None,
     ) -> tuple[Any, Union[None, ParamTypeMismatchError, ParamNotSerializableError]]:
-        """``value`` as the declared parameter ``name`` takes it (``_kept_kind``), and what
-        refuses it, if anything: it is of another kind, or a save cannot write it and read
-        it back as itself."""
+        """``value`` as the declared parameter ``name`` takes it (``_kept_kind``), for the
+        net to keep as its own (``ReadOnlyParams``), and what refuses it, if anything: it is
+        of another kind, a save cannot write it and read it back as itself, or it cannot be
+        copied."""
         try:
             value = NetParams._kept_kind(net, name, value, act)
         except ParamTypeMismatchError as refusal:
             return value, refusal.with_traceback(None)
-        return value, NetParams._unsaved(net, name, net._param_kinds[name], value, act)
+        unfit = NetParams._unsaved(net, name, net._param_kinds[name], value, act)
+        if unfit is not None:
+            return value, unfit
+        try:
+            return ReadOnlyParams._own(value), None
+        except Exception as error:
+            why = f"a value of type {type(value).__name__} cannot be copied: {type(error).__name__}: {error}"
+            refusal = ParamNotSerializableError(EncapsulatedNets.label(net), name, why, act)
+            refusal.__cause__ = error
+            return value, refusal
 
     @staticmethod
     def _unsaved(
@@ -14957,15 +14994,12 @@ class EncapsulatedNets:
 
     **The before-and-after check.** A transition function holds the live net. Its
     places' tokens, its parameters and its switches are read-only to it, as to a
-    program, but it can still change a parameter's value in place (a list appended
-    to), a place's stepping rule by assigning it, and a transition by putting another
-    in the net's list. So each hold records these (``record``), and the firing fails
-    as it lands if they differ (``release``). Each move of the net's own while the
-    hold stands compares first and records afresh after (``moving``), so that the
-    net's own firings count as its own. The record keeps the plain dicts, lists,
-    tuples and sets in a parameter or a keyword, to any depth, so an edit of one in
-    place is seen; any other object it keeps by reference (``_KnobRecords``). A
-    change made inside a token object, or inside such an object, is not seen."""
+    program, and a parameter it reads is a copy, but it can still change a place's
+    stepping rule by assigning it. So each hold records these (``record``), and the
+    firing fails as it lands if they differ (``release``). Each move of the net's own
+    while the hold stands compares first and records afresh after (``moving``), so that
+    the net's own firings count as its own. A change made inside a token object is not
+    seen."""
 
     @staticmethod
     def inside_a_net_the_running_function_holds(net: Net) -> bool:
@@ -15570,14 +15604,8 @@ class EncapsulatedNets:
     @staticmethod
     def record(net: Net) -> tuple:
         """The before-record of a hold: what a transition function could still
-        change in the net behind the library's back, its parameters' values, the
-        stepping rules of its places and each transition's keywords."""
-        return (
-            _KnobRecords.of(dict(net.params)),
-            tuple(getattr(place, "stepping", None) for place in net.places),
-            # Each transition's constants, read-only, as themselves (``ReadOnlyConstants``).
-            _KnobRecords.of([transition.kwargs for transition in net.transitions]),
-        )
+        change in the net behind the library's back, the stepping rules of its places."""
+        return tuple(getattr(place, "stepping", None) for place in net.places)
 
     @staticmethod
     def hold(
@@ -15659,9 +15687,9 @@ class EncapsulatedNets:
     def difference(hold: _Hold) -> Optional[Exception]:
         """What changed under the hold since its record, as the refusal it would
         have been: ``HeldByFiringError`` for knobs that differ."""
-        if not _KnobRecords.same_controls(hold.controls, EncapsulatedNets.record(hold.net)):
+        if hold.controls != EncapsulatedNets.record(hold.net):
             return _Refusals.held_by_firing(
-                hold.net, "a change by a transition function to its parameters' values, stepping rules or keywords",
+                hold.net, "a change by a transition function to its stepping rules",
             )
         return None
 
@@ -15699,146 +15727,6 @@ class EncapsulatedNets:
             found = hold.refusal or EncapsulatedNets.difference(hold)
             if found is not None:
                 EncapsulatedNets.note(net, found)
-
-
-# The containers whose structure a record of a net's knobs keeps: exactly these
-# builtin types. A subclass of one, like any other object, is a leaf.
-_PLAIN_CONTAINERS = frozenset({dict, list, tuple, set, frozenset})
-
-
-class _Container:
-    """One plain container as a record of a net's knobs keeps it (``_KnobRecords.of``):
-    its exact type and its entries. A dict's entries are its (key, record) pairs in
-    order and a list's or a tuple's the records of its items; a set's are a copy of
-    it and a frozenset's the frozenset itself, members by reference, since a member
-    is hashable and a hashable plain container holds no list, dict or set. Passive
-    state."""
-
-    __slots__ = ("kind", "entries")
-
-    def __init__(self, kind: type, entries: Any) -> None:
-        self.kind = kind
-        self.entries = entries
-
-
-class _KnobRecords:
-    """Functions of the record of a net's parameters and keywords that the
-    before-and-after check of ``EncapsulatedNets`` compares.
-
-    A plain container (exactly a dict, list, tuple, set or frozenset) is kept as its
-    structure, to any depth and round any cycle, so an edit of it in place is found.
-    Anything else, a subclass of one of those included, is a leaf, kept by reference
-    and never copied, so a change inside it where it lies goes unseen, as inside a
-    token. A leaf that is still the same object is the same, so a transition
-    function that changes nothing never differs, whatever its values are; a leaf put
-    in its place is the same only if it is equal by ``==``."""
-
-    @staticmethod
-    def of(value: Any) -> Any:
-        """``value`` as a record keeps it: a plain container as a ``_Container`` of
-        the records of what it holds, one met twice (as in a cycle) recorded once,
-        and anything else as itself. Walks with a list, not by recursion, so no
-        depth is too deep; runs no code of the values."""
-        recorded: dict[int, _Container] = {}
-        to_fill: list[tuple[_Container, Any]] = []
-
-        def kept(item: Any) -> Any:
-            kind = type(item)
-            if kind not in _PLAIN_CONTAINERS:
-                return item
-            if kind is set or kind is frozenset:
-                return _Container(kind, item.copy())
-            container = recorded.get(id(item))
-            if container is None:
-                container = recorded[id(item)] = _Container(kind, None)
-                to_fill.append((container, item))
-            return container
-
-        record = kept(value)
-        while to_fill:
-            container, item = to_fill.pop()
-            if container.kind is dict:
-                container.entries = [(key, kept(entry)) for key, entry in list(item.items())]
-            else:
-                container.entries = [kept(entry) for entry in list(item)]
-        return record
-
-    @staticmethod
-    def same(before: Any, now: Any) -> bool:
-        """Whether two records (``of``) agree: each container of the same type and
-        size as its counterpart, with the same keys and the same entry under each,
-        the same items in order, or the same members; each leaf the same
-        (``same_leaf``). Walks with a list, so no depth is too deep, and compares a
-        pair of containers once, so a cycle ends."""
-        compared: set[tuple[int, int]] = set()
-        to_compare = [(before, now)]
-        while to_compare:
-            a, b = to_compare.pop()
-            if a is b:
-                continue
-            if type(a) is not _Container or type(b) is not _Container:
-                if type(a) is _Container or type(b) is _Container or not _KnobRecords.same_leaf(a, b):
-                    return False
-                continue
-            if (id(a), id(b)) in compared:
-                continue
-            compared.add((id(a), id(b)))
-            if a.kind is not b.kind or len(a.entries) != len(b.entries):
-                return False
-            if a.kind is dict:
-                pairs = _KnobRecords.paired(a.entries, b.entries)
-                if pairs is None:
-                    return False
-                to_compare.extend(pairs)
-            elif a.kind is list or a.kind is tuple:
-                to_compare.extend(zip(a.entries, b.entries))
-            elif not _KnobRecords.same_members(a.entries, b.entries):
-                return False
-        return True
-
-    @staticmethod
-    def same_leaf(a: Any, b: Any) -> bool:
-        """The same object, or equal by ``==``; an ``==`` that raises, or whose
-        answer has no truth value (as a numpy array's has not), says they differ."""
-        if a is b:
-            return True
-        try:
-            return bool(a == b)
-        except Exception:
-            return False
-
-    @staticmethod
-    def paired(before: list, now: list) -> Optional[list[tuple[Any, Any]]]:
-        """The entries of two dicts of the same size (their recorded (key, record)
-        pairs) paired key by key, or ``None`` if their keys differ. The same key
-        objects in the same order pair at once, without ``==``; otherwise each key
-        is looked up by value, and a lookup that raises counts as a difference."""
-        if all(key_before is key_now for (key_before, _), (key_now, _) in zip(before, now)):
-            return [(entry_before, entry_now) for (_, entry_before), (_, entry_now) in zip(before, now)]
-        try:
-            by_key = dict(now)
-            return [(entry, by_key[key]) for key, entry in before]
-        except Exception:
-            return None
-
-    @staticmethod
-    def same_members(before: Any, now: Any) -> bool:
-        """Whether two sets or two frozensets of the same size have the same members:
-        the very same objects, without ``==``, or else equal as sets."""
-        if before is now:
-            return True
-        members_now = {id(member) for member in now}
-        return all(id(member) in members_now for member in before) or _KnobRecords.same_leaf(before, now)
-
-    @staticmethod
-    def same_controls(before: tuple, now: tuple) -> bool:
-        """Whether two records of a net's knobs (``EncapsulatedNets.record``) agree."""
-        params_before, stepping_before, kwargs_before = before
-        params_now, stepping_now, kwargs_now = now
-        return (
-            stepping_before == stepping_now
-            and _KnobRecords.same(params_before, params_now) and _KnobRecords.same(kwargs_before, kwargs_now)
-        )
 
 
 @dataclass(frozen=True, eq=False)

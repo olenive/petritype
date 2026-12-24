@@ -182,9 +182,9 @@ tokens by key and `Guards.all_of` joins guards.
 
 **Net parameters** are named values, declared with
 `build(..., params={"limit": 5})`. A parameter is data that a save can
-write and read back. Let a transition function open a live connection
-from details held in parameters. Never make a secret a parameter,
-since parameters are saved and shown.
+write and read back, handed out as a copy: only a `SetParam` changes it.
+Open a live connection in a transition function, from details in
+parameters. Keep secrets out: they're saved and shown.
 
 A transition is **enabled** when it's switched on, a binding fits the
 place limits and fewer of its firings are under way than its

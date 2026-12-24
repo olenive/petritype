@@ -50,7 +50,6 @@ the saved form of a net that a nested token carries (nets as tokens, R5).
 from __future__ import annotations
 
 import bisect
-import copy
 import datetime
 import functools
 import json
@@ -953,7 +952,7 @@ class NetJson:
         NetJson._apply_marking(net, marking)
         if params is None:
             return
-        for name, value in copy.deepcopy(params).items():
+        for name, value in params.items():
             _Writers.set_param(net, name, value)
         _Writers.set_switched_off(net, (name for name, on in switched_on.items() if not on))
         NetEvents.changed(net)

@@ -22,8 +22,6 @@ import asyncio
 import dataclasses
 import gc
 import pickle
-import random
-import threading
 import copy as copying
 from copy import deepcopy
 from typing import Any, Optional
@@ -1766,23 +1764,6 @@ def post_keeping(params: dict | None = None, kwargs: dict | None = None) -> Net:
     ], params={"speed": 1, **(params or {})}, template="Test Post")
 
 
-def post_holding(value: Any) -> Net:
-    """A post whose parameter ``knob`` holds ``value``, whatever it is. A parameter is
-    declared and set as data that can be saved, but a program can still change a list or a
-    dict of one in place, unseen, so the record of the knobs judges any value."""
-    unit = post_keeping(params={"knob": None})
-    unit.params._values["knob"] = value
-    return unit
-
-
-# Where a knob's value is kept that a transition function holding the post can change: how
-# to make a post with it there, and how the transition function reaches it. A transition's
-# constants are no such place, being read-only (``TestTheConstantsOfANetItHolds``).
-KNOBS = {
-    "params": (post_holding, lambda net: net.params["knob"]),
-}
-
-
 def constant_of(net: Net) -> Any:
     """The constant ``knob`` of the post's ``File``, as a transition function holding the post reads it."""
     constants = net.transition_named("File").kwargs
@@ -1796,175 +1777,40 @@ def held(unit: Net, action) -> Net:
     return office_passing_on(action, unit)
 
 
-class Opaque:
-    """No ``==`` of its own: equal to itself alone."""
-
-    def __init__(self):
-        self.rate = 3
-
-
-class EqualityRaises:
-    def __eq__(self, other):
-        raise RuntimeError("cannot compare")
-
-    __hash__ = object.__hash__
-
-
-class EqualityVague:
-    """An ``==`` whose answer has no truth value, as a numpy array's has not."""
-
-    def __eq__(self, other):
-        return self
-
-    def __bool__(self):
-        raise ValueError("the truth value is ambiguous")
-
-    __hash__ = object.__hash__
-
-
-class Tally(list):
-    """A subclass of a plain container, which the record keeps as a leaf."""
-
-
-UNCHANGING = {
-    "an object without equality": Opaque,
-    "a random.Random": lambda: random.Random(1),
-    "NaN": lambda: float("nan"),
-    "an object whose equality raises": EqualityRaises,
-    "an object whose equality is no bool": EqualityVague,
-    "a lock, which cannot be deep-copied": threading.Lock,
-    "all of them in plain containers": lambda: {
-        "list": [Opaque(), float("nan"), random.Random(1)],
-        "set": {EqualityRaises(), EqualityVague(), float("nan")},
-        "tuple": (Opaque(), [EqualityVague()], frozenset({EqualityRaises()})),
-        EqualityRaises(): {EqualityVague(): [float("nan")]},
-    },
-}
-
-
-def ended(action, seconds: float = 30):
-    """``action()`` run where a check that never ends cannot hang the suite: what
-    it returns, or what it raises raised here."""
-    outcome = []
-
-    def attempt():
-        try:
-            outcome.append((True, action()))
-        except BaseException as error:
-            outcome.append((False, error))
-
-    worker = threading.Thread(target=attempt, daemon=True)
-    worker.start()
-    worker.join(seconds)
-    assert outcome, f"still running after {seconds} seconds"
-    [(returned, value)] = outcome
-    if not returned:
-        raise value
-    return value
-
-
 class TestTheRecordOfItsKnobs:
+    """What a transition function holding a net could still change behind the library's
+    back is recorded as the hold begins and compared as the firing lands."""
 
-    @pytest.mark.parametrize("where", KNOBS)
-    @pytest.mark.parametrize("make", UNCHANGING.values(), ids=UNCHANGING)
-    def test_a_transition_function_that_changes_nothing_never_fails_whatever_the_values_are(self, where, make):
-        keep, _reach = KNOBS[where]
-        unit = keep(make())
-        net = run(held(unit, lambda net: None))
-        assert tokens(net, "Done") == ["Letter"] and not unit._held_by_firing
+    def test_a_stepping_rule_changed_past_the_library_fails_the_firing(self):
+        unit = post_keeping()
+        failure = fails_with(
+            held(unit, lambda net: setattr(net.place_named("Ledger"), "stepping", "passive")), HeldByFiringError,
+        )
+        assert "a change by a transition function to its stepping rules" in str(failure.__cause__)
 
-    @pytest.mark.parametrize("where", KNOBS)
-    def test_a_numpy_array_is_no_change_while_it_is_the_same_array(self, where):
-        numpy = pytest.importorskip("numpy")
-        keep, _reach = KNOBS[where]
-        net = run(held(keep({"weights": numpy.zeros(3), "rows": [numpy.ones(2)]}), lambda net: None))
-        assert tokens(net, "Done") == ["Letter"]
+    @pytest.mark.parametrize("value, edit", [
+        (["a"], lambda knob: knob.append("sneaky")),
+        ([{"limits": [1, 2]}], lambda knob: knob[0]["limits"].append(3)),
+        ({"inner": {"a": 1}}, lambda knob: knob["inner"].update(a=2, b=2)),
+        (([1, 2], 3), lambda knob: knob[0].pop()),
+    ], ids=["a list", "a list in a dict in a list", "a dict in a dict", "a list in a tuple"])
+    def test_an_edit_in_place_of_a_parameter_changes_only_the_copy_it_read(self, value, edit):
+        unit = post_keeping(params={"knob": value})
+        before, edited = deepcopy(value), []
 
-    def test_an_append_to_a_list_in_its_parameters_is_found(self):
-        unit = post_keeping(params={"tags": ["a"]})
-        net = office(Arcs.take("unit", "Posts"),
-                       function_doing(lambda net: net.params["tags"].append("sneaky"), False), unit)
-        failure = fails_with(net, HeldByFiringError)
-        assert "a change by a transition function to its parameters" in str(failure.__cause__)
-        assert unit.params["tags"] == ["a", "sneaky"], "what the transition function did stays done"
+        def act(net):
+            knob = net.params["knob"]
+            edit(knob)
+            edited.append(knob)
 
-    @pytest.mark.parametrize("where", KNOBS)
-    @pytest.mark.parametrize("make, edit", [
-        (lambda: [{"limits": [1, 2]}], lambda knob: knob[0]["limits"].append(3)),
-        (lambda: {"inner": {"a": 1}}, lambda knob: knob["inner"].update(b=2)),
-        (lambda: {"inner": {"a": 1}}, lambda knob: knob["inner"].update(a=2)),
-        (lambda: [(1, [2])], lambda knob: knob[0][1].pop()),
-        (lambda: ({"a"},), lambda knob: knob[0].add("b")),
-        (lambda: [frozenset({1}), [Opaque()]], lambda knob: knob[1].__setitem__(0, Opaque())),
-    ], ids=[
-        "a list in a dict in a list", "a key put in a dict in a dict", "a value set in a dict in a dict",
-        "a list in a tuple in a list", "a set in a tuple", "an item replaced in a list in a list",
-    ])
-    def test_an_edit_in_place_of_a_plain_container_is_found_at_any_depth(self, where, make, edit):
-        keep, reach = KNOBS[where]
-        fails_with(held(keep(make()), lambda net: edit(reach(net))), HeldByFiringError)
+        net = run(held(unit, act))
+        assert tokens(net, "Done") == ["Letter"], "the firing lands: nothing of the post changed"
+        assert edited[0] != before == unit.params["knob"] and not unit._held_by_firing
 
-    def test_a_container_nested_deeper_than_python_recurses_is_kept_whole(self):
-        def nest(depth: int) -> tuple[list, list]:
-            top = bottom = []
-            for _ in range(depth):
-                bottom.append([])
-                bottom = bottom[0]
-            return top, bottom
-
-        top, _bottom = nest(5000)
-        run(held(post_holding(top), lambda net: None))
-        top, bottom = nest(5000)
-        fails_with(held(post_holding(top), lambda net: bottom.append("deep")), HeldByFiringError)
-
-    @pytest.mark.parametrize("where", KNOBS)
-    def test_a_value_put_in_place_of_another_is_found_and_an_equal_one_is_not(self, where):
-        """Inside a plain container, which a transition function can still change in
-        place: the knob itself is set only through the library, so setting it is refused
-        at once."""
-        keep, reach = KNOBS[where]
-
-        def put(value):
-            def act(net):
-                reach(net)[0] = value
-            return act
-
-        for value in (2, "two", [1, 2, 3], (1, 2), Opaque()):
-            fails_with(held(keep([[1, 2]]), put(value)), HeldByFiringError)
-        for value in ([1, 2], [1.0, 2]):
-            unit = keep([[1, 2]])
-            run(held(unit, put(value)))
-            assert reach(unit)[0] is value, "an equal value is no change"
-        unit = keep([1, 2])
+    def test_setting_a_parameter_past_the_library_is_refused_at_once(self):
+        unit = post_keeping(params={"knob": [1, 2]})
         fails_with(held(unit, lambda net: net.params.__setitem__("knob", 2)), TypeError)
-        assert reach(unit) == [1, 2]
-
-    @pytest.mark.parametrize("where", KNOBS)
-    def test_a_change_inside_another_object_where_it_lies_goes_unseen_as_inside_a_token(self, where):
-        keep, reach = KNOBS[where]
-
-        def edit(knob):
-            knob["opaque"].rate = 4
-            knob["tally"].append(1)
-
-        unit = keep({"opaque": Opaque(), "tally": Tally()})
-        net = run(held(unit, lambda net: edit(reach(net))))
-        assert tokens(net, "Done") == ["Letter"] and reach(unit)["opaque"].rate == 4 and reach(unit)["tally"] == [1]
-
-    @pytest.mark.parametrize("where", KNOBS)
-    def test_a_container_that_holds_itself_is_kept_round_the_cycle_and_the_check_ends(self, where):
-        keep, reach = KNOBS[where]
-
-        def cycle():
-            loop, table = [], {}
-            loop.append(loop)
-            table["self"] = table
-            table["loop"] = (loop,)
-            return {"table": table, "loop": loop}
-
-        net = ended(lambda: run(held(keep(cycle()), lambda net: None)))
-        assert tokens(net, "Done") == ["Letter"]
-        ended(lambda: fails_with(held(keep(cycle()), lambda net: reach(net)["loop"].append(1)), HeldByFiringError))
+        assert unit.params["knob"] == [1, 2]
 
 
 class TestTheConstantsOfANetItHolds:
