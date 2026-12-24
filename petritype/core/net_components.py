@@ -194,13 +194,28 @@ _BUSY_WHY = (
     "a net no firing of the net around it has. Fire it again once that firing has landed."
 )
 
-# Why an arc that takes, does not pass on every token it takes and does not cancel what is
-# reserved, takes no token whose net, at any depth, has a firing reserved.
-_RESERVED_WHY = (
-    "an arc that takes passes over a token whose net, at any depth, has a firing reserved, unless every token the "
-    "arc takes is passed on, so that the firing lands in the tree it began in, or the arc declares that it "
-    "cancels what is reserved. Fire it again once that firing has landed or has been cancelled."
-)
+# What ends the hold of a firing between tries, which no request launches.
+_BETWEEN_TRIES_UNTIL = "until it lands, fails for good or is cancelled"
+
+# A firing that waits, ``Retries.waiting_state`` its state, in words: what it is, until when it
+# holds what it took, and once what it has let go.
+_WAITING_SAID = {
+    "reserved": ("reserved", "until it lands or is cancelled", "that firing has landed or has been cancelled"),
+    "between_tries": ("between tries", _BETWEEN_TRIES_UNTIL, "that firing has ended"),
+}
+
+
+def _waiting_why(state: str) -> str:
+    """Why an arc that takes, does not pass on every token it takes and does not cancel what is
+    reserved, takes no token whose net, at any depth, has a firing that waits, reserved or
+    between tries as ``state`` says (``_WAITING_SAID``)."""
+    said, _until, once = _WAITING_SAID[state]
+    return (
+        f"an arc that takes passes over a token whose net, at any depth, has a firing {said}, unless every token the "
+        f"arc takes is passed on, so that the firing lands in the tree it began in, or the arc declares that it "
+        f"cancels what is reserved. Fire it again once {once}."
+    )
+
 
 # Why a transition function's writes are judged against a place's minimum only as its firing lands.
 _WRITES_MINIMUM_WHY = (
@@ -585,7 +600,7 @@ class NetHeldError(PetritypeError, RuntimeError):
     around it waits for a token in use, and the token that carries this net, or a net
     it is inside, is of its binding or one a reset arc's filter over all would be
     handed; so it launches nothing until that transition has its turn, is no longer
-    firable or waits only for firings reserved. A ``fire`` or a ``step`` of the net,
+    firable or waits only for firings reserved or between tries. A ``fire`` or a ``step`` of the net,
     and a run of it as it starts, are refused. Nothing changed.
 
     Attributes:
@@ -636,8 +651,8 @@ class PlaceFullError(PetritypeError, ValueError):
         act: What was refused, in a few words.
         place: The place, as the write named it (a ``Port`` pair for a port).
         capacity: The place's capacity.
-        held: What it holds now: the tokens present, and what firings reserved or
-            in flight hold there.
+        held: What it holds now: the tokens present, and what firings reserved, in
+            flight or between tries hold there.
         present: The tokens present.
         adding: How many the write would add.
     """
@@ -650,7 +665,7 @@ class PlaceFullError(PetritypeError, ValueError):
         self.present = present
         self.adding = adding
         firings = held - present
-        by_firings = "" if firings <= 0 else f", {firings} of them held by firings reserved or in flight"
+        by_firings = "" if firings <= 0 else f", {firings} of them held by firings reserved, in flight or between tries"
         super().__init__(
             f"{act} is refused: {_place_words(place)} has a capacity of {capacity} and holds {held}{by_firings}, "
             f"so it has room for {max(capacity - held, 0)} and not for {adding}"
@@ -744,8 +759,8 @@ class CarrierBusyError(PetritypeError, ValueError):
     """A ``fire`` naming a transition that is enabled and firable but waits for a
     free token: each binding it has takes or reads a token that
     carries a net with a firing in flight, at any depth, or takes one that carries a
-    net with a firing reserved, at any depth, by an arc that does not pass on every
-    token it takes (``HeldTokens``); for a reset arc whose filter is handed the
+    net with a firing reserved or between tries, at any depth, by an arc that does not
+    pass on every token it takes (``HeldTokens``); for a reset arc whose filter is handed the
     tokens, any token the other arcs leave counts, and so does one at its places
     left out of what a filter over all is handed, where that changes its answer. It
     names the first token in use (``HeldTokens.in_use``). Nothing changed.
@@ -753,13 +768,21 @@ class CarrierBusyError(PetritypeError, ValueError):
     Attributes:
         transition: The transition named.
         act: What was refused, in a few words.
-        holder: The transition of the firing in flight, or reserved, in the carried net.
+        holder: The transition of the firing in flight, reserved or between tries in the
+            carried net.
+        reserved: Whether that firing is reserved and waits for its launch.
+        between_tries: Whether it waits between tries.
     """
 
-    def __init__(self, transition: str, act: str, holder: str, who: str, why: str):
+    def __init__(
+        self, transition: str, act: str, holder: str, who: str, why: str, reserved: bool = False,
+        between_tries: bool = False,
+    ):
         self.transition = transition
         self.act = act
         self.holder = holder
+        self.reserved = reserved
+        self.between_tries = between_tries
         super().__init__(_Refusals.free_token_words(act, transition, who, why))
 
 
@@ -1118,11 +1141,15 @@ class _Refusals:
     @staticmethod
     def subnet_held_words(
         act: Optional[str], net: str, place: str, transition: str, reserved: bool, inside: bool,
+        between_tries: bool = False,
     ) -> str:
         """``SubnetHeldError``'s sentence: ``act`` on ``net``, named as first named,
         refused since the subnet of ``place``, the net or one it is ``inside``, is
         held still; the bare reason without an ``act``."""
-        state = "has a firing reserved" if reserved else "is in flight"
+        state = (
+            f"has a firing between tries, {_BETWEEN_TRIES_UNTIL}" if between_tries
+            else "has a firing reserved" if reserved else "is in flight"
+        )
         held = (
             f"the subnet of {place!r}{', which it is inside,' if inside else ''} is held still while "
             f"{transition!r}, which has an arc on one of its ports, {state}"
@@ -1131,10 +1158,10 @@ class _Refusals:
 
     @staticmethod
     def subnet_held(
-        net: "Net", act: str, place: str, transition: str, reserved: bool, inside: bool,
+        net: "Net", act: str, place: str, transition: str, reserved: bool, inside: bool, between_tries: bool = False,
     ) -> "SubnetHeldError":
         """The ``SubnetHeldError`` the rule raises, keeping the net."""
-        refusal = SubnetHeldError(place, transition, reserved, act, EncapsulatedNets.label(net), inside)
+        refusal = SubnetHeldError(place, transition, reserved, act, EncapsulatedNets.label(net), inside, between_tries)
         refusal._nets = (net,)
         return refusal
 
@@ -1144,7 +1171,7 @@ class _Refusals:
         return (
             f"{act} is refused: the net is held still, since transition {transition!r} of {around} is firable "
             f"and waits; it launches nothing until that transition has its turn in its net, is no longer firable "
-            f"or waits only for firings reserved"
+            f"or waits only for firings reserved or between tries"
         )
 
     @staticmethod
@@ -1368,7 +1395,7 @@ class _Refusals:
         if isinstance(exception, SubnetHeldError):
             return _Refusals.subnet_held(
                 exception._nets[0], exception.act, exception.place, exception.transition_name, exception.reserved,
-                exception._inside,
+                exception._inside, exception.between_tries,
             )
         if isinstance(exception, HeldByFiringError):
             return _Refusals.held_by_firing(
@@ -1555,7 +1582,7 @@ class _Refusals:
         if isinstance(error, SubnetHeldError) and error._nets:
             return _Refusals.subnet_held_words(
                 error.act if act is None else act, name(error._nets[0], False)[0], error.place, error.transition_name,
-                error.reserved, error._inside,
+                error.reserved, error._inside, error.between_tries,
             )
         if isinstance(error, NetHeldError) and error._nets:
             return _Refusals.net_held_words(
@@ -1677,8 +1704,8 @@ class TransitionFailedError(PetritypeError, RuntimeError):
 
 class SubnetHeldError(HeldByFiringError, RuntimeError):
     """A subnet, or a net inside one at any depth, is held still while a firing of
-    the net around the subnet, reserved or in flight, has an arc other than an
-    inhibitor arc on one of its ports (``NestedNets.held_subnets``): from outside,
+    the net around the subnet, reserved, in flight or between tries, has an arc other
+    than an inhibitor arc on one of its ports (``NestedNets.held_subnets``): from outside,
     through any handle, it is refused a fire, a step, a run, a launch, a cancel, a
     write (at its port through the net around included), a setting, a clock act, a
     control's press, a load and a scope (``NestedNets.subnet_scope``), nothing
@@ -1690,17 +1717,20 @@ class SubnetHeldError(HeldByFiringError, RuntimeError):
         place: The subnet place, of the net around the subnet.
         transition_name: The first transition, in declaration order, with an arc
             other than an inhibitor arc on one of the subnet's ports and a firing in
-            flight, else the first with one reserved.
-        reserved: Whether that transition's firing is only reserved.
+            flight, else the first with one reserved or between tries.
+        reserved: Whether that transition's firing, the first of those listed, is
+            reserved and waits for its launch.
+        between_tries: Whether it waits between tries.
     """
 
     def __init__(
         self, place: str, transition_name: str, reserved: bool = False, act: Optional[str] = None,
-        net: Optional[str] = None, inside: bool = False,
+        net: Optional[str] = None, inside: bool = False, between_tries: bool = False,
     ):
         self.place = place
         self.transition_name = transition_name
         self.reserved = reserved
+        self.between_tries = between_tries
         self.net = net or ""
         self.act = act or ""
         self.holder = "other"
@@ -1710,6 +1740,7 @@ class SubnetHeldError(HeldByFiringError, RuntimeError):
         self._inside = inside
         Exception.__init__(self, _Refusals.subnet_held_words(
             act, _Refusals.library_words(net)[0] if net is not None else "", place, transition_name, reserved, inside,
+            between_tries,
         ))
 
 
@@ -6162,6 +6193,22 @@ class Retries:
         return found
 
     @staticmethod
+    def state(flight: Any) -> Literal["in_flight", "reserved", "between_tries"]:
+        """What ``flight``, a firing under way, is: in flight, reserved or between tries."""
+        if not flight.reserved:
+            return "in_flight"
+        return "reserved" if flight.firing_ids.next_try_ms is None else "between_tries"
+
+    @staticmethod
+    def waiting_state(net: "Net", transition: str) -> Literal["in_flight", "reserved", "between_tries"]:
+        """What the first firing listed of ``transition`` in ``net`` that is not in flight is
+        (``state``), the one ``Containment.busy_id`` names; ``reserved`` where none is listed."""
+        first = next(
+            (flight for flight in net._live.values() if flight.reserved and flight.transition.name == transition), None,
+        )
+        return "reserved" if first is None else Retries.state(first)
+
+    @staticmethod
     def waiting_words(net: "Net", transition: str) -> str:
         """What the firings of ``transition`` in ``net`` that are not in flight are, as a
         refusal says it: ``is between tries`` where each is (``Retries``), else ``is
@@ -7362,15 +7409,16 @@ class _InUse(NamedTuple):
     """A token a launch passes over (``HeldTokens.in_use``): who holds it and why
     that holds the launch back, in words; the transition of the firing that holds it;
     that firing's id, for a token it reads or its function keeps; and whether the
-    token is a carrier whose net, at any depth, has a firing in flight or reserved.
+    token is a carrier whose net, at any depth, has a firing in flight, reserved or
+    between tries.
     Then the same as values: the token's place, as the transition names it, and its
     id; what the transition would do with it (``use``): take it, read it, have its
     filter over all handed it, or none of those, another token at its place; what
     the holder does (``state``): reads it, keeps it (its abandoned function), or has
-    a firing in flight or reserved in the net it carries; ``way``, the way from the
+    a firing in flight, reserved or between tries in the net it carries; ``way``, the way from the
     transition's net down to the net of the firing that holds it, ``None`` for the
-    net around it, across a port; ``busy``, the id of a carrier's firing in
-    flight or reserved, where one is found; ``who_of``, who as a function of how a
+    net around it, across a port; ``busy``, the id of a carrier's firing under
+    way, where one is found; ``who_of``, who as a function of how a
     net is named (``_Refusals.naming``), ``who`` being it as the library names one; and
     ``cancel_asked``, whether the holder's cancel was asked."""
 
@@ -7382,7 +7430,7 @@ class _InUse(NamedTuple):
     place: PlaceKey = ""
     token: Optional[int] = None
     use: Literal["take", "read", "handed", "at_place"] = "take"
-    state: Literal["reads", "keeps", "in_flight", "reserved"] = "reads"
+    state: Literal["reads", "keeps", "in_flight", "reserved", "between_tries"] = "reads"
     way: Optional[tuple[PathStep, ...]] = ()
     busy: Optional[int] = None
     who_of: Optional[Callable[[Callable[["Net"], str]], str]] = None
@@ -7814,12 +7862,12 @@ class HeldTokens:
             token_id = ids[index] if index < len(ids) else None
             into = Containment.way_into(item.arc.place, token_id, Containment.name_in(place.tokens[index], carried))
             below = Containment.way(carried, inner)
-            stage, until, once = (
-                ("reserved", "until it lands or is cancelled", "that firing has landed or has been cancelled")
-                if is_reserved else ("in flight", "until it lands", "that firing has landed")
+            state: Literal["in_flight", "reserved", "between_tries"] = (
+                Retries.waiting_state(inner, firing) if is_reserved else "in_flight"
             )
+            stage, until, once = _WAITING_SAID.get(state, ("in flight", "until it lands", "that firing has landed"))
             why = f"{_HANDED_WHY}. Fire it again once {once}." if handed else (
-                _RESERVED_WHY if is_reserved else _BUSY_WHY
+                _waiting_why(state) if is_reserved else _BUSY_WHY
             )
 
             def carrying(name: Callable[[Net], str], firing: str = firing, inner: Net = inner, carried: Net = carried,
@@ -7833,7 +7881,7 @@ class HeldTokens:
             busy = Containment.busy_id(inner, firing, is_reserved)
             return _InUse(
                 carrying(_Refusals.library_name), why, firing, None, carrier=True, place=item.arc.place,
-                token=token_id, use=use, state="reserved" if is_reserved else "in_flight",
+                token=token_id, use=use, state=state,
                 way=None if below is None else (*into, *below), busy=busy, who_of=carrying,
                 cancel_asked=busy is not None and inner._live[busy].cancel_asked,
             )
@@ -14320,7 +14368,7 @@ class EncapsulatedNets:
         inhibitor arc on one of its ports (``NestedNets.held_subnets``), where that
         subnet is ``net`` or a net it is inside, at any depth, the nearest first. The net
         around the subnet, the subnet place, the first such transition, whether its
-        firing is only reserved, and whether ``net`` is inside the subnet rather than the
+        firing waits, reserved or between tries, and whether ``net`` is inside the subnet rather than the
         subnet itself."""
         inner, seen = net, {id(net)}
         while True:
@@ -14359,8 +14407,9 @@ class EncapsulatedNets:
             found = EncapsulatedNets.held_at_a_port(net)
         if found is None:
             return
-        _around, subnet_place, transition, reserved, inside = found
-        refusal = _Refusals.subnet_held(net, act, subnet_place, transition, reserved, inside)
+        around, subnet_place, transition, waits, inside = found
+        between = waits and Retries.waiting_state(around, transition) == "between_tries"
+        refusal = _Refusals.subnet_held(net, act, subnet_place, transition, waits and not between, inside, between)
         EncapsulatedNets.note(net, refusal)
         raise refusal
 
@@ -15726,7 +15775,9 @@ class NestedNets:
             raise LookupError(f"{place!r} is no subnet place of the net")
         holder = NestedNets.held_subnets(net).get(place)
         if holder is not None:
-            raise SubnetHeldError(place, holder, reserved=holder not in net.in_flight)
+            waits = holder not in net.in_flight
+            between = waits and Retries.waiting_state(net, holder) == "between_tries"
+            raise SubnetHeldError(place, holder, reserved=waits and not between, between_tries=between)
         holds = EncapsulatedNets.pass_on(net, subnet)
         try:
             yield subnet

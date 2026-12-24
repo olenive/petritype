@@ -16,7 +16,7 @@ from petritype.core.clock import ClockStates
 from petritype.core.events import PathStep, PlaceKey, Port
 from petritype.core.net_components import (
     AbandonedFunctions, Containment, EncapsulatedNets, Firable, FiringTokenIds, HeldTokens, KeptAnswerError, KeptAnswers, Net, NestedNets,
-    NetOperations, NetTimeDeadlines, Retries, ThreadLimit, ThreadLimits, TimedTransitions, Transition, _InUse, _Next, _Refusals,
+    NetOperations, NetTimeDeadlines, Retries, ThreadLimit, ThreadLimits, TimedTransitions, Transition, _InUse, _Next, _Refusals, _WAITING_SAID,
 )
 
 if TYPE_CHECKING:
@@ -40,12 +40,12 @@ class WaitingHolder(BaseModel):
     down to the net the firing is in, ``None`` for the net around the net asked,
     across one of its ports, which no way down reaches; and ``state``, what holds the
     token: ``"reads"``, the firing reads it, until it lands; ``"keeps"``, the firing's
-    function, abandoned, was handed it, until it returns; ``"in_flight"`` and
-    ``"reserved"``, the firing is in flight, or reserved, in a net the token carries,
-    at any depth. Of a thread (``ThreadWaiting``), the firing that has it, ``"in_flight"``
+    function, abandoned, was handed it, until it returns; ``"in_flight"``,
+    ``"reserved"`` and ``"between_tries"``, the firing is in flight, reserved or between
+    tries in a net the token carries, at any depth. Of a thread (``ThreadWaiting``), the firing that has it, ``"in_flight"``
     in a net around the net asked, or in one beside it, its ``path`` ``None``. Of a net in
     which something is due (``ClockWaiting``), the firing that holds it: ``"reads"`` and
-    ``"keeps"`` its token, or ``"in_flight"`` or ``"reserved"``, between tries included,
+    ``"keeps"`` its token, or ``"in_flight"``, ``"reserved"`` or ``"between_tries"``,
     having taken the token or having an arc on a port of its subnet; its ``path`` ``None``
     where its net is around the net asked. ``cancel_asked``, whether the firing's cancel
     was asked, so that it ends as cancelled; false for ``"keeps"``, a firing that has ended.
@@ -56,7 +56,7 @@ class WaitingHolder(BaseModel):
     firing: Optional[int]
     transition: str
     path: Optional[tuple[PathStep, ...]]
-    state: Literal["reads", "keeps", "in_flight", "reserved"]
+    state: Literal["reads", "keeps", "in_flight", "reserved", "between_tries"]
     cancel_asked: bool = False
 
 
@@ -616,18 +616,18 @@ class Waits:
                 if each.transition.name == transition and each.reserved == reserved
             )
             firing, state = flight.handle.id, None
-        waits = flight is not None and flight.reserved
+        under_way = "in_flight" if flight is None else Retries.state(flight)
         path = Waits.way_down(net, side)
         if path is None and around is not None:
             around.append(side)
         who = f"firing {firing} of transition {transition!r} of {name(side)}"
         return (
             WaitingHolder(
-                firing=firing, transition=transition, path=path, state=state or ("reserved" if waits else "in_flight"),
+                firing=firing, transition=transition, path=path, state=state or under_way,
                 cancel_asked=flight is not None and flight.cancel_asked,
             ),
             f"the function of {who}, abandoned when {how}, until it returns" if state == "keeps"
-            else f"{who}, until it lands{' or is cancelled' if waits else ''}",
+            else f"{who}, {_WAITING_SAID[under_way][1] if under_way in _WAITING_SAID else 'until it lands'}",
         )
 
     @staticmethod

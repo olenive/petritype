@@ -527,7 +527,7 @@ class TestWhatAPlaceHolds:
                 NestedNets.put(net, "Dock", [3])
             assert str(refused.value) == (
                 "a put into place 'Dock' is refused: place 'Dock' has a capacity of 2 and holds 2, 2 of them held by "
-                "firings reserved or in flight, so it has room for 0 and not for 1"
+                "firings reserved, in flight or between tries, so it has room for 0 and not for 1"
             )
             assert net.place("Dock").tokens == []
             gate[0].set()

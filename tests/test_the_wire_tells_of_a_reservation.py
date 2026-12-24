@@ -542,7 +542,7 @@ async def test_a_launch_in_a_net_held_still_is_net_held_naming_the_net_around_as
         "code": "net_held",
         "message": "launching 'Approve' is refused: the net is held still, since transition 'Move' of net 'stall' is "
                    "firable and waits; it launches nothing until that transition has its turn in its net, is no longer "
-                   "firable or waits only for firings reserved",
+                   "firable or waits only for firings reserved or between tries",
     }
     gate.set()
     await h.land()

@@ -685,7 +685,8 @@ async def what_holds_a_net_and_a_places_limits() -> None:
         NestedNets.put(level, "Lobby", ["Ben"])
     except SubnetHeldError as held:
         place: str = held.place
-        print(place, held.transition_name, held.reserved)
+        waits: tuple[bool, bool] = (held.reserved, held.between_tries)
+        print(place, held.transition_name, waits)
     except HeldByFiringError as held:
         holder: str = held.holder
         print(held.net, held.act, holder)
@@ -1064,7 +1065,7 @@ def what_it_waits_for(waiting: Optional[Waiting]) -> None:
         use: Literal["take", "read", "handed", "at_place"] = waiting.use
         holder: WaitingHolder = waiting.holder
         down: Optional[tuple[PathStep, ...]] = holder.path
-        state: Literal["reads", "keeps", "in_flight", "reserved"] = holder.state
+        state: Literal["reads", "keeps", "in_flight", "reserved", "between_tries"] = holder.state
         print(waiting.transition, place, token.id, use, holder.firing, holder.transition, down, state)
     elif waiting.kind == "thread":
         assert_type(waiting, ThreadWaiting)

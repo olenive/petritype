@@ -157,7 +157,8 @@ async def assert_held(work: Net, net: Net) -> None:
         assert (held.value.transition, held.value.around) == ("Sweep", f"#{net.net_id}")
         assert str(held.value).endswith(
             f"is refused: the net is held still, since {held_by(net)}; it launches nothing until that "
-            f"transition has its turn in its net, is no longer firable or waits only for firings reserved"
+            f"transition has its turn in its net, is no longer firable or waits only for firings reserved "
+            f"or between tries"
         ), str(held.value)
     assert work.place_named("Todo").tokens == todo
 

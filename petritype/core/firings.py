@@ -2730,7 +2730,10 @@ class Launching:
         if found is None:
             raise NotEnabledError(transition.name, act, "no binding")
         if found.carrier:
-            refusal: Exception = CarrierBusyError(transition.name, act, found.holder, found.who, found.why)
+            refusal: Exception = CarrierBusyError(
+                transition.name, act, found.holder, found.who, found.why, found.state == "reserved",
+                found.state == "between_tries",
+            )
         else:
             refusal = TokensBeingReadError(transition.name, act, found.holder, found.firing, found.who, found.why)
         who_of = found.who_of

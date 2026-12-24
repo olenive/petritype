@@ -1088,7 +1088,7 @@ class WaitingHolder(Wire):
     ``thread`` waits for, or holds the net what one of kind ``clock`` names is due in
     (§5): its id where one is listed, its transition, ``path`` and ``nested_id`` of its
     net when that is not the loaded net, and ``state``: ``"reads"``, ``"keeps"`` (its function abandoned),
-    ``"in_flight"`` or ``"reserved"`` (in a net the token carries, or holding the net),
+    ``"in_flight"``, ``"reserved"`` or ``"between_tries"`` (in a net the token carries, or holding the net),
     ``"in_flight"`` for a thread; and ``cancel_asked``, present only as true, once its
     cancel was asked."""
 
@@ -1096,7 +1096,7 @@ class WaitingHolder(Wire):
     transition: str
     path: Optional[list[PathStep]] = None
     nested_id: Optional[str] = None
-    state: Literal["reads", "keeps", "in_flight", "reserved"]
+    state: Literal["reads", "keeps", "in_flight", "reserved", "between_tries"]
     cancel_asked: Optional[bool] = None
 
 

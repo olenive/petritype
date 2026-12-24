@@ -487,7 +487,7 @@ class TestRefusedWrites:
         assert methods(refused) == ["error"] and error(refused)["code"] == "place_full"
         assert error(refused)["message"] == (
             "an inject at place 'Cup' is refused: place 'Cup' has a capacity of 2 and holds 2, 2 of them held by "
-            "firings reserved or in flight, so it has room for 0 and not for 1"
+            "firings reserved, in flight or between tries, so it has room for 0 and not for 1"
         )
         after = result(await h.send("get_state"))
         assert after["marking_stamp"] == before["marking_stamp"] and after["marking"] == before["marking"]
