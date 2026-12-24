@@ -1,0 +1,71 @@
+"""The vectors a second library replays (``tests/quantity_vectors.json``) are what
+``tests/write_quantity_vectors.py`` writes, byte for byte, so that they hold this library's
+answers of today; and a reader can read them: every real's bits and text agree."""
+
+import json
+import struct
+from collections import Counter
+from typing import Any
+
+from petritype.core.quantities import QuantityHold, QuantityHolds, QuantityLevels, QuantityLimits
+
+from write_quantity_vectors import VECTORS, Vectors
+
+
+def numbers_in(value: Any) -> Any:
+    """``value`` as it is read back, each real from its bits alone, held to its text."""
+    if isinstance(value, dict):
+        if set(value) == {"bits", "repr"}:
+            (number,) = struct.unpack(">d", bytes.fromhex(value["bits"]))
+            assert len(value["bits"]) == 16 and repr(number) == value["repr"]
+            return number
+        return {name: numbers_in(field) for name, field in value.items()}
+    return [numbers_in(item) for item in value] if isinstance(value, list) else value
+
+
+def test_the_script_writes_the_file_that_is_checked_in():
+    assert VECTORS.read_bytes() == Vectors.text().encode("utf-8")
+
+
+def test_every_question_is_asked_of_both_kinds_and_answered_both_ways():
+    cases = [numbers_in(case) for case in json.loads(VECTORS.read_text(encoding="utf-8"))["cases"]]
+    assert 300 <= len(cases) <= 900
+    asked = Counter((case["question"], case["kind"]) for case in cases)
+    questions = {
+        "number", "declaration", "text", "total", "hold", "level", "take", "put", "read", "survey", "inhibitor",
+        "as_much_as_fits", "land", "fail", "save", "add", "remove", "set",
+    }
+    assert set(asked) == {(question, kind) for question in questions for kind in ("whole", "real")}
+    for question in ("take", "put", "read", "inhibitor"):
+        fits = {bool(case["answer"]) for case in cases if case["question"] == question}
+        assert fits == {True, False}, f"{question} only ever fits, or never does"
+    for question, reasons in (
+        ("take", {"minimum", "own_read", "read"}), ("add", {"place_full"}),
+        ("remove", {"below_minimum", "amount_being_read"}), ("set", {"place_full", "below_minimum", "amount_being_read"}),
+    ):
+        told = [case["answer"] for case in cases if case["question"] == question]
+        found = {
+            reason.get("by") or reason.get("reason")
+            for answer in told for reason in (answer if question == "take" else answer["refused"])
+        }
+        assert found == reasons, question
+    assert None in [case["answer"] for case in cases if case["question"] == "as_much_as_fits"]
+
+
+def test_a_level_can_be_worked_out_again_from_what_the_file_says_alone():
+    """As a second library does it, with nothing but the file's own numbers."""
+    replayed = 0
+    for case in map(numbers_in, json.loads(VECTORS.read_text(encoding="utf-8"))["cases"]):
+        if case["question"] != "level":
+            continue
+        place = case["place"]
+        limits = QuantityLimits(kind=case["kind"], minimum=place["minimum"], capacity=place["capacity"])
+        standing = QuantityLevels.standing(limits, place["number"], [QuantityHold(**hold) for hold in place["holds"]])
+        left = QuantityLevels.as_own_arcs_leave(standing, **case["own"])
+        assert QuantityLevels.level(left).model_dump() == case["answer"]
+        assert case["answer"]["out"] == min(
+            QuantityHolds.total(case["kind"], [hold["take"] for hold in place["holds"]]),
+            1.7976931348623157e308 if case["kind"] == "real" else 2**63 - 1,
+        )
+        replayed += 1
+    assert replayed >= 50
