@@ -66,7 +66,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Callable, Optional, get_origin
 
-from pydantic import BaseModel, TypeAdapter
+from pydantic import BaseModel, PydanticUserError, TypeAdapter
 
 from petritype.core.characters import Characters, JsonWords
 from petritype.core.clock import EPOCH
@@ -295,18 +295,26 @@ class JsonForm:
         so a tuple from an array and an enumeration's member from its value. As given
         where it does not decode, for the kind's check to refuse, and where the kind
         takes any value."""
+        return JsonForm._read_param(kind, nothing, value)[0]
+
+    @staticmethod
+    def _read_param(kind: type, nothing: bool, value: Any) -> tuple[Any, Optional[Exception]]:
+        """``_as_param``, with pydantic's refusal to read any value of ``kind``, where it
+        refuses the type itself."""
         if kind is type(None) or (value is None and nothing):
-            return value
+            return value, None
         try:
             if kind is datetime.timedelta:
-                return WrittenTimes.length(value, negative=True)
+                return WrittenTimes.length(value, negative=True), None
             if kind is datetime.datetime:
-                return WrittenTimes.instant(value)
+                return WrittenTimes.instant(value), None
             if JsonForm.scalar(kind) is not None or issubclass(kind, BaseModel):
-                return JsonForm.decode(kind, value)
-            return JsonForm.validate(TypeAdapter(kind), value)
+                return JsonForm.decode(kind, value), None
+            return JsonForm.validate(TypeAdapter(kind), value), None
+        except PydanticUserError as refusal:  # a TypeError or a RuntimeError, by pydantic's version
+            return value, refusal
         except (TypeError, ValueError):  # no JSON form, or not one of the kind
-            return value
+            return value, None
 
     @staticmethod
     def param(value: Any) -> Any:
@@ -338,7 +346,7 @@ class JsonForm:
             return written, not by_default
         try:
             return JsonForm.validate(TypeAdapter(annotation), written), True
-        except (TypeError, ValueError):  # no JSON form, or not one of the annotation
+        except (PydanticUserError, TypeError, ValueError):  # no JSON form, or not one of the annotation
             return None, False
 
     @staticmethod
@@ -380,8 +388,9 @@ class JsonForm:
             return f"{named} holds half a character" + (f" at {half}" if half else ""), None
         if type(value) is int and kind is float:
             value = float(value)  # a whole number serves for a number with a fraction, and is read as one
-        lost = JsonForm._lost(value, JsonForm._as_param(kind, nothing, written))
-        return None if lost is None else (f"{named} is written as JSON and {lost}", None)
+        back, refusal = JsonForm._read_param(kind, nothing, written)
+        lost = JsonForm._lost(value, back)
+        return None if lost is None else (f"{named} is written as JSON and {lost}", refusal)
 
     @staticmethod
     def _lost(value: Any, back: Any, at: str = "") -> Optional[str]:

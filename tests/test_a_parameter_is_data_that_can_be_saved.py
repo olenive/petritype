@@ -23,7 +23,7 @@ from copy import deepcopy
 from typing import Any, NamedTuple, Optional, Protocol, Union
 
 import pytest
-from pydantic import BaseModel, SecretStr
+from pydantic import BaseModel, PydanticUserError, SecretStr
 
 from petritype import (
     Arcs, HeldByFiringError, NestedNets, Net, NetJson, NetOperations, ParamNotSerializableError, Place, Templates,
@@ -197,6 +197,30 @@ def test_why_says_where_a_value_holds_half_a_character(value, why):
     with pytest.raises(ParamNotSerializableError) as refused:
         net_with(value)
     assert refused.value.why == why
+
+
+@pytest.mark.parametrize("value, back", [(Listed([1]), "list"), (defaultdict(int, a=1), "dict")])
+def test_a_type_pydantic_itself_refuses_is_refused_with_its_error_as_the_cause(value, back):
+    """Its error is a ``TypeError`` in one version of pydantic and a ``RuntimeError`` in a later."""
+    with pytest.raises(ParamNotSerializableError) as refused:
+        net_with(value)
+    name = type(value).__name__
+    assert refused.value.why == f"a value of type {name} is written as JSON and reads back as a value of type {back}"
+    assert isinstance(refused.value.__cause__, PydanticUserError)
+
+
+def test_a_template_s_argument_of_a_type_pydantic_refuses_is_left_to_its_default():
+    one = Listed([1])
+
+    def shop(clients: list[Client] = None, shelf=one) -> Net:
+        return NetOperations.build([Place("In", int, [int(clients is not None), len(shelf)])])
+
+    Templates.register("A shop of clients", shop)
+    try:
+        built = Templates.build("A shop of clients", {"clients": [1], "shelf": [1, 2]})
+    finally:
+        Templates.forget("A shop of clients")
+    assert built.place("In").tokens == [0, 1]
 
 
 def test_why_names_where_a_value_is_lost_and_keeps_the_error_met():
