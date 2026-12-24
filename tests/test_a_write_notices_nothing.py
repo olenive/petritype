@@ -28,6 +28,7 @@ from petritype.core.net_components import NetParams
 from petritype.runner.owner import Outgoing, Owner
 from petritype.runner.registry import Registry
 from petritype.runtime import Extend, Remove, Replace, SetParam, SetTokens, SwitchOff, SwitchOn
+from firing_helpers import refusals_told
 
 UTC = datetime.timezone.utc
 NINE = datetime.datetime(2026, 12, 12, 9, tzinfo=UTC)
@@ -275,10 +276,11 @@ def test_a_refused_write_changes_nothing_and_the_firing_out_of_time_stays_in_fli
     async def go() -> None:
         try:
             cook = await out_of_time(net, gate, source, limit)
-            with pytest.raises(refusal):
+            with pytest.raises(refusal) as refused:
                 make(net)
             assert in_flight(net, cook) and orders(net) == [2]
-            assert net.drain_events() == [], "nothing changed"
+            by_command = any(word[0].isupper() for word in write.split())
+            assert refusals_told(net) == ([refused.value] if by_command else []), "nothing changed"
             await NetOperations.catch_up(net)
             assert failed_as(cook, limit) and orders(net) == [1, 2]
         finally:

@@ -6,7 +6,8 @@ is handed each as it happens, and a caller reads the record back with
 ``Net.drain_events()``. They are the Python
 counterpart of the Rust crate's ``Event`` and map one to one onto the protocol's
 state notifications (PROTOCOL.md §7.1), except ``Resynced``, which becomes
-``reloaded {reason: "resync"}`` (§7.2). Python has none for ``mutated``, which
+``reloaded {reason: "resync"}`` (§7.2), and ``CommandRefused``, which changes nothing in
+the net and has no line on the wire. Python has none for ``mutated``, which
 only Rust's replace of a token sends.
 
 Tokens are named by ``(place, token_id)`` pairs, where ``token_id`` is the
@@ -48,7 +49,7 @@ dictionary key, an event.
 
 import datetime
 from dataclasses import dataclass
-from typing import Literal, NamedTuple, Optional, Union
+from typing import Any, Literal, NamedTuple, Optional, Union
 
 
 class Port(NamedTuple):
@@ -413,6 +414,18 @@ class ParamChanged:
 
 
 @dataclass(frozen=True)
+class CommandRefused:
+    """A command taken from ``RunContext.inbox`` was refused, malformed ones included, and
+    nothing in the net changed. ``command`` is the very command; ``refusal`` the error,
+    which ``RunContext.strict`` raises after this is told: it leads with one reason, and
+    where there are more its ``also`` holds the others (``PetritypeError``). A change asked by a
+    call of the program's own raises to its caller and is not told here."""
+
+    command: Any
+    refusal: Exception
+
+
+@dataclass(frozen=True)
 class Resynced:
     """Every token of a place may have changed at once, each with a fresh id: the
     place was loaded (``import_marking``, a saved form), or the net is told as it
@@ -442,5 +455,5 @@ class Nested:
 
 Event = Union[
     Reserved, Launched, Landed, Failed, TryFailed, TryLaunched, FunctionReturned, Added, Removed, Mutated, Switched,
-    ParamChanged, Resynced, Nested,
+    ParamChanged, CommandRefused, Resynced, Nested,
 ]

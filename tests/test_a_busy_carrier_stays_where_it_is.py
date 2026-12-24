@@ -40,6 +40,7 @@ from petritype import (
 )
 from petritype.runtime import SetTokens, by_control
 from tests.test_runner_owner import Harness, result
+from firing_helpers import refusals_told
 
 NINE = datetime.datetime(2026, 12, 12, 9, 0, tzinfo=datetime.timezone.utc)
 
@@ -124,7 +125,8 @@ def test_a_token_whose_net_has_a_firing_reserved_or_in_flight_is_not_sent_away(w
         assert f"{where} {state}" in said, said
         assert f"token {token} there carries the net; a firing lands in the tree it began in" in said, said
         assert net.place("Dock").token_ids == (token,) and net.place("Dock").tokens == [carried]
-        assert not net.drain_events(), "nothing told"
+        by_command = any(word[0].isupper() for word in write.split())
+        assert refusals_told(net) == ([refusal.value] if by_command else []), "nothing else told"
 
     async def go() -> None:
         assert await NetOperations.fire(work, "Work") is not None

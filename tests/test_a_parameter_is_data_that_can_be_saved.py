@@ -34,6 +34,7 @@ from petritype.core.net_components import NetParams
 from petritype.runner.owner import Owner
 from petritype.runner.registry import Registry
 from petritype.runtime import ControlSpec, RunContext, Runner, SetParam, apply_control
+from firing_helpers import refusals_told
 
 UTC = datetime.timezone.utc
 NINE = datetime.datetime(2026, 12, 13, 9, 0, tzinfo=UTC)
@@ -268,9 +269,10 @@ def by_load(net: Net, name: str, value: Any) -> None:
 @pytest.mark.parametrize("set_it", [NetParams.set, NestedNets.set_param, by_command, by_control, by_load])
 def test_every_set_refuses_what_cannot_be_saved_and_changes_nothing(set_it):
     net = net_with(2.5)
-    with pytest.raises(ParamNotSerializableError, match="float has no saved form"):
+    with pytest.raises(ParamNotSerializableError, match="float has no saved form") as refused:
         set_it(net, "p", math.inf)
-    assert net.params["p"] == 2.5 and net.drain_events() == [] and net.place_named("In").tokens == []
+    told = [refused.value] if set_it in (by_command, by_control) else []
+    assert net.params["p"] == 2.5 and refusals_told(net) == told and net.place_named("In").tokens == []
     NetParams.set(net, "p", 3)
     assert net.params["p"] == 3.0 and net.drain_events() == [ParamChanged("p")]
 

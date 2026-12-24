@@ -47,6 +47,7 @@ from petritype.core.keys import Keys
 from petritype.runtime import Command, Extend, SetTokens, SwitchOn, by_control
 from tests.test_runner_owner import Harness, methods, result
 from tests.firing_helpers import HeldStarts
+from firing_helpers import refusals_told
 
 
 def tenfold(n: int) -> int:
@@ -165,7 +166,7 @@ class TestTheCommands:
         with pytest.raises(refusal) as refused:
             drained(net, by_control(make(ids(net))))
         assert words in str(refused.value)
-        assert marking(net) == before and net.drain_events() == []
+        assert marking(net) == before and refusals_told(net) == [refused.value]
 
     def test_a_removal_below_the_minimum_is_refused_and_a_token_a_firing_took_is_no_token(self):
         net = shelf()

@@ -24,7 +24,7 @@ from petritype import (
 )
 from petritype.core.net_components import KeptAnswers
 
-from firing_helpers import landed
+from firing_helpers import landed, refusals_told
 
 
 def same(x: int) -> int:
@@ -1086,9 +1086,9 @@ class TestWritesFromOutside:
             with pytest.raises(BelowMinimumError) as refused:
                 act()
             assert "is refused: place 'Shelf' keeps 2, and it would be left with 1 of the 2 present" in str(refused.value)
-        with pytest.raises(BelowMinimumError, match="a SetTokens at place 'Shelf' is refused"):
+        with pytest.raises(BelowMinimumError, match="a SetTokens at place 'Shelf' is refused") as refused_command:
             apply(net, SetTokens("Shelf", []))
-        assert net.place("Shelf").tokens == [1, 2] and net.drain_events() == []
+        assert net.place("Shelf").tokens == [1, 2] and refusals_told(net) == [refused_command.value]
 
     def test_a_set_tokens_that_leaves_more_than_before_is_allowed_below_the_minimum(self):
         net = build(Place("Shelf", int, [1], minimum=3))

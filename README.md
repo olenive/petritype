@@ -436,7 +436,7 @@ net doesn't see.
 A runner processes returned results, takes commands from `ctx.inbox`
 and starts new work in rounds. The default `SEQUENTIAL` mode runs one
 firing at a time. `CONCURRENT` overlaps compatible firings. Readers
-can share a token. Taking it requires exclusive access.
+share a token, but taking one is exclusive.
 
 ```python whole
 from petritype import ExecutionMode, NetOperations, RunContext, Runner
@@ -450,15 +450,16 @@ finally:
 ```
 
 An observer such as `render` receives each event (`Launched`, `Landed`,
-`Added` and so on), its path and the net that changed. Build with
+`Added` and so on), its path and its net. Build with
 `record_events=True` to keep events for `net.drain_events()`.
 
 For an interactive run, supply an `asyncio.Queue` as `inbox` and an
-`asyncio.Event` as `stop`. Use `Runner.run_indefinitely(ctx)` and call
-`ctx.stop.set()` to finish. Put commands on the inbox, for example
-`ctx.inbox.put_nowait(Extend("Orders", [order]))`. The commands are
-`Extend`, `SetTokens`, `Remove`, `Replace`, `SwitchOn`, `SwitchOff`,
-`SetParam`, `Fire`, `Launch` and `Cancel`.
+`asyncio.Event` as `stop`, use `Runner.run_indefinitely(ctx)` and set
+`stop` to finish. Queue commands: `Extend("Orders", [order])`,
+`SetTokens`, `Remove`, `Replace`, `SwitchOn`, `SwitchOff`, `SetParam`,
+`Fire`, `Launch` and `Cancel`. A refused one reaches observers as
+`CommandRefused`, with its `refusal`, and is then dropped and logged,
+or raised if the context is `strict`.
 
 `Runner.run(ctx, stop_after_n_firings=10)` limits one call. A run whose
 limit is spent leaves its inbox for the next.

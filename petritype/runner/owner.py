@@ -3630,7 +3630,11 @@ class Owner:
         events."""
         loaded = self._loaded
         outer = loaded.outer
-        events = outer.net.drain_events()
+        # A command refused changed nothing, and has no line: a request's is its answer (``_apply``).
+        events = [
+            event for event in outer.net.drain_events()
+            if not isinstance(event.event if isinstance(event, core_events.Nested) else event, core_events.CommandRefused)
+        ]
         notes, loaded.held_notes = loaded.held_notes, {}
         at_events, loaded.at_events = loaded.at_events, {}
         touched: list[_NetRecord] = []

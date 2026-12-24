@@ -24,12 +24,13 @@ import pytest
 from pydantic import BaseModel
 
 from petritype import Arcs, Filters, NestedNets, NetJson, NetOperations, Parameter, Place, SubnetPlace, Templates
-from petritype import Transition, petri_net
+from petritype import ParamTypeMismatchError, Transition, petri_net
 from petritype.core.events import ParamChanged
 from petritype.core.net_components import Net, NetParams
 from petritype.runner.owner import Owner
 from petritype.runner.registry import Registry
 from petritype.runtime import ControlSpec, RunContext, Runner, SetParam, apply_control
+from firing_helpers import refusals_told
 
 NINE = datetime.datetime(2026, 12, 13, 9, 0, tzinfo=datetime.timezone.utc)
 
@@ -134,7 +135,7 @@ def test_the_runtime_refuses_a_set_net_param_of_another_kind(caplog):
     with caplog.at_level(logging.WARNING):
         drained(net, SetParam("p", "three"), strict=False)
     assert "parameter 'p' is a whole number, and was given a string" in caplog.text
-    assert net.params["p"] == 3 and net.drain_events() == []
+    assert net.params["p"] == 3 and [type(each) for each in refusals_told(net)] == [ParamTypeMismatchError] * 2
     drained(net, SetParam("p", 4), strict=True)
     assert net.params["p"] == 4 and net.drain_events() == [ParamChanged("p")]
 
@@ -150,9 +151,9 @@ def test_a_control_that_sets_a_parameter_to_another_kind_is_refused():
     spec = ControlSpec("", "text", "Say", lambda text: SetParam("p", text))
     ctx = RunContext(net=net, inbox=asyncio.Queue(), strict=True)
     apply_control(ctx, spec, "three")
-    with pytest.raises(ValueError, match="parameter 'p' is a whole number, and was given a string"):
+    with pytest.raises(ValueError, match="parameter 'p' is a whole number, and was given a string") as refused:
         Runner.drain_inbox(ctx)
-    assert net.params["p"] == 3 and net.drain_events() == []
+    assert net.params["p"] == 3 and refusals_told(net) == [refused.value]
 
 
 # --- the wire ---------------------------------------------------------------------------

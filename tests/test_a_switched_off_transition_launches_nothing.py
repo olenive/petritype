@@ -25,6 +25,7 @@ from petritype.core.events import Failed, Launched
 from petritype.core.net_components import (
     EnablingDegrees, FunctionStillRunningError, NotEnabledError, PlaceLimits, WaitingForThreadError,
 )
+from firing_helpers import refusals_told
 
 
 class Gate:
@@ -158,6 +159,7 @@ def test_a_launch_given_as_input_or_by_a_launch_control_is_refused_while_switche
         inbox.put_nowait(Launch(firing=reserved.id))
         with pytest.raises(NotEnabledError, match="switched off; its firing 1 stays reserved"):
             Runner.drain_inbox(strict)
+        assert [type(each) for each in refusals_told(net)] == [NotEnabledError] * 4
         stands(net, reserved.id)
 
     asyncio.run(go())

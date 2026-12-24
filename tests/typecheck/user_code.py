@@ -37,6 +37,7 @@ from petritype import (
     CarrierBusyError,
     Clock,
     ClockNotSimulatedError,
+    CommandRefused,
     Counts,
     DueFirstError,
     Enabling,
@@ -900,6 +901,13 @@ def kept_between_calls() -> None:
     told: type = Mutated
     error: type[PetritypeError] = KeptAnswerError
     print(checked, recheck, removed, told, error)
+
+
+def report(event: Event, path: tuple[PathStep, ...], net: Net) -> None:
+    if isinstance(event, CommandRefused):
+        refusal: Exception = event.refusal
+        others = refusal.also if isinstance(refusal, PetritypeError) else ()
+        print(event.command, refusal, others)
 
 
 def redraw(event: Event, path: tuple[PathStep, ...], net: Net) -> None:

@@ -27,7 +27,7 @@ from petritype.core.net_components import (
 from petritype.runtime import (
     ExecutionMode, Extend, RunContext, Runner, SetParam, SetTokens, SwitchOff, SwitchOn,
 )
-from firing_helpers import fire_and_land
+from firing_helpers import fire_and_land, refusals_told
 
 
 def increment(x: int) -> int:
@@ -220,10 +220,13 @@ class TestCommandEvents:
         assert net.place_named("Out").tokens == [16], "2 times the built constant 3, plus the offset 10"
         assert net.transitions[0].kwargs == {"factor": 3}
 
-    def test_rejected_commands_record_nothing(self):
+    def test_rejected_commands_record_their_refusals_alone(self):
         net = _chain()
         _drain_commands(net, SwitchOff("Nope"), SetParam("Nope", 1), Extend("Nope", [1]))
-        assert net.drain_events() == []
+        assert [str(refusal) for refusal in refusals_told(net)] == [
+            "invalid command: unknown transition 'Nope'", "invalid command: the net declares no parameter 'Nope'",
+            "invalid command: unknown place 'Nope'",
+        ]
 
     def test_extend_and_set_tokens(self):
         net = _chain(tokens=(1,))

@@ -14,7 +14,7 @@ from typing import Callable, Optional, Union
 
 import pytest
 
-from petritype import Firing, InnerFiring, Net, NetOperations, RunContext, Runner, ThreadLimits
+from petritype import CommandRefused, Firing, InnerFiring, Net, NetOperations, RunContext, Runner, ThreadLimits
 
 
 class HeldStarts:
@@ -120,3 +120,11 @@ async def land_in_flight(net: Net) -> list[Firing]:
         if not NetOperations.firings_in_flight(net):
             return ended
         await asyncio.sleep(0.001)
+
+
+def refusals_told(net: Net) -> list[Exception]:
+    """The refusals ``net`` told since its record was last read, of commands taken from an
+    inbox (``CommandRefused``): it told nothing else, so nothing in it changed."""
+    told = net.drain_events()
+    assert all(isinstance(event, CommandRefused) for event in told), told
+    return [event.refusal for event in told if isinstance(event, CommandRefused)]

@@ -28,6 +28,7 @@ from petritype import (
 )
 from petritype.runtime import Extend, Replace, SetTokens
 from petritype.core.net_components import AbandonedFunctions, Containment, NestedNets, NetParams
+from firing_helpers import refusals_told
 
 UTC = datetime.timezone.utc
 NINE = datetime.datetime(2026, 12, 12, 9, 0, tzinfo=UTC)
@@ -937,7 +938,7 @@ def test_a_net_with_a_firing_reserved_or_in_flight_does_not_enter_a_tree_on_anot
                     command = (Extend if how == "an Extend" else SetTokens)("Dock", [inner])
                     Runner.drain_inbox(RunContext(net=outer, inbox=queued(command), strict=True))
             assert "a firing of its transition 'Work'" in str(refused.value)
-            assert not outer.drain_events(), "nothing told"
+            assert refusals_told(outer) == ([] if how in ("put", "replace") else [refused.value]), "nothing else told"
         assert (list(outer.place_named("Dock").tokens), list(outer.place_named("Hand").tokens)) == before
         assert NetOperations.now(inner) == NINE - HOUR, "it goes by its own clock still"
         if reserved:

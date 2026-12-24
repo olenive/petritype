@@ -24,9 +24,10 @@ from petritype.core.net_components import (
     Place,
     TokenIds,
     TransitionFailedError,
+    TypeMismatchError,
 )
 from petritype.runtime import Extend, RunContext, Runner, SetTokens
-from firing_helpers import fire_and_land
+from firing_helpers import fire_and_land, refusals_told
 
 
 def increment(x: int) -> int:
@@ -298,7 +299,7 @@ class TestCommands:
         _apply(net, Extend("In", ["not an int"]))
         assert net.place_named("In").token_ids == (1,)
         assert net.next_token_id == 2
-        assert net.drain_events() == []
+        assert [type(refusal) for refusal in refusals_told(net)] == [TypeMismatchError]
 
 
 class TestADirectEditIsRefused:
