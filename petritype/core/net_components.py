@@ -4436,7 +4436,8 @@ class Transition(PositionalArgsBaseModel):
         arc of the transition that takes. One that passes on the tokens of an arc
         follows no other arc's number with ``as_many_as``, and where that arc
         takes a number it declares no count, least or fixed most above that
-        number, since it cannot pass on more than the arc took."""
+        number, since it cannot pass on more than the arc took. No least is above
+        the number taken by the arc its most follows."""
         inputs = {arc.name: arc for arc in self.inputs}
         for arc in self.outputs:
             Transition._ensure_numbers_follow(
@@ -4502,6 +4503,12 @@ class Transition(PositionalArgsBaseModel):
                     f"{said} passes on the tokens of input arc {declared.passes_on!r}, but declares "
                     f"{what}=Arcs.as_many_as({value.arc!r}): a passed-on {kind}'s number can follow only the arc "
                     f"it passes on. Declare Arcs.as_many_as({declared.passes_on!r}) or a fixed number"
+                )
+        if declared.passes_on is None and isinstance(declared.at_most, AsManyAs) and declared.at_least is not None:
+            most = Arcs.weight(inputs[declared.at_most.arc])
+            if most != "all" and declared.at_least > most:
+                raise ValueError(
+                    f"{said} declares {Arcs.count_words(declared)}, a least above its most: no firing can keep to it"
                 )
         source = inputs.get(declared.passes_on) if declared.passes_on is not None else None
         if source is None:

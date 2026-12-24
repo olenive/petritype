@@ -265,6 +265,25 @@ class TestRefusedWhenBuilt:
         ], outputs=[Arcs.output("out", "Out", count=Arcs.as_many_as("parcel")),
                     Arcs.output("rest", "Rest", at_most=Arcs.as_many_as("parcels"))])
 
+    @pytest.mark.parametrize("list_of, took", [(None, 1), (1, 1), (3, 3)], ids=["one token", "a list of one", "three"])
+    def test_a_least_above_what_the_arc_its_most_follows_takes_is_refused(self, list_of, took):
+        """No firing could keep to it (``rules/arcs.md`` 22)."""
+        def ship(least: int) -> Transition:
+            return Transition("Ship", lambda parcels: None, inputs=[Arcs.take("parcels", "Dock", list_of=list_of)],
+                              outputs=[Arcs.output("out", "Out", at_least=least, at_most=Arcs.as_many_as("parcels"))])
+
+        with pytest.raises(ValidationError) as refused:
+            ship(took + 1)
+        assert (
+            f"output arc 'out' of transition 'Ship' declares {took + 1}..as many as parcels, a least above its most: "
+            f"no firing can keep to it"
+        ) in str(refused.value)
+        assert ship(took).outputs[0].at_least == took
+
+    def test_a_least_whose_most_follows_an_arc_that_takes_all_may_be_any_number(self):
+        Transition("Ship", lambda parcels: None, inputs=[Arcs.take("parcels", "Dock", list_of="all")],
+                   outputs=[Arcs.output("out", "Out", at_least=5, at_most=Arcs.as_many_as("parcels"))])
+
 
 def a_function(annotation: Any, count: Any = "all"):
     """A transition function whose return annotation is ``annotation``, taking

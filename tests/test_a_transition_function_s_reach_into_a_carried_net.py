@@ -208,7 +208,10 @@ class TestRefusedWhenTheNetIsBuilt:
          "a passed-on entry's number can follow only the arc it passes on"),
         (Arcs.reach("Bays", passes_on="bus", count=2), Arcs.take("bus", "Buses"),
          "which takes 1, but declares count=2: it cannot pass on more than that arc took"),
-    ], ids=["no such arc", "a read arc", "another arc's number", "more than taken"])
+        (Arcs.reach("Bays", at_least=2, at_most=Arcs.as_many_as("bus")), Arcs.take("bus", "Buses"),
+         "the reach of 'Bays' on input arc 'garage' of transition 'Park' declares 2..as many as bus, a least above its "
+         "most: no firing can keep to it"),
+    ], ids=["no such arc", "a read arc", "another arc's number", "more than taken", "a least above the most"])
     def test_what_an_entry_names_of_its_transition_is_checked_as_an_output_arcs_is(self, entry, extra, words):
         inputs = [Arcs.take("garage", "Garages", reaches=[entry])] + ([extra] if extra is not None else [])
         with pytest.raises(ValueError, match=words):
