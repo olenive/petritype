@@ -357,3 +357,179 @@ class QuantityLevels:
             room=QuantityLevels.room(standing) if declared else None,
             reading=standing.reading,
         )
+
+
+class QuantityHeldBack(BaseModel):
+    """One reason an amount does not fit: ``by``, what holds it back; ``asked``, the
+    amount asked, as it was compared; and ``had``, the figure it was compared with.
+    ``by`` is:
+
+    - ``"minimum"``: a take, against what is present above the minimum;
+    - ``"own_read"``: a take, against what is present above what its own transition reads;
+    - ``"read"``: a take, against what is present above the most other firings read;
+    - ``"room"``: a put less a named take of its firing there, against the room;
+    - ``"present"``: a read, against what is present;
+    - ``"at_least"``: the least a survey arc asks for, against what it would hand;
+    - ``"inhibitor"``: an inhibitor's amount, against what is present, as much or more.
+
+    Frozen."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
+
+    by: Literal["minimum", "own_read", "read", "room", "present", "at_least", "inhibitor"]
+    asked: Quantity
+    had: Quantity
+
+
+class QuantityJudging:
+    """Functions that judge an amount against what stands at its place. The engine judges
+    every amount against every limit and never adjusts it. An amount is compared with the
+    figure handed, so an answer of exactly that figure fits. Each answers every reason the
+    amount does not fit, none where it fits."""
+
+    @staticmethod
+    def take(
+        standing: QuantityStanding, asked: Quantity, own_read: Optional[Quantity] = None,
+    ) -> tuple[QuantityHeldBack, ...]:
+        """Judges a take of ``asked``, fixed or named, by what stands before any arc of its
+        own firing, which reads ``own_read`` there. It fits where it is no more than what is
+        available, those reads counted: after the take, the largest read or the minimum,
+        whichever is larger, is left. Where it does not fit each of the minimum, its own read
+        and the others' reads that it would break is told, in that order, with what is present
+        above that one: the smallest of them is what is available."""
+        floors: list[tuple[Any, Optional[Quantity]]] = [
+            ("minimum", standing.limits.minimum), ("own_read", own_read), ("read", standing.reading),
+        ]
+        above = [(by, QuantityLevels.above(standing, floor)) for by, floor in floors if floor is not None]
+        return tuple(QuantityHeldBack(by=by, asked=asked, had=had) for by, had in above if asked > had)
+
+    @staticmethod
+    def waits_for_a_read(held_back: tuple[QuantityHeldBack, ...]) -> bool:
+        """Whether a take that ``held_back`` was answered for fits but for what other firings
+        read. A fixed take then waits: its transition is enabled with degree 0. A named take
+        never waits for a read."""
+        return bool(held_back) and all(reason.by == "read" for reason in held_back)
+
+    @staticmethod
+    def put(
+        standing: QuantityStanding, asked: Quantity, named_take: Optional[Quantity] = None,
+    ) -> tuple[QuantityHeldBack, ...]:
+        """Judges a put of ``asked``, fixed, named or the most left to the transition
+        function, by what stands once its firing's own fixed take there has left and before
+        the put itself is counted (``QuantityLevels.as_own_arcs_leave`` with the take alone).
+        It fits where, less ``named_take``, a named take of the firing there, it is no more
+        than the room."""
+        kind = standing.limits.kind
+        beyond = asked if named_take is None else QuantityKinds.step(kind, asked - named_take)
+        room = QuantityLevels.room(standing)
+        return (QuantityHeldBack(by="room", asked=beyond, had=room),) if beyond > room else ()
+
+    @staticmethod
+    def read(standing: QuantityStanding, asked: Quantity) -> tuple[QuantityHeldBack, ...]:
+        """Judges a read of ``asked``: it fits where it is no more than what is present,
+        whatever the minimum. What its firing takes there as well is judged with it by
+        ``take``."""
+        present = QuantityKinds.within(standing.limits.kind, standing.amount)
+        return (QuantityHeldBack(by="present", asked=asked, had=present),) if asked > present else ()
+
+    @staticmethod
+    def surveyed(
+        standing: QuantityStanding, take: Optional[Quantity] = None, read: Optional[Quantity] = None,
+    ) -> Quantity:
+        """What a survey arc hands: what is present less its firing's own ``take``, less its
+        firing's own ``read`` there, in that order."""
+        kind = standing.limits.kind
+        zero = QuantityKinds.zero(kind)
+        left = QuantityKinds.step(kind, standing.amount - (zero if take is None else take))
+        return QuantityKinds.within(kind, left - (zero if read is None else read))
+
+    @staticmethod
+    def survey(
+        standing: QuantityStanding, at_least: Optional[Quantity], take: Optional[Quantity] = None,
+        read: Optional[Quantity] = None,
+    ) -> tuple[QuantityHeldBack, ...]:
+        """Judges a survey arc: it enables only while what it hands (``surveyed``) is at least
+        its ``at_least``. One with none never holds its transition back, a number below 0
+        included."""
+        left = QuantityJudging.surveyed(standing, take, read)
+        if at_least is None or at_least <= left:
+            return ()
+        return (QuantityHeldBack(by="at_least", asked=at_least, had=left),)
+
+    @staticmethod
+    def inhibitor(standing: QuantityStanding, amount: Quantity) -> tuple[QuantityHeldBack, ...]:
+        """Judges an inhibitor arc by what stands before the firing: it enables only while
+        less than ``amount`` is present. What is out is not counted; what is read or would be
+        taken is."""
+        present = QuantityKinds.within(standing.limits.kind, standing.amount)
+        return () if present < amount else (QuantityHeldBack(by="inhibitor", asked=amount, had=present),)
+
+
+class NamedAmountAt(BaseModel):
+    """A place at which arcs of one transition name one amount: its ``standing`` as the
+    transition's own fixed amounts there leave it (``QuantityLevels.as_own_arcs_leave``),
+    and whether an arc that ``takes`` and one that ``puts`` name it there. Frozen."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
+
+    standing: QuantityStanding
+    takes: bool = False
+    puts: bool = False
+
+
+class NamedAmounts:
+    """Functions of "as much as fits", the standard binding function that gives a named
+    amount."""
+
+    @staticmethod
+    def contradiction(places: tuple[NamedAmountAt, ...], least: Any = 0, most: Any = None) -> Optional[str]:
+        """The first contradiction in what "as much as fits" is given, in words, or ``None``.
+        The places its arcs reach are of one kind. Its least, 0 or more, and its most, above
+        0, are numbers of that kind, the least no more than the most. No most is needed where
+        a place bounds the amount: one it is taken from, or one with a capacity that it is
+        put into and not taken from."""
+        if not any(place.takes or place.puts for place in places):
+            return "as much as fits is given no arc that names its amount"
+        kinds = {place.standing.limits.kind for place in places}
+        if len(kinds) > 1:
+            return "as much as fits is given a whole place and a real one for one amount"
+        kind = kinds.pop()
+        found = QuantityKinds.contradiction(kind, least, "the least of as much as fits")
+        if found is None and most is not None:
+            found = QuantityKinds.contradiction(kind, most, "the most of as much as fits")
+        if found is not None:
+            return found
+        text = QuantityKinds.text
+        if least < 0:
+            return f"the least of as much as fits is {text(kind, least)}: it is 0 or more"
+        if most is None:
+            bounded = any(place.takes or (place.puts and place.standing.limits.capacity is not None) for place in places)
+            return None if bounded else "as much as fits is given no most, and no place bounds its amount"
+        if most <= 0:
+            return f"the most of as much as fits is {text(kind, most)}: it is above 0"
+        if least > most:
+            return f"the least of as much as fits, {text(kind, least)}, is above its most, {text(kind, most)}"
+        return None
+
+    @staticmethod
+    def as_much_as_fits(
+        places: tuple[NamedAmountAt, ...], least: Quantity = 0, most: Optional[Quantity] = None,
+    ) -> Optional[Quantity]:
+        """The largest amount that fits at every arc naming it, up to its ``most``, or
+        ``None``, that nothing can move, where that is below its ``least``. An arc that takes
+        bounds it by what is available, and one that puts by the room; one that puts back
+        into a place the amount is taken from sets no bound, since the put less the take is
+        0. A fixed put beside a named take may still not fit, and is judged as every amount
+        is. What contradicts itself is a ``ValueError`` (``contradiction``)."""
+        found = NamedAmounts.contradiction(places, least, most)
+        if found is not None:
+            raise ValueError(found)
+        kind = places[0].standing.limits.kind
+        bounds = [] if most is None else [QuantityKinds.settled(kind, most)]
+        for place in places:
+            if place.takes:
+                bounds.append(QuantityLevels.available(place.standing))
+            elif place.puts:
+                bounds.append(QuantityLevels.room(place.standing))
+        fits = min(bounds)
+        return None if fits < least else fits
