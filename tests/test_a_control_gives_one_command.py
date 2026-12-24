@@ -379,7 +379,7 @@ class TestAPress:
         assert methods(lines) == ["removed", "enabled", "result"] and lines[0]["params"]["id"] == str(seen)
 
     @pytest.mark.asyncio
-    async def test_a_net_with_a_firing_reserved_on_another_clock_is_held_by_firing(self):
+    async def test_a_net_with_a_firing_reserved_on_another_clock_is_carrier_busy(self):
         """A token that carries a net whose firing is reserved enters no net on
         another clock (``NetClocks.ensure_may_enter``), as for an ``inject``."""
         inner = NetOperations.build([
@@ -397,6 +397,6 @@ class TestAPress:
         h = Harness(dock)
         await h.loaded("dock")
         [line] = await h.send("press", {"control": "moor"})
-        assert line["error"]["code"] == "held_by_firing", line
+        assert line["error"]["code"] == "carrier_busy", line
         assert line["error"]["message"].startswith("a press of 'moor' at place 'Dock' on net 'Inner' (not loaded)")
         assert the_net(h).place("Dock").tokens == []

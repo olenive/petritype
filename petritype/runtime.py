@@ -132,6 +132,7 @@ from petritype.core.net_components import (
     KeptAnswers,
     NetOperations,
     NetParams,
+    NoSuchTokenError,
     NotDueError,
     NotEnabledError,
     NotReservedError,
@@ -1056,7 +1057,7 @@ def _apply(ctx: RunContext, cmd: Command) -> bool:
                     id(inner) for token in place.tokens for inner in Containment.carried(token)
                 } if isinstance(cmd, SetTokens) and place.nested else frozenset()
                 Containment.ensure_one_place(cmd.tokens, f"{act} at {_place_words(cmd.place)}", place, set(), leaving)
-            NetClocks.ensure_may_enter(net, cmd.tokens, f"{act} at {_place_words(cmd.place)}")
+            NetClocks.ensure_may_enter(net, cmd.tokens, f"{act} at {_place_words(cmd.place)}", cmd.place)
         except (ValueError, HeldByFiringError) as refusal:
             return _refuse(ctx, refusal)
         removing = len(place.tokens) if isinstance(cmd, SetTokens) else 0
@@ -1072,7 +1073,7 @@ def _apply(ctx: RunContext, cmd: Command) -> bool:
                     firing, net, cmd.place, place, len(cmd.tokens), removing, f"{act} at {_place_words(cmd.place)}",
                 )
                 if isinstance(cmd, SetTokens):
-                    NetClocks.ensure_may_leave(place, place.token_ids, f"{act} at {_place_words(cmd.place)}")
+                    NetClocks.ensure_may_leave(place, place.token_ids, f"{act} at {_place_words(cmd.place)}", cmd.place)
             except (PlaceFullError, BelowMinimumError, ValueError, HeldByFiringError) as refusal:
                 return _refuse(ctx, refusal)
             if isinstance(cmd, SetTokens):
@@ -1091,7 +1092,7 @@ def _apply(ctx: RunContext, cmd: Command) -> bool:
         try:
             PlaceLimits.ensure_write(place, cmd.place, len(cmd.tokens), removing, f"{act} at {_place_words(cmd.place)}")
             if isinstance(cmd, SetTokens):
-                NetClocks.ensure_may_leave(place, place.token_ids, f"{act} at {_place_words(cmd.place)}")
+                NetClocks.ensure_may_leave(place, place.token_ids, f"{act} at {_place_words(cmd.place)}", cmd.place)
         except (PlaceFullError, BelowMinimumError, HeldByFiringError) as refusal:
             return _refuse(ctx, refusal)
         if isinstance(cmd, SetTokens):
@@ -1177,9 +1178,9 @@ def _one_token(ctx: RunContext, cmd: Union[Remove, Replace]) -> Optional[Place]:
     return place
 
 
-def _no_token(cmd: Union[Remove, Replace]) -> KeyError:
+def _no_token(cmd: Union[Remove, Replace]) -> NoSuchTokenError:
     """The refusal of a ``Remove`` or a ``Replace`` of a token its place does not hold."""
-    return KeyError(f"{_place_words(cmd.place)} holds no token {cmd.token}")
+    return NoSuchTokenError(cmd.place, cmd.token)
 
 
 def _remove_now(ctx: RunContext, cmd: Remove) -> bool:
@@ -1216,7 +1217,7 @@ def _remove_now(ctx: RunContext, cmd: Remove) -> bool:
         try:
             HeldTokens.ensure_free(net, cmd.place, [cmd.token], "a Remove")
             CarriedWrites.ensure_fits(firing, net, cmd.place, place, 0, 1, act)
-            NetClocks.ensure_may_leave(place, [cmd.token], act)
+            NetClocks.ensure_may_leave(place, [cmd.token], act, cmd.place)
         except (PlaceFullError, BelowMinimumError, ValueError, HeldByFiringError) as refusal:
             return _refuse(ctx, refusal)
         CarriedWrites.remove(firing, net, cmd.place, place, [cmd.token], act)
@@ -1224,7 +1225,7 @@ def _remove_now(ctx: RunContext, cmd: Remove) -> bool:
     try:
         HeldTokens.ensure_free(net, cmd.place, [cmd.token], "a Remove")
         PlaceLimits.ensure_write(place, cmd.place, 0, 1, act)
-        NetClocks.ensure_may_leave(place, [cmd.token], act)
+        NetClocks.ensure_may_leave(place, [cmd.token], act, cmd.place)
     except (HeldByFiringError, BelowMinimumError) as refusal:
         return _refuse(ctx, refusal)
     TokenIds._remove_told(net, cmd.place, place, cmd.token)
@@ -1274,8 +1275,8 @@ def _replace_now(ctx: RunContext, cmd: Replace) -> bool:
         return _refuse(ctx, _no_token(cmd))
     try:
         HeldTokens.ensure_free(net, cmd.place, [cmd.token], "a Replace")
-        NetClocks.ensure_may_enter(net, [token], act)
-        NetClocks.ensure_may_leave(place, [cmd.token], act)
+        NetClocks.ensure_may_enter(net, [token], act, cmd.place)
+        NetClocks.ensure_may_leave(place, [cmd.token], act, cmd.place)
     except HeldByFiringError as refusal:
         return _refuse(ctx, refusal)
     TokenIds._replace_told(net, cmd.place, place, cmd.token, token, keys)

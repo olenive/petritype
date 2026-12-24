@@ -24,6 +24,7 @@ from petritype import (
     CarrierBusyError,
     Enabling,
     HeldByFiringError,
+    InFlightError,
     Fire,
     Launch,
     NestedNets,
@@ -347,7 +348,9 @@ async def test_a_transition_function_s_removal_of_a_carrier_whose_net_has_a_firi
     error = firing.outcome.error
     assert isinstance(error, TransitionFailedError) and isinstance(error.__cause__, HeldByFiringError)
     refusal = error.__cause__
-    assert refusal.holder == "in_flight" and refusal._carrier_busy
+    assert isinstance(refusal, InFlightError) and refusal.holder == "in_flight"
+    assert (refusal.place, refusal.token, refusal.firing, refusal.transition) == ("Seats", token, 1, "Work")
+    assert refusal.reserved and not refusal.between_tries
     where = "a firing of its transition 'Work'" if depth == 0 else "a firing of transition 'Work' of net 'Worker', inside it,"
     act = {"remove": "a removal from", "take": "a take from", "Remove": "a Remove at", "SetTokens": "a SetTokens at"}[how]
     assert str(refusal) == (

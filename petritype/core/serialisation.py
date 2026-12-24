@@ -436,7 +436,7 @@ class NetJson:
         """The plan of a subnet place's entry: its one saved form loaded into the
         subnet, or, when the marking leaves the place out, the subnet's marking
         loaded empty with its parameters and switches left as they are. An error
-        inside the subnet keeps its type and says which subnet place it was in."""
+        inside the subnet keeps its plain type and says which subnet place it was in."""
         try:
             if place.name not in marking:
                 return NetJson._marking_plan(place.subnet, {}), None, None, None
@@ -452,7 +452,7 @@ class NetJson:
         except (KeyError, TypeError, ValueError, LookupError) as error:
             message = error.args[0] if error.args else str(error)
             within = f"in subnet place {place.name!r}: {message}"
-            kind = type(error) if type(error) in (KeyError, TypeError, ValueError, LookupError) else ValueError
+            kind = next(plain for plain in (KeyError, TypeError, ValueError, LookupError) if isinstance(error, plain))
             raise kind(within) from error
 
     @staticmethod

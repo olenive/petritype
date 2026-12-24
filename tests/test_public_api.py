@@ -10,6 +10,7 @@ from pathlib import Path
 
 import petritype
 from petritype import (
+    BeingReadError,
     BelowMinimumError,
     CarrierBusyError,
     ClockNotSimulatedError,
@@ -17,23 +18,30 @@ from petritype import (
     EncapsulatedNetError,
     FunctionStillRunningError,
     HeldByFiringError,
+    InFlightError,
     KeptAnswerError,
     KeyFailedError,
     NetHeldError,
+    NetInTwoPlacesError,
+    NoSuchTokenError,
     NotCarriedError,
     NotDueError,
     NotEnabledError,
     NotReservedError,
     OutrankedError,
+    ParamTypeMismatchError,
     PetritypeError,
     PlaceFullError,
+    ReachWithoutMostError,
     ReadOnlyError,
     SubnetHeldError,
     ThreadUnavailableError,
     TimedOutError,
     DeadlinePassedError,
     TokensBeingReadError,
+    TooFewTokensError,
     TooManyFiringsError,
+    TypeMismatchError,
     TransitionFailedError,
     UndeclaredReachError,
     UnknownTransitionError,
@@ -62,6 +70,14 @@ ERROR_BASES: dict[type[Exception], type[Exception]] = {
     KeyFailedError: ValueError,
     ThreadUnavailableError: RuntimeError,
     HeldByFiringError: ValueError,
+    BeingReadError: HeldByFiringError,
+    InFlightError: HeldByFiringError,
+    NetInTwoPlacesError: ValueError,
+    NoSuchTokenError: KeyError,
+    ParamTypeMismatchError: TypeError,
+    ReachWithoutMostError: ValueError,
+    TooFewTokensError: ValueError,
+    TypeMismatchError: TypeError,
     OutrankedError: ValueError,
     UnknownTransitionError: LookupError,
     NetHeldError: RuntimeError,
@@ -87,6 +103,8 @@ def test_petritype_error_hierarchy_preserves_stdlib_bases():
     for error, base in ERROR_BASES.items():
         assert issubclass(error, PetritypeError), f"{error.__name__} is not a PetritypeError"
         assert issubclass(error, base), f"{error.__name__} has lost its {base.__name__} base"
+    for error in (TypeMismatchError, ParamTypeMismatchError):
+        assert issubclass(error, ValueError), f"{error.__name__} is what a command raises too"
 
 
 def test_every_error_the_library_defines_is_in_the_table_and_exported():

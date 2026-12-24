@@ -143,7 +143,7 @@ without parsing `message`:
 | `not_enabled` | a `fire` or press of a transition that is not enabled, a place's limit holding it back included (§5.2), the `message` saying why where one reason is plain; a `launch` or a launch control's press of a reservation whose transition is switched off (§6.3) |
 | `not_due` | a `fire` or press of a timed transition enabled and not yet due, the `message` naming it, its net, the instant it is due and the clock's reading (§6.3) |
 | `outranked` | a `fire` or press of a transition a transition of higher priority holds back (§5.2) |
-| `tokens_being_read`, `carrier_busy` | a `fire` or press of a transition that waits for a free token: one a firing reads, or one carrying a net with a firing in flight, or, to an arc that does not pass on every token it takes or cancel what is reserved, one reserved or between tries (§5.2); `tokens_being_read` also a press's command that removes or replaces a token a firing reads, and `carrier_busy` one that would send away a token whose net has a firing reserved, in flight or between tries, at any depth (§6.6) |
+| `tokens_being_read`, `carrier_busy` | a `fire` or press of a transition that waits for a free token: one a firing reads, or one carrying a net with a firing in flight, or, to an arc that does not pass on every token it takes or cancel what is reserved, one reserved or between tries (§5.2); `tokens_being_read` also a press's command that removes or replaces a token a firing reads, and `carrier_busy` one that would send away or bring in a token whose net has a firing reserved, in flight or between tries, at any depth (§6.6) |
 | `waiting_for_thread` | a `fire`, a `launch` or a press whose transition function does not fit the thread limit, or needs a thread while the system refuses one (§6.3) |
 | `thread_unavailable` | the system refused a thread, no call counting (§6.3); a notification of the same name tells a due try refused one where no answer does (§7.2) |
 | `no_spawner` | a launch of an async transition function that no executor takes: the runtime was handed none, or its executor refused the task; nothing was taken (§6.3) |
@@ -1463,9 +1463,11 @@ and carries the value, nothing more.
   without its port `invalid_params`, `invalid_token`, `place_full`,
   `below_minimum` (§5.1), `unknown_token` for a token the place does not
   hold, one a firing took included, `tokens_being_read` for one a firing
-  reads, `carrier_busy` for one whose net has a firing reserved, in flight or
-  between tries, `held_by_firing`, `unknown_transition`, and a parameter as
-  `set_param` answers it. No other request removes or replaces a token.
+  reads, `carrier_busy` for one that would leave, or enter, while its net has
+  a firing reserved, in flight or between tries (one that would enter was
+  `held_by_firing` in the Python runner before 2026-12-24), `held_by_firing`,
+  `unknown_transition`, and a parameter as `set_param` answers it. No other
+  request removes or replaces a token.
 - A fire is a `fire` of the transition it names, not the selector's choice:
   answered at launch with `{"status": "pressed", "firings": [F],
   "marking_stamp", "running", "running_stamp"}`, F as for `fire` (§6.3), or, on a transition that waits

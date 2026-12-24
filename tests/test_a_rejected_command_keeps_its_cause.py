@@ -12,7 +12,7 @@ import asyncio
 import pytest
 from pydantic import BaseModel
 
-from petritype import Arcs, KeyFailedError, NetOperations, Place, Results, Transition
+from petritype import Arcs, KeyFailedError, NetOperations, ParamTypeMismatchError, Place, Results, Transition
 from petritype.core.net_components import Net
 from petritype.runtime import Extend, Launch, Replace, RunContext, Runner, SetParam
 
@@ -39,7 +39,7 @@ def rejected(command) -> ValueError:
 
 
 @pytest.mark.parametrize("command, kind, words", [
-    (SetParam("speed", "fast"), TypeError, "parameter 'speed' is a whole number, and was given a string"),
+    (SetParam("speed", "fast"), ParamTypeMismatchError, "parameter 'speed' is a whole number, and was given a string"),
     (Launch(transition="Move", value=[1]), ValueError, "a launch hands its firing None, True or False"),
     (Extend("Shelf", [Results(out=1)]), TypeError, "a Results gives a transition function's result"),
     (Extend("Nets", [5]), TypeError, "Place 'Nets' is nested but its token cannot hold nets"),

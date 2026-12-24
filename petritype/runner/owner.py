@@ -135,6 +135,7 @@ from petritype.core.net_components import (
     KeptAnswers,
     AbandonedFunction,
     AbandonedFunctions,
+    BeingReadError,
     BelowMinimumError,
     CarrierBusyError,
     ClockNotSimulatedError,
@@ -144,6 +145,7 @@ from petritype.core.net_components import (
     FiringCounts,
     FiringIds,
     HeldByFiringError,
+    InFlightError,
     HeldTokens,
     Net,
     NetEvents,
@@ -3394,8 +3396,8 @@ class Owner:
         tokens = isinstance(command, (Extend, SetTokens, Remove, Replace))
         if isinstance(error, HeldByFiringError):
             code = (
-                ErrorCode.CARRIER_BUSY if error._carrier_busy
-                else ErrorCode.TOKENS_BEING_READ if error._token_in_use else ErrorCode.HELD_BY_FIRING
+                ErrorCode.CARRIER_BUSY if isinstance(error, InFlightError)
+                else ErrorCode.TOKENS_BEING_READ if isinstance(error, BeingReadError) else ErrorCode.HELD_BY_FIRING
             )
             return ProtocolError(code, self._said(error, f"{act} at {_place_words(command.place)}" if tokens else act))
         if isinstance(error, KeyError) and isinstance(command, (Remove, Replace)):

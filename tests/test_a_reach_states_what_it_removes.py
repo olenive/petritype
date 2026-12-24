@@ -315,7 +315,7 @@ class TestTheTokensToRemoveAreThere:
         net = rank(change, [Arcs.reach("Log", removes_at_most="any")], the_taxi)
         outcome = fire(net)
         [refusal] = caught
-        assert str(refusal) == f"'Log' holds {len(log)} token{'' if len(log) == 1 else 's'}, not {count}"
+        assert str(refusal) == f"place 'Log' holds {len(log)} token{'' if len(log) == 1 else 's'}, not {count}"
         assert not outcome.landed and outcome.error.__cause__ is refusal
         assert tokens(the_taxi, "Log") == list(log) and tokens(net, "Depot") == ["Bo"]
 
@@ -363,7 +363,7 @@ class TestTheTokensToRemoveAreThere:
 
         net = rank(change, [Arcs.reach("Log", removes_at_most="any")])
         assert fire(net).landed
-        assert [str(refusal) for refusal in caught] == ["'Log' holds 0 tokens, not 1"]
+        assert [str(refusal) for refusal in caught] == ["place 'Log' holds 0 tokens, not 1"]
         assert tokens(net, "Depot") == []
 
 

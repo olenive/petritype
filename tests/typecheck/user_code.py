@@ -28,6 +28,7 @@ from petritype import (
     AbandonedFunctions,
     ArcToken,
     Arcs,
+    BeingReadError,
     BelowMinimumError,
     BindingFunction,
     BindingFunctions,
@@ -56,6 +57,7 @@ from petritype import (
     InFlightSummary,
     InputArc,
     Key,
+    InFlightError,
     KeptAnswerError,
     KeyFailedError,
     LaterFailure,
@@ -68,9 +70,11 @@ from petritype import (
     OutputArc,
     Net,
     NetCheck,
+    NetInTwoPlacesError,
     NetHeldError,
     NetJson,
     NetOperations,
+    NoSuchTokenError,
     NotDueError,
     NotEnabledError,
     NotReservedError,
@@ -92,12 +96,14 @@ from petritype import (
     Place,
     PlaceFullError,
     PlaceStyle,
+    ParamTypeMismatchError,
     PetritypeError,
     RealTime,
     Reach,
     ReadOnlyConstants,
     ReadOnlyParams,
     ReadOnlyTokens,
+    ReachWithoutMostError,
     ReadOnlyError,
     Results,
     RunContext,
@@ -112,10 +118,12 @@ from petritype import (
     ThreadUnavailableError,
     ThreadWaiting,
     TokensBeingReadError,
+    TooFewTokensError,
     TooManyFiringsError,
     TransitionFailedError,
     TransitionStatus,
     TransitionStatuses,
+    TypeMismatchError,
     UndeclaredReachError,
     UnknownTransitionError,
     WaitingForThreadError,
@@ -555,6 +563,38 @@ async def query_the_depot() -> None:
     print(Query.matches(net, prefix="On"), len(Query.matches(net, Filters.present("name"), places=["Couriers"])))
     print(Query.distinct(net, "name"))
     print(tokens_of(net, "Reports"), net.drain_events()[:1], FiringCounts.by_transition(net))
+
+
+def every_reason_of_a_refused_write(net: Net) -> list[Exception]:
+    """Each reason a write is refused for, by its type, the first by its own ``except``."""
+    try:
+        NestedNets.replace(net, "Truck", 9, "bag")
+    except NoSuchTokenError as none:
+        missing: int = none.token
+        print(none.place, missing)
+        return [none, *none.also]
+    except (TypeMismatchError, ParamTypeMismatchError) as other:
+        found: type = other.found
+        print(other.expected, found)
+        return [other, *other.also]
+    except BeingReadError as read:
+        reader: tuple[Optional[int], Optional[int], Optional[str]] = (read.token, read.firing, read.transition)
+        print(read.place, reader)
+    except InFlightError as busy:
+        waits: tuple[bool, bool] = (busy.reserved, busy.between_tries)
+        print(busy.place, busy.token, waits)
+    except TooFewTokensError as few:
+        lacking: int = few.count - few.holds
+        print(lacking)
+    except NetInTwoPlacesError as twice:
+        elsewhere: Optional[str] = twice.other_place
+        print(twice.net, elsewhere, twice.firing)
+    except ReachWithoutMostError as reach:
+        print(reach.transition, reach.arc, reach.reached, reach.capacity)
+    except PetritypeError as refused:
+        others: tuple[Exception, ...] = refused.also
+        return [refused, *others]
+    return []
 
 
 def a_key_that_failed(error: KeyFailedError) -> str:
