@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-The protocol becomes version 4, and a reader of version 4 does not read version 3 (PROTOCOL.md §10). Every shared transcript is recorded again, and `30_arcs_sharing_a_place`, `31_a_placement_function`, `32_a_binding_function` and `33_a_refused_write_tells_every_reason` are new. The conformance net `kiln` gains the port `Inspectors` and the transition `Inspect`, so that `28_a_place_s_limits` ends with a place's minimum and four firings reading the pot told in one refusal.
+The protocol becomes version 4, and a reader of version 4 does not read version 3 (PROTOCOL.md §10). Every shared transcript is recorded again, and `30_arcs_sharing_a_place`, `31_a_placement_function`, `32_a_binding_function`, `33_a_refused_write_tells_every_reason` and `34_what_a_net_was_built_with` are new. The conformance net `kiln` gains the port `Inspectors` and the transition `Inspect`, so that `28_a_place_s_limits` ends with a place's minimum and four firings reading the pot told in one refusal.
 
 ### Changes that can break a program or a reader of the wire
 
