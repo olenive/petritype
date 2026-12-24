@@ -40,14 +40,20 @@ def charging() -> list[Any]:
 
 class Kept:
     """``Charge``, between tries in ``depot`` with a deadline in a minute, and ``Move``, whose
-    function, at a gate, keeps the token that carries it."""
+    function, at a gate, keeps the token that carries it, once it has ``begun``: a function
+    whose firing is cancelled before that never runs, and keeps nothing."""
 
     def __init__(self) -> None:
-        self.gate = threading.Event()
+        self.gate, self.begun = threading.Event(), threading.Event()
         self.depot = NetOperations.build(charging(), exposed=True)
+
+        def move(depot: Net, move: int) -> None:
+            self.begun.set()
+            self.gate.wait()
+
         self.net = NetOperations.build([
             Place("Depots", Net, [self.depot], nested=True, stepping="passive"), Place("Moves", int, [1]),
-            Transition("Move", lambda depot, move: self.gate.wait(5) and None,
+            Transition("Move", move,
                        inputs=[Arcs.read("depot", "Depots"), Arcs.take("move", "Moves")]),
         ], exposed=True)
 
@@ -67,6 +73,7 @@ def test_one_between_tries_holds_no_clock_back_and_is_waited_for_by_none(switche
             if switched_off:
                 NetOperations.switch_off(kept.depot, "Charge")
             await fired(kept.net, "Move")
+            await asyncio.to_thread(kept.begun.wait)
             NetOperations.switch_off(kept.net, "Move")
             assert NetOperations.next_due(kept.net) == NetOperations.next_due(kept.depot) == NINE + MINUTE
             with pytest.raises(DueFirstError):
@@ -117,10 +124,15 @@ def test_a_run_sleeps_for_it_no_more(where: str, mode: ExecutionMode, monkeypatc
         waits = {name: value for name, value in DECLARED.items() if name != "inline"}
         city = Held(BY_ITS_TOKEN[0], *jobs(), *(charging() if inside else []), rate=1, inline=not inside,
                     declines=not inside, switched_off_when_failed=True, **({} if inside else waits))
-        gate = threading.Event()
+        gate, begun = threading.Event(), threading.Event()
+
+        def keep(city: Net, keep: int) -> None:
+            begun.set()
+            gate.wait()
+
         top = city.net if inside else NetOperations.build([
             Place("Cities", Net, [city.net], nested=True, stepping="passive"), Place("Keeps", int, [1]),
-            Transition("Keep", lambda city, keep: gate.wait(5) and None, switched_off_when_failed=True,
+            Transition("Keep", keep, switched_off_when_failed=True,
                        inputs=[Arcs.read("city", "Cities"), Arcs.take("keep", "Keeps")]),
         ], exposed=True, clock=Clock.simulated(NINE, rate=1, source=city.source))
         firing = None
@@ -140,6 +152,7 @@ def test_a_run_sleeps_for_it_no_more(where: str, mode: ExecutionMode, monkeypatc
             if not inside:
                 firing = move
                 await fired(top, "Keep")
+                await asyncio.to_thread(begun.wait)
             assert firing is not None and firing.between_tries
             await looks()
             assert NINE + MINUTE in slept, "its deadline is still to come"
@@ -174,6 +187,7 @@ async def test_the_runner_sets_no_timer_for_it():
     try:
         charge = await fired(kept.depot, "Charge")
         await h.send("fire", {"transition": "Move"}, land=False)
+        await asyncio.to_thread(kept.begun.wait)
         await h.send("set_clock_rate", {"rate": 0.001}, land=False)
         assert ClockStates.instant(h.owner._tries_timer()) == charge.deadline_at
         await NetOperations.cancel_in_flight(kept.net)
@@ -224,6 +238,7 @@ async def test_the_wire_s_clock_and_waiting_leave_it_out():
     try:
         await fired(kept.depot, "Charge")
         await h.send("fire", {"transition": "Move"}, land=False)
+        await asyncio.to_thread(kept.begun.wait)
         assert result(await h.send("get_state", land=False))["clock"]["next_due"]
         await NetOperations.cancel_in_flight(kept.net)
         state = result(await h.send("get_state", land=False))

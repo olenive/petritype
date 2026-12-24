@@ -51,10 +51,12 @@ class City:
         self.depot = NetOperations.build(
             [SubnetPlace("Yard", self.ran), Place("Door", int, [1], port=True)], exposed=True,
         ) if deep else self.ran
+        self.begun, self.on_a_thread = threading.Semaphore(0), not (inline or reserved)
         takes = holds == "takes its token"
         passes = takes and not uses_up
 
         def move(depot: Any, move: int) -> Any:
+            self.begun.release()
             if declines:
                 raise ValueError("declined")
             assert inline or self.gate.wait(5), "the test never opened the gate"
@@ -80,11 +82,13 @@ class City:
         return len(self.ran.place("Done").tokens)
 
     async def held(self, run: "asyncio.Future[Any]", moves: int = 1) -> list[Firing]:
-        """``Move`` launched, or reserved, between two rounds of ``run``, once it has done
-        ``BEFORE`` jobs."""
+        """``Move`` launched, its function begun, or reserved, between two rounds of ``run``,
+        once it has done ``BEFORE`` jobs."""
         await self.reached.wait()
         assert self.done() == BEFORE and not run.done()
         moving = [await fired(self.net, "Move") for _each in range(moves)]
+        for _each in moving if self.on_a_thread else ():
+            await asyncio.to_thread(self.begun.acquire)
         await looks()
         return moving
 
