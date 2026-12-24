@@ -20,7 +20,8 @@ from petritype import (
     AbandonedFunctions, Arcs, Clock, Firing, FiringInfo, Landed, ManualTime, NestedNets, Net, NetOperations, PassOn,
     Place, ReadOnlyError, Timings, Transition,
 )
-from petritype.core.net_components import CarriedWrites
+from petritype.core.net_components import EncapsulatedNets
+from petritype.core.outside_writes import OutsideWrites
 from tests.test_a_write_past_its_firing_s_limit_is_refused_at_once import LIMIT, NINE, PAST, garage, refusal_words
 
 
@@ -90,15 +91,16 @@ def test_a_write_whose_try_ends_between_its_checks_and_its_record_is_refused_and
     writes nothing, lands, and the bay holds what it held."""
     checked, go_on = threading.Event(), threading.Event()
     answers: list[Optional[BaseException]] = []
-    looked = CarriedWrites.ensure_fits
+    looked = OutsideWrites.ensure
 
-    def held(*args: Any, **kwargs: Any) -> None:
+    def held(*args: Any, **kwargs: Any) -> Any:
+        keys = looked(*args, **kwargs)
         if not checked.is_set():
             checked.set()
             assert go_on.wait(5), "the test never let the write go on"
-        looked(*args, **kwargs)
+        return keys
 
-    monkeypatch.setattr(CarriedWrites, "ensure_fits", held)
+    monkeypatch.setattr(OutsideWrites, "ensure", held)
 
     def does(call: int, garage: Net, _firing: FiringInfo) -> None:
         if call == 1:
@@ -164,15 +166,16 @@ def test_a_write_held_as_a_call_finds_its_limit_passed_is_refused_at_once(monkey
     then fails by its limit, and the second lands, the bay as it was."""
     checked, go_on = threading.Event(), threading.Event()
     answers: list[Optional[BaseException]] = []
-    looked = CarriedWrites.ensure_fits
+    looked = OutsideWrites.ensure
 
-    def held(*args: Any, **kwargs: Any) -> None:
+    def held(*args: Any, **kwargs: Any) -> Any:
+        keys = looked(*args, **kwargs)
         if not checked.is_set():
             checked.set()
             assert go_on.wait(5), "the test never let the write go on"
-        looked(*args, **kwargs)
+        return keys
 
-    monkeypatch.setattr(CarriedWrites, "ensure_fits", held)
+    monkeypatch.setattr(OutsideWrites, "ensure", held)
 
     def does(call: int, garage: Net, _firing: FiringInfo) -> None:
         if call == 1:
@@ -202,4 +205,45 @@ def test_a_write_held_as_a_call_finds_its_limit_passed_is_refused_at_once(monkey
     [refusal] = answers
     assert isinstance(refusal, ReadOnlyError), "refused at once, as it was recorded"
     assert str(refusal) == refusal_words(firing.id, "ran out of time")
+    assert retried.bay() == ["Old car"]
+
+
+@pytest.mark.parametrize("act", list(WRITES))
+def test_a_write_whose_firing_ends_as_it_is_judged_is_refused_as_an_abandoned_function_s(
+    act: str, monkeypatch: pytest.MonkeyPatch,
+):
+    """The first try's write is held once it is known who makes it; its try then ends past
+    its limit. Let go on, it finds no firing to land with, and says why."""
+    judged, go_on = threading.Event(), threading.Event()
+    answers: list[Optional[BaseException]] = []
+    may_write = EncapsulatedNets.ensure_may_write
+
+    def held(*args: Any) -> None:
+        may_write(*args)
+        judged.set()
+        assert go_on.wait(5), "the test never let the write go on"
+
+    monkeypatch.setattr(EncapsulatedNets, "ensure_may_write", held)
+
+    def does(call: int, garage: Net, _firing: FiringInfo) -> None:
+        if call == 1:
+            try:
+                WRITES[act](garage)
+            except Exception as refusal:
+                answers.append(refusal)
+
+    retried = Retried(does)
+
+    async def go() -> Firing:
+        firing = await NetOperations.fire(retried.net, "Park")
+        assert firing is not None
+        assert await asyncio.to_thread(judged.wait, 5), "the write was never judged"
+        await retried.first_try_ended(firing)
+        go_on.set()
+        await retried.second_try_landed(firing)
+        return firing
+
+    firing = asyncio.run(go())
+    [refusal] = answers
+    assert isinstance(refusal, ReadOnlyError) and str(refusal) == refusal_words(firing.id, "ran out of time", act)
     assert retried.bay() == ["Old car"]

@@ -404,7 +404,7 @@ class TestWritesLandWithTheFiring:
         car = NetOperations.build([Place("Riders", Passenger, [rider], port=True)])
         net = city(unload, vehicle=Vehicle(name="Car", cabin=car), reaches=(changed("Riders"),), passes_on="vehicle")
         failed = fails(net)
-        assert "removed already" in str(caught[0]) and failed.__cause__ is caught[0], "fails though caught"
+        assert "this transition function removed token 1 of place 'Riders' already" in str(caught[0]) and failed.__cause__ is caught[0], "fails though caught"
         assert tokens(car, "Riders") == [rider] and rider.bags == ["red"]
 
     @pytest.mark.parametrize("command", ["Extend", "SetTokens"])

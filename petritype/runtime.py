@@ -116,7 +116,6 @@ from petritype.core.net_components import (
     _CHANGE,
     AbandonedFunction,
     AbandonedFunctions,
-    BelowMinimumError,
     CarriedWrites,
     CarrierBusyError,
     Containment,
@@ -124,10 +123,10 @@ from petritype.core.net_components import (
     EncapsulatedNetError,
     FiringCounts,
     EncapsulatedNets,
+    FiringTokenIds,
     FunctionStillRunningError,
     HeldTokens,
     Net,
-    NetCheck,
     NetTimeDeadlines,
     Retries,
     NetHeldError,
@@ -143,17 +142,16 @@ from petritype.core.net_components import (
     NetEvents,
     HeldByFiringError,
     NestedNets,
-    NetClocks,
     OutrankedError,
     PetritypeError,
     Place,
-    PlaceFullError,
     Questions,
     SubnetPlace,
     ThreadLimit,
     TimedTransitions,
     TokenIds,
     TokensBeingReadError,
+    UndeclaredReachError,
     UnknownTransitionError,
     WaitingForThreadError,
     _Change,
@@ -162,13 +160,13 @@ from petritype.core.net_components import (
     _Next,
     _REPLACED_BY_PASS_ON,
     _Refusals,
+    _RemovedAlready,
     _RunWatch,
     _Writers,
     _place_words,
 )
 from petritype.core.events import PlaceKey
 from petritype.core.outside_writes import OutsideWrite, OutsideWrites
-from petritype.core.type_comparisons import CompareTypes
 from petritype.core.waiting import Waiting, Waits
 
 _log = logging.getLogger(__name__)
@@ -896,7 +894,7 @@ def _refuse(ctx: RunContext, refusal: Exception) -> bool:
     """A command the net cannot take now, a knob or a firing by name: raised as it is
     under ``strict``, otherwise logged at warning level and dropped, so that its
     reason is not lost and a run goes on. A write an encapsulated net refuses is not
-    dropped (``_tokens_allowed``)."""
+    dropped (``_refuse_write``)."""
     if ctx.strict:
         raise refusal
     _log.warning("dropping refused command: %s", refusal)
@@ -904,34 +902,32 @@ def _refuse(ctx: RunContext, refusal: Exception) -> bool:
 
 
 
-def _refuse_write(ctx: RunContext, found: Sequence[PetritypeError]) -> bool:
-    """A write from outside a firing refused for ``found``, its reasons in their order
-    (``OutsideWrites``): one error that tells them all, raised or dropped and logged as
-    ``_refuse`` says, and raised in every context where an encapsulated net is among what
-    refuses it, first or not: the place is not a port, which is a matter of the net's
-    definition and not of the moment, so dropping the command would leave a program
-    waiting for a token that never arrives."""
-    refusal = OutsideWrites.refusal(ctx.net, found)
-    if any(isinstance(each, EncapsulatedNetError) for each in found):
+def _refuse_write(
+    ctx: RunContext, found: Sequence[PetritypeError], firing: Optional[FiringTokenIds] = None,
+) -> bool:
+    """A write refused for ``found``, its reasons in their order (``OutsideWrites``): one
+    error that tells them all, raised or dropped and logged as ``_refuse`` says, and raised in
+    every context where an encapsulated net is among what refuses it, first or not: the place
+    is not a port, which is a matter of the net's definition and not of the moment, so
+    dropping the command would leave a program waiting for a token that never arrives. So is
+    a transition function's, that of ``firing``, at a place its arc's reach does not name, and
+    its removal of a token it removed already. Raised or dropped, a transition function's
+    fails its firing's try (``OutsideWrites.refusal``)."""
+    refusal = OutsideWrites.refusal(ctx.net, found, firing)
+    if any(isinstance(each, (EncapsulatedNetError, UndeclaredReachError, _RemovedAlready)) for each in found):
         raise refusal
     return _refuse(ctx, refusal)
 
 
-def _tokens_allowed(ctx: RunContext, cmd: Command, act: str) -> bool:
-    """True when ``cmd``, which is not from outside a firing (``OutsideWrites.judges``), may
-    write its place, as the net lets it (``EncapsulatedNets.ensure_tokens``). A transition
-    function's command at a place of a net it took that its arc's reach does not name
-    (``UndeclaredReachError``), or that is no port of an encapsulated net, is raised as it
-    is in every context, strict or not, and fails its firing. A write refused only while a
-    firing holds the net goes through ``_refuse``, and so does a control's command applied
-    by a transition function (``_control_allowed``)."""
-    if _from_inside(cmd):
-        return _control_allowed(ctx, act)
-    try:
-        EncapsulatedNets.ensure_tokens(ctx.net, cmd.place, act)
-    except HeldByFiringError as refusal:
-        return _refuse(ctx, refusal)
-    return True
+def _writer(ctx: RunContext, cmd: Union[Extend, SetTokens, Remove, Replace], name: str) -> Optional[FiringTokenIds]:
+    """The firing whose transition function gives ``cmd``, ``name`` in words, to a net it
+    took, or ``None`` for one from outside a firing (``OutsideWrites.writer``). Whoever may
+    change nothing there is refused first, whatever else is wrong with the command, and so is
+    a transition function that applies a control's command to a net it holds
+    (``_ensure_pressable``)."""
+    if _from_inside(cmd) and not OutsideWrites.judges(ctx.net):
+        _ensure_pressable(ctx.net, f"{name} by a control")
+    return OutsideWrites.writer(ctx.net, cmd.place, name)
 
 
 def _controls_allowed(ctx: RunContext, cmd: Command, act: str) -> bool:
@@ -946,6 +942,15 @@ def _controls_allowed(ctx: RunContext, cmd: Command, act: str) -> bool:
     except HeldByFiringError as refusal:
         return _refuse(ctx, refusal)
     return True
+
+
+def _knob_refused(ctx: RunContext, cmd: Union[SetParam, SwitchOn, SwitchOff], act: str) -> bool:
+    """``cmd``, given by a question, or by a transition function to a net it holds or of its
+    tree (``OutsideWrites.judges``), neither of which sets a parameter or moves a switch
+    there: refused with that alone, whatever else is wrong with it (``_controls_allowed``)."""
+    allowed = _controls_allowed(ctx, cmd, act)
+    assert not allowed, "a knob worked by neither a question nor a transition function is judged from outside a firing"
+    return False
 
 
 def _control_allowed(ctx: RunContext, act: str) -> bool:
@@ -993,9 +998,9 @@ def _apply(ctx: RunContext, cmd: Command) -> bool:
     changed; ``Fire`` tells the firing's events when it fires (``_fire_now``) and
     nothing when it does not, which is not a rejection (False, nothing logged).
 
-    From outside a firing, by the program or by a control of the net's own
-    (``by_control``), a command that writes is refused by one ordered check
-    (``OutsideWrites``), which tells every reason that holds: a token not of its place's
+    A command that writes is refused by one ordered check (``OutsideWrites``), whether from
+    outside a firing, by the program or by a control of the net's own (``by_control``), or by
+    a transition function into a net it took, which tells every reason that holds: a token not of its place's
     type (``TypeMismatchError``), a key that cannot be read (``KeyFailedError``), a net in
     another place (``NetInTwoPlacesError``) or whose reach declares no most
     (``ReachWithoutMostError``), a parameter's value of another kind
@@ -1011,9 +1016,12 @@ def _apply(ctx: RunContext, cmd: Command) -> bool:
     names what the net does not have included, is rejected before (``_reject``).
 
     A transition function's write into a net it took lands with its firing
-    (``CarriedWrites``), and one that is refused fails the firing, raised or dropped: at a
-    place its arc's reach does not name (``UndeclaredReachError``, always raised), beyond
-    what the reach allows, or for a reason above, the first alone. ``Fire``, ``Launch`` and
+    (``CarriedWrites``), and one that is refused fails the firing's try, raised or dropped,
+    for the reasons above and for what its arc's reach does not allow
+    (``UndeclaredReachError``, always raised, ``BeyondReachError``,
+    ``RemovalBeyondReachError``). A command that writes, sets or switches given by whoever may
+    change nothing there, a guard or a transition function to another net of its tree, say, is
+    refused with that alone (``_writer``, ``_knob_refused``). ``Fire``, ``Launch`` and
     ``Cancel`` are refused with ``HeldByFiringError`` while a firing holds the net or a net it
     is inside, and so is a control's command applied by a transition function."""
     net = ctx.net
@@ -1034,6 +1042,11 @@ def _apply(ctx: RunContext, cmd: Command) -> bool:
         return _replace_now(ctx, cmd)
 
     if isinstance(cmd, (Extend, SetTokens)):
+        name = "an Extend" if isinstance(cmd, Extend) else "a SetTokens"
+        try:
+            firing = _writer(ctx, cmd, name)
+        except HeldByFiringError as refusal:
+            return _refuse(ctx, refusal)
         place = _token_place(ctx, cmd.place)
         if place is None:
             return False
@@ -1041,85 +1054,43 @@ def _apply(ctx: RunContext, cmd: Command) -> bool:
             return _reject(
                 ctx, f"{type(cmd).__name__}.tokens must be a list, got {type(cmd.tokens).__name__}", write=True,
             )
-        if OutsideWrites.judges(net):
-            act = "an Extend" if isinstance(cmd, Extend) else "a SetTokens"
-            found, keys = OutsideWrites.reasons(OutsideWrite(
-                net, place, cmd.place, act, f"{act} at {_place_words(cmd.place)}", cmd.tokens,
-                token_ids=place.token_ids if isinstance(cmd, SetTokens) else (), inside=_from_inside(cmd),
-            ))
-            if found:
-                return _refuse_write(ctx, found)
+        ids = place.token_ids if isinstance(cmd, SetTokens) else ()
+        act = f"{name} at {_place_words(cmd.place)}"
+        found, keys = OutsideWrites.reasons(OutsideWrite(
+            net, place, cmd.place, name, act, cmd.tokens, token_ids=ids, inside=_from_inside(cmd), removing=len(ids),
+            firing=firing,
+        ))
+        if found:
+            return _refuse_write(ctx, found, firing)
+        if firing is None:
             _land_tokens(net, cmd, place, keys)
-            return True
-        for token in cmd.tokens:
-            problem = _token_problem(token, place)
-            if problem is not None:
-                return _reject(ctx, problem, write=True)
-        try:
-            keys = _KeptKeys.landed(place, cmd.tokens)
-        except (TypeError, ValueError) as error:
-            return _reject(ctx, error, write=True)
-        act = "an Extend" if isinstance(cmd, Extend) else "a SetTokens"
-        if not _tokens_allowed(ctx, cmd, act):
-            return False
-        # A transition function's write into a net it took with its token lands with its firing.
-        firing = CarriedWrites.writer(net)
-        try:
-            NetClocks.ensure_may_enter(net, cmd.tokens, f"{act} at {_place_words(cmd.place)}", cmd.place)
-        except (ValueError, HeldByFiringError) as refusal:
-            return _refuse(ctx, refusal)
-        removing = len(place.tokens) if isinstance(cmd, SetTokens) else 0
-        try:
-            CarriedWrites.ensure_reached(
-                firing, net, cmd.place, place, len(cmd.tokens), f"{act} at {_place_words(cmd.place)}",
-            )
-            CarriedWrites.ensure_removal_reached(firing, net, cmd.place, removing, f"{act} at {_place_words(cmd.place)}")
-            if isinstance(cmd, SetTokens):
-                HeldTokens.ensure_free(net, cmd.place, place.token_ids, "a SetTokens")
-            CarriedWrites.ensure_fits(
-                firing, net, cmd.place, place, len(cmd.tokens), removing, f"{act} at {_place_words(cmd.place)}",
-            )
-            if isinstance(cmd, SetTokens):
-                NetClocks.ensure_may_leave(place, place.token_ids, f"{act} at {_place_words(cmd.place)}", cmd.place)
-        except (PlaceFullError, BelowMinimumError, ValueError, HeldByFiringError) as refusal:
-            return _refuse(ctx, refusal)
-        if isinstance(cmd, SetTokens):
-            CarriedWrites.remove(
-                firing, net, cmd.place, place, list(place._token_ids), f"{act} at {_place_words(cmd.place)}",
-            )
-        CarriedWrites.put(firing, net, cmd.place, cmd.tokens, keys, f"{act} at {_place_words(cmd.place)}")
+        else:  # a transition function's write into a net it took with its token lands with its firing
+            CarriedWrites.remove(firing, net, cmd.place, list(ids), act)
+            CarriedWrites.put(firing, net, cmd.place, cmd.tokens, keys, act)
         return True
 
     if isinstance(cmd, SetParam):
+        act = f"setting parameter {cmd.param!r}"
         if not isinstance(cmd.param, str) or cmd.param not in net.params:
             return _reject(ctx, f"the net declares no parameter {cmd.param!r}")
-        act = f"setting parameter {cmd.param!r}"
-        if OutsideWrites.judges(net):
-            value, found = NetParams.judged(net, cmd.param, cmd.value, act, _by_a_control(cmd, act))
-            if found:
-                return _refuse_write(ctx, found)
-            NetParams._set(net, cmd.param, value)
-            return True
-        if not _controls_allowed(ctx, cmd, act):
-            return False
-        try:
-            value = NetParams._kept_kind(net, cmd.param, cmd.value)
-        except TypeError as error:
-            return _reject(ctx, error)
+        if not OutsideWrites.judges(net):
+            return _knob_refused(ctx, cmd, act)
+        value, found = NetParams.judged(net, cmd.param, cmd.value, act, _by_a_control(cmd, act))
+        if found:
+            return _refuse_write(ctx, found)
         NetParams._set(net, cmd.param, value)
         return True
 
     if isinstance(cmd, (SwitchOn, SwitchOff)):
-        if _transition_named(net, cmd.transition) is None:
-            return _reject(ctx, f"unknown transition {cmd.transition!r}")
         on = isinstance(cmd, SwitchOn)
         act = f"switching {cmd.transition!r} {'on' if on else 'off'}"
-        if OutsideWrites.judges(net):
-            found = list(OutsideWrites.held(net, act, knob=True, by_control=_by_a_control(cmd, act)))
-            if found:
-                return _refuse_write(ctx, found)
-        elif not _controls_allowed(ctx, cmd, act):
-            return False
+        if _transition_named(net, cmd.transition) is None:
+            return _reject(ctx, f"unknown transition {cmd.transition!r}")
+        if not OutsideWrites.judges(net):
+            return _knob_refused(ctx, cmd, act)
+        found = list(OutsideWrites.held(net, act, knob=True, by_control=_by_a_control(cmd, act)))
+        if found:
+            return _refuse_write(ctx, found)
         NetOperations._switch(net, cmd.transition, on)
         return True
 
@@ -1164,113 +1135,74 @@ def _token_place(ctx: RunContext, key: PlaceKey) -> Optional[Place]:
     return place
 
 
-def _token_problem(token: Any, place: Place) -> Optional[Union[str, BaseException]]:
-    """Why ``token`` may not be put into ``place``, as a command's: a ``Results`` or a ``Placement``, a
-    token not of the place's type, or, at a nested place, one that holds no net it may
-    hold, the error that says it (``_reject``); ``None`` when it may."""
-    try:
-        NetCheck.ensure_not_a_result_form(token, place.name)
-    except TypeError as error:
-        return error
-    if not CompareTypes.between_value_and_type(token, place.type):
-        return f"token {token!r} does not match place {place.name!r} type {place.type!r}"
-    if place.nested:
-        try:
-            NestedNets.ensure_nested_token(token, place)
-        except (TypeError, ValueError) as error:
-            return error
-    return None
-
-
 def _one_token(ctx: RunContext, cmd: Union[Remove, Replace]) -> Optional[Place]:
-    """The place a ``Remove`` or a ``Replace`` names, which may take it: ``None``, the
-    command rejected (``_reject``), for an unknown place, a subnet place named alone and
-    a token id that is no whole number, or refused, as for ``Extend``, by the rule on
-    encapsulated nets (``_tokens_allowed``)."""
+    """The place a ``Remove`` or a ``Replace`` names: ``None``, the command rejected
+    (``_reject``), for an unknown place, a subnet place named alone and a token id that is no
+    whole number."""
     place = _token_place(ctx, cmd.place)
     if place is None:
         return None
-    name = type(cmd).__name__
     if isinstance(cmd.token, bool) or not isinstance(cmd.token, int):
+        name = type(cmd).__name__
         _reject(ctx, f"a {name} names its token by its id, a whole number, not {cmd.token!r}", write=True)
-        return None
-    if OutsideWrites.judges(ctx.net):
-        return place  # judged whole, with every other reason (``_one_token_outside``)
-    if not _tokens_allowed(ctx, cmd, f"a {name}"):
         return None
     return place
 
 
-def _one_token_outside(ctx: RunContext, cmd: Union[Remove, Replace], place: Place) -> bool:
-    """Apply a ``Remove`` or a ``Replace`` from outside a firing at ``place``, or refuse it
-    for every reason that holds (``OutsideWrites``). Returns True if applied."""
-    net, name = ctx.net, f"a {type(cmd).__name__}"
-    act, there = f"{name} at {_place_words(cmd.place)}", cmd.token in place._token_ids
-    found, keys = OutsideWrites.reasons(OutsideWrite(
-        net, place, cmd.place, name, act, [cmd.value] if isinstance(cmd, Replace) else (),
-        token_ids=[cmd.token] if there else (), missing=None if there else NoSuchTokenError(cmd.place, cmd.token, act),
-        pass_on=_REPLACED_BY_PASS_ON, inside=_from_inside(cmd),
-    ))
-    if found:
-        return _refuse_write(ctx, found)
-    if isinstance(cmd, Replace):
-        TokenIds._replace_told(net, cmd.place, place, cmd.token, cmd.value, keys)
-    else:
-        TokenIds._remove_told(net, cmd.place, place, cmd.token)
-    return True
-
-
 def _remove_now(ctx: RunContext, cmd: Remove) -> bool:
-    """Apply a ``Remove``: the token ``cmd.token`` leaves its place, telling ``Removed``.
-    From outside a firing it is refused as ``NestedNets.remove`` is, every reason told
-    (``_one_token_outside``). A transition function's removal from a net its firing took
-    lands with its firing (``CarriedWrites``), and is refused first where its arc's reach
-    does not allow it (``CarriedWrites.ensure_removal_reached``), then for a token the
-    place does not hold (``NoSuchTokenError``), one a firing reads (``BeingReadError``) and
-    one whose net has a firing under way (``InFlightError``), failing its firing; the
-    place's minimum is judged as the firing lands, on the whole of the function's writes
-    there. Returns True if applied."""
+    """Apply a ``Remove``: the token ``cmd.token`` leaves its place, telling ``Removed``, or
+    it is refused as ``NestedNets.remove`` is, every reason told (``OutsideWrites``). A
+    transition function's removal from a net its firing took lands with its firing
+    (``CarriedWrites``); the place's minimum is judged then, on the whole of the function's
+    writes there. Returns True if applied."""
     net = ctx.net
+    try:
+        firing = _writer(ctx, cmd, "a Remove")
+    except HeldByFiringError as refusal:
+        return _refuse(ctx, refusal)
     place = _one_token(ctx, cmd)
     if place is None:
         return False
-    if OutsideWrites.judges(net):
-        return _one_token_outside(ctx, cmd, place)
-    act = f"a Remove at {_place_words(cmd.place)}"
-    firing = CarriedWrites.writer(net)
-    try:
-        CarriedWrites.ensure_removal_reached(firing, net, cmd.place, 1, act)
-        if cmd.token not in place._token_ids:
-            refusal = NoSuchTokenError(cmd.place, cmd.token)
-            EncapsulatedNets.note(net, refusal)
-            return _refuse(ctx, refusal)
-        HeldTokens.ensure_free(net, cmd.place, [cmd.token], "a Remove")
-        CarriedWrites.ensure_fits(firing, net, cmd.place, place, 0, 1, act)
-        NetClocks.ensure_may_leave(place, [cmd.token], act, cmd.place)
-    except (PlaceFullError, BelowMinimumError, ValueError, HeldByFiringError) as refusal:
-        return _refuse(ctx, refusal)
-    CarriedWrites.remove(firing, net, cmd.place, place, [cmd.token], act)
+    act, there = f"a Remove at {_place_words(cmd.place)}", cmd.token in place._token_ids
+    found, _keys = OutsideWrites.reasons(OutsideWrite(
+        net, place, cmd.place, "a Remove", act, token_ids=[cmd.token] if there else (),
+        missing=None if there else NoSuchTokenError(cmd.place, cmd.token, act), inside=_from_inside(cmd), removing=1,
+        firing=firing,
+    ))
+    if found:
+        return _refuse_write(ctx, found, firing)
+    if firing is None:
+        TokenIds._remove_told(net, cmd.place, place, cmd.token)
+    else:
+        CarriedWrites.remove(firing, net, cmd.place, [cmd.token], act)
     return True
 
 
 def _replace_now(ctx: RunContext, cmd: Replace) -> bool:
     """Apply a ``Replace``: the token ``cmd.token`` becomes ``cmd.value``, keeping its id
-    and its position, telling ``Mutated``. From outside a firing it is refused as
-    ``NestedNets.replace`` is, every reason told (``_one_token_outside``). A transition
-    function replaces no token (``ValueError``, failing its firing). Returns True if
-    applied."""
+    and its position, telling ``Mutated``, or it is refused as ``NestedNets.replace`` is,
+    every reason told (``OutsideWrites``). A transition function replaces no token, which is
+    told alone (``ValueError``, failing its firing's try). Returns True if applied."""
     net = ctx.net
+    try:
+        firing = _writer(ctx, cmd, "a Replace")
+    except HeldByFiringError as refusal:
+        return _refuse(ctx, refusal)
+    if firing is not None:
+        return _refuse(ctx, OutsideWrites.no_replacement(net, cmd.place, "a Replace"))
     place = _one_token(ctx, cmd)
     if place is None:
         return False
-    if OutsideWrites.judges(net):
-        return _one_token_outside(ctx, cmd, place)
-    refusal = ValueError(
-        f"a Replace at {_place_words(cmd.place)} by a transition function: a transition function changes a token of a "
-        f"net it took by taking it and putting a new one, which land with its firing"
-    )
-    EncapsulatedNets.note(net, refusal)
-    return _refuse(ctx, refusal)
+    act, there = f"a Replace at {_place_words(cmd.place)}", cmd.token in place._token_ids
+    found, keys = OutsideWrites.reasons(OutsideWrite(
+        net, place, cmd.place, "a Replace", act, [cmd.value], token_ids=[cmd.token] if there else (),
+        missing=None if there else NoSuchTokenError(cmd.place, cmd.token, act), pass_on=_REPLACED_BY_PASS_ON,
+        inside=_from_inside(cmd),
+    ))
+    if found:
+        return _refuse_write(ctx, found)
+    TokenIds._replace_told(net, cmd.place, place, cmd.token, cmd.value, keys)
+    return True
 
 
 def _prepare(net: Net) -> tuple[dict, dict, dict]:

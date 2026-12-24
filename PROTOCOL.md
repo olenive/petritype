@@ -193,6 +193,13 @@ as often as it holds, by token and by firing, in the order they stand; the
      "message": "firing 3 of transition 'Read' reads token 7, until it lands"}]}}}
 ```
 
+A write a transition function makes into a net it took goes by the same order
+(since 2026-12-24 in the Python runner): refused for several reasons, it fails
+its firing's try, and the `error` of the `failed` or `try_failed`, the log
+entry and an `execution_stopped` tell them all in one such sentence, with no
+`data`. What its arc's reach does not allow is of the third kind; a token it
+removed already is of the fourth.
+
 An error's `message`, the text of a `failed`, a log entry and an
 `execution_stopped`, and a `waiting`'s `words` (§5) are for people. Where they
 name a net they name it as a request addresses it: the loaded net by the name `load` gave it

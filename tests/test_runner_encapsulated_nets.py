@@ -424,6 +424,17 @@ def refused(answer: dict, code: str = "encapsulated_net") -> str:
 ENCAPSULATED = f"the net is encapsulated, so from outside it only its ports may be written. To make it land, {REMEDY}."
 
 
+def shut_ledger(net: str) -> str:
+    """Every reason a transition function's put at ``Ledger``, no port and not in its arc's
+    reach, is refused for."""
+    return (
+        f"a put at place 'Ledger' of {net} is refused: {ENCAPSULATED.removesuffix('.')}; also, input arc 'post' of "
+        f"transition 'Forge', which hands the transition function {net}, does not name place 'Ledger' in its reaches, and "
+        f"a transition function changes only the places its arc reaches. Name it in the arc's reaches, "
+        f"reaches=('Ledger',), beside any it names already."
+    )
+
+
 def inside(net: str) -> str:
     """Why a net inside the encapsulated net ``net``, as the wire names it, takes no inject."""
     return (
@@ -726,14 +737,14 @@ class TestHowTheTextOfAFailureNamesANet:
     async def test_a_transition_function_that_writes_a_net_it_holds(self):
         connection, said = await failing(forger, "forger", "fire", {"wait": True})
         post = token_path("Posts", (await token_ids(connection, "Posts"))[0])
-        text = f"a put at place 'Ledger' of the net with nested_id {await nested_id(connection, post)} is refused: {ENCAPSULATED}"
+        text = shut_ledger(f"the net with nested_id {await nested_id(connection, post)}")
         assert said == [
             ("failed", f"EncapsulatedNetError: {text}"), ("answer", f"EncapsulatedNetError: {text}"),
             ("log", f"EncapsulatedNetError: {text}"),
         ]
         connection, said = await failing(forger, "forger", "start")
         post = token_path("Posts", (await token_ids(connection, "Posts"))[0])
-        text = f"a put at place 'Ledger' of the net with nested_id {await nested_id(connection, post)} is refused: {ENCAPSULATED}"
+        text = shut_ledger(f"the net with nested_id {await nested_id(connection, post)}")
         assert said == [
             ("failed", f"EncapsulatedNetError: {text}"), ("execution_stopped", text), ("log", f"EncapsulatedNetError: {text}"),
         ]
@@ -746,7 +757,7 @@ class TestHowTheTextOfAFailureNamesANet:
         post = token_path("Posts", (await token_ids(connection, "Posts"))[0])
         named = f"the net with nested_id {await nested_id(connection, post)}"
         said = texts(await connection.send_all("start")) + texts([await connection.send("get_log")])
-        text = f"a put at place 'Ledger' of {named} is refused: {ENCAPSULATED}"
+        text = shut_ledger(named)
         assert said == [
             ("failed", f"EncapsulatedNetError: {text}"), ("execution_stopped", text), ("log", f"EncapsulatedNetError: {text}"),
         ]

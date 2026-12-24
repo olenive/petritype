@@ -31,6 +31,18 @@ ENCAPSULATED = (
     "the net is encapsulated, so from outside it only its ports may be written. To make it land, "
     f"{net_components._PUT_IT_RIGHT}."
 )
+
+
+def shut_loft(net: str) -> str:
+    """Every reason a put at ``Loft``, no port and not in the arc's reach, is refused for."""
+    return (
+        f"a put at place 'Loft' of {net} is refused: {ENCAPSULATED.removesuffix('.')}; also, input arc 'shed' of "
+        f"transition 'Park', which hands the transition function {net}, does not name place 'Loft' in its reaches, and a "
+        f"transition function changes only the places its arc reaches. Name it in the arc's reaches, reaches=('Loft',), "
+        f"beside any it names already."
+    )
+
+
 WRITE_LOST = f"its firing ran out of time: {net_components._ABANDONED_WRITE_WHY}"
 CANCELLED = f"its firing was cancelled: {net_components._ABANDONED_WRITE_WHY}"
 
@@ -227,9 +239,7 @@ async def test_a_write_refused_before_it_was_abandoned_is_told_so_too(tells):
         tells(again, shed)
 
     error, shed = await abandoned(Yard(does))
-    assert error == TELLS[tells]("EncapsulatedNetError", (
-        f"a put at place 'Loft' of the net with nested_id {shed} is refused: {ENCAPSULATED}"
-    ))
+    assert error == TELLS[tells]("EncapsulatedNetError", shut_loft(f"the net with nested_id {shed}"))
 
 
 @each_way
@@ -279,7 +289,7 @@ async def test_a_failure_that_quotes_a_refusal_names_its_net_too(tells, method):
     wire = Wire(yard.factory)
     await wire.send("load", {"net": "yard"})
     shed = await wire.shed()
-    refused = f"a put at place 'Loft' of the net with nested_id {shed} is refused: {ENCAPSULATED}"
+    refused = shut_loft(f"the net with nested_id {shed}")
     lines = await wire.send(method, {"wait": True} if method == "fire" else {})
     passes_it_on = tells in (itself, quoted_while_handling)
     alone = f"EncapsulatedNetError: {refused}"
@@ -589,7 +599,7 @@ async def test_a_refusal_met_at_an_earlier_try_is_named_where_a_later_try_quotes
     await wire.send("load", {"net": "yard"})
     shed = await wire.shed()
     await wire.send("fire", {"wait": True})
-    refused = f"a put at place 'Loft' of the net with nested_id {shed} is refused: {ENCAPSULATED}"
+    refused = shut_loft(f"the net with nested_id {shed}")
     assert told(wire.lines, "try_failed")["error"] == f"EncapsulatedNetError: {refused}"
     assert told(wire.lines, "failed")["error"] == f"RuntimeError: still no bay: {refused}"
     spells_no_library_id(wire.lines)

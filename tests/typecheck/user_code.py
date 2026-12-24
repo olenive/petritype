@@ -30,6 +30,7 @@ from petritype import (
     Arcs,
     BeingReadError,
     BelowMinimumError,
+    BeyondReachError,
     BindingFunction,
     BindingFunctions,
     Candidates,
@@ -105,6 +106,7 @@ from petritype import (
     ReadOnlyTokens,
     ReachWithoutMostError,
     ReadOnlyError,
+    RemovalBeyondReachError,
     Results,
     RunContext,
     RunSummary,
@@ -591,6 +593,12 @@ def every_reason_of_a_refused_write(net: Net) -> list[Exception]:
         print(twice.net, elsewhere, twice.firing)
     except ReachWithoutMostError as reach:
         print(reach.transition, reach.arc, reach.reached, reach.capacity)
+    except BeyondReachError as over:
+        would_put: int = over.put + over.adding - over.most
+        print(over.net, over.place, over.transition, over.arc, would_put)
+    except RemovalBeyondReachError as over:
+        would_remove: int = over.removed + over.removing - over.most
+        print(over.net, over.place, over.transition, over.arc, would_remove)
     except PetritypeError as refused:
         others: tuple[Exception, ...] = refused.also
         return [refused, *others]

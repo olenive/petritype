@@ -370,10 +370,13 @@ def test_a_second_refusal_it_raises_is_its_own_failure_told_after_the_first(then
         first = words(refusal_of(firing))
         assert first.startswith("EncapsulatedNetError: a put at place 'Notes'")
         assert failed.kind == "transition_function"
+        later = first.replace("a put at", "a take at", 1).replace(
+            "reaches=('Notes',)", "reaches=(Arcs.reach('Notes', removes_at_most=\"any\"),)",
+        )
         assert failed.error == (
             f"{leading(refusal_of(firing))}; then its transition function failed: "
-            f"{first.replace('a put at', 'a take at', 1)}"
-        ), "the later keeps its full stop"
+            f"{later.removesuffix('.')}; also, place 'Notes' holds 0 tokens, not 1"
+        ), "each tells every reason it was refused for"
 
     asyncio.run(go())
 
@@ -515,7 +518,7 @@ def test_the_runner_tells_both_in_its_own_words(method: str):
         assert first.startswith("EncapsulatedNetError: a put at place 'Notes' of net 'Unit' (nested_id "), (
             "the net named as the runner's requests address it"
         )
-        assert first.endswith(", or declare the net exposed"), "less the full stop that ends it"
+        assert first.endswith(", beside any it names already"), "every reason, less the full stop that ends it"
         assert then == LATER["errs"]
         [log] = (await wire.send("get_log"))[-1]["result"]["entries"]
         assert log["error"] == failed["error"]
@@ -565,7 +568,7 @@ def test_the_runner_tells_the_try_a_failing_wait_followed_as_its_try_failed_woul
         assert wait == "ValueError: no wait for you"
         refusal, then = tried.split("; then ", 1)
         assert refusal.startswith("EncapsulatedNetError: a put at place 'Notes' of net 'Unit' (nested_id ")
-        assert refusal.endswith(", or declare the net exposed"), "less the full stop that ends it"
+        assert refusal.endswith(", beside any it names already"), "every reason, less the full stop that ends it"
         assert then == LATER["errs"]
         [log] = (await wire.send("get_log"))[-1]["result"]["entries"]
         assert log["error"] == failed["error"]

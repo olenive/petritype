@@ -13,7 +13,7 @@ import pytest
 
 from petritype import (
     Arcs, Clock, Extend, Guards, Key, KeyFailedError, ManualTime, NestedNets, Net, NetOperations, PassOn, Place, Placement, Remove, RunContext,
-    Runner, SetTokens, SubnetPlace, Timings, Transition, TryFailed,
+    ReadOnlyError, Runner, SetTokens, SubnetPlace, Timings, Transition, TryFailed,
 )
 
 NINE = datetime.datetime(2026, 12, 24, 9, tzinfo=datetime.timezone.utc)
@@ -179,7 +179,7 @@ def caught(write: str, net: Net) -> None:
 @pytest.mark.parametrize("asks", ["the transition function", "the placement function", "a guard"])
 @pytest.mark.parametrize("write", COMMANDS)
 def test_a_command_to_a_net_of_its_tree_it_does_not_hold_fails_what_asked(write: str, asks: str):
-    """Of what type its token is, or not: none of the three writes there."""
+    """Whatever token it gives, none of the three writes there, and that is told alone."""
     made: list[Net] = []
 
     def turns(turn: int) -> int:
@@ -204,12 +204,15 @@ def test_a_command_to_a_net_of_its_tree_it_does_not_hold_fails_what_asked(write:
     ], exposed=True)
     made.append(net)
     if asks == "a guard":
-        with pytest.raises(Exception, match="heavy"):
+        with pytest.raises(ReadOnlyError, match="the guard of transition 'Turn' asked for it") as refused:
             asyncio.run(NetOperations.fire(net, "Turn"))
+        assert refused.value.also == ()
         return
     firing = asyncio.run(NetOperations.fire(net, "Turn"))
     assert firing is not None and firing.outcome is not None and not firing.outcome.landed
-    assert firing.outcome.kind == asks.removeprefix("the ").replace(" ", "_") and "heavy" in str(firing.outcome.error.__cause__)
+    cause = firing.outcome.error.__cause__
+    assert firing.outcome.kind == asks.removeprefix("the ").replace(" ", "_")
+    assert isinstance(cause, ReadOnlyError) and cause.also == () and f"{asks} of transition 'Turn' asked for it" in str(cause)
 
 
 @pytest.mark.parametrize("write", WRITES)
@@ -249,7 +252,7 @@ def test_a_malformed_command_fails_it(malformed: Any, said: str, strict: bool):
 
 def test_a_command_s_refusal_traces_back_to_the_key():
     cause = Yard(lambda shed: WRITES["an Extend"](shed, [-1.0])).fire().error.__cause__
-    assert isinstance(cause.__cause__, KeyFailedError) and str(cause.__cause__.__cause__) == "no weight is below 0"
+    assert isinstance(cause, KeyFailedError) and str(cause.__cause__) == "no weight is below 0"
 
 
 @pytest.mark.parametrize("tokens", [["heavy"], [math.nan]])

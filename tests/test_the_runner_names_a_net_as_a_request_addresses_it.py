@@ -277,7 +277,7 @@ async def test_a_failure_for_a_write_its_reach_refuses_names_the_carried_net():
     await h.loaded("depot")
     lines = await h.send("fire", {"transition": "Park", "wait": True})
     assert failed(lines)["error"] == (
-        f"ValueError: a put into place 'Bays' is refused: input arc 'garage' reaches place 'Bays' of "
+        f"BeyondReachError: a put into place 'Bays' is refused: input arc 'garage' reaches place 'Bays' of "
         f"{named(the_garage)} with 1, and the transition function would put 2 there. Put no more, or declare a "
         f"higher most on the reach (Arcs.reach)"
     )

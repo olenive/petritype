@@ -19,7 +19,7 @@ from petritype import (
     Arcs, ExecutionMode, Failed, FiringInfo, Launched, NestedNets, Net, NetOperations, PassOn, Place, Port,
     ReadOnlyError, RunContext, Runner, Transition,
 )
-from petritype.core.net_components import CarriedWrites
+from petritype.core.outside_writes import OutsideWrites
 from tests.test_a_write_past_its_firing_s_limit_is_refused_at_once import CANCELLED, garage, refusal_words
 
 STOPPED = f"{CANCELLED}: its async function was stopped, and nothing runs on"
@@ -152,14 +152,15 @@ def test_a_change_by_a_function_on_a_thread_while_a_cancel_waits_for_an_async_on
     cancelled = Cancelled(beside=True)
     checked, go_on = threading.Event(), threading.Event()
     if held:
-        looked = CarriedWrites.ensure_fits
+        looked = OutsideWrites.ensure
 
-        def holding(*args: Any, **kwargs: Any) -> None:
+        def holding(*args: Any, **kwargs: Any) -> Any:
+            keys = looked(*args, **kwargs)
             checked.set()
             assert go_on.wait(5), "the test never let the write go on"
-            looked(*args, **kwargs)
+            return keys
 
-        monkeypatch.setattr(CarriedWrites, "ensure_fits", holding)
+        monkeypatch.setattr(OutsideWrites, "ensure", holding)
 
     def in_the_turn() -> None:
         (go_on if held else cancelled.paint_on).set()

@@ -88,7 +88,7 @@ def depot(
     ], exposed=True)
 
 
-def putting(*values: int, place: str = "Bays"):
+def putting(*values: Any, place: str = "Bays"):
     """A transition function that puts ``values`` into ``place`` of the garage and passes it on."""
     def park(garage: Net, **_given: Any) -> PassOn:
         NestedNets.put(garage, place, list(values))
@@ -298,7 +298,7 @@ class TestTheChangesATransitionFunctionMakes:
 
     def test_the_failed_keeps_the_refusal_so_the_runner_names_the_net_its_own_way(self):
         """A twin made anew, as for the other refusals that name a net."""
-        net = depot(putting(7, place="Log"), ("Bays",), garage())
+        net = depot(putting("opened", place="Log"), ("Bays",), garage())
         told: list[Any] = []
         NetOperations.observe(net, lambda event, _path, _net: told.append(event), inside=False)
         assert not fire(net).landed

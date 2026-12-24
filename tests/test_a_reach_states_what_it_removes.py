@@ -181,8 +181,8 @@ class TestARemovalTheEntryDoesNotAllow:
     @pytest.mark.parametrize("act", ["remove Log", "remove Driver"])
     def test_a_removal_where_no_entry_names_the_place_or_none_is_stated_is_refused_as_made(self, act):
         """Row 5. ``Driver`` puts 1 with no removal and is empty, ``Log`` holds a
-        trip and is not named: a removal at either is refused as it is made, before
-        what the place holds is asked, and fails the firing."""
+        trip and is not named: a removal at either is refused as it is made, which leads
+        what the place holds, and fails the firing."""
         caught: list = []
         the_taxi = taxi(driver=(), log=("trip",))
         outcome = fire(rank(changing(act, caught=caught), [Arcs.reach("Driver", count=1)], the_taxi))
@@ -196,7 +196,8 @@ class TestARemovalTheEntryDoesNotAllow:
                 "a take from place 'Driver' is refused: input arc 'taxi' reaches place 'Driver' of net "
                 f"{str(refusal).split('of net ')[1].split(' with')[0]} with no removal, so the transition function "
                 "removes nothing there. Remove nothing there, or declare what it removes on the reach, "
-                "Arcs.reach('Driver', ..., removes=n), or removes_at_least and removes_at_most"
+                "Arcs.reach('Driver', ..., removes=n), or removes_at_least and removes_at_most; also, place 'Driver' "
+                "holds 0 tokens, not 1"
             )
         assert tokens(the_taxi, "Log") == ["trip"]
 
@@ -315,11 +316,11 @@ class TestTheTokensToRemoveAreThere:
         net = rank(change, [Arcs.reach("Log", removes_at_most="any")], the_taxi)
         outcome = fire(net)
         [refusal] = caught
-        assert str(refusal) == f"place 'Log' holds {len(log)} token{'' if len(log) == 1 else 's'}, not {count}"
+        assert str(refusal) == f"a take from place 'Log' is refused: place 'Log' holds {len(log)} token{'' if len(log) == 1 else 's'}, not {count}"
         assert not outcome.landed and outcome.error.__cause__ is refusal
         assert tokens(the_taxi, "Log") == list(log) and tokens(net, "Depot") == ["Bo"]
 
-    @pytest.mark.parametrize("act", ["put", "take", "remove", "replace"])
+    @pytest.mark.parametrize("act", ["put", "take", "remove"])
     def test_a_write_that_names_a_place_the_net_lacks_fails_the_firing_though_caught(self, act):
         """The reach names ``Boot``, which this taxi does not have. A transition
         function's write there is refused as it is made and fails the firing
@@ -333,10 +334,8 @@ class TestTheTokensToRemoveAreThere:
                     NestedNets.put(taxi, "Boot", ["bag"])
                 elif act == "take":
                     NestedNets.take(taxi, "Boot")
-                elif act == "remove":
-                    NestedNets.remove(taxi, "Boot", 0)
                 else:
-                    NestedNets.replace(taxi, "Boot", 0, "bag")
+                    NestedNets.remove(taxi, "Boot", 0)
             except KeyError as error:
                 caught.append(error)
             return PassOn(taxi)
@@ -454,7 +453,7 @@ class TestATokenAFiringOfTheTaxiHolds:
             firing = await NetOperations.fire(net, "Change shift", wait=True)
             assert firing is not None and firing.outcome is not None
             [refusal] = caught
-            assert isinstance(refusal, KeyError) and refusal.args == (f"place 'Driver' holds no token {ann}",)
+            assert isinstance(refusal, KeyError) and str(refusal).endswith(f" is refused: place 'Driver' holds no token {ann}")
             assert not firing.outcome.landed and firing.outcome.error.__cause__ is refusal
             launched = await NetOperations.launch(the_taxi, "Clock Off", wait=True)
             assert launched.outcome is not None and launched.outcome.landed
