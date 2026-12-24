@@ -2888,8 +2888,11 @@ at whatever depth, and the loaded net is the one the process loaded.
   - **Tokens** are put, taken, removed or replaced only at its ports. A
     transition function that writes to another of its places fails its firing, an
     ordinary failure told as `failed` with the error (§7.1): the tokens it
-    took go back, and nothing it wrote into a net it took lands (below). A
-    call of the host's program is refused with an error. The runner's `inject`, at the top level or by `path` or
+    took go back, and nothing it wrote into a net it took lands (below). So
+    does one that puts there a token not of the place's type, or whose key
+    cannot be read (§13.1), refused as it is made and failing its try, of
+    `kind` `"transition_function"`, whatever the function makes of the refusal
+    (since 2026-12-24). A call of the host's program is refused with an error. The runner's `inject`, at the top level or by `path` or
     `nested_id`, answers `encapsulated_net` and adds nothing (§6.4). The outer
     net's own arcs on a subnet's ports are inside it, and land as before.
     Since 2026-11-27 the Python library, and since 2026-11-28 the Rust

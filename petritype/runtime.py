@@ -723,26 +723,35 @@ def _transition_named(net: Net, name: str) -> Optional[Transition]:
     return None
 
 
-def _reject(ctx: RunContext, reason: Union[str, BaseException]) -> bool:
+def _reject(ctx: RunContext, reason: Union[str, BaseException], write: bool = False) -> bool:
     """Strict mode raises; otherwise drop-and-log. Returns False (command not applied).
-    ``reason`` is why, in words or as the error that says it, whose words of the nets it
-    names a caller names as it names nets (``_Refusals.naming``). An error given is the
-    cause of the one raised, so a rejection traces back to where it began."""
-    if ctx.strict:
-        refused = ValueError(f"invalid command: {reason}")
-        if isinstance(reason, BaseException) and (
-            _Refusals.names_nets(reason) or _Refusals.quoted(reason)
-        ):
+    ``reason`` is why, in words or as the error that says it (``_rejected``). A ``write``
+    of tokens a transition function gave is kept for its firing to fail with, raised or
+    dropped (``EncapsulatedNets.keep_refused_write``)."""
+    if ctx.strict or write:
+        refused = _rejected(reason)
+        if write:
+            EncapsulatedNets.keep_refused_write(ctx.net, refused)
+        if ctx.strict:
+            raise refused
+    _log.warning("dropping invalid command: %s", reason)
+    return False
+
+
+def _rejected(reason: Union[str, BaseException]) -> ValueError:
+    """The error a rejected command raises, saying ``reason``, whose words of the nets it
+    names a caller names as it names nets (``_Refusals.naming``). An error given is its
+    cause, so a rejection traces back to where it began."""
+    refused = ValueError(f"invalid command: {reason}")
+    if isinstance(reason, BaseException):
+        refused.__cause__ = reason
+        if _Refusals.names_nets(reason) or _Refusals.quoted(reason):
             def words(name: Callable[[Net], str]) -> str:
                 said = _Refusals.words(reason, lambda net, _around: (name(net), name(net)))
                 return f"invalid command: {reason if said is None else said}"
 
             _Refusals.naming(refused, words)
-        if isinstance(reason, BaseException):
-            raise refused from reason
-        raise refused
-    _log.warning("dropping invalid command: %s", reason)
-    return False
+    return refused
 
 
 def _fire_now(ctx: RunContext, cmd: Fire) -> bool:
@@ -1025,16 +1034,16 @@ def _apply(ctx: RunContext, cmd: Command) -> bool:
             return False
         if not isinstance(cmd.tokens, list):
             return _reject(
-                ctx, f"{type(cmd).__name__}.tokens must be a list, got {type(cmd.tokens).__name__}"
+                ctx, f"{type(cmd).__name__}.tokens must be a list, got {type(cmd.tokens).__name__}", write=True,
             )
         for token in cmd.tokens:
             problem = _token_problem(token, place)
             if problem is not None:
-                return _reject(ctx, problem)
+                return _reject(ctx, problem, write=True)
         try:
             keys = _KeptKeys.landed(place, cmd.tokens)
         except (TypeError, ValueError) as error:
-            return _reject(ctx, error)
+            return _reject(ctx, error, write=True)
         act = "an Extend" if isinstance(cmd, Extend) else "a SetTokens"
         if not _tokens_allowed(ctx, cmd, act):
             return False
@@ -1125,10 +1134,10 @@ def _token_place(ctx: RunContext, key: PlaceKey) -> Optional[Place]:
     alone, which holds no tokens of its own."""
     place = ctx.net.place_named(key)
     if place is None:
-        _reject(ctx, f"unknown place {key!r}")
+        _reject(ctx, f"unknown place {key!r}", write=True)
         return None
     if isinstance(place, SubnetPlace):
-        _reject(ctx, f"{key!r} is a subnet place, which holds no tokens of its own; name one of its ports")
+        _reject(ctx, f"{key!r} is a subnet place, which holds no tokens of its own; name one of its ports", write=True)
         return None
     return place
 
@@ -1161,7 +1170,7 @@ def _one_token(ctx: RunContext, cmd: Union[Remove, Replace]) -> Optional[Place]:
         return None
     name = type(cmd).__name__
     if isinstance(cmd.token, bool) or not isinstance(cmd.token, int):
-        _reject(ctx, f"a {name} names its token by its id, a whole number, not {cmd.token!r}")
+        _reject(ctx, f"a {name} names its token by its id, a whole number, not {cmd.token!r}", write=True)
         return None
     if not _tokens_allowed(ctx, cmd, f"a {name}"):
         return None

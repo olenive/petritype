@@ -13978,15 +13978,22 @@ class Questions:
     @staticmethod
     def ensure_none_asked(net: "Net", act: str) -> None:
         """Refuse ``act`` on the net with ``ReadOnlyError`` while a question is being
-        asked in this context. The refusal is kept on the question and on every
-        question around it, and on the holds of a transition function that is running
-        and the firing of a placement function (``EncapsulatedNets.kept``), so that each
-        fails even if the error is caught on the way."""
+        asked in this context, the refusal kept (``kept``)."""
         asked = _ASKED.get()
         if asked is None:
             return
         why = {"control": _CONTROL_ASKED_WHY, "placement": _PLACEMENT_WHY}.get(asked.kind)
         refusal = _Refusals.read_only(asked.words(), net, act, why)
+        Questions.kept(asked, refusal)
+        raise refusal
+
+    @staticmethod
+    def kept(asked: Optional["_Asked"], refusal: Exception) -> None:
+        """Keep ``refusal``, of a change the function of the question ``asked`` asks for, on
+        that question and on every question around it, and on the holds of a transition
+        function that is running and the firing of a placement function
+        (``EncapsulatedNets.kept``), so that each fails even if the error is caught on the
+        way."""
         placing = False
         while asked is not None:
             placing = placing or asked.kind == "placement"
@@ -13998,7 +14005,6 @@ class Questions:
             # A placement function's as its own, so that a failure of its after it is told after the refusal.
             kind = "placement_function" if placing else "transition_function"
             EncapsulatedNets.kept(active, refusal, active.held, kind if active.held or placing else None)
-        raise refusal
 
 
 @dataclass(eq=False)
@@ -14587,6 +14593,26 @@ class EncapsulatedNets:
             return
         scoped = EncapsulatedNets._scoped(active, net)
         EncapsulatedNets.kept(active, refusal, scoped, "transition_function" if scoped else None)
+
+    @staticmethod
+    def keep_refused_write(net: Net, refusal: Exception) -> None:
+        """Keep ``refusal``, of a write into ``net`` refused for what it is, a token not of
+        its place's type or whose key cannot be read, say, for the firing whose transition
+        function made it, so that its try fails whatever the function makes of the refusal
+        (``rules/nets-inside-nets.md`` 15), where ``net`` is one a token the firing took or read
+        carries, or another net of its tree, in which it writes nothing. One on a net the
+        function built, and one the program meets, is theirs alone; one an abandoned function
+        meets follows from what ended its firing, and is not told. One a guard, a placement
+        function or another question meets fails what asked it, as any change it asks for
+        does (``Questions.kept``)."""
+        asked, active = _ASKED.get(), _ACTIVE_FIRING_IDS.get()
+        if asked is not None:
+            Questions.kept(asked, refusal)
+            return
+        if active is None or AbandonedFunctions.abandoned_as(active) is not None:
+            return
+        if EncapsulatedNets.holding(net) is not None or EncapsulatedNets.in_its_tree(net, active):
+            EncapsulatedNets.kept(active, refusal, EncapsulatedNets._scoped(active, net))
 
     @staticmethod
     def _scoped(active: "FiringTokenIds", net: Net) -> list[_Hold]:
@@ -15581,7 +15607,9 @@ class NestedNets:
         A transition function's put into a net it took with its token, or a net inside
         one, is checked here and lands with its firing (``CarriedWrites``): it returns no
         ids, and a token the firing took is moved in by passing it on, ``PassOn(token)``,
-        which nothing else may put. One whose firing only read the token is refused
+        which nothing else may put. A token of another type than the place's, or whose key
+        cannot be read, fails the firing's try, as its other refused writes do, though the
+        function catches the refusal (``EncapsulatedNets.keep_refused_write``). One whose firing only read the token is refused
         (``EncapsulatedNets.ensure_not_read``), and so is a transition function's put
         into any other net of its own tree (``ReadOnlyError``).
 
@@ -15600,12 +15628,16 @@ class NestedNets:
                 f"took into a port of a net it took with its token, where the put lands with the firing; anywhere "
                 f"else it puts a new token"
             )
-        for token in bare:
-            NetCheck.ensure_resident_token_type_matches_place_type(token, place)
         act = f"a put into {_place_words(place_name)}"
-        if firing is None:
-            Containment.ensure_one_place(bare, act, place, set())
-        keys = _KeptKeys.landed(place, bare)
+        try:
+            for token in bare:
+                NetCheck.ensure_resident_token_type_matches_place_type(token, place)
+            if firing is None:
+                Containment.ensure_one_place(bare, act, place, set())
+            keys = _KeptKeys.landed(place, bare)
+        except (TypeError, ValueError) as refusal:
+            EncapsulatedNets.keep_refused_write(inner, refusal)
+            raise
         NetClocks.ensure_may_enter(inner, bare, act)
         if firing is not None:
             CarriedWrites.ensure_reached(firing, inner, place_name, place, len(tokens), act)
