@@ -25,7 +25,7 @@ from petritype.core.net_components import (  # noqa: E402
     Place,
     NestedNets,
 )
-from petritype.core.serialisation import Templates  # noqa: E402
+from petritype.core.serialisation import JsonForm, Templates  # noqa: E402
 from petritype.runner.owner import Owner  # noqa: E402
 from petritype.runner.registry import Registry  # noqa: E402
 from saved_form_helpers import saved_form  # noqa: E402
@@ -259,8 +259,25 @@ class TestNetParameters:
         await harness.send("load", {"net": "transit", "params": {"destination": "Central"}})
         assert harness.owner._loaded.outer.net.params["destination"] == "Central"
         assert error(await harness.send("load", {"net": "transit", "params": {"destination": 3}})) == "invalid_params"
+        assert error(await harness.send("load", {"net": "transit", "params": {"destination": "Nowhere"}})) == "invalid_params"
         described = harness.owner.describe()["nets"][0]["params"]
-        assert described == [{"name": "destination", "type_name": "str | None", "required": False, "default": None}]
+        assert described == [{"name": "destination", "type_name": "Location | None", "required": False, "default": None}]
+
+    async def test_transit_takes_only_a_stop_of_its_loop_as_a_destination(self):
+        """As the Rust library's twin does: a net sent nowhere could not arrive."""
+        harness = Harness(transit)
+        await harness.send("load", {"net": "transit"})
+        params = harness.owner._loaded.outer.net.params
+        for stop in ("Depot", "Central", "Harbour", "Airport"):
+            assert (await harness.send("set_param", {"param": "destination", "value": stop}))[0]["method"] == "param_changed"
+            assert params["destination"] == stop
+        for value in ("Nowhere", "airport", "", ["Airport"]):
+            assert error(await harness.send("set_param", {"param": "destination", "value": value})) == "invalid_params"
+        assert params["destination"] == "Airport", "refused, so it stands"
+        bus = JsonForm.encode(harness.owner._loaded.outer.net.place("Depot").tokens[0])
+        assert error(await harness.send("inject", {"place": "Depot", "token": {**bus, "destination": "Nowhere"}})) == (
+            "invalid_token")
+        assert result(await harness.send("inject", {"place": "Depot", "token": {**bus, "destination": "Central"}}))
 
     async def test_an_unannotated_parameter_keeps_the_json_type_of_its_value(self):
         harness = Harness(wildlife)

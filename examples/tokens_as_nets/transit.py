@@ -53,6 +53,7 @@ under the path of the vehicle they happened in::
 from __future__ import annotations
 
 import asyncio
+from enum import StrEnum
 from typing import Literal, Optional, Union
 
 from pydantic import BaseModel
@@ -70,9 +71,18 @@ from petritype.core.net_components import (
 from petritype.core.nested import NestedNets
 from petritype.core.serialisation import Templates
 
-# The stops, in the order of the loop every vehicle follows.
-LOCATIONS = ("Depot", "Central", "Harbour", "Airport")
-NEXT_STOP = {stop: LOCATIONS[(index + 1) % len(LOCATIONS)] for index, stop in enumerate(LOCATIONS)}
+
+class Location(StrEnum):
+    """The stops, in the order of the loop every vehicle follows."""
+
+    DEPOT = "Depot"
+    CENTRAL = "Central"
+    HARBOUR = "Harbour"
+    AIRPORT = "Airport"
+
+
+LOCATIONS = tuple(stop.value for stop in Location)
+NEXT_STOP = {stop: Location(LOCATIONS[(index + 1) % len(LOCATIONS)]) for index, stop in enumerate(LOCATIONS)}
 Kind = Literal["Bus", "Tram", "Ferry", "Shuttle"]
 
 # The doors of each template, by name, in the order they are seeded and closed.
@@ -89,7 +99,7 @@ class Vehicle(BaseModel):
 
     name: str
     kind: Kind
-    destination: Optional[str] = None
+    destination: Optional[Location] = None
     cabin: Net
 
     def __petritype_nets__(self) -> dict[str, Net]:
@@ -342,7 +352,7 @@ def departure_from(stop: str):
     the cabin on. It leaves the cabin as it is: every door is closed already, which
     is what lets it depart."""
 
-    def depart(vehicle: Vehicle, destination: Optional[str]) -> Vehicle:
+    def depart(vehicle: Vehicle, destination: Optional[Location]) -> Vehicle:
         return vehicle.model_copy(update={"destination": destination if destination is not None else NEXT_STOP[stop]})
     depart.__name__ = f"depart_{stop.lower()}"
     return depart
@@ -445,7 +455,7 @@ WAITING = {"Depot": ["Ada", "Bram", "Cato"], "Central": ["Dara", "Eve"], "Harbou
 PASSENGERS = tuple(passenger for queue in WAITING.values() for passenger in queue)
 
 
-def build_city(record_events: bool = True, destination: Optional[str] = None) -> Net:
+def build_city(record_events: bool = True, destination: Optional[Location] = None) -> Net:
     """The seed: a bus with two seats at the depot and a ferry at the harbour, both
     boarding and empty; seven passengers waiting on three platforms; no
     destination override unless one is given, so every vehicle follows the loop."""
@@ -463,11 +473,11 @@ def build_city(record_events: bool = True, destination: Optional[str] = None) ->
 
 
 @petri_net(name="transit", description="Vehicles board, carry and alight passengers")
-def transit(destination: str | None = None) -> Net:
+def transit(destination: Location | None = None) -> Net:
     """The city as the runner loads it. ``destination`` is the net parameter of
     that name, the override of the loop, and its annotation is its declared type:
     the runner decodes ``set_param`` by it (PROTOCOL.md §6.4), so the override
-    takes a place name or ``null``, in either order, and refuses a number."""
+    takes one of the four stops or ``null``, in either order, and refuses anything else."""
     return build_city(destination=destination)
 
 
