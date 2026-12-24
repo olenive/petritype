@@ -82,7 +82,8 @@ Design notes realised here:
   `RunContext` drives included. A command the program makes is outside the net, so
   `Extend` and `SetTokens` at a place of an encapsulated net that is not one of its ports are
   refused with `EncapsulatedNetError`, raised in every context, strict or not, since the place
-  not being a port is a matter of the net's definition; a command a control of the net gives
+  not being a port is a matter of the net's definition; so is one refused for another reason
+  first (`PetritypeError.also`); a command a control of the net gives
   (`apply_control`, `by_control`) is inside and lands, pressed by the program or a viewer, and
   is refused to a transition function that holds the net, and to everyone while a firing holds
   it, until it lands. The knobs and `Fire` stay with the program (`EncapsulatedNets`).
@@ -266,8 +267,9 @@ class Remove:
     """Remove the token whose id is ``token`` (``Place.token_ids``) from a place, telling
     ``Removed``; the place's other tokens keep their ids. Refused as
     ``NestedNets.remove`` refuses: a token the place does not hold, one a firing took
-    included (``KeyError``), one a firing in flight reads (``HeldByFiringError``) and one
-    whose leaving would break the place's minimum (``BelowMinimumError``). ``place`` is a
+    included (``NoSuchTokenError``), one whose leaving would break the place's minimum
+    (``BelowMinimumError``), one a firing reads (``BeingReadError``) and one whose net has a
+    firing under way (``InFlightError``). ``place`` is a
     ``PlaceKey``, and an encapsulated net takes it at a port only, as for ``Extend``."""
 
     place: PlaceKey
@@ -370,7 +372,8 @@ class RunContext:
     - ``stop``      — an ``asyncio.Event``; set it to end ``run_indefinitely``, waiting
                       or not.
     - ``strict``    — if True, a malformed command raises; otherwise it is dropped-and-logged.
-                      A write an encapsulated net refuses raises either way (``EncapsulatedNetError``).
+                      A write an encapsulated net refuses raises either way (``EncapsulatedNetError``,
+                      or the reason that leads it, ``PetritypeError.also``).
     - ``threads``   — the thread limit a run states, a whole number, at least 1;
                       0, a negative, a number that is not whole, a boolean and text
                       are refused. One number for the tree the net is in, its outermost

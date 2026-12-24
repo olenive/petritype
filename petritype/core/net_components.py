@@ -14590,8 +14590,8 @@ class EncapsulatedNets:
       another tree: one it built, or one no place holds.
     - **Tokens.** From outside an encapsulated net, putting, taking or replacing tokens is
       allowed at its ports and refused at any other place with ``EncapsulatedNetError``
-      (``OutsideWrites``, and ``ensure_tokens`` for a transition function's): ``NestedNets.put`` and ``NestedNets.take``, the runtime's
-      ``Extend`` and ``SetTokens``, and the runner's ``inject``. A write at
+      (``OutsideWrites``, and ``ensure_tokens`` for a transition function's):
+      ``NestedNets.put`` and ``NestedNets.take``, the runtime's ``Extend`` and ``SetTokens``, and the runner's ``inject``. A write at
       ``Port(subnet place, port)`` is a write to a place of the net around the
       subnet, judged by that net's rule: an encapsulated net refuses it, since a port of a
       subnet place is never one of its own ports, and an exposed one lets it land at

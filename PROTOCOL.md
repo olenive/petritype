@@ -1894,8 +1894,9 @@ enforces that by its own means (§13.4).
   carries both (§4, §6, §7); an entry of `nets`, a subnet place's `subnet`
   and the answer to `get_token` carry `marking_stamp` (§6.5, §12.2, §12.7);
   and a driving request may carry `viewer` and `request_number`, and is
-  refused `overtaken` where a later one was applied first (§3, §6.7). A
-  reader of version 4 does not read version 3.
+  refused `overtaken` where a later one was applied first (§3, §6.7); and
+  the error of a write refused for several reasons tells the others in
+  `data` (§3). A reader of version 4 does not read version 3.
 - Version 3 differs from version 2 in these points. Most are names, each
   now the Petri net literature's term or plain words:
   - `edges` and `edge`, as keys and values, are `arcs` and `arc`
