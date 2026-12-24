@@ -309,6 +309,22 @@ class Frames:
         )
 
     @staticmethod
+    def errors_escaped(value: Any) -> Any:
+        """A copy of ``value``, a line or a part of one, with half a character written out
+        (``Characters.escaped``) in the text of each error it tells, ``error`` or
+        ``message`` at any depth: a function may raise an error with such a text, and a
+        failure is told whatever its text is."""
+        if isinstance(value, list):
+            return [Frames.errors_escaped(each) for each in value]
+        if not isinstance(value, dict):
+            return value
+        return {
+            key: Characters.escaped(each) if key in ("error", "message") and isinstance(each, str)
+            else Frames.errors_escaped(each)
+            for key, each in value.items()
+        }
+
+    @staticmethod
     def half_in(line: dict) -> str:
         """What of ``line`` holds half a character, to go after the error UTF-8 gives, the
         way a line that will not encode is told: a token by its id, its place and, where the
@@ -356,8 +372,9 @@ class ProtocolStream:
         """Write ``lines`` with one write and one flush, then record ``gauges``.
         False once the stream is broken (the host has gone).
 
-        A line that will not encode as JSON (``Frames.encode`` refuses a NaN or an
-        infinity, and anything ``json`` cannot write, nested too deep say) costs that line and not the
+        An error's text that holds half a character is written with that half escaped
+        (``Frames.errors_escaped``). A line that will not encode as JSON for anything
+        else (``Frames.encode`` refuses a NaN or an infinity, and anything ``json`` cannot write, nested too deep say) costs that line and not the
         process: an answer is written as an ``internal`` error to its request, and
         a notification is left out, which a host meets as a gap in the stamp
         (PROTOCOL.md §4) if it moved one. Either is reported on stderr. The owner
@@ -373,9 +390,14 @@ class ProtocolStream:
 
     @staticmethod
     def _encoded(line: dict) -> bytes:
-        """One line's bytes, or what stands in for a line that will not encode."""
+        """One line's bytes, its errors' texts escaped where they must be
+        (``Frames.errors_escaped``), or what stands in for a line that will not encode."""
         try:
-            return Frames.encode([line])
+            try:
+                return Frames.encode([line])
+            except UnicodeEncodeError:
+                line = Frames.errors_escaped(line)
+                return Frames.encode([line])
         except (TypeError, ValueError, RecursionError) as failure:
             error = f"{failure}{Frames.half_in(line) if isinstance(failure, UnicodeEncodeError) else ''}"
             request_id = line.get("id") if isinstance(line, dict) else None

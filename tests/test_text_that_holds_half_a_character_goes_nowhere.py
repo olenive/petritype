@@ -448,7 +448,7 @@ async def test_a_line_that_would_tell_its_colour_is_not_written_and_says_which_t
     ({"method": "nested", "params": {"nested_id": "5", "event": {"method": "added", "params": {
         "place": "Hall", "port": "Door", "id": "3", "label": HALF}}}},
      "token '3' of port 'Door' of subnet place 'Hall', in the net with nested_id 5, holds half a character at ['label']"),
-    ({"method": "failed", "params": {"firing": 3, "error": HALF}}, "half a character stands at ['params']['error']"),
+    ({"method": "failed", "params": {"firing": 3, "kind": HALF}}, "half a character stands at ['params']['kind']"),
     ({"id": "1", "result": {"place": "Out", "words": HALF}}, "half a character stands at ['result']['words']"),
     ({"id": "1", "result": {"values": ["b", HALF]}}, "half a character stands at ['result']['values'][1]"),
 ])

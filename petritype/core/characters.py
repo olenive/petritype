@@ -25,6 +25,11 @@ class Characters:
         return False
 
     @staticmethod
+    def escaped(text: str) -> str:
+        """``text`` with each half of a character written out, ``\\ud83d``, and all else as it is."""
+        return text.encode(errors="backslashreplace").decode() if Characters.holds_half_a_character(text) else text
+
+    @staticmethod
     def half_at(
         value: Any, members: Callable[[Any], Sequence[tuple[Any, Any]]] = lambda _item: (),
     ) -> Optional[tuple[tuple[Any, ...], str]]:

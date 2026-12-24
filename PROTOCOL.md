@@ -211,7 +211,8 @@ name a net they name it as a request addresses it: the loaded net by the name `l
 built say, by its template (`net 'Cabin' (not loaded)`) or as
 `a net that is not loaded`. So is a net that an error or a panic of the
 program's names in the library's words, where the runner can tell which net
-it is (since 2026-12-23).
+it is (since 2026-12-23). Half a character in an error's text, a surrogate
+alone, which UTF-8 cannot write, is written out as `\ud83d` (since 2026-12-24).
 
 A host that meets a code it does not know treats the response as a failed
 request with that code, keeping the code as written and reading the rest of

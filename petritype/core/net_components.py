@@ -7153,11 +7153,15 @@ class FiringInfo:
         outcome (``FiringOutcome.note``); a firing that fails, times out or is
         cancelled tells none. It is data: nothing in a net or the engine reads it, it
         is no part of the marking, and a save, a copy and a duplicate hold none.
-        Anything but a text is refused with ``TypeError``. A note set once the engine
+        Anything but a text is refused with ``TypeError``, and a text that holds half a
+        character, which could not be told on the wire, with ``ValueError``. A note set once the engine
         has let go of the firing (``abandoned``) is dropped with it, with no error, and
         is never told by a later try."""
         if not isinstance(text, str):
             raise TypeError(f"a firing's note is a text, not {_short_repr(text)}")
+        unfit = Characters.unfit_text(text, "a firing's note")
+        if unfit is not None:
+            raise ValueError(unfit)
         ids = self._ids
         running = ids.running
         # Under the lock its end takes (``AbandonedFunctions._let_go``): a note set once the firing, or its try, ended
