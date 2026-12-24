@@ -160,7 +160,7 @@ from petritype.core.net_components import (
     _Next,
     _REPLACED_BY_PASS_ON,
     _Refusals,
-    _RemovedAlready,
+    RemovedAlreadyError,
     _RunWatch,
     _Writers,
     _place_words,
@@ -914,7 +914,7 @@ def _refuse_write(
     its removal of a token it removed already. Raised or dropped, a transition function's
     fails its firing's try (``OutsideWrites.refusal``)."""
     refusal = OutsideWrites.refusal(ctx.net, found, firing)
-    if any(isinstance(each, (EncapsulatedNetError, UndeclaredReachError, _RemovedAlready)) for each in found):
+    if any(isinstance(each, (EncapsulatedNetError, UndeclaredReachError, RemovedAlreadyError)) for each in found):
         raise refusal
     return _refuse(ctx, refusal)
 

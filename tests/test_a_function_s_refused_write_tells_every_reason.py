@@ -16,8 +16,8 @@ import pytest
 from petritype import (
     Arcs, BeingReadError, BeyondReachError, EncapsulatedNetError, Extend, Guards, HeldByFiringError, InFlightError, Key,
     KeyFailedError, NestedNets, Net, NetOperations, NoSuchTokenError, PassOn, PetritypeError, Place, Placement,
-    PlaceFullError, Port, ReadOnlyError, RemovalBeyondReachError, Remove, Replace, RunContext, Runner, SetParam, SetTokens,
-    SubnetPlace, SwitchOff, Timings, TooFewTokensError, Transition, TryFailed, TypeMismatchError, UndeclaredReachError,
+    PlaceFullError, Port, ReadOnlyError, RemovalBeyondReachError, Remove, RemovedAlreadyError, Replace, RunContext, Runner,
+    SetParam, SetTokens, SubnetPlace, SwitchOff, Timings, TooFewTokensError, Transition, TryFailed, TypeMismatchError, UndeclaredReachError,
     petri_net,
 )
 from petritype.core.net_components import NetParams
@@ -175,7 +175,7 @@ def test_a_command_fails_the_try_with_every_reason_raised_or_dropped(strict: boo
 @pytest.mark.parametrize("write, reason", [
     (lambda net: drain(net, Extend("Turns", ["x"]), False), EncapsulatedNetError),
     (lambda net: drain(net, Extend("Bays", [5]), False), UndeclaredReachError),
-    (lambda net: (NestedNets.take(net, "Shelf"), drain(net, Remove("Shelf", ids(net, "Shelf")[0]), False)), ValueError),
+    (lambda net: (NestedNets.take(net, "Shelf"), drain(net, Remove("Shelf", ids(net, "Shelf")[0]), False)), RemovedAlreadyError),
 ], ids=["no port", "not in the reach", "removed already"])
 def test_a_command_is_raised_though_dropped_ones_are_logged(write: Callable[[Net], Any], reason: type):
     """As before every reason was told, whichever of them leads."""
@@ -278,10 +278,13 @@ def test_a_token_removed_already_stands_with_the_place_as_the_function_s_writes_
         f"a take from place 'Shelf' is refused: this transition function removed token {token} of place 'Shelf'"
         for token in ids(yard.shed, "Shelf")[1:]
     ]
-    assert isinstance(again, ValueError) and outcome.error.__cause__ is refusal
+    assert isinstance(again, RemovedAlreadyError) and isinstance(again, ValueError)
+    eight = ids(yard.shed, "Shelf")[1]
+    assert (again.place, again.token, again.act) == ("Shelf", eight, "a take from place 'Shelf'")
+    assert outcome.error.__cause__ is refusal
 
 
-def test_a_token_removed_already_may_lead_and_is_told_as_the_plain_error():
+def test_a_token_removed_already_may_lead_and_its_type_is_told():
     def twice(net: Net) -> None:
         NestedNets.remove(net, "Shelf", ids(net, "Shelf")[1])
         NestedNets.take(net, "Shelf", 2)
@@ -290,7 +293,7 @@ def test_a_token_removed_already_may_lead_and_is_told_as_the_plain_error():
     yard = Yard(twice, weighing=True, reaches=reaches, tries=2, bad=1)
     assert yard.fire().landed
     [failed] = yard.told
-    assert failed.error.startswith("ValueError: a take from place 'Shelf' is refused: this transition function removed token ")
+    assert failed.error.startswith("RemovedAlreadyError: a take from place 'Shelf' is refused: this transition function removed token ")
     assert "; also, firing 1 of transition 'Weigh' reads token " in failed.error
 
 

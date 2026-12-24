@@ -838,10 +838,16 @@ class ReachWithoutMostError(PetritypeError, ValueError):
         super().__init__(said)
 
 
-class _RemovedAlready(PetritypeError, ValueError):
-    """A transition function's removal of a token it removed already in the same firing
-    (``CarriedWrites.removed_already``): the plain ``ValueError`` it is raised as, able to
-    tell the other reasons (``PetritypeError.also``)."""
+class RemovedAlreadyError(PetritypeError, ValueError):
+    """A transition function's removal of a token it removed already in the same firing, from
+    a net it took with its token (``CarriedWrites.removed_already``). Nothing changed, and
+    it fails its firing's try, also where the function catches it.
+
+    Attributes:
+        place: The place, as the write named it (a ``Port`` pair for a port).
+        token: The id of the token removed already.
+        act: What was refused, in a few words.
+    """
 
     def __init__(self, place: Any, token: int, act: str):
         self.place = place
@@ -853,10 +859,6 @@ class _RemovedAlready(PetritypeError, ValueError):
             f"every token it needs from a place at once"
         )
         super().__init__(_Refusals.refused_words(act, self._reason))
-
-
-# It has no public name, so a failure that names its type names the plain error.
-_RemovedAlready.__name__ = _RemovedAlready.__qualname__ = "ValueError"
 
 
 class _MalformedSave(PetritypeError, TypeError, ValueError):

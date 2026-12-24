@@ -108,6 +108,7 @@ from petritype import (
     ReachWithoutMostError,
     ReadOnlyError,
     RemovalBeyondReachError,
+    RemovedAlreadyError,
     Results,
     RunContext,
     RunSummary,
@@ -603,6 +604,9 @@ def every_reason_of_a_refused_write(net: Net) -> list[Exception]:
     except RemovalBeyondReachError as over:
         would_remove: int = over.removed + over.removing - over.most
         print(over.net, over.place, over.transition, over.arc, would_remove)
+    except RemovedAlreadyError as again:
+        twice_removed: tuple[int, str] = (again.token, again.act)
+        print(again.place, twice_removed)
     except PetritypeError as refused:
         others: tuple[Exception, ...] = refused.also
         return [refused, *others]

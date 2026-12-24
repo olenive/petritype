@@ -13,8 +13,8 @@ from typing import Any, Optional
 from petritype.core.events import PlaceKey, Port
 from petritype.core.net_components import (
     _ACTIVE_FIRING_IDS, _ASKED, _PRESS_WHY, CarriedWrites, Containment, EncapsulatedNetError, EncapsulatedNets,
-    FiringTokenIds, HeldByFiringError, HeldTokens, Net, NetCheck, NetClocks, NestedNets, PetritypeError, Place, PlaceLimits, TypeMismatchError, _Holds,
-    _Kept, _KeptKeys, _Refusals, _RemovedAlready, _place_words,
+    FiringTokenIds, HeldByFiringError, HeldTokens, Net, NetCheck, NetClocks, NestedNets, PetritypeError, Place, PlaceLimits, RemovedAlreadyError, TypeMismatchError, _Holds,
+    _Kept, _KeptKeys, _Refusals, _place_words,
 )
 from petritype.core.pass_on import PassOn
 
@@ -221,7 +221,7 @@ class OutsideWrites:
         adding, removing = len(write.tokens) + len(write.unread), len(write.token_ids)
         if write.firing is not None:
             again = CarriedWrites.removed_already(write.firing, write.place, write.token_ids)
-            found += [_RemovedAlready(write.key, token_id, write.act) for token_id in again]
+            found += [RemovedAlreadyError(write.key, token_id, write.act) for token_id in again]
             limit = CarriedWrites.over_capacity(
                 write.firing, write.key, write.place, adding, removing - len(again), write.act,
             )
