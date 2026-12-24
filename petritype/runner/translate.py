@@ -361,7 +361,7 @@ class Paths:
 
 # A net as the library's words name one that no template built (``EncapsulatedNets.label``), its quote
 # marks as they are or as a ``repr`` escapes them: ``net '#7'``, or ``'#7'`` where it is named again.
-_LIBRARY_ID = re.compile(r"(?P<net>\b(?:the )?net )?(?P<quote>\\*')#(?P<id>\d+)(?P=quote)")
+_LIBRARY_ID = re.compile(r"(?P<net>\b(?:the )?net )?(?P<quote>\\*')#(?P<id>[0-9]+)(?P=quote)")
 
 
 class NetNames:

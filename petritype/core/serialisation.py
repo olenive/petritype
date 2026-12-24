@@ -126,7 +126,7 @@ def _unwritable_float(dumped: Any, path: str = "") -> Optional[tuple[str, float]
 
 
 # An instant as it is written (PROTOCOL.md §2): in UTC, with or without three digits of milliseconds.
-_INSTANT = re.compile(r"(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{3}))?Z")
+_INSTANT = re.compile(r"([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})(?:\.([0-9]{3}))?Z")
 
 
 class WrittenTimes:

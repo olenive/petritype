@@ -82,8 +82,9 @@ WAITS_ONLY = frozenset({"doubling"})
 _ARGUMENTS = ("length", "anchor", "time", "utc_offset")
 
 _MICROSECONDS_A_DAY = 86_400_000_000
-_TIME_OF_DAY = re.compile(r"(\d\d):(\d\d)(?::(\d\d))?")
-_UTC_OFFSET = re.compile(r"([+-])(\d\d):(\d\d)")
+# The digits 0 to 9 alone: ``\d`` takes those of every script.
+_TIME_OF_DAY = re.compile(r"([0-9]{2}):([0-9]{2})(?::([0-9]{2}))?")
+_UTC_OFFSET = re.compile(r"([+-])([0-9]{2}):([0-9]{2})")
 
 Length = Union[datetime.timedelta, Parameter]
 Instant = Union[datetime.datetime, Parameter]

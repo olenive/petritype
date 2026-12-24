@@ -153,6 +153,7 @@ No status raises for a designer's function that fails. A guard or a filter that 
 - A run applies, or puts back, every command it takes from its inbox.
 - A run until an instant on a clock that moves does what is due by then, as on one that stands still.
 - A simulated clock reads the exact sum of what it was advanced and what each rate gave, taken down once: 1 ms of real time at each of the rates 0.2, 0.4 and 0.4 reads 1 ms, where it read 0.
+- A time of day, an offset from UTC, an instant and a setting of the runner are read in the digits 0 to 9 alone, as in Rust, where a digit of any script was taken.
 - An observer that stops on failure no longer leaves a try unstarted, and an observer's error at an inline launch is not lost to one at its landing.
 - A take-turns member left by what no firing catches has had its turn.
 - A call, the runner's wake and a told return launch on the thread a landing or a return gave back.

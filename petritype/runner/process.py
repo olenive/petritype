@@ -160,10 +160,17 @@ class CommandLine:
         is a positive integer, else 30."""
         raw = environ.get(HEARTBEAT_ENV, "").strip()
         try:
-            ms = int(raw)
+            ms = CommandLine._whole_number(raw)
         except ValueError:
             return DEFAULT_HEARTBEAT_S
         return ms / 1000.0 if ms > 0 else DEFAULT_HEARTBEAT_S
+
+    @staticmethod
+    def _whole_number(text: str) -> int:
+        """``text`` as a whole number, in the digits 0 to 9; ``ValueError`` for any other."""
+        if not text.isascii():
+            raise ValueError(f"{text!r} is no whole number")
+        return int(text)
 
     @staticmethod
     def max_line_bytes(environ: Union[dict, os._Environ]) -> int:
@@ -172,7 +179,7 @@ class CommandLine:
         4 MiB."""
         raw = environ.get(MAX_LINE_ENV, "").strip()
         try:
-            limit = int(raw)
+            limit = CommandLine._whole_number(raw)
         except ValueError:
             return DEFAULT_MAX_LINE_BYTES
         return limit if limit > 0 else DEFAULT_MAX_LINE_BYTES
