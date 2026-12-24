@@ -143,12 +143,18 @@ class Labels:
         """The uncut rendering: the pydantic JSON dump if it works, else ``repr``.
         A model that holds a NaN or an infinity gets ``repr`` too:
         the dump writes each as ``null``, which reads as a value
-        that is missing, and ``repr`` writes ``nan`` and ``inf``."""
+        that is missing, and ``repr`` writes ``nan`` and ``inf``. So does one with half a
+        character in the key of a dict, for which the dump writes others."""
         if isinstance(token, BaseModel):
             try:
                 text = token.model_dump_json()
-                # The dump can only have misstated a float where it wrote a null.
-                if "null" not in text or _serialisation._unwritable_float(token.model_dump(mode="json")) is None:
+                # The dump can only have misstated a float where it wrote a null, and half a
+                # character in the key of a dict where it wrote what it puts there.
+                if (
+                    "null" not in text or _serialisation._unwritable_float(token.model_dump(mode="json")) is None
+                ) and (
+                    _serialisation.REPLACED not in text or Characters.half_at(token, JsonForm.members) is None
+                ):
                     return text
             except Exception:
                 pass
@@ -288,7 +294,7 @@ class Tokens:
     @staticmethod
     def json_value(token: Any) -> Any:
         """The token as plain JSON (for a serializable place). Raises if it has none."""
-        return JsonForm.encode(token)
+        return JsonForm.whole(token)
 
 
 class Paths:
@@ -678,6 +684,9 @@ class Controls:
         if kind == "text":
             if not isinstance(value, str):
                 raise ProtocolError(ErrorCode.INVALID_PARAMS, f"a text's value is a string, not {JsonWords.of(value)}")
+            half = Characters.unfit_text(value, "a text's value")
+            if half is not None:
+                raise ProtocolError(ErrorCode.INVALID_PARAMS, half)
             return value
         raise ProtocolError(ErrorCode.INTERNAL, f"the control has an unknown kind {kind!r}")
 

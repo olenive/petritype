@@ -123,7 +123,7 @@ from typing import Any, Awaitable, Callable, Coroutine, Optional, Sequence, Unio
 from pydantic import TypeAdapter
 
 from petritype.core import events as core_events
-from petritype.core.characters import JsonWords
+from petritype.core.characters import Characters, HalfCharacterError, JsonWords
 from petritype.core.clock import LAST_WORDS, Clock, ClockStates, RealTime
 from petritype.core.events import CarriedPlace, LaunchedToken, LeftBehind, PlaceKey, Port
 from petritype.core.firings import _OwnChange, Firing, Flights, Launching
@@ -2077,10 +2077,9 @@ class Owner:
             common["held_by"] = held
         value = None
         if record.serializable[place]:
-            try:
-                value = wire.TokenValue(kind="json", value=Tokens.json_value(token), **common)
-            except Exception:
-                value = None  # a token of a serializable type that will not dump: show its text
+            written = _as_json(token, wanted, place)
+            if written is not _MISSING:  # else a token of a serializable type that will not dump: show its text
+                value = wire.TokenValue(kind="json", value=written, **common)
         if value is None:
             value = wire.TokenValue(kind="text", text=_repr(token), **common)
         out.lines.append(Lines.result(request_id, self._addressed(record, value)))
@@ -2126,10 +2125,9 @@ class Owner:
                         match["port"] = port
                     match["token"] = view.entry(index).wire()
                     if record.serializable[key]:
-                        try:
-                            match["json"] = Tokens.json_value(token)
-                        except Exception:
-                            pass
+                        written = _as_json(token, match["token"]["id"], key)
+                        if written is not _MISSING:
+                            match["json"] = written
                     matches.append(match)
                 else:
                     matches.append(None)  # counted, not listed
@@ -2148,6 +2146,12 @@ class Owner:
             # alone selects nothing, since it holds no tokens (§12.7).
             places = WireFilters.places(places, self._place_names(record), '"places"')
         values = Query.distinct(record.net, key, places)
+        for value in values:
+            try:
+                Characters.ensure_whole(value, "it")
+            except HalfCharacterError as error:
+                place, token = _first_with(record, key, value)
+                raise _unwritten(f"key {key!r} of token '{token}'", place, error) from error
         out.lines.append(Lines.result(request_id, wire.DistinctResult(
             marking_stamp=record.marking_stamp, **self._run_told(), key=key, values=values,
         )))
@@ -4379,6 +4383,33 @@ class Owner:
     def _live(self, record: Optional[_NetRecord], place: PlaceKey, token_id: int) -> Any:
         node = record.place_nodes.get(place) if record is not None else None
         return _resting(node, token_id) if node is not None else _MISSING
+
+
+def _as_json(token: Any, token_id: str, place: PlaceKey) -> Any:
+    """``token`` of ``place`` as an answer gives its value, ``_MISSING`` where it has no JSON
+    form; ``internal`` naming it where it holds half a character, which no landing judges."""
+    try:
+        return Tokens.json_value(token)
+    except Exception as error:
+        if Characters.half_behind(error):
+            raise _unwritten(f"token {token_id!r}", place, error) from error
+        return _MISSING
+
+
+def _first_with(record: _NetRecord, key: str, value: Any) -> tuple[PlaceKey, int]:
+    """The place and the id of the first token whose ``key`` is ``value``, which ``Query.distinct``
+    gave of the net."""
+    return next(
+        (place, node.token_ids[index]) for place, node in record.place_nodes.items()
+        if isinstance(node, Place) and key in (node.keys or {}) for index, token in enumerate(node.tokens)
+        if Keys.one(node, token, key, Keys.kept_at(node, index, token)) == value
+    )
+
+
+def _unwritten(what: str, place: PlaceKey, error: Exception) -> ProtocolError:
+    """``internal`` for an answer that would hold ``what``, of ``place``, which ``error`` keeps
+    from being written as JSON."""
+    return ProtocolError(ErrorCode.INTERNAL, f"{what} of {_place_words(place)} will not encode as JSON: {error}")
 
 
 # --- the coroutines handed out ---

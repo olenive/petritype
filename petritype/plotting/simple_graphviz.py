@@ -33,7 +33,11 @@ class SimpleGraphvizVisualization:
     def place_node_text(node: Place) -> str:
         """The text of ``place_node_label``, not yet escaped."""
         label = "\n".join([node.name, f"({TypeNames.of(node.type)})", *NodeLabel.limit_lines(node)])
-        value_strings = [str(x) for x in node.tokens]
+        ids = node.token_ids
+        value_strings = [
+            NodeLabel.whole(str(x), f"token {ids[at]} of" if at < len(ids) else "a token of", node.name)
+            for at, x in enumerate(node.tokens)
+        ]
         tokens_string = "\n".join(value_strings)
         return f"{label}\n{tokens_string}"
 

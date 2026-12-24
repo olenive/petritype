@@ -11,6 +11,7 @@ from rustworkx import NodeIndices, PyDiGraph
 from petritype.core.data_structures import (
     FunctionFullName, FunctionWithAnnotations, NodeIndex, TypeName, TypeRelationship, TypeVariableWithAnnotations
 )
+from petritype.core.characters import Characters, HalfCharacterError
 from petritype.core.events import PlaceKey, Port
 from petritype.core.net_components import (
     DEFAULT_WAIT_BETWEEN_TRIES, Arcs, EncapsulatedNets, Firable, InputArc, Net, NetOperations, OutputArc,
@@ -48,6 +49,17 @@ class NodeLabel:
         if len(token_info) > maximum_length:
             token_info = token_info[:maximum_length] + "..."
         return token_info
+
+    @staticmethod
+    def whole(said: str, token: str, place: str) -> str:
+        """``said``, the text a drawing writes for ``token`` of ``place``; ``ValueError`` where
+        it holds half a character, which Graphviz cannot be given: no landing judges a
+        token's text, so a transition function may have made one."""
+        try:
+            Characters.ensure_whole(said, "its text")
+        except HalfCharacterError as error:
+            raise ValueError(f"{token} place {place!r} cannot be drawn: {error}") from error.__cause__
+        return said
 
     @staticmethod
     def default_place(
@@ -92,8 +104,8 @@ class NodeLabel:
             token_summariser = NodeLabel.default_token_summariser
         holders = held or {}
 
-        def line(token: Any, firings: Sequence[int]) -> str:
-            said = token_summariser(token)
+        def line(token: Any, firings: Sequence[int], named: str) -> str:
+            said = NodeLabel.whole(token_summariser(token), named, node.name)
             if not firings:
                 return said
             if len(firings) == 1:
@@ -102,26 +114,27 @@ class NodeLabel:
             return f"{said} (held by firings {', '.join(str(each) for each in first)} and {last})"
 
         ids = list(node.token_ids)
-        pairs: list[tuple[Any, Sequence[int]]] = []
+        pairs: list[tuple[Any, Sequence[int], str]] = []
         kept: list[Optional[Mapping[str, Any]]] = []
         for at, token in enumerate(node.tokens):
-            pairs.append((token, holders.get(ids[at], ()) if at < len(ids) else ()))
+            known = at < len(ids)
+            pairs.append((token, holders.get(ids[at], ()) if known else (), f"token {ids[at]} of" if known else "a token of"))
             kept.append(Keys.kept_at(node, at, token) if filter is not None else None)
         for token, firing, keys in held_taken:
-            pairs.append((token, (firing,)))
+            pairs.append((token, (firing,), f"the token firing {firing} took from"))
             kept.append(keys)
         type_name = TypeNames.of(node.type)
         limits = "".join(f"\n{each}" for each in NodeLabel.limit_lines(node))
         if filter is None:
             label = f"{node.name}\n({type_name}){limits}"
-            value_strings = [line(token, firing) for token, firing in pairs]
+            value_strings = [line(*each) for each in pairs]
         else:
             shown = [
-                (token, firing) for (token, firing), keys in zip(pairs, kept)
-                if Filtering.keeps(filter, node, token, params or {}, keys)
+                each for each, keys in zip(pairs, kept)
+                if Filtering.keeps(filter, node, each[0], params or {}, keys)
             ]
             label = f"{node.name}\n({type_name}) {len(shown)} / {len(pairs)}{limits}"
-            value_strings = [line(token, firing) for token, firing in shown]
+            value_strings = [line(*each) for each in shown]
             hidden = len(pairs) - len(shown)
             if hidden:
                 value_strings.append(f"({hidden} hidden by filter)")

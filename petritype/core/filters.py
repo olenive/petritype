@@ -115,6 +115,9 @@ def unfit_members(function: str, given: dict[str, Any]) -> Optional[str]:
             f"the value of filter {function!r} is a string, a whole number, true or false, or a finite number "
             f"with a fraction, not {JsonWords.of(given['value'])}"
         )
+    unfit = Characters.unfit_text(given.get("value"), f"the value of filter {function!r}")
+    if unfit is not None:
+        return unfit
     if "values" in given:
         values = given["values"]
         if not values:
@@ -124,6 +127,10 @@ def unfit_members(function: str, given: dict[str, Any]) -> Optional[str]:
                 "the values of filter 'one_of' are strings, whole numbers, true or false, or finite numbers with a "
                 "fraction"
             )
+        for value in values:
+            unfit = Characters.unfit_text(value, "a value of filter 'one_of'")
+            if unfit is not None:
+                return unfit
     if "filters" in given:
         filters = given["filters"]
         if not filters:

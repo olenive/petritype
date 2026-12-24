@@ -4129,6 +4129,14 @@ class ExternalState(BaseModel):
     # Checked when the transition is built (``Transition``), so the refusal names it.
     recheck_every: Any = None
 
+    @field_validator("what")
+    @classmethod
+    def _whole_text(cls, value: Optional[str]) -> Optional[str]:
+        why = Characters.unfit_text(value, "what a transition reads of external state")
+        if why is not None:
+            raise ValueError(why)
+        return value
+
     if TYPE_CHECKING:
         def __init__(self, *, what: Optional[str] = None, recheck_every: Optional[datetime.timedelta] = None) -> None: ...
 
@@ -6967,7 +6975,12 @@ class Constants:
         while stack:
             item, path = stack.pop()
             kind = type(item)
-            if item is None or kind in (bool, int, str):
+            if item is None or kind in (bool, int):
+                continue
+            if kind is str:
+                half = Characters.shown_half(item)
+                if half is not None:
+                    return half
                 continue
             if kind is float:
                 if not math.isfinite(item):
@@ -6981,6 +6994,9 @@ class Constants:
                     for key, held in item.items():
                         if type(key) is not str:
                             return f"a dict with the key {key!r}, which is no string"
+                        half = Characters.shown_half(key)
+                        if half is not None:
+                            return f"a dict with the key {half}"
                         stack.append((held, inner))
                 else:
                     stack.extend((held, inner) for held in item)

@@ -83,6 +83,9 @@ def petri_net(
         why = Characters.unfit_name(given, what)
         if why is not None:
             raise ValueError(why)
+    why = Characters.unfit_text(description, f"the description of net {name!r}")
+    if why is not None:
+        raise ValueError(why)
 
     def decorator(fn: F) -> F:
         config = {

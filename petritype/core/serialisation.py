@@ -55,10 +55,13 @@ the saved form of a net that a nested token carries (nets as tokens, R5).
 from __future__ import annotations
 
 import bisect
+import collections
 import copy
+import dataclasses
 import datetime
 import functools
 import inspect
+import itertools
 import json
 import math
 import re
@@ -68,7 +71,7 @@ from typing import Any, Callable, Optional, get_origin
 
 from pydantic import BaseModel, PydanticUserError, TypeAdapter
 
-from petritype.core.characters import Characters, JsonWords
+from petritype.core.characters import Characters, HalfCharacterError, JsonWords
 from petritype.core.clock import EPOCH
 from petritype.core.events import Resynced
 from petritype.core.net_components import (
@@ -101,6 +104,8 @@ from petritype.core.net_components import (
 from petritype.core.outside_writes import OutsideWrites
 
 JSON_SCALARS = (bool, int, float, str)
+# What pydantic writes in place of half a character in the key of a dict.
+REPLACED = "\ufffd"
 
 SAVED_KEYS = ("template", "marking", "params", "built_with", "switched_on", "counts")
 # The keys a form must give: a saved one, and one in a subnet place's entry. A marking alone is neither.
@@ -254,6 +259,31 @@ class JsonForm:
         return json.loads(json.dumps(token, allow_nan=False))
 
     @staticmethod
+    def whole(token: Any) -> Any:
+        """``encode``, for what is written out: ``HalfCharacterError`` where the form holds
+        half a character, which no landing judges and UTF-8 cannot write, or where a dict's key
+        in a model does, for which pydantic writes other characters, or raises."""
+        try:
+            written = JsonForm.encode(token)
+        except UnicodeEncodeError as error:
+            Characters.ensure_whole(token, "it", JsonForm.members)
+            raise HalfCharacterError("it holds half a character") from error
+        Characters.ensure_whole(written, "it")
+        if isinstance(token, BaseModel) and REPLACED in json.dumps(written, ensure_ascii=False):
+            Characters.ensure_whole(token, "it", JsonForm.members)
+        return written
+
+    @staticmethod
+    def members(item: Any) -> Sequence[tuple[Any, Any]]:
+        """What ``item``, met in a token, holds, by position or by name, for
+        ``Characters.half_at``: not what a net does, which is written token by token."""
+        if isinstance(item, (tuple, set, frozenset, collections.deque)):
+            return list(enumerate(item))
+        if isinstance(item, Net) or not (isinstance(item, BaseModel) or dataclasses.is_dataclass(item)):
+            return ()
+        return [*getattr(item, "__dict__", {}).items(), *(getattr(item, "__pydantic_extra__", None) or {}).items()]
+
+    @staticmethod
     def validate(target: Any, value: Any) -> Any:
         """Validate wire input as the JSON it arrived as, in pydantic's strict
         mode. ``target`` is a model class or a ``TypeAdapter``. Raises
@@ -267,11 +297,13 @@ class JsonForm:
         or a ``set``), strict JSON mode takes them. It accepts a JSON integer
         for a ``float`` and makes it a ``float``. The value is re-serialised
         with ``json.dumps`` (never ``NaN``), so a value that is not plain JSON
-        raises ``ValueError`` too."""
+        raises ``ValueError`` too, as does one that holds half a character."""
         try:
             text = json.dumps(value, allow_nan=False)
         except (TypeError, ValueError) as error:
             raise ValueError(f"not plain JSON: {error}") from error
+        if "\\ud" in text:  # half of a character, or both, as ``json`` writes them in ASCII
+            Characters.ensure_whole(value, "it")
         if isinstance(target, TypeAdapter):
             return target.validate_json(text, strict=True)
         return target.model_validate_json(text, strict=True)
@@ -449,12 +481,15 @@ class JsonForm:
         type and is built by its own constructor, ``Colour("red")``, so a
         token's JSON form can stay ``"red"`` while its type adds behaviour (a
         ``fill``); a constructor that refuses the value raises ``ValueError``
-        as a mismatch does."""
+        as a mismatch does. Text that holds half a character, at any depth, is refused:
+        no landing judges it later."""
         if isinstance(place_type, type) and issubclass(place_type, BaseModel):
             return JsonForm.validate(place_type, payload)
         scalar = JsonForm.scalar(place_type)
         if scalar is None:
             raise ValueError(f"{getattr(place_type, '__name__', place_type)} has no JSON form")
+        if isinstance(payload, str):
+            Characters.ensure_whole(payload, "it")
         if payload is None or not isinstance(payload, JSON_SCALARS):
             raise ValueError(f"expected a JSON scalar for {place_type.__name__}, got {type(payload).__name__}")
         if scalar is bool:
@@ -601,7 +636,8 @@ class NetJson:
         """``{place: [tokens as JSON]}`` for every place, oldest token first, and
         for a subnet place ``[its subnet's saved form]``. Raises ``TypeError``
         naming the place if one has no JSON form or a subnet place holds a net
-        built without a template, and ``ValueError`` if a token will not encode.
+        built without a template, and ``ValueError`` naming the token if one will not
+        encode, one that holds half a character included.
 
         A marking holds only landed work. A token a firing reserved or in flight took
         stays the engine's, so it is written in its place, where it was among the
@@ -612,9 +648,9 @@ class NetJson:
         once. The firing is not saved: after a restore its tokens are free and its
         transition may fire again."""
         EncapsulatedNets.ensure_may_read(net, "reading the marking")
-        taken: dict[int, list[tuple[int, Any]]] = {}
-        for place, _, stamp, token, _keys in NetOperations._out_with_firings(net):
-            taken.setdefault(id(place), []).append((stamp, token))
+        taken: dict[int, list[tuple[int, Optional[int], Any]]] = {}
+        for place, token_id, stamp, token, _keys in NetOperations._out_with_firings(net):
+            taken.setdefault(id(place), []).append((stamp, token_id, token))
         marking: dict[str, list] = {}
         for place in net.places:
             if isinstance(place, SubnetPlace):
@@ -623,24 +659,43 @@ class NetJson:
                 continue
             if not JsonForm.place_type(place.type):
                 raise TypeError(f"place {place.name!r} ({place.type}) has no JSON form, so the marking cannot be saved")
-            try:
-                marking[place.name] = [
-                    JsonForm.encode(token) for token in NetJson._landed(place, taken.get(id(place), []))
-                ]
-            except Exception as error:
-                raise ValueError(f"a token of {place.name!r} will not encode as JSON: {error}") from error
+            marking[place.name] = NetJson._written(place, NetJson._landed(place, taken.get(id(place), [])))
         return marking
 
     @staticmethod
-    def _landed(place: Place, taken: list[tuple[int, Any]]) -> list:
-        """``place``'s tokens as a save writes them: those it holds, and ``taken``,
-        each token a firing took from it with its arrival stamp, where the stamp puts
-        it among the others, as a failed firing puts it back (``put_back_taken``)."""
-        tokens, stamps = list(place.tokens), list(place._arrivals)
-        for stamp, token in taken:
+    def _written(place: Place, landed: list[tuple[Optional[int], Any]]) -> list:
+        """The tokens of ``place``, each with its id, as JSON, looked through for half a
+        character all at once, and one by one (``JsonForm.whole``) where one holds it or
+        will not encode, to name it."""
+        try:
+            written = [JsonForm.encode(token) for _token_id, token in landed]
+            text = json.dumps(written, ensure_ascii=False)
+            if not Characters.holds_half_a_character(text) and REPLACED not in text:
+                return written
+        except Exception:
+            pass
+        written = []
+        for token_id, token in landed:
+            try:
+                written.append(JsonForm.whole(token))
+            except Exception as error:
+                raise ValueError(
+                    f"{'a token' if token_id is None else f'token {token_id}'} of {place.name!r} will not encode as "
+                    f"JSON: {error}"
+                ) from error
+        return written
+
+    @staticmethod
+    def _landed(place: Place, taken: list[tuple[int, Optional[int], Any]]) -> list[tuple[Optional[int], Any]]:
+        """``place``'s tokens as a save writes them, each with its id: those it holds, and
+        ``taken``, each token a firing took from it with its arrival stamp, where the stamp
+        puts it among the others, as a failed firing puts it back (``put_back_taken``)."""
+        ids: list[Optional[int]] = [*place._token_ids]
+        tokens, stamps = list(itertools.zip_longest(ids, place.tokens)), list(place._arrivals)
+        for stamp, token_id, token in taken:
             at = bisect.bisect_left(stamps, stamp)
             stamps.insert(at, stamp)
-            tokens.insert(at, token)
+            tokens.insert(at, (token_id, token))
         return tokens
 
     @staticmethod

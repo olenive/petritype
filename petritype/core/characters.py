@@ -2,11 +2,17 @@
 surrogate alone (``"\\ud800"``), which cannot be written as UTF-8."""
 
 import json
+from collections.abc import Callable, Sequence
 from typing import Any, Optional
 
 
+class HalfCharacterError(ValueError):
+    """What is to be written, or was given, holds half a character. The error UTF-8 gives is
+    its cause."""
+
+
 class Characters:
-    """Functions that find half a character in text, and judge a name."""
+    """Functions that find half a character in text, and judge a name and other text."""
 
     @staticmethod
     def holds_half_a_character(text: str) -> bool:
@@ -19,26 +25,93 @@ class Characters:
         return False
 
     @staticmethod
-    def half_in_json(value: Any, at: str = "") -> Optional[str]:
-        """The path to the first text of ``value``, plain JSON, that holds half a
-        character, a key of an object included, ``at`` being the path to ``value``;
-        ``None`` where there is none."""
-        if isinstance(value, str):
-            return at if Characters.holds_half_a_character(value) else None
-        if isinstance(value, dict):
-            half = next((key for key in value if Characters.holds_half_a_character(key)), None)
-            if half is not None:
-                return f"{at}[{half!r}]"
-            members: Any = value.items()
-        elif isinstance(value, list):
-            members = enumerate(value)
-        else:
-            return None
-        for name, member in members:
-            found = Characters.half_in_json(member, f"{at}[{name!r}]")
-            if found is not None:
-                return found
+    def half_at(
+        value: Any, members: Callable[[Any], Sequence[tuple[Any, Any]]] = lambda _item: (),
+    ) -> Optional[tuple[tuple[Any, ...], str]]:
+        """The first text of ``value``, plain JSON nested to any depth, that holds half a
+        character, a key of an object included, with the path to it; ``None`` where there
+        is none. ``members`` gives what anything else in it holds, by name, or nothing."""
+        if isinstance(value, (dict, list)):
+            try:  # one pass at the speed of ``json``, for all but what holds one
+                if not Characters.holds_half_a_character(json.dumps(value, ensure_ascii=False)):
+                    return None
+            except (TypeError, ValueError, RecursionError):  # no plain JSON
+                pass
+        stack: list[tuple[Any, Any]] = [(value, None)]  # with its path, as (the path before, the last step)
+        while stack:
+            item, path = stack.pop()
+            if isinstance(item, str):
+                if Characters.holds_half_a_character(item):
+                    return Characters._steps(path), item
+            elif isinstance(item, dict):
+                for key in item:
+                    for text in key if isinstance(key, tuple) else (key,):
+                        if isinstance(text, str) and Characters.holds_half_a_character(text):
+                            return Characters._steps((path, key)), text
+                stack.extend([(member, (path, key)) for key, member in reversed(item.items())])
+            elif isinstance(item, list):
+                stack.extend([(item[at], (path, at)) for at in range(len(item) - 1, -1, -1)])
+            else:
+                stack.extend([(member, (path, name)) for name, member in reversed(members(item))])
         return None
+
+    @staticmethod
+    def _steps(path: Any) -> tuple[Any, ...]:
+        steps = []
+        while path is not None:
+            path, step = path
+            steps.append(step)
+        return tuple(reversed(steps))
+
+    @staticmethod
+    def path_words(steps: tuple[Any, ...]) -> str:
+        """A path as a sentence writes it: ``['a'][1]``."""
+        return "".join([f"[{step!r}]" for step in steps])
+
+    @staticmethod
+    def half_in_json(value: Any) -> Optional[str]:
+        """The path ``half_at`` finds in ``value``, in words, or ``None``."""
+        found = Characters.half_at(value)
+        return None if found is None else Characters.path_words(found[0])
+
+    @staticmethod
+    def ensure_whole(
+        value: Any, what: str, members: Callable[[Any], Sequence[tuple[Any, Any]]] = lambda _item: (),
+    ) -> None:
+        """``HalfCharacterError`` where ``value``, plain JSON, holds half a character, saying
+        where: ``what`` is the thing it is, for the message, and ``members`` as for ``half_at``."""
+        found = Characters.half_at(value, members)
+        if found is None:
+            return
+        steps, text = found
+        try:
+            text.encode()
+        except UnicodeEncodeError as error:
+            at = f" at {Characters.path_words(steps)}" if steps else ""
+            raise HalfCharacterError(f"{what} holds half a character{at}") from error
+
+    @staticmethod
+    def half_behind(error: Optional[BaseException]) -> bool:
+        """Whether ``error`` is a ``HalfCharacterError`` or was raised from one, at any remove."""
+        while error is not None and not isinstance(error, HalfCharacterError):
+            error = error.__cause__ or error.__context__
+        return error is not None
+
+    @staticmethod
+    def shown_half(text: Any) -> Optional[str]:
+        """``text`` as a refusal of it says, ``'a\\ud83d', which holds half a character``, cut to
+        a readable length, or ``None`` where it holds none. What is no text is judged elsewhere."""
+        if not isinstance(text, str) or not Characters.holds_half_a_character(text):
+            return None
+        shown = repr(text)
+        return f"{shown if len(shown) <= 80 else shown[:77] + '...'}, which holds half a character"
+
+    @staticmethod
+    def unfit_text(text: Any, what: str) -> Optional[str]:
+        """Why ``text`` cannot be ``what``, text of a net's definition or of a request, or
+        ``None``: it holds half a character."""
+        shown = Characters.shown_half(text)
+        return None if shown is None else f"{what} is {shown}"
 
     @staticmethod
     def unfit_name(name: Any, what: str) -> Optional[str]:

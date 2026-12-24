@@ -109,6 +109,10 @@ No status raises for a designer's function that fails. A guard or a filter that 
 
 - **A name or a parameter's value that holds half a character is refused**, a surrogate alone, `"\ud800"`, which UTF-8 cannot write, so that it could be neither saved nor sent: a name as it is given, a value as it is declared or set, with `ParamNotSerializableError`.
 
+- **So is half a character in a token that a request or a saved form brings in**, an `inject` (`invalid_token`), a load and a restore, in the text of a press and of a launch (`invalid_params`), and in a net's definition as it is given: a filter's fixed value, a transition's constant, `ExternalState(what=...)`, a control's label and the text of its config, and a net's description.
+
+- **A save refuses a token that holds half a character**, which a transition function may still make, since no landing judges it. It wrote what no other reader of JSON takes, and other characters in its place where it stood in the key of a model's dict. A token that has no JSON form is named by its id: `token 3 of 'Notes' will not encode as JSON: ...`, where the refusal said `a token of 'Notes'`. `get_token`, `query` and `distinct` answer `internal` and name the token, as does any other answer that would hold its half character, in a key or its `fill`; a notification left out for it names it on stderr, and a drawing fails and names it.
+
 - **A value of a net, a request or a saved form stands in a sentence as the wire writes it**, `not true`, `not null`, `not "x"`, where it stood in Python's words; the traffic light notes a launch value so too.
 
 - **The conformance net `transit` takes only one of its four stops as a `destination`**, of the net and of a vehicle, `invalid_params` and `invalid_token` for any other text, as the Rust library's does.

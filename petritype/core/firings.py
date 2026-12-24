@@ -69,7 +69,7 @@ from typing import Any, Callable, Iterable, Iterator, Literal, NoReturn, Optiona
 
 from pydantic import BaseModel, ConfigDict
 
-from petritype.core.characters import JsonWords
+from petritype.core.characters import Characters, JsonWords
 from petritype.core.clock import ClockState, ClockStates, RealTime
 from petritype.core.events import ArcToken, InnerFiring, LaunchValue, PathStep, TryFailed, TryLaunched
 from petritype.core.net_components import (
@@ -2583,7 +2583,10 @@ class Launching:
     @staticmethod
     def checked_value(value: Any) -> LaunchValue:
         """``value`` as a launch hands it to a firing: ``None``, ``True`` or ``False``, a
-        finite number or a text; anything else is refused with ``ValueError``."""
+        finite number or a text of whole characters; anything else is refused with ``ValueError``."""
+        half = Characters.shown_half(value)
+        if half is not None:
+            raise ValueError(f"a launch hands its firing {half}")
         if value is None or isinstance(value, (bool, str, int)):
             return value
         if isinstance(value, float) and math.isfinite(value):

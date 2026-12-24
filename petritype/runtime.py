@@ -111,6 +111,7 @@ from typing import Any, Callable, Literal, NoReturn, Optional, Sequence, Union
 
 from pydantic import BaseModel, ConfigDict
 
+from petritype.core.characters import Characters
 from petritype.core.clock import LAST_WORDS, ClockStates, _instant
 from petritype.core.firings import Firing, Flights, Launching, _Flight
 from petritype.core.net_components import (
@@ -544,6 +545,9 @@ class ControlSpec:
             refuse(f"action is one of {', '.join(CONTROL_ACTIONS)} or None, not {spec.action!r}")
         if not isinstance(spec.label, str):
             raise ValueError(f"a control's label is a string, not {spec.label!r}")
+        unfit = Characters.unfit_text(spec.label, "a control's label")
+        if unfit is not None:
+            raise ValueError(unfit)
         if not isinstance(spec.node, str):
             refuse(f"node is the name of a place or a transition, or \"\" for none, not {spec.node!r}")
         if not callable(spec.to_command):
@@ -551,6 +555,10 @@ class ControlSpec:
         if not isinstance(spec.config, dict):
             refuse(f"config is a dict, not {spec.config!r}")
         config = spec.config
+        for text in (text for held in config.values() for text in (held if isinstance(held, (list, tuple)) else [held])):
+            half = Characters.shown_half(text)
+            if half is not None:
+                refuse(f"its config holds {half}")
         if spec.kind == "toggle" and "value" in config and not isinstance(config["value"], bool):
             refuse(f"a toggle's value is True or False, not {config['value']!r}")
         elif spec.kind == "slider":

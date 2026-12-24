@@ -22,6 +22,7 @@ from typing import Any, Callable, Iterable, Optional
 
 from pydantic import TypeAdapter
 
+from petritype.core.characters import Characters
 from petritype.runner import protocol as wire
 from petritype.runner.protocol import ErrorCode, ProtocolError
 from petritype.runner.translate import NetNames, StrictJson, TypeNames, WireTimes
@@ -78,8 +79,12 @@ class NetEntries:
         config = getattr(factory, "_petri_net_config", None) or {}
         description = config.get("description") or NetEntries.first_doc_line(factory)
         params, accepts_any = NetEntries.params_of(factory)
+        name = name or config.get("name") or factory.__name__
+        why = Characters.unfit_text(description, f"the description of net {name!r}")
+        if why is not None:
+            raise ValueError(why)
         return NetEntry(
-            name=name or config.get("name") or factory.__name__,
+            name=name,
             factory=factory,
             description=description or None,
             mode=config.get("mode"),

@@ -84,6 +84,9 @@ import traceback
 from dataclasses import dataclass
 from typing import Any, BinaryIO, Callable, Iterator, Optional, Union
 
+from petritype.core.characters import Characters
+from petritype.core.events import PlaceKey, Port
+from petritype.core.net_components import _place_words
 from petritype.runner import protocol as wire
 from petritype.runner.owner import Beat, Landing, Launch, Owner, Returned
 from petritype.runner.protocol import Malformed, Request, Requests
@@ -305,6 +308,38 @@ class Frames:
             (json.dumps(line, ensure_ascii=False, allow_nan=False) + "\n").encode("utf-8") for line in lines
         )
 
+    @staticmethod
+    def half_in(line: dict) -> str:
+        """What of ``line`` holds half a character, to go after the error UTF-8 gives, the
+        way a line that will not encode is told: a token by its id, its place and, where the
+        line names one, the net inside, with the path within it; else the path in the line.
+        A landing judges no text, so a transition function may have made it, or a key
+        function, a token's ``fill`` or its ``repr``."""
+        found = Characters.half_at(line)
+        if found is None:
+            return ""
+        steps, _text = found
+        place: Optional[PlaceKey] = None
+        token, within, net = None, steps, ""
+        item: Any = line
+        for at, step in enumerate(steps):
+            before = steps[at - 1] if at else None
+            if before == "places" and isinstance(item, dict) and isinstance(step, str):
+                place = step  # a marking's places, and a subnet place's ports, are by name
+            elif before == "ports" and isinstance(place, str) and isinstance(step, str):
+                place = Port(place, step)
+            if isinstance(item, dict):
+                if isinstance(item.get("place"), str):
+                    place = Port(item["place"], item["port"]) if isinstance(item.get("port"), str) else item["place"]
+                if isinstance(item.get("nested_id"), str):
+                    net = f", in the net with nested_id {item['nested_id']},"
+                if at and isinstance(item.get("id"), str):  # the first ``id`` is the request's
+                    token, within = item["id"], steps[at:]
+            item = item[step]
+        if token is None or place is None:
+            return f"; half a character stands at {Characters.path_words(steps)}"
+        return f"; token {token!r} of {_place_words(place)}{net} holds half a character at {Characters.path_words(within)}"
+
 
 class ProtocolStream:
     """The one writer of the protocol stream. ``write`` takes a whole batch;
@@ -341,7 +376,8 @@ class ProtocolStream:
         """One line's bytes, or what stands in for a line that will not encode."""
         try:
             return Frames.encode([line])
-        except (TypeError, ValueError, RecursionError) as error:
+        except (TypeError, ValueError, RecursionError) as failure:
+            error = f"{failure}{Frames.half_in(line) if isinstance(failure, UnicodeEncodeError) else ''}"
             request_id = line.get("id") if isinstance(line, dict) else None
             if isinstance(request_id, str) and ("result" in line or "error" in line):
                 print(f"petritype.runner: the answer to request {request_id!r} is not JSON ({error}); "
