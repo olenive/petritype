@@ -146,6 +146,7 @@ def test_one_that_follows_says_what_makes_it_happen_and_never_to_advance_to_it(n
     in_a_bakery(check, Bake=10, **{name: 10})
 
 
+@pytest.mark.counts_calls
 def test_no_function_is_asked_again_to_tell_it():
     asked: list[str] = []
 
