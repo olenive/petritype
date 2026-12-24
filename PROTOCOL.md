@@ -2649,7 +2649,7 @@ each inner net, that net's state:
   does not declare or a token that does not decode is `invalid_token`. The
   message tells every reason the inner net does not load, in the order of §3,
   the names it lacks, and a subnet's form saved from another template, told
-  alone (the Python runner since 2026-12-24; it told the first until then).
+  alone (since 2026-12-24; a runner told the first until then).
 - `inject` into a nested place takes this form, builds the inner nets from
   their templates and imports their markings, parameters and switches, then
   appends the token and emits `added` for it alone: the inner tokens arrived
