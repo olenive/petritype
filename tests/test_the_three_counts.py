@@ -32,6 +32,7 @@ from petritype.runner.owner import Owner
 from petritype.runner.registry import Registry
 from petritype.runtime import ExecutionMode, Fire, RunContext, Runner, TooManyFiringsError, _tally
 from firing_helpers import fire_and_land, land_in_flight
+from saved_form_helpers import saved_form
 
 
 def increment(x: int) -> int:
@@ -270,9 +271,9 @@ class TestCopiesSavesAndResets:
         net = _make_increment_net([1, 2])
         asyncio.run(_run_dry(net))
         assert FiringCounts.of_net(net) == Counts(reserved=2, launched=2, landed=2)
-        NetJson.load_into(net, {"marking": {"Input": [5]}, "params": {}, "switched_on": {}})
+        NetJson.load_into(net, saved_form(net, {"Input": [5]}))
         assert FiringCounts.of_net(net) == Counts()
-        NetJson.load_into(net, {"marking": {}, "counts": {"Inc": {"landed": 4, "failed": 1}}})
+        NetJson.load_into(net, saved_form(net, {}, counts={"Inc": {"landed": 4, "failed": 1}}))
         assert FiringCounts.of_transition(net, "Inc") == Counts(reserved=5, launched=5, landed=4, failed=1)
 
     @pytest.mark.parametrize("counts, error", [
@@ -287,7 +288,7 @@ class TestCopiesSavesAndResets:
         net = _make_increment_net([1])
         asyncio.run(_run_dry(net))
         with pytest.raises(error):
-            NetJson.load_into(net, {"marking": {"Input": [9]}, "counts": counts})
+            NetJson.load_into(net, saved_form(net, {"Input": [9]}, counts=counts))
         assert FiringCounts.of_net(net) == Counts(reserved=1, launched=1, landed=1)
         assert net.place_named("Input").tokens == []
 

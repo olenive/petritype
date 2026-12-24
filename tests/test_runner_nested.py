@@ -32,6 +32,7 @@ from petritype.runner.owner import Owner  # noqa: E402
 from petritype.runner.registry import Registry  # noqa: E402
 from petritype.runtime import ControlSpec, Replace, SetTokens  # noqa: E402
 from tests.firing_helpers import HeldStarts
+from saved_form_helpers import saved_form
 
 pytestmark = pytest.mark.asyncio
 
@@ -603,7 +604,7 @@ class TestAddressing:
     async def test_inject_a_nested_token_rebuilds_its_net_from_the_template(self):
         harness, shelf, spare = await loaded_boxes()
         lines = await harness.send("inject", {"place": "Spare", "token": {
-            "label": "d", "counter": {"template": "Counter", "marking": {"Low": [7]}},
+            "label": "d", "counter": saved_form(build_counter(), {"Low": [7]}),
         }})
         assert methods(lines) == ["added", "result"]
         token = result(await harness.send("get_token", {"id": result(lines)["id"]}))
@@ -647,7 +648,7 @@ class TestAddressing:
         page = result(await harness.send("get_place_tokens", {"place": "Shelf", "path": []}))
         assert page["count"] == 2 and "path" not in page
         injected = result(await harness.send("inject", {"place": "Spare", "path": [], "token": {
-            "label": "d", "counter": {"template": "Counter", "marking": {}}}}))
+            "label": "d", "counter": saved_form(build_counter(), {})}}))
         assert set(injected) == {"status", "id", "marking_stamp", "running", "running_stamp"}
 
     async def test_a_path_of_the_wrong_shape_is_invalid_params(self):

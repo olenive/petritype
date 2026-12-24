@@ -44,6 +44,7 @@ from petritype.runner.owner import Owner
 from petritype.runner.registry import Registry
 from petritype.runtime import ExecutionMode, Extend, RunContext, Runner, SetTokens
 from firing_helpers import fire_and_land, fire_one, run_one
+from saved_form_helpers import saved_form
 
 
 HOW = ["execute_net", "sequential", "concurrent"]
@@ -646,7 +647,9 @@ ACTS = {
     "a firing of a net inside": lambda vehicle: fire_and_land(vehicle.cabin.subnet("Engine")),
     "setting a parameter": lambda vehicle: NetParams.set(vehicle.cabin, "speed", 2),
     "loading a marking": lambda vehicle: NetJson.import_marking(vehicle.cabin, {"Seats": ["Zed"]}),
-    "loading a saved form": lambda vehicle: NetJson.load_into(vehicle.cabin, {"marking": {"Seats": ["Zed"]}}),
+    "loading a saved form": lambda vehicle: NetJson.load_into(
+        vehicle.cabin, saved_form(vehicle.cabin, {"Seats": ["Zed"]}),
+    ),
 }
 
 WRITES_BY_A_READER = {

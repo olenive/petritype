@@ -35,6 +35,7 @@ from petritype.core.serialisation import NetJson
 from petritype.runtime import (
     Extend, Fire, Remove, Replace, RunContext, Runner, SetParam, SetTokens, SwitchOff, apply_control,
 )
+from saved_form_helpers import saved_form
 
 KINDS = ["thread", "async", "inline"]
 
@@ -179,7 +180,7 @@ ACTS: dict[str, tuple[Callable[[Net], Any], tuple[str, ...]]] = {
     "catch_up": (lambda net: first_step(NetOperations.catch_up(net)), ("room",)),
     "cancel_in_flight": (lambda net: first_step(NetOperations.cancel_in_flight(net)), ("room", "world")),
     "import_marking": (lambda net: net.import_marking({"Spare": [1]}), EVERY_NET),
-    "load_into": (lambda net: NetJson.load_into(net, {"marking": {"Spare": [1]}}), EVERY_NET),
+    "load_into": (lambda net: NetJson.load_into(net, saved_form(net, {"Spare": [1]})), EVERY_NET),
     "drain_events": (lambda net: net.drain_events(), EVERY_NET),
     "forget_cursors": (lambda net: net.forget_cursors(), EVERY_NET),
     "default selector": (lambda net: default_transition_selector(net, list(net.transitions)), EVERY_NET),

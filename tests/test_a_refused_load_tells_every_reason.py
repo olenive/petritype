@@ -20,6 +20,7 @@ from petritype import (
     SubnetNotSavedError, SubnetPlace, Templates, Transition,
 )
 from petritype.core.net_components import Questions
+from saved_form_helpers import saved_form
 
 
 ASKED: list[Any] = []
@@ -96,6 +97,19 @@ def kinds(refusal: Any) -> list[str]:
     return [type(each).__name__ for each in told(refusal)]
 
 
+def bay_form(marking: Any, **parts: Any) -> dict:
+    return saved_form(bay(), marking, **parts)
+
+
+def bin_form(template: str = "Bin", marking: Any = None) -> dict:
+    """The form of a bin, written out: building one is counted (``BUILT``)."""
+    return {"template": template, "marking": marking or {}, "params": {}, "switched_on": {"Work": True}}
+
+
+def yard_form(marking: Any, **parts: Any) -> dict:
+    return saved_form(yard(), marking, **parts)
+
+
 def fire(net: Net, transition: str) -> None:
     asyncio.run(NetOperations.fire(net, transition))
 
@@ -108,14 +122,13 @@ def every_fault() -> dict:
     return {
         "template": "Yard",
         "marking": {
-            "South": [{"template": "Bay", "marking": {"Gate": ["x"]}, "params": {"rate": math.inf}}],
-            "North": [{"template": "Bay", "marking": {"Rack": [1, -2, 3]}, "params": {"heat": "hot"},
-                       "counts": {"Lift": {"landed": -1, "failed": 0}}}],
+            "South": [bay_form({"Gate": ["x"]}, params={"rate": math.inf})],
+            "North": [bay_form({"Rack": [1, -2, 3]}, params={"heat": "hot"}, counts={"Lift": {"landed": -1, "failed": 0}})],
             "Shelf": ["y", -1, 5, True],
-            "Crates": [{"name": "a", "bin": {"template": "Tight Bin", "marking": {}}}],
+            "Crates": [{"name": "a", "bin": bin_form("Tight Bin")}],
         },
         "params": {"speed": "fast"},
-        "switched_on": {"Pick": "yes"},
+        "switched_on": {"Pick": "yes", "Open": True, "Call": True},
     }
 
 
@@ -163,20 +176,20 @@ def test_a_load_tells_every_reason_at_every_depth_in_the_order_of_a_write():
 
 
 def test_a_load_of_a_marking_and_a_restore_tell_every_reason_alike():
-    marking = {"Shelf": [1, 2, 3, "x"], "North": [{"marking": {"Rack": ["y"]}}]}
+    marking = {"Shelf": [1, 2, 3, "x"], "North": [bay_form({"Rack": ["y"]})]}
     expected = ["TypeMismatchError", "TypeMismatchError", "PlaceFullError"]
     for load in (
         lambda: yard().import_marking(marking), lambda: NetJson.import_marking(yard(), marking),
-        lambda: NetJson.load_into(yard(), {"marking": marking}),
-        lambda: NetJson.restore({"template": "Yard", "marking": marking}),
+        lambda: NetJson.load_into(yard(), yard_form(marking)),
+        lambda: NetJson.restore(yard_form(marking)),
     ):
         assert kinds(refused(load)) == expected
     with pytest.raises(ValueError, match="not a saved net: a load is refused: a token of 'Shelf' .*; also, in subnet place 'North'"):
-        Net.model_validate({"template": "Yard", "marking": marking})
+        Net.model_validate(yard_form(marking))
 
 
 def test_one_reason_many_times_is_each_in_the_fields_and_three_in_the_words():
-    refusal = refused(lambda: yard().import_marking({"Shelf": [], "North": [{"marking": {"Gate": list("abcde")}}]}))
+    refusal = refused(lambda: yard().import_marking({"Shelf": [], "North": [bay_form({"Gate": list("abcde")})]}))
     assert kinds(refusal) == ["TypeMismatchError"] * 5
     assert str(refusal).endswith("got 'c', and 2 more") and str(refusal).count("; also, ") == 2
 
@@ -184,10 +197,10 @@ def test_one_reason_many_times_is_each_in_the_fields_and_three_in_the_words():
 def test_a_reason_two_subnets_down_names_both_subnet_places():
     net = NetOperations.build([SubnetPlace("Home", Templates.build("Yard"))], template="Town")
     fire(net.subnet("Home").subnet("North"), "Lift")
-    crate = {"name": "a", "bin": {"template": "Tight Bin", "marking": {}}}
-    refusal = refused(lambda: net.import_marking({"Home": [{"marking": {
-        "North": [{"marking": {"Gate": ["x", "y"]}}], "Crates": [crate, crate],
-    }}]}))
+    crate = {"name": "a", "bin": bin_form("Tight Bin")}
+    refusal = refused(lambda: net.import_marking({"Home": [yard_form({
+        "North": [bay_form({"Gate": ["x", "y"]})], "Crates": [crate, crate],
+    })]}))
     assert kinds(refusal) == ["TypeMismatchError"] * 2 + ["ReachWithoutMostError"] * 2 + ["HeldByFiringError"]
     assert refusal.act == "a load of subnet place 'North' of subnet place 'Home'"
     said = str(refusal).split("; also, ")
@@ -221,7 +234,7 @@ def test_every_name_that_is_not_there_is_told_alone_in_one_refusal_at_every_dept
 
 def test_a_form_saved_from_another_template_is_told_alone_and_none_of_its_names():
     saved = every_fault()
-    saved["marking"]["North"][0].update(template="Bin", marking={"Roof": []})
+    saved["marking"]["North"][0].update(template="Bin", marking={"Roof": []}, params={})
     refusal = refused(lambda: NetJson.load_into(yard(), saved), ValueError)
     assert type(refusal) is ValueError
     assert str(refusal) == "in subnet place 'North': the saved net is a 'Bin', this net a 'Bay'"
@@ -236,7 +249,7 @@ def test_a_form_saved_from_another_template_is_told_alone_and_none_of_its_names(
 
 def test_who_may_load_nothing_there_is_told_that_alone_whatever_else_is_wrong():
     net = yard()
-    wrong = {"marking": {"Attic": [], "Shelf": ["x"]}}
+    wrong = {"marking": {"Attic": [], "Shelf": ["x"]}}  # it leaves out its parameters and switches too
     refusal = refused(lambda: Questions.ask("guard", "Pick", lambda: NetJson.load_into(net, wrong)))
     assert kinds(refusal) == ["ReadOnlyError"]
 
@@ -263,7 +276,7 @@ def test_who_may_load_nothing_there_is_told_that_alone_whatever_else_is_wrong():
     ({"marking": {"Shelf": 5}}, "the tokens of 'Shelf' must be a list, not int"),
     ({"marking": {"North": {}}}, "the entry of subnet place 'North' is a list of one, its subnet in its saved form"),
     ({"marking": {"North": [{}, {}]}}, "the entry of subnet place 'North' is a list of one, its subnet in its saved form"),
-    ({"marking": {"North": [{"marking": {"Rack": 5}}]}}, "in subnet place 'North': the tokens of 'Rack' must be a list, not int"),
+    ({"marking": {"North": [bay_form({"Rack": 5})]}}, "in subnet place 'North': the tokens of 'Rack' must be a list, not int"),
     ({"params": []}, "params must be an object"),
     ({"switched_on": []}, "switched_on must be an object of transition name to boolean"),
     ({"counts": []}, 'counts must be an object of transition name to {"landed": n, "failed": n}'),
@@ -272,7 +285,8 @@ def test_who_may_load_nothing_there_is_told_that_alone_whatever_else_is_wrong():
 def test_a_malformed_part_is_told_beside_what_else_is_wrong(saved, words):
     net = yard()
     fire(net, "Pick")
-    refusal = refused(lambda: NetJson.load_into(net, saved))
+    form = saved if not isinstance(saved, dict) else {**yard_form({}), **saved}
+    refusal = refused(lambda: NetJson.load_into(net, form))
     assert isinstance(refusal, MalformedSaveError) and isinstance(refusal, TypeError) and isinstance(refusal, ValueError)
     assert kinds(refusal) == ["MalformedSaveError", "HeldByFiringError"]
     assert str(refusal).endswith("; also, firing 1 of its transition 'Pick' is reserved")
@@ -283,7 +297,7 @@ def test_a_malformed_part_is_told_beside_what_else_is_wrong(saved, words):
 def test_a_failed_firing_names_a_malformed_form_s_error():
     """A transition function that restores a net from a form of its own."""
     net = NetOperations.build([
-        Place("Forms", dict, [{"template": "Bay", "counts": 3}]),
+        Place("Forms", dict, [bay_form({}, counts=3)]),
         Transition("Unpack", lambda form: NetJson.restore(form) and None, inputs=[Arcs.take("form", "Forms")], inline=True),
     ])
     firing = asyncio.run(NetOperations.fire(net, "Unpack"))
@@ -293,7 +307,7 @@ def test_a_failed_firing_names_a_malformed_form_s_error():
 
 def test_the_malformed_parts_of_a_form_are_told_each_after_what_is_given():
     refusal = refused(lambda: NetJson.load_into(yard(), {
-        "marking": {"Shelf": 5}, "params": 1, "switched_on": {"Pick": 1, "Open": 0}, "counts": {"Pick": {}, "Open": {}},
+        "marking": {"Shelf": 5}, "params": 1, "switched_on": {"Pick": 1, "Open": 0, "Call": True}, "counts": {"Pick": {}, "Open": {}},
     }))
     assert [each.what for each in told(refusal)] == ["Shelf", "params", "switched_on", "switched_on", "counts", "counts"]
 
@@ -309,7 +323,7 @@ def test_malformed_switches_and_counts_are_two_reasons_in_the_words_each_the_fir
     net = NetOperations.build([
         Place("In", int), *(Transition(name, lambda n: None, inputs=[Arcs.take("n", "In")]) for name in names),
     ])
-    saved = {"switched_on": dict.fromkeys(names, "no"), "counts": dict.fromkeys(names, 1)}
+    saved = {"params": {}, "switched_on": dict.fromkeys(names, "no"), "counts": dict.fromkeys(names, 1)}
     said = str(refused(lambda: NetJson.load_into(net, saved))).split("; also, ")
     assert ["counts must" in each for each in said] == [False] * 3 + [True] * 3
     assert said[2].endswith("'no' for 'Pick 2', and 1 more") and said[5].endswith("1 for 'Pick 2', and 1 more")
@@ -319,13 +333,13 @@ def test_a_net_given_twice_is_refused_and_a_net_inside_is_told_with_all_its_own_
     shared = lamp("Shared")
     Templates.register("Shared", lambda: shared)
     try:
-        crate = {"name": "a", "bin": {"template": "Shared", "marking": {}}}
+        crate = {"name": "a", "bin": bin_form("Shared")}
         refusal = refused(lambda: yard().import_marking({"Crates": [crate, crate], "Shelf": [1, 2, 3]}))
         assert kinds(refusal) == ["NetInTwoPlacesError", "PlaceFullError"]
     finally:
         Templates.forget("Shared")
     refusal = refused(lambda: yard().import_marking({"Crates": [
-        {"name": "a", "bin": {"template": "Tight Bin", "marking": {"In": ["x"], "Slots": [1, 2, 3, 4]}}},
+        {"name": "a", "bin": bin_form("Tight Bin", {"In": ["x"], "Slots": [1, 2, 3, 4]})},
     ]}))
     assert kinds(refusal) == ["TypeMismatchError"]
     assert "a token of 'In' does not decode" in str(refusal) and "place 'Slots' has a capacity of 3" in str(refusal)
@@ -333,7 +347,7 @@ def test_a_net_given_twice_is_refused_and_a_net_inside_is_told_with_all_its_own_
 
 def test_a_token_that_is_not_the_place_s_is_told_for_that_alone_whatever_it_carries():
     """Its net has a place that an arc reaches with no most, which a crate is refused for."""
-    tight = {"template": "Tight Bin", "marking": {}}
+    tight = bin_form("Tight Bin")
     assert kinds(refused(lambda: yard().import_marking({"Crates": [{"name": "a", "bin": tight}]}))) == ["ReachWithoutMostError"]
     assert kinds(refused(lambda: yard().import_marking({"Crates": [{"name": 5, "bin": tight}]}))) == ["TypeMismatchError"]
 
@@ -420,13 +434,13 @@ def test_a_subnet_held_at_a_port_is_told_for_each_firing():
 
 
 def test_a_refused_load_asks_what_an_accepted_one_asks_and_nothing_twice():
-    good = {"Shelf": [4, 5], "North": [{"marking": {"Rack": [6]}}], "Crates": [{"name": "a", "bin": {"template": "Bin", "marking": {}}}]}
+    good = {"Shelf": [4, 5], "North": [bay_form({"Rack": [6]})], "Crates": [{"name": "a", "bin": bin_form()}]}
     net = yard()
     ASKED.clear(), BUILT.clear()
     net.import_marking(json.loads(json.dumps(good)))
     asked, built = list(ASKED), list(BUILT)
     assert sorted(asked) == [4, 5, 6] and built == ["Bin"]
-    bad = {**good, "South": [{"marking": {"Gate": ["x"]}, "params": {"heat": "hot"}}]}
+    bad = {**good, "South": [bay_form({"Gate": ["x"]}, params={"heat": "hot"})]}
     ASKED.clear(), BUILT.clear()
     refused(lambda: net.import_marking(bad))
     assert (ASKED, BUILT) == (asked, built)
@@ -441,7 +455,7 @@ def test_every_reason_is_said_with_its_nets_named_as_the_caller_names_them():
     net = yard()
     around = NetOperations.build([SubnetPlace("Yard", net)])
     names = {net.net_id: "the yard", around.net_id: "the office"}
-    crate = {"name": "a", "bin": {"template": "Tight Bin", "marking": {}}}
+    crate = {"name": "a", "bin": bin_form("Tight Bin")}
     refusal = refused(lambda: net.import_marking({"Shelf": ["x"], "Crates": [crate]}))
     said = _Refusals.words(refusal, lambda each, _around: (names.get(each.net_id, "a bin"),) * 2)
     assert said is not None and "a token given carries a bin, and input arc 'crate'" in said

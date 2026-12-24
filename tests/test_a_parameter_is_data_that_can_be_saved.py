@@ -262,7 +262,7 @@ def by_control(net: Net, name: str, value: Any) -> None:
 
 
 def by_load(net: Net, name: str, value: Any) -> None:
-    NetJson.load_into(net, {"marking": {"In": [1]}, "params": {name: value}})
+    NetJson.load_into(net, {"marking": {"In": [1]}, "params": {name: value}, "switched_on": {}})
 
 
 @pytest.mark.parametrize("set_it", [NetParams.set, NestedNets.set_param, by_command, by_control, by_load])
@@ -355,6 +355,6 @@ def test_a_length_and_an_instant_are_saved_as_the_wire_writes_them():
         }
         for name, given in {"wait": "PT1S", "since": "2026-12-13T10:00:00+01:00"}.items():
             with pytest.raises(TypeError, match=f"parameter '{name}' is a value of type"):
-                NetJson.load_into(net, {**saved, "params": {name: given}})
+                NetJson.load_into(net, {**saved, "params": {**saved["params"], name: given}})
     finally:
         Templates.forget("Timed Desk")

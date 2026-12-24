@@ -28,6 +28,7 @@ from petritype.core.net_components import (  # noqa: E402
 from petritype.core.serialisation import Templates  # noqa: E402
 from petritype.runner.owner import Owner  # noqa: E402
 from petritype.runner.registry import Registry  # noqa: E402
+from saved_form_helpers import saved_form  # noqa: E402
 
 pytestmark = pytest.mark.asyncio
 
@@ -160,7 +161,7 @@ class TestEnabledBaselines:
         harness = Harness(crates)
         await harness.send("load", {"net": "crates"})
         lines = await harness.send("inject", {"place": "Spare", "token": {
-            "label": "i", "tally": {"template": "Tally", "marking": {}}}})
+            "label": "i", "tally": saved_form(build_tally(), {})}})
         assert [line.get("method") for line in lines[:-1]] == ["added", "enabled"]
         tally = (await tally_of(harness, "Spare"))["nested_id"]
         lines = await harness.send("fire", {"wait": True})

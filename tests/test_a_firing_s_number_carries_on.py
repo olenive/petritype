@@ -21,6 +21,7 @@ from petritype import (
 from petritype.core.net_components import FiringIds
 from petritype.runner.owner import Owner
 from petritype.runner.registry import Registry
+from saved_form_helpers import saved_form
 
 
 def sold(jar: int) -> int:
@@ -162,14 +163,14 @@ def test_a_net_loaded_into_goes_on_from_the_larger(before: int, landed: int, fai
     net = Templates.build("Numbered Shop")
     for _ in range(before):
         fired(net, "Sell")
-    saved = {"marking": {"Shelf": [1, 2]}, "counts": {"Sell": {"landed": landed, "failed": failed}}}
+    saved = saved_form(net, {"Shelf": [1, 2]}, counts={"Sell": {"landed": landed, "failed": failed}})
     assert fired(NetJson.load_into(net, saved), "Sell") == next_number
 
 
 def test_the_loaded_counts_are_summed_over_the_transitions_and_a_marking_alone_moves_no_number():
     net = Templates.build("Numbered Shop")
     counts = {"Sell": {"landed": 4, "failed": 1}, "Weigh": {"landed": 2, "failed": 0}}
-    NetJson.load_into(net, {"marking": {"Shelf": [1]}, "counts": counts})
+    NetJson.load_into(net, saved_form(net, {"Shelf": [1]}, counts=counts))
     assert fired(net, "Sell") == 8
     net.import_marking({"Shelf": [1]})
     assert fired(net, "Sell") == 9
@@ -183,24 +184,24 @@ def test_each_net_inside_a_net_loaded_into_goes_on_by_its_own():
     assert corner is not None and [fired(corner, "Sell"), fired(corner, "Sell")] == [1, 2]
 
     def loaded(corner_landed: int) -> dict:
-        shop_saved = {"template": "Numbered Shop", "marking": {"Shelf": [1, 2]}}
-        return {"counts": {"Tick": {"landed": 5, "failed": 0}}, "marking": {
+        shop_saved = saved_form(corner, {"Shelf": [1, 2]})
+        return saved_form(net, counts={"Tick": {"landed": 5, "failed": 0}}, marking={
             "Days": [1], "Corner": [{**shop_saved, "counts": {"Sell": {"landed": corner_landed, "failed": 0}}}],
             "Shops": [{**shop_saved, "counts": {"Sell": {"landed": 8, "failed": 1}}}],
-        }}
+        })
 
     NetJson.load_into(net, loaded(1))
     assert [fired(net, "Tick"), fired(corner, "Sell"), fired(net.place("Shops").tokens[0], "Sell")] == [6, 3, 10]
     NetJson.load_into(net, loaded(6))
     assert [fired(net, "Tick"), fired(corner, "Sell")] == [7, 7]
-    NetJson.load_into(net, {"marking": {}})
+    NetJson.load_into(net, saved_form(net, {}))
     assert corner._next_firing_id == 8, "left out, its counts and its number stay"
 
 
 def test_a_refused_load_moves_no_number():
     net = Templates.build("Numbered Shop")
     with pytest.raises(ValueError):
-        NetJson.load_into(net, {"marking": {"Shelf": ["x"]}, "counts": {"Sell": {"landed": 9, "failed": 0}}})
+        NetJson.load_into(net, saved_form(net, {"Shelf": ["x"]}, counts={"Sell": {"landed": 9, "failed": 0}}))
     assert fired(net, "Sell") == 1
 
 

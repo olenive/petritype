@@ -32,6 +32,7 @@ from petritype.runner.owner import Owner
 from petritype.runner.registry import Registry
 from petritype.runtime import ExecutionMode, RunContext, Runner
 from firing_helpers import fire_and_land
+from saved_form_helpers import saved_form
 
 construct = NetOperations.build
 
@@ -56,7 +57,7 @@ def worker(gate: Gate, template: str = "Test Worker", **settings) -> Net:
 
 LOADS = {
     "import_marking": lambda net, marking: net.import_marking(marking),
-    "load_into": lambda net, marking: NetJson.load_into(net, {"marking": marking}),
+    "load_into": lambda net, marking: NetJson.load_into(net, saved_form(net, marking)),
 }
 
 
@@ -116,7 +117,7 @@ def test_a_load_of_the_net_around_a_subnet_is_refused_while_a_firing_of_the_subn
             shop = world.subnet("Shop")
             run = asyncio.ensure_future(fire_and_land(shop))
             await in_flight(shop)
-            saved = {"template": "Test Worker", "marking": {"In": [5], "Out": []}}
+            saved = saved_form(shop, {"In": [5], "Out": []})
             with pytest.raises(HeldByFiringError, match="'Work' inside subnet place 'Shop' is in flight"):
                 world.import_marking({"Shop": [saved]})
             gate.release.set()
@@ -226,7 +227,7 @@ def test_a_load_of_the_net_around_a_subnet_is_refused_while_a_reservation_of_the
         try:
             world = construct([SubnetPlace("Shop", Templates.build("Test Desk"))], exposed=True)
             await NetOperations.fire(world.subnet("Shop"), "Work")
-            saved = {"template": "Test Desk", "marking": {"In": [5], "Out": []}}
+            saved = saved_form(world.subnet("Shop"), {"In": [5], "Out": []})
             with pytest.raises(
                 HeldByFiringError, match="'Work' inside subnet place 'Shop' is reserved, and loading .* Cancel the firing",
             ):

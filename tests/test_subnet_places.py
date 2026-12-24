@@ -56,6 +56,7 @@ from petritype.core.keys import Query
 from petritype.core.serialisation import NetJson, Templates
 from petritype.runtime import Extend, ExecutionMode, RunContext, Runner, SetTokens
 from firing_helpers import fire_one, landed, run_one
+from saved_form_helpers import saved_form
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -1118,9 +1119,9 @@ def test_loading_a_marking_checks_every_depth_before_changing_anything():
     for bad, kind in [
         ({"Level 3": {"marking": {}}}, ValueError),
         ({"Level 3": [{"marking": {}}, {"marking": {}}]}, ValueError),
-        ({"Level 3": [{"marking": {"Kitchen": []}}]}, KeyError),
-        ({"Level 3": [{"marking": {"Lobby": [7]}}]}, ValueError),
-        ({"Level 3": [{"template": "Cabin", "marking": {}}]}, ValueError),
+        ({"Level 3": [saved_form(w.subnet("Level 3"), {"Kitchen": []})]}, KeyError),
+        ({"Level 3": [saved_form(w.subnet("Level 3"), {"Lobby": [7]})]}, ValueError),
+        ({"Level 3": [{**saved_form(w.subnet("Level 3"), {}), "template": "Cabin"}]}, ValueError),
     ]:
         with pytest.raises(kind, match="subnet place 'Level 3'"):
             w.import_marking({"Door": [], **bad})

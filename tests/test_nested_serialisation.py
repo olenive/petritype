@@ -31,6 +31,7 @@ from petritype.core.net_components import (  # noqa: E402
 from petritype.core.serialisation import JsonForm, NetJson, Templates  # noqa: E402
 from petritype.runner.translate import Serializable  # noqa: E402
 from firing_helpers import fire_and_land
+from saved_form_helpers import saved_form
 
 
 def run(coroutine):
@@ -177,13 +178,13 @@ class TestSavedForm:
     def test_load_into_checks_everything_first(self):
         cabin = build_cabin()
         with pytest.raises(KeyError, match="no parameter 'speed'"):
-            NetJson.load_into(cabin, {"marking": {}, "params": {"speed": 1}})
+            NetJson.load_into(cabin, saved_form(cabin, {}, params={"speed": 1}))
         with pytest.raises(KeyError, match="no transition 'Fly'"):
-            NetJson.load_into(cabin, {"marking": {}, "switched_on": {"Fly": True}})
+            NetJson.load_into(cabin, saved_form(cabin, {}, switched_on={"Fly": True}))
         with pytest.raises(ValueError, match="saved net is a 'Deck'"):
-            NetJson.load_into(cabin, {"template": "Deck", "marking": {}})
+            NetJson.load_into(cabin, {**saved_form(cabin, {}), "template": "Deck"})
         with pytest.raises(KeyError, match="no key 'extra'"):
-            NetJson.load_into(cabin, {"marking": {}, "extra": 1})
+            NetJson.load_into(cabin, saved_form(cabin, {}, extra=1))
         assert cabin.params == {"seats": 2, "capacity": 6}
 
     def test_restore_needs_a_template(self):
@@ -256,8 +257,7 @@ class TestSavedForm:
 
     def test_a_nested_token_decodes_strictly_and_rebuilds_its_net(self):
         saved = {"name": "Bus 2", "kind": "Bus", "destination": "Central",
-                 "cabin": {"template": "Cabin", "marking": {"Seats": ["Ada"]},
-                           "params": {"seats": 3}, "switched_on": {"Sit": False}}}
+                 "cabin": saved_form(build_cabin(), {"Seats": ["Ada"]}, params={"seats": 3}, switched_on={"Sit": False})}
         bus = JsonForm.decode(Vehicle, saved)
         assert bus.name == "Bus 2" and bus.destination == "Central"
         assert bus.cabin.template == "Cabin" and tokens(bus.cabin, "Seats") == ["Ada"]
@@ -265,11 +265,11 @@ class TestSavedForm:
         assert bus.cabin.switched_off == {"Sit"}
         with pytest.raises(ValueError, match="not a saved net"):
             JsonForm.decode(Vehicle, {**saved, "cabin": {"template": "Zeppelin", "marking": {}}})
-        with pytest.raises(ValueError):
-            JsonForm.decode(Vehicle, {**saved, "cabin": {"template": "Cabin", "marking": {"Seats": [1]}}})
+        with pytest.raises(ValueError, match="a token of 'Seats' does not decode"):
+            JsonForm.decode(Vehicle, {**saved, "cabin": saved_form(build_cabin(), {"Seats": [1]})})
 
     def test_a_net_validates_from_its_saved_form(self):
-        cabin = Net.model_validate({"template": "Pod", "marking": {"Door": ["Ada"]}})
+        cabin = Net.model_validate(saved_form(Templates.build("Pod"), {"Door": ["Ada"]}))
         assert cabin.template == "Pod" and tokens(cabin, "Door") == ["Ada"]
 
 
